@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { defineAsyncComponent, onMounted, ref } from 'vue'
 import { api, type Profile } from './api'
-import Student from './Student.vue'
-import Staff from './Staff.vue'
+const Student = defineAsyncComponent(() => import('./Student.vue'))
+const Staff = defineAsyncComponent(() => import('./Staff.vue'))
 
 const profile = ref<Profile>()
 const error = ref('')

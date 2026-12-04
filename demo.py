@@ -143,7 +143,7 @@ def ask(item: Question, user=Depends(signed_in)):
         scope = campus_store.profile(db, user)
         topic = campus_store.classify(question)
         statistical_question = user["role"] == "teacher" and not item.document and any(
-            word in question for word in ("议题", "统计", "环比", "趋势", "计算", "口径")
+            word in question for word in ("议题", "统计", "环比", "趋势", "计算", "口径", "怎么算")
         )
         if statistical_question:
             campus_store.profile(db, user, insights=True)

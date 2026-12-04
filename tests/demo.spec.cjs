@@ -123,6 +123,8 @@ test('真实问答事件按同意入库、去重，教师在看板和 Agent 查�
   await teacher.getByRole('navigation').getByRole('link', {name: '教师 Agent 问答'}).click()
   await ask(teacher, '本院实习证明议题有多少事件？')
   await expect(teacher.getByText('实习证明：10 个事件。', {exact: false})).toBeVisible()
+  await ask(teacher, '这个数是怎么算出来的？')
+  await expect(teacher.getByText('按事件计数，按来源分别去重。', {exact: false})).toBeVisible()
   await teacher.getByRole('navigation').getByRole('link', {name: '周报与趋势'}).click()
   await expect(teacher.getByRole('heading', {name: '最近四个统计周'})).toBeVisible()
   await teacher.getByRole('navigation').getByRole('link', {name: '数据口径与来源'}).click()
