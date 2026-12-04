@@ -8,8 +8,11 @@ from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, Field, HttpUrl, model_validator
 
+import campus_dify
 from campus_insights import reports
 from campus_store import TOPICS, today
+from campus_files import MAX_BATCH, MAX_FILE, extract
+from pathlib import Path
 from identity import connect
 
 Role = Literal["student", "teacher"]
@@ -38,7 +41,7 @@ class Material(BaseModel):
     department: str
     audience_roles: list[Role] = Field(min_length=1, max_length=2)
     position: str = ""
-    original_url: HttpUrl
+    original_url: HttpUrl | None = None
     official_url: HttpUrl | None = None
     body: str = Field(min_length=1, max_length=50000)
     effective_on: date
@@ -97,7 +100,7 @@ def stage(db, data):
     if owner != data.source:
         raise SystemExit("资料编号已归属另一来源。")
     values = data.model_dump()
-    values["original_url"] = str(data.original_url)
+    values["original_url"] = str(data.original_url) if data.original_url else ""
     values["official_url"] = str(data.official_url) if data.official_url else None
     existing = db.execute("""
         SELECT title, category, keywords, publisher, audience, department, audience_roles, position,
@@ -122,7 +125,66 @@ def stage(db, data):
     return True
 
 
-def publish(db, document, version):
+def import_files(db, manifest, operator):
+    root = manifest.parent.resolve()
+    if manifest.stat().st_size > 512 * 1024:
+        raise ValueError("导入清单超过 512 KiB")
+    entries = json.loads(manifest.read_text(encoding="utf-8-sig"))
+    if not isinstance(entries, list) or not 1 <= len(entries) <= 30:
+        raise ValueError("清单须为含 1 至 30 个文件的 JSON 数组")
+    total = 0
+    for entry in entries:
+        if not isinstance(entry, dict) or not isinstance(entry.get("file"), str) or "body" in entry:
+            raise ValueError("每条记录须提供 file 和资料元数据；正文从文件提取")
+        path = (root / entry["file"]).resolve()
+        if not path.is_relative_to(root) or not path.is_file():
+            raise ValueError("只能导入清单目录中的常规文件")
+        try:
+            with path.open("rb") as reader:
+                content = reader.read(MAX_FILE + 1)
+            total += len(content)
+            if total > MAX_BATCH:
+                raise ValueError("整批文件超过 32 MiB")
+            metadata = {key: value for key, value in entry.items() if key != "file"}
+            material = Material.model_validate(dict(metadata, body=extract(path.name, content)))
+        except Exception as error:
+            # 不回显资料正文或私有路径。
+            detail = str(error) if type(error) is ValueError else type(error).__name__
+            raise SystemExit(f"{path.name}：导入失败（{detail}）") from None
+        created = stage(db, material)
+        version = db.execute(
+            "SELECT id, state FROM campus_versions WHERE document=%s AND version=%s",
+            (material.document, material.version),
+        ).fetchone()
+        prior = db.execute("SELECT filename, content FROM campus_attachments WHERE version_id=%s",
+                           (version[0],)).fetchone()
+        if prior and prior != (path.name, content):
+            raise SystemExit("同一版本的原始文件不同，请使用新版本编号。")
+        if not prior:
+            if version[1] != "pending":
+                raise SystemExit("只能给待审版本添加文件；请创建新版本。")
+            db.execute("INSERT INTO campus_attachments(version_id, filename, content) VALUES (%s,%s,%s)",
+                       (version[0], path.name, content))
+        if created or not prior:
+            audit(db, "import-files", f"{material.document}:{material.version}", operator)
+    return len(entries)
+
+
+def activate_version(db, document, version_id):
+    db.execute("UPDATE campus_versions SET state = 'superseded' WHERE document = %s AND state = 'published'",
+               (document,))
+    db.execute("UPDATE campus_versions SET state = 'published' WHERE id = %s", (version_id,))
+
+
+def cancel_publication(db, document):
+    return db.execute("""
+        UPDATE campus_dify_index i SET requested_by = NULL, next_attempt = now()
+        FROM campus_versions v
+        WHERE i.version_id = v.id AND v.document = %s AND i.requested_by IS NOT NULL
+    """, (document,)).rowcount
+
+
+def publish(db, document, version, operator):
     source = db.execute("""
         SELECT s.active FROM campus_documents d JOIN campus_sources s ON s.key = d.source
         WHERE d.key = %s FOR UPDATE OF d FOR SHARE OF s
@@ -130,15 +192,28 @@ def publish(db, document, version):
     if not source or not source[0]:
         raise SystemExit("资料或来源无效。")
     row = db.execute("""
-        SELECT state, effective_on, expires_on FROM campus_versions WHERE document = %s AND version = %s
+        SELECT id, state, effective_on, expires_on, category
+        FROM campus_versions WHERE document = %s AND version = %s
     """, (document, version)).fetchone()
-    if (not row or row[0] not in ("pending", "superseded") or row[1] > today()
-            or (row[2] and row[2] < today())):
+    day = today()
+    if (not row or row[1] not in ("pending", "superseded") or row[2] > day
+            or (row[3] and row[3] < day)):
         raise SystemExit("只可发布当前有效的待审或上一已审版本。")
-    db.execute("UPDATE campus_versions SET state = 'superseded' WHERE document = %s AND state = 'published'",
-               (document,))
-    db.execute("UPDATE campus_versions SET state = 'published' WHERE document = %s AND version = %s",
-               (document, version))
+    version_id, _, _, _, category = row
+    knowledge = campus_dify.configuration()
+    cancel_publication(db, document)
+    if knowledge and category in campus_dify.INDEXABLE:
+        db.execute("""
+            INSERT INTO campus_dify_index(dataset_id, version_id, requested_by)
+            VALUES (%s, %s, %s)
+            ON CONFLICT (dataset_id, version_id) DO UPDATE
+            SET requested_by = EXCLUDED.requested_by, next_attempt = now(), last_error = NULL
+        """, (knowledge.dataset, version_id, operator))
+        audit(db, "publish-request", f"{document}:{version}", operator)
+        return False
+    activate_version(db, document, version_id)
+    audit(db, "publish", f"{document}:{version}", operator)
+    return True
 
 
 def register_events(db, data):
@@ -160,7 +235,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--operator", required=True, help="执行人的校内审计标识")
     commands = parser.add_subparsers(dest="action", required=True)
-    for action in ("register-source", "stage", "import-events", "weekly"):
+    for action in ("register-source", "stage", "import-events", "weekly", "dify-status"):
         command = commands.add_parser(action)
         if action == "weekly":
             command.add_argument("department")
@@ -169,6 +244,8 @@ def main():
         command.add_argument("document")
         if action == "publish":
             command.add_argument("version")
+    importer = commands.add_parser("import-files")
+    importer.add_argument("manifest", type=Path)
     disable = commands.add_parser("disable-source")
     disable.add_argument("key")
     grant = commands.add_parser("grant")
@@ -182,8 +259,17 @@ def main():
             data = Source.model_validate_json(sys.stdin.read())
             register(db, data)
             target = data.key
+        elif args.action == "import-files":
+            try:
+                count = import_files(db, args.manifest, args.operator)
+            except (ValueError, OSError) as error:
+                raise SystemExit(f"导入清单无效：{error}") from None
+            print(f"已检查 {count} 份文件；新版本待审核发布。")
+            return
         elif args.action == "stage":
             data = Material.model_validate_json(sys.stdin.read())
+            if not data.original_url:
+                raise SystemExit("文本登记需提供原文链接；本地文件请用 import-files。")
             if not stage(db, data):
                 print("该版本已登记，内容相同。")
                 return
@@ -195,22 +281,43 @@ def main():
             print(json.dumps([row[0] for row in rows], ensure_ascii=False, indent=2))
             return
         elif args.action == "publish":
-            publish(db, args.document, args.version)
-            target = f"{args.document}:{args.version}"
+            published = publish(db, args.document, args.version, args.operator)
+            print("资料已发布。" if published else "已登记发布请求，等待 Dify 索引验证。")
+            return
         elif args.action == "withdraw":
             db.execute("SELECT 1 FROM campus_documents WHERE key = %s FOR UPDATE", (args.document,))
             changed = db.execute("""
                 UPDATE campus_versions SET state = 'withdrawn' WHERE document = %s AND state = 'published'
             """, (args.document,)).rowcount
-            if not changed:
-                raise SystemExit("没有可撤回的有效发布版本。")
+            cancelled = cancel_publication(db, args.document)
+            if not changed and not cancelled:
+                raise SystemExit("没有可撤回的发布版本或待处理的发布请求。")
+            db.execute("""
+                UPDATE campus_dify_index SET next_attempt = now()
+                WHERE version_id IN (SELECT id FROM campus_versions WHERE document = %s)
+            """, (args.document,))
             target = args.document
         elif args.action == "disable-source":
             changed = db.execute("UPDATE campus_sources SET active = false WHERE key = %s AND active",
                                  (args.key,)).rowcount
             if not changed:
                 raise SystemExit("没有可停用的来源。")
+            db.execute("""
+                UPDATE campus_dify_index i SET next_attempt = now()
+                FROM campus_versions v JOIN campus_documents d ON d.key = v.document
+                WHERE i.version_id = v.id AND d.source = %s
+            """, (args.key,))
             target = args.key
+        elif args.action == "dify-status":
+            rows = db.execute("""
+                SELECT v.document, v.version, v.state, i.dataset_id, i.ready,
+                       i.requested_by, i.next_attempt, i.last_error
+                FROM campus_dify_index i JOIN campus_versions v ON v.id = i.version_id
+                ORDER BY i.requested_by IS NULL, v.document, v.id DESC
+            """)
+            columns = [column.name for column in rows.description]
+            print(json.dumps([dict(zip(columns, row)) for row in rows], ensure_ascii=False, default=str))
+            return
         elif args.action == "import-events":
             data = EventImport.model_validate_json(sys.stdin.read())
             register_events(db, data)

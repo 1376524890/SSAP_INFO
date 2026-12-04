@@ -9,3 +9,6 @@ web/dist
 static
 playwright-report
 test-results
+.env
+.env.*
+knowledge-private

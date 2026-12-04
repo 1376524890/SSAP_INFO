@@ -26,6 +26,12 @@ jobs:
           source .env
           set +a
           npx playwright test tests/demo.spec.cjs --workers=1
+      - name: Run knowledge import and authorization browser tests
+        run: |
+          set -a
+          source .env
+          set +a
+          npx playwright test tests/knowledge.spec.cjs --workers=1
       - if: failure()
         run: docker compose logs
       - if: always()
