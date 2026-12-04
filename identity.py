@@ -109,7 +109,10 @@ def manage():
         if not row:
             parser.error("账号不存在")
         if args.action == "role":
-            db.execute("UPDATE accounts SET role=%s WHERE id=%s", (args.role, row[0]))
+            changed = db.execute("UPDATE accounts SET role=%s WHERE id=%s AND role <> %s",
+                                 (args.role, row[0], args.role)).rowcount
+            if changed:
+                db.execute("UPDATE campus_access SET position='', insights=false WHERE account_id=%s", (row[0],))
         elif args.action == "password":
             db.execute("UPDATE accounts SET salt=%s,digest=%s WHERE id=%s", (salt, digest, row[0]))
         else:

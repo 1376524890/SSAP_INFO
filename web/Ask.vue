@@ -1,0 +1,80 @@
+<script setup lang="ts">
+import { ref } from 'vue'
+import { api, params, type Answer } from './api'
+
+const props = defineProps<{ student: boolean }>()
+const draft = ref((params.get('q') ?? '').slice(0, 600))
+const document = params.get('document') ?? ''
+const consent = ref(false)
+const busy = ref(false)
+const error = ref('')
+const turns = ref<{question: string; answer: Answer}[]>([])
+
+async function send() {
+  const text = draft.value.trim()
+  if (busy.value || text.length < 2) return
+  busy.value = true
+  error.value = ''
+  try {
+    const answer = await api<Answer>('/api/questions', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        text, document,
+        event_id: props.student && consent.value ? crypto.randomUUID() : undefined,
+      }),
+    })
+    turns.value.push({question: text, answer})
+    draft.value = ''
+  } catch (failure) {
+    error.value = (failure as Error).message
+  } finally {
+    busy.value = false
+  }
+}
+</script>
+
+<template>
+  <div class="ask-card">
+    <div v-if="!turns.length" class="card">
+      <h2>{{ student ? '你想了解哪项政策或办事流程？' : '查询本院议题和授权工作资料' }}</h2>
+      <div class="chips">
+        <button type="button" class="chip" v-for="example in (student
+          ? ['实习证明在哪里办？', '就业协议与实习协议有什么区别？']
+          : ['本院近期有哪些实习就业议题？', '议题事件数是怎么算出来的？'])"
+          :key="example" @click="draft = example">{{ example }}</button>
+      </div>
+    </div>
+    <div class="turns" aria-live="polite">
+      <article v-for="(turn, index) in turns" :key="index" class="turn">
+        <p class="question">{{ turn.question }}</p>
+        <div class="card" :class="{ notice: ['unanswered', 'unavailable'].includes(turn.answer.mode) }">
+          <h2>{{ turn.answer.mode === 'evidence' ? '已审核依据' : '问答结果' }}</h2>
+          <p class="preserve">{{ turn.answer.answer }}</p>
+          <ol v-if="turn.answer.sources.length" class="citations">
+            <li v-for="source in turn.answer.sources" :key="source.title + source.version">
+              <strong>{{ source.title }}</strong>
+              <div class="muted">{{ source.publisher }} ／ {{ source.version }}<span v-if="source.effective_on"> ／ {{ source.effective_on }}生效</span></div>
+              <p class="muted">适用范围：{{ source.audience }}</p>
+              <p v-if="source.excerpt" class="preserve">{{ source.excerpt }}</p>
+              <div class="actions">
+                <a :href="source.citation_url || source.original_url" :target="source.original_url.startsWith('/') ? undefined : '_blank'" rel="noopener noreferrer">{{ source.original_url.startsWith('/') ? '查看数据口径' : '查看原文' }}</a>
+                <a v-if="source.official_url" :href="source.official_url" target="_blank" rel="noopener noreferrer">官方办理入口 ↗</a>
+              </div>
+            </li>
+          </ol>
+          <a v-if="student" class="button secondary" href="/services">查看办事指引</a>
+        </div>
+      </article>
+    </div>
+    <form @submit.prevent="send" class="ask-form">
+      <label class="sr-only" for="question">输入问题</label>
+      <div class="input-row">
+        <input id="question" v-model="draft" maxlength="600" minlength="2" placeholder="输入问题" required>
+        <button class="button" :disabled="busy">{{ busy ? '查询中' : '发送' }}</button>
+      </div>
+      <label v-if="student" class="consent"><input v-model="consent" type="checkbox">自愿纳入匿名主题统计，仅记录主题及是否有答复</label>
+    </form>
+    <p v-if="error" role="alert" class="notice">{{ error }}</p>
+  </div>
+</template>

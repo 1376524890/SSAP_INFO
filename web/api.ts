@@ -1,0 +1,92 @@
+export interface Profile {
+  login: string
+  role: 'student' | 'teacher'
+  home: string
+  department: string
+  position: string
+  insights: boolean
+}
+
+export interface Citation {
+  document?: string
+  title: string
+  publisher: string
+  audience: string
+  version: string
+  effective_on?: string
+  citation_url?: string
+  original_url: string
+  official_url?: string | null
+  source?: string
+  excerpt?: string
+}
+
+export interface Material extends Citation {
+  document: string
+  body: string
+  category: string
+  keywords: string[]
+  activity_at: string | null
+  activity_end_at: string | null
+  location: string | null
+  expires_on: string | null
+}
+
+export interface Services {
+  activities: Material[]
+  guides: Material[]
+}
+
+export interface Topic {
+  topic: string
+  count: number
+  unanswered: number | null
+  change: number | null
+  work: string
+  sources: {name: string; count: number}[]
+}
+
+export interface Report {
+  start: string
+  end: string
+  total: number
+  topics: Topic[]
+}
+
+export interface Insights {
+  reports: Report[]
+  threshold: number
+  definitions: string[][]
+}
+
+export interface Answer {
+  mode: 'generated' | 'evidence' | 'unanswered' | 'unavailable' | 'statistics'
+  answer: string
+  sources: Citation[]
+}
+
+export async function api<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(path, init)
+  if (response.status === 401) {
+    window.location.replace('/login')
+    throw new Error('登录已过期')
+  }
+  if (!response.ok) {
+    const payload = await response.json()
+    throw new Error(typeof payload.detail === 'string' ? payload.detail : '请求失败，请核对输入后重试。')
+  }
+  return response.json()
+}
+
+export function route(path: string, parameters: Record<string, string>) {
+  return path + '?' + new URLSearchParams(parameters).toString()
+}
+
+export const params = new URLSearchParams(location.search)
+
+const activityDate = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'Asia/Shanghai', dateStyle: 'medium', timeStyle: 'short',
+})
+export function dateTime(iso: string | null) {
+  return iso ? activityDate.format(new Date(iso)) : '见原文'
+}

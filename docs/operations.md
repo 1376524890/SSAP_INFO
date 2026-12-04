@@ -1,0 +1,49 @@
+# 智汇学工运行手册
+
+## 身份和入口
+
+运行项目根目录的启动脚本后访问登录页。内置学生和教师体验账号来自 `.env` 对应的初始密码。当前教师体验账号的院系为信息学院、岗位为辅导员，拥有本院研判权限。新建账号由管理员以实际校内身份授予院系和岗位：
+
+```sh
+docker compose exec app python identity.py create actual-login teacher
+docker compose exec -T app python campus_operations.py --operator actual-operator grant actual-login 信息学院 --position 辅导员 --insights
+```
+
+授予学生院系时使用学生账号并省略岗位和研判参数。变更授权后账号需要重新登录。账号暂停、密码修改和角色调整仍由 `identity.py` 管理。部署账号应填写审计所用的实际操作人标识。
+
+## 来源、资料和更新
+
+以下命令以管理员取得的实际业务 JSON 文件作为输入。导入后执行 `review` 检查版本、原文和适用范围，归口审核通过后执行 `publish`。相同资料编号和版本内容重复导入时复用原记录，修改资料需登记新的版本。
+
+```sh
+docker compose exec -T app python campus_operations.py --operator actual-operator register-source < source.json
+docker compose exec -T app python campus_operations.py --operator actual-operator stage < material.json
+docker compose exec -T app python campus_operations.py --operator actual-operator review document-key
+docker compose exec -T app python campus_operations.py --operator actual-operator publish document-key version
+docker compose exec -T app python campus_operations.py --operator actual-operator withdraw document-key
+```
+
+|文件|字段和要求|
+|---|---|
+|来源登记| `key`、`name`、`kind`、`owner`、`homepage`、`department`、`cadence`。来源编号由小写字母、数字、连字符或下划线组成。类型为学校政策、部门新闻、官方数据、人工补充、校园墙、匿名反馈或匿名问卷。院系为空仅用于已授权的跨院系来源。|
+|资料入库| `document`、`source`、`version`、`title`、`category`、`keywords`、`publisher`、`audience`、`department`、`audience_roles`、`original_url`、`body`、`effective_on`。可选 `position`、`official_url`、`expires_on`。活动须有带时区的 `activity_at`、`location`，并可填写 `activity_end_at`。工作资料限教师角色。链接使用原始 HTTP 或 HTTPS 地址。|
+|匿名事件导入| `department`、`source` 和 `events`。每条事件提供来源内稳定 UUID `external_id`、`topic`、`day`，可选 `unanswered`。主题为实习证明、就业签约、学院活动、政策与办事或其他议题。仅接受获准匿名来源或按事件口径授权的官方数据。|
+
+停用整个来源使用 `disable-source`。恢复之前已审核且仍有效的替代版本时，审核人员复核有效期限和适用范围后以已有版本号重新执行 `publish`。测试仅导入项目公开说明，应用启动时不填入假设的校方制度、活动或统计值。
+
+## 匿名研判和周报
+
+在部署主机配置获批的导入或校验任务。按学校批准的报表周期调度周报导出，并在校内受控目录保存输出。工作台会按当前数据重新计算。
+
+```sh
+docker compose exec -T app python campus_operations.py --operator actual-operator import-events < anonymous-events.json
+docker compose exec -T app python campus_operations.py --operator actual-operator weekly 信息学院
+```
+
+校园墙仅在校方及平台方批准后登记。导入文件使用获准来源的主题事件编号、标准日期及主题，移除账号、联系方式、原帖、咨询原文和其他可识别字段。不同渠道独立去重，事件总数仅用于解释使用和咨询情况。
+
+## Dify 和校内服务
+
+设置 `DIFY_BASE_URL` 为校内 Dify 应用 API 基础地址（包括 `/v1`），同时设置 `DIFY_WORKFLOW_KEY`。将两项写入宿主机私有 `.env`，由 Compose 启动应用。配置一个经校方批准的 Workflow，输入为文本 `question` 和 JSON 文本 `evidence`。`evidence` 中每条仅有授权范围内的 `citation`、`title`、`audience` 和 `content`。成功输出包含纯文本 `answer` 和引用序号数组 `citations`。工作流应只用收到的证据，遇到适用范围冲突应列出差异与待核项。服务端校验序号，将原文及适用范围从授权材料中返回。
+
+校内工作流需设置为只处理提交的证据，不连接混合权限的未过滤资料库。模型日志与留存需经校方批准。接入 Dify 后须用校内真实 Workflow 进行验收，包含问答质量、多岗位授权、版本更新、撤回和模型不可用。部署仍需确认学校统一认证、真实官方门户、来源、权限及统计数据。

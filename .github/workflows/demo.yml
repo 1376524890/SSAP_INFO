@@ -1,4 +1,4 @@
-name: Framework demo
+name: Campus platform
 on:
   pull_request:
     branches: [main]
@@ -20,7 +20,7 @@ jobs:
       - run: ./start.sh
       - run: npm install --no-save @playwright/test@1.56.1
       - run: google-chrome --version
-      - name: Run authenticated browser tests
+      - name: Run campus browser tests
         run: |
           set -a
           source .env

@@ -1,71 +1,161 @@
 const { test, expect } = require('@playwright/test')
 const { execFileSync } = require('node:child_process')
+const { readFileSync } = require('node:fs')
+const { randomUUID } = require('node:crypto')
+
+test.describe.configure({mode: 'serial'})
+
 const base = 'http://localhost:8080'
-const passwords = {student01:process.env.STUDENT_DEMO_PASSWORD, teacher01:process.env.TEACHER_DEMO_PASSWORD}
+const repo = 'https://github.com/1376524890/SSAP_INFO'
+const passwords = {
+  student01: process.env.STUDENT_DEMO_PASSWORD,
+  teacher01: process.env.TEACHER_DEMO_PASSWORD,
+}
+const readme = readFileSync('README.md', 'utf8').split('\n## ')[1].trim()
+const development = readFileSync('docs/development.md', 'utf8').split('\n## ')[1].trim()
+const visibleTitle = '智汇学工项目启动说明'
+const projectTitle = '智汇学工项目开发说明'
+
+function command(module, argumentsList, json) {
+  const python = process.env.SSAP_TEST_PYTHON
+  const executable = python || 'docker'
+  const args = python ? [module, ...argumentsList] : ['compose', 'exec', '-T', 'app', 'python', module, ...argumentsList]
+  return execFileSync(executable, args, {
+    encoding: 'utf8', input: json === undefined ? undefined : JSON.stringify(json),
+  })
+}
+
+function operations(action, args = [], payload) {
+  return command('campus_operations.py', ['--operator', 'github-ci', action, ...args], payload)
+}
+
 async function login(page, name) {
-  await page.goto(base+'/login')
+  await page.goto(base + '/login')
   await page.getByLabel('学号／工号').fill(name)
   await page.getByLabel('密码').fill(passwords[name])
-  await page.getByRole('button',{name:'登录',exact:true}).click()
-  await expect(page).toHaveURL(base+(name==='teacher01'?'/staff/':'/'))
+  await page.getByRole('button', {name: '登录', exact: true}).click()
+  await expect(page).toHaveURL(base + (name === 'teacher01' ? '/staff/' : '/'))
 }
-async function logout(page) {
-  await page.getByRole('button',{name:'退出登录'}).click()
-  await expect(page).toHaveURL(base+'/login')
+
+async function ask(page, text) {
+  await page.getByLabel('输入问题').fill(text)
+  await page.getByRole('button', {name: '发送', exact: true}).click()
+  await expect(page.getByText(text, {exact: true}).last()).toBeVisible()
 }
-test('匿名跳转与错误密码', async ({page,request}) => {
-  for(const path of ['/', '/staff/', '/staff/index.html']) {
-    await page.goto(base+path)
-    await expect(page).toHaveURL(base+'/login')
+
+test.beforeAll(() => {
+  operations('register-source', [], {
+    key: 'project-ci', name: '智汇学工公开项目仓库', kind: '人工补充',
+    owner: '项目开发', homepage: repo, department: '信息学院', cadence: '随代码版本更新',
+  })
+  const document = {
+    source: 'project-ci', version: 'main', publisher: '智汇学工项目',
+    audience: '项目启动和开发人员', department: '信息学院', effective_on: '2026-01-01',
   }
-  for(const path of ['/api/material','/api/summary','/api/me'])
-    expect((await request.get(base+path)).status()).toBe(401)
+  operations('stage', [], {
+    ...document, document: 'project-start', title: visibleTitle, category: '办事指引',
+    keywords: ['启动说明', '一键启动'], audience_roles: ['student', 'teacher'],
+    original_url: repo + '#智汇学工', official_url: repo, body: readme,
+  })
+  operations('publish', ['project-start', 'main'])
+  operations('stage', [], {
+    ...document, document: 'project-development', title: projectTitle, category: '工作资料',
+    keywords: ['开发说明', '试点范围'], audience_roles: ['teacher'], position: '辅导员',
+    original_url: repo + '/blob/main/docs/development.md', body: development,
+  })
+  operations('publish', ['project-development', 'main'])
+})
+
+test('未登录跳转，业务接口拒绝匿名请求，错误密码给出提示', async ({page, request}) => {
+  for (const path of ['/', '/ask', '/activities', '/services', '/staff/', '/staff/topic', '/staff/ask', '/staff/materials']) {
+    await page.goto(base + path)
+    await expect(page).toHaveURL(base + '/login')
+  }
+  for (const path of ['/api/student/services', '/api/staff/materials', '/api/staff/insights', '/api/me'])
+    expect((await request.get(base + path)).status()).toBe(401)
   await page.getByLabel('学号／工号').fill('student01')
   await page.getByLabel('密码').fill('incorrect')
-  await page.getByRole('button',{name:'登录',exact:true}).click()
+  await page.getByRole('button', {name: '登录', exact: true}).click()
   await expect(page.getByRole('alert')).toContainText('账号或密码错误')
 })
-test('角色分流、业务权限与退出', async ({page,request}) => {
-  await login(page,'student01')
-  expect((await page.request.get(base+'/api/summary')).status()).toBe(403)
-  await page.goto(base+'/staff/')
-  await expect(page).toHaveURL(base+'/')
-  const cookie = (await page.context().cookies()).find(c=>c.name==='ssap_session')
-  expect(cookie.httpOnly).toBe(true)
-  await logout(page)
-  expect((await request.get(base+'/api/me',{headers:{Cookie:cookie.name+'='+cookie.value}})).status()).toBe(401)
-  await login(page,'teacher01')
-  expect((await page.request.post(base+'/api/feedback',{data:{category:'其他',note:'权限测试'}})).status()).toBe(403)
-  await page.goto(base+'/')
-  await expect(page).toHaveURL(base+'/staff/')
+
+test('学生手机首页、问答引用、官方入口和活动页', async ({page}) => {
+  await page.setViewportSize({width: 390, height: 844})
+  await login(page, 'student01')
+  await expect(page.getByRole('heading', {name: '今天想办什么？'})).toBeVisible()
+  expect((await page.request.get(base + '/api/staff/materials')).status()).toBe(403)
+  await page.goto(base + '/staff/definitions')
+  await expect(page).toHaveURL(base + '/')
+  await page.getByRole('link', {name: '政策问答'}).click()
+  await ask(page, '在哪里查看一键启动说明？')
+  const link = page.getByRole('link', {name: '查看原文'})
+  await expect(link).toBeVisible()
+  const href = await link.getAttribute('href')
+  const original = await page.request.get(base + href, {maxRedirects: 0})
+  expect(original.status()).toBe(303)
+  expect(original.headers().location).toBe(repo + '#智汇学工')
+  await expect(page.getByRole('link', {name: '官方办理入口'})).toHaveAttribute('href', repo)
+  await ask(page, '查看智汇学工项目开发说明')
+  await expect(page.getByText('暂未找到适用的已审核依据', {exact: false})).toBeVisible()
+  await page.getByRole('navigation').getByRole('link', {name: '办事指引'}).click()
+  await expect(page.getByRole('heading', {name: visibleTitle})).toBeVisible()
+  await page.getByRole('navigation').getByRole('link', {name: '活动'}).click()
+  await expect(page.getByRole('status')).toHaveText('暂无符合条件的已发布活动。')
 })
-test('停用账号撤销已有会话', async ({page}) => {
-  await login(page,'student01')
-  const manage = action => execFileSync('docker',['compose','exec','-T','app','python','identity.py',action,'student01'])
+
+test('真实问答事件按同意入库、去重，教师在看板和 Agent 查看同一统计', async ({page, browser}) => {
+  await login(page, 'student01')
+  const request = page.request
+  const submit = event_id => request.post(base + '/api/questions', {data: {text: '校外实习证明在哪里办？', event_id}})
+  expect((await submit()).ok()).toBeTruthy()
+  for (let n = 0; n < 9; n++) expect((await submit(randomUUID())).ok()).toBeTruthy()
+  const last = randomUUID()
+  const teacher = await browser.newPage({viewport: {width: 1280, height: 800}})
+  await login(teacher, 'teacher01')
+  await expect(teacher.getByText('本周暂无达到展示门槛的议题。')).toBeVisible()
+  expect((await submit(last)).ok()).toBeTruthy()
+  expect((await submit(last)).ok()).toBeTruthy()
+  await teacher.reload()
+  await teacher.getByRole('link', {name: '实习证明', exact: true}).click()
+  await expect(teacher.getByRole('heading', {name: '专题研判详情'})).toBeVisible()
+  await expect(teacher.getByText('共 10 个事件。', {exact: false})).toBeVisible()
+  await expect(teacher.getByRole('cell', {name: '自愿纳入的问答'})).toBeVisible()
+  await teacher.getByRole('navigation').getByRole('link', {name: '教师 Agent 问答'}).click()
+  await ask(teacher, '本院实习证明议题有多少事件？')
+  await expect(teacher.getByText('实习证明：10 个事件。', {exact: false})).toBeVisible()
+  await teacher.getByRole('navigation').getByRole('link', {name: '周报与趋势'}).click()
+  await expect(teacher.getByRole('heading', {name: '最近四个统计周'})).toBeVisible()
+  await teacher.getByRole('navigation').getByRole('link', {name: '数据口径与来源'}).click()
+  await expect(teacher.getByRole('heading', {name: '当前会话访问范围'})).toBeVisible()
+  await teacher.close()
+})
+
+test('教师岗位资料能带入问答，资料撤回后旧引用失效', async ({page, request}) => {
+  await login(page, 'teacher01')
+  expect((await page.request.get(base + '/api/student/services')).status()).toBe(403)
+  await page.getByRole('link', {name: '工作资料库', exact: true}).click()
+  await page.getByLabel('搜索工作资料').fill('开发说明')
+  await expect(page.getByRole('heading', {name: projectTitle})).toBeVisible()
+  await page.getByRole('link', {name: '带入教师 Agent'}).click()
+  await page.getByRole('button', {name: '发送', exact: true}).click()
+  const citation = page.getByRole('link', {name: '查看原文'})
+  await expect(citation).toBeVisible()
+  const url = base + await citation.getAttribute('href')
+  expect((await request.get(url, {maxRedirects: 0})).status()).toBe(401)
+  operations('withdraw', ['project-development'])
+  expect((await page.request.get(url, {maxRedirects: 0})).status()).toBe(404)
+  await page.getByRole('button', {name: '退出登录'}).click()
+  await expect(page).toHaveURL(base + '/login')
+})
+
+test('暂停账号撤销已有会话', async ({page}) => {
+  await login(page, 'student01')
+  const manage = action => command('identity.py', [action, 'student01'])
   manage('disable')
   try {
-    expect((await page.request.get(base+'/api/me')).status()).toBe(401)
-    expect((await page.request.post(base+'/api/login',{data:{login:'student01',password:passwords.student01}})).status()).toBe(401)
-  } finally { manage('enable') }
-})
-test('学生实际提交反馈后教师能看到分类计数和总数增加', async ({page,request}) => {
-  const base = 'http://localhost:8080'
-  await login(page,'teacher01')
-  const before = await (await page.request.get(base+'/api/summary')).json()
-  await logout(page)
-  await login(page,'student01')
-  await page.setViewportSize({width:390,height:844})
-  await page.goto(base)
-  await page.getByText('学院活动',{exact:true}).click()
-  await expect(page.getByText(/支持分类筛选/)).toBeVisible()
-  await page.getByLabel('反馈类别').selectOption('内容')
-  await page.getByLabel('遇到的问题').fill('自动化验收：验证学生反馈提交后教师页面的实际计数。')
-  await page.getByRole('button',{name:'提交反馈'}).click()
-  await expect(page.getByRole('status')).toHaveText('反馈已保存')
-  await logout(page)
-  await login(page,'teacher01')
-  await page.setViewportSize({width:1280,height:800})
-  await page.goto(base+'/staff/')
-  await expect(page.locator('output')).toHaveText(String(before.total+1))
-  await expect(page.getByText('内容 · '+((before.categories['内容'] || 0)+1),{exact:true})).toBeVisible()
+    expect((await page.request.get(base + '/api/me')).status()).toBe(401)
+    expect((await page.request.post(base + '/api/login', {data: {login: 'student01', password: passwords.student01}})).status()).toBe(401)
+  } finally {
+    manage('enable')
+  }
 })

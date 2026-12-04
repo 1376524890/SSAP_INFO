@@ -1,0 +1,238 @@
+"""Import authorized campus records, review versions, and configure account scope."""
+import argparse
+from datetime import date
+import json
+import sys
+from typing import Literal, Self
+from uuid import UUID
+
+from pydantic import AwareDatetime, BaseModel, Field, HttpUrl, model_validator
+
+from campus_insights import reports
+from campus_store import TOPICS, today
+from identity import connect
+
+Role = Literal["student", "teacher"]
+SourceKind = Literal["学校政策", "部门新闻", "官方数据", "人工补充", "校园墙", "匿名反馈", "匿名问卷"]
+
+
+class Source(BaseModel):
+    key: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$")
+    name: str = Field(min_length=1, max_length=120)
+    kind: SourceKind
+    owner: str = Field(min_length=1, max_length=120)
+    homepage: HttpUrl
+    department: str
+    cadence: str = Field(min_length=1, max_length=120)
+
+
+class Material(BaseModel):
+    document: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$")
+    source: str
+    version: str = Field(min_length=1, max_length=60)
+    title: str = Field(min_length=1, max_length=180)
+    category: Literal["政策", "办事指引", "活动", "工作资料", "官方入口"]
+    keywords: list[str] = Field(min_length=1, max_length=20)
+    publisher: str = Field(min_length=1)
+    audience: str = Field(min_length=1)
+    department: str
+    audience_roles: list[Role] = Field(min_length=1, max_length=2)
+    position: str = ""
+    original_url: HttpUrl
+    official_url: HttpUrl | None = None
+    body: str = Field(min_length=1, max_length=50000)
+    effective_on: date
+    expires_on: date | None = None
+    activity_at: AwareDatetime | None = None
+    activity_end_at: AwareDatetime | None = None
+    location: str | None = None
+
+    @model_validator(mode="after")
+    def check_scope(self) -> Self:
+        if self.position and self.audience_roles != ["teacher"]:
+            raise ValueError("岗位限阅资料只允许教师访问")
+        if self.category == "工作资料" and self.audience_roles != ["teacher"]:
+            raise ValueError("工作资料只允许教师访问")
+        if not all(2 <= len(word.strip()) <= 80 for word in self.keywords):
+            raise ValueError("检索关键词需要 2 至 80 个字符")
+        self.keywords = sorted({word.strip() for word in self.keywords})
+        return self
+
+
+class Event(BaseModel):
+    external_id: UUID
+    topic: str
+    day: date
+    unanswered: bool = False
+
+
+class EventImport(BaseModel):
+    department: str = Field(min_length=1)
+    source: str
+    events: list[Event] = Field(max_length=10000)
+
+
+def audit(db, action, target, operator):
+    db.execute("INSERT INTO campus_audit(action, target, operator) VALUES (%s, %s, %s)",
+               (action, target, operator))
+
+
+def register(db, data):
+    values = data.model_dump(mode="json")
+    db.execute("""
+        INSERT INTO campus_sources(key, name, kind, owner, homepage, department, cadence)
+        VALUES (%(key)s, %(name)s, %(kind)s, %(owner)s, %(homepage)s, %(department)s, %(cadence)s)
+    """, values)
+
+
+def stage(db, data):
+    source = db.execute("SELECT kind, active FROM campus_sources WHERE key = %s FOR SHARE",
+                        (data.source,)).fetchone()
+    if not source or not source[1] or source[0] in ("校园墙", "匿名问卷", "匿名反馈"):
+        raise SystemExit("请使用有效的正式资料来源；匿名信号使用 import-events。")
+    db.execute("INSERT INTO campus_documents(key, source) VALUES (%s, %s) ON CONFLICT DO NOTHING",
+               (data.document, data.source))
+    owner = db.execute("SELECT source FROM campus_documents WHERE key = %s FOR UPDATE",
+                       (data.document,)).fetchone()[0]
+    if owner != data.source:
+        raise SystemExit("资料编号已归属另一来源。")
+    values = data.model_dump()
+    values["original_url"] = str(data.original_url)
+    values["official_url"] = str(data.official_url) if data.official_url else None
+    existing = db.execute("""
+        SELECT title, category, keywords, publisher, audience, department, audience_roles, position,
+               original_url, official_url, body, effective_on, expires_on, activity_at, activity_end_at, location
+        FROM campus_versions WHERE document = %s AND version = %s
+    """, (data.document, data.version)).fetchone()
+    fields = ("title", "category", "keywords", "publisher", "audience", "department", "audience_roles",
+              "position", "original_url", "official_url", "body", "effective_on", "expires_on",
+              "activity_at", "activity_end_at", "location")
+    if existing:
+        if existing != tuple(values[field] for field in fields):
+            raise SystemExit("同一版本的内容已变化，请使用新版本编号。")
+        return False
+    db.execute("""
+        INSERT INTO campus_versions(document, version, title, category, keywords, publisher, audience,
+            department, audience_roles, position, original_url, official_url, body, effective_on,
+            expires_on, activity_at, activity_end_at, location)
+        VALUES (%(document)s, %(version)s, %(title)s, %(category)s, %(keywords)s, %(publisher)s, %(audience)s,
+            %(department)s, %(audience_roles)s, %(position)s, %(original_url)s, %(official_url)s,
+            %(body)s, %(effective_on)s, %(expires_on)s, %(activity_at)s, %(activity_end_at)s, %(location)s)
+    """, values)
+    return True
+
+
+def publish(db, document, version):
+    source = db.execute("""
+        SELECT s.active FROM campus_documents d JOIN campus_sources s ON s.key = d.source
+        WHERE d.key = %s FOR UPDATE OF d FOR SHARE OF s
+    """, (document,)).fetchone()
+    if not source or not source[0]:
+        raise SystemExit("资料或来源无效。")
+    row = db.execute("""
+        SELECT state, effective_on, expires_on FROM campus_versions WHERE document = %s AND version = %s
+    """, (document, version)).fetchone()
+    if (not row or row[0] not in ("pending", "superseded") or row[1] > today()
+            or (row[2] and row[2] < today())):
+        raise SystemExit("只可发布当前有效的待审或上一已审版本。")
+    db.execute("UPDATE campus_versions SET state = 'superseded' WHERE document = %s AND state = 'published'",
+               (document,))
+    db.execute("UPDATE campus_versions SET state = 'published' WHERE document = %s AND version = %s",
+               (document, version))
+
+
+def register_events(db, data):
+    row = db.execute("SELECT kind, department, active FROM campus_sources WHERE key = %s FOR SHARE",
+                     (data.source,)).fetchone()
+    if (not row or row[0] not in ("校园墙", "匿名反馈", "匿名问卷", "官方数据")
+            or row[1] not in ("", data.department) or not row[2]):
+        raise SystemExit("请使用已登记且获准用于该院系研判的来源。")
+    if any(event.topic not in {*TOPICS, "其他议题"} or event.day > today() for event in data.events):
+        raise SystemExit("有未登记主题或未来日期。")
+    for event in data.events:
+        db.execute("""
+            INSERT INTO campus_events(department, source, external_id, topic, event_day, unanswered)
+            VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING
+        """, (data.department, data.source, event.external_id, event.topic, event.day, event.unanswered))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--operator", required=True, help="执行人的校内审计标识")
+    commands = parser.add_subparsers(dest="action", required=True)
+    for action in ("register-source", "stage", "import-events", "weekly"):
+        command = commands.add_parser(action)
+        if action == "weekly":
+            command.add_argument("department")
+    for action in ("review", "publish", "withdraw"):
+        command = commands.add_parser(action)
+        command.add_argument("document")
+        if action == "publish":
+            command.add_argument("version")
+    disable = commands.add_parser("disable-source")
+    disable.add_argument("key")
+    grant = commands.add_parser("grant")
+    grant.add_argument("account")
+    grant.add_argument("department")
+    grant.add_argument("--position", default="")
+    grant.add_argument("--insights", action="store_true")
+    args = parser.parse_args()
+    with connect() as db:
+        if args.action == "register-source":
+            data = Source.model_validate_json(sys.stdin.read())
+            register(db, data)
+            target = data.key
+        elif args.action == "stage":
+            data = Material.model_validate_json(sys.stdin.read())
+            if not stage(db, data):
+                print("该版本已登记，内容相同。")
+                return
+            target = f"{data.document}:{data.version}"
+        elif args.action == "review":
+            rows = db.execute("""
+                SELECT to_jsonb(v) FROM campus_versions v WHERE document = %s ORDER BY id DESC
+            """, (args.document,)).fetchall()
+            print(json.dumps([row[0] for row in rows], ensure_ascii=False, indent=2))
+            return
+        elif args.action == "publish":
+            publish(db, args.document, args.version)
+            target = f"{args.document}:{args.version}"
+        elif args.action == "withdraw":
+            db.execute("SELECT 1 FROM campus_documents WHERE key = %s FOR UPDATE", (args.document,))
+            changed = db.execute("""
+                UPDATE campus_versions SET state = 'withdrawn' WHERE document = %s AND state = 'published'
+            """, (args.document,)).rowcount
+            if not changed:
+                raise SystemExit("没有可撤回的有效发布版本。")
+            target = args.document
+        elif args.action == "disable-source":
+            changed = db.execute("UPDATE campus_sources SET active = false WHERE key = %s AND active",
+                                 (args.key,)).rowcount
+            if not changed:
+                raise SystemExit("没有可停用的来源。")
+            target = args.key
+        elif args.action == "import-events":
+            data = EventImport.model_validate_json(sys.stdin.read())
+            register_events(db, data)
+            target = data.source
+        elif args.action == "weekly":
+            print(json.dumps(reports(db, args.department), ensure_ascii=False, default=str))
+            return
+        else:
+            account = db.execute("SELECT id, role FROM accounts WHERE login = %s FOR UPDATE",
+                                 (args.account,)).fetchone()
+            if not account or (account[1] != "teacher" and (args.position or args.insights)):
+                raise SystemExit("账号不存在，或账号角色不允许岗位与研判授权。")
+            db.execute("""
+                INSERT INTO campus_access(account_id, department, position, insights) VALUES (%s, %s, %s, %s)
+                ON CONFLICT (account_id) DO UPDATE SET department = EXCLUDED.department,
+                    position = EXCLUDED.position, insights = EXCLUDED.insights
+            """, (account[0], args.department, args.position, args.insights))
+            db.execute("DELETE FROM sessions WHERE account_id = %s", (account[0],))
+            target = args.account
+        audit(db, args.action, target, args.operator)
+        print(f"{args.action} {target}")
+
+
+if __name__ == "__main__":
+    main()
