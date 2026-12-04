@@ -17,8 +17,7 @@ jobs:
         run: |
           set -euo pipefail
           gh api "repos/$GITHUB_REPOSITORY/tarball/$GITHUB_SHA" | tar -xz --strip-components=1
-      - run: python3 scripts/init_accounts.py
-      - run: docker compose up --build -d --wait
+      - run: ./start.sh
       - run: npm install --no-save @playwright/test@1.56.1
       - run: google-chrome --version
       - name: Run authenticated browser tests

@@ -2,13 +2,24 @@
 
 ## 启动双端框架 Demo
 
-安装 Docker Compose 后，首次在仓库根目录运行 `python3 scripts/init_accounts.py` 生成本机初始密码，再运行 `docker compose up --build -d --wait`。学生手机布局入口为 `http://localhost:8080/`，教师电脑布局入口为 `http://localhost:8080/staff/`。应用默认只监听本机。运行 `docker compose down` 停止服务；反馈保存在数据库卷中。
+本机需要 Python 3.10 或更高版本和正在运行的 Docker。Windows、macOS 可使用自带 Compose 的 Docker Desktop，Linux 需要 Docker Engine 和 Compose V2。Compose 须支持 `up --wait`。
+
+在项目根目录执行对应命令。
+
+| 系统 | 命令 |
+| --- | --- |
+| Windows（PowerShell 或命令提示符） | `.\start.cmd` |
+| macOS / Linux | `./start.sh` |
+
+脚本检查 Python、Docker 和 Compose，按需创建 `.venv`，生成初始密码，构建镜像并等待应用与数据库通过健康检查。应用所需的 Python 和 Node.js 依赖由镜像构建过程安装。启动成功后访问 `http://localhost:8080/login`，登录后进入学生端或教师端。应用默认只监听本机。
+
+重复运行启动脚本会使用已有的 `.env` 和数据库卷。运行 `docker compose down` 停止服务，数据库卷继续保存账号和反馈。
 
 学生阅读本项目开发方案中的真实页面说明并提交体验反馈，教师页面刷新后可查看提交总数及分类计数。此版本展示公开项目资料；校方政策问答、学校统一认证和正式周报属于后续需求。体验环境限本机使用，请勿提交身份资料。
 
 ## 登录与身份管理
 
-访问 `http://localhost:8080/login`。学生账号为 `student01`，教师账号为 `teacher01`。初始密码分别保存在本机项目根目录私有文件 `.env` 的 `STUDENT_DEMO_PASSWORD` 和 `TEACHER_DEMO_PASSWORD` 中。首次启动时将账号写入数据库；重启保留密码和启用状态。升级已有 Demo 时保留原数据库卷，执行相同的初始化及构建命令。
+访问 `http://localhost:8080/login`。学生账号为 `student01`，教师账号为 `teacher01`。初始密码分别保存在本机项目根目录私有文件 `.env` 的 `STUDENT_DEMO_PASSWORD` 和 `TEACHER_DEMO_PASSWORD` 中。首次启动时将账号写入数据库；重启保留密码和启用状态。升级已有 Demo 时保留原数据库卷，执行同一个启动脚本。已有自定义 `.env` 时，请确认包含两个初始密码字段。
 
 学生可读服务说明和提交反馈，教师可读反馈汇总。访问其他角色页面时返回本人入口。业务接口对未登录请求返回 401，对无权访问的账号返回 403。会话有效期为八小时。部署到 HTTPS 环境时设置 `COOKIE_SECURE=true`。
 
