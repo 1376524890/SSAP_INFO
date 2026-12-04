@@ -68,3 +68,9 @@ CREATE TABLE IF NOT EXISTS campus_events (
     PRIMARY KEY(department, source, external_id)
 );
 CREATE INDEX IF NOT EXISTS campus_events_window ON campus_events(department, event_day);
+
+CREATE TABLE IF NOT EXISTS campus_attachments (
+    version_id bigint PRIMARY KEY REFERENCES campus_versions(id) ON DELETE CASCADE,
+    filename text NOT NULL,
+    content bytea NOT NULL CHECK (octet_length(content) BETWEEN 1 AND 8388608)
+);

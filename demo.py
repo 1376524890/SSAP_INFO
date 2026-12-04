@@ -1,5 +1,6 @@
 from contextlib import asynccontextmanager
 from uuid import UUID
+from urllib.parse import quote
 
 import campus_ai
 import campus_insights
@@ -108,9 +109,20 @@ def citation(version_id: int, user=Depends(signed_in)):
     with connect() as db:
         scope = campus_store.profile(db, user)
         matches = campus_store.materials(db, scope, version_id=version_id)
-    if not matches:
-        raise HTTPException(404, "资料当前不可查看")
-    return RedirectResponse(matches[0]["original_url"], status_code=303)
+        if not matches:
+            raise HTTPException(404, "资料当前不可查看")
+        original = matches[0]["original_url"]
+        if original.startswith("/api/citations/"):
+            attachment = db.execute("SELECT filename, content FROM campus_attachments WHERE version_id=%s",
+                                    (version_id,)).fetchone()
+            if not attachment:
+                raise HTTPException(404, "原始文件不可查看")
+            filename, content = attachment
+            return Response(content, media_type="application/octet-stream", headers={
+                "Content-Disposition": "attachment; filename*=UTF-8''" + quote(filename, safe=""),
+                "X-Content-Type-Options": "nosniff",
+            })
+    return RedirectResponse(original, status_code=303)
 
 
 class Question(BaseModel):
@@ -135,7 +147,7 @@ def statistics_response(report, topic):
 
 
 @app.post("/api/questions")
-def ask(item: Question, user=Depends(signed_in)):
+def ask(item: Question, request: Request, user=Depends(signed_in)):
     question = item.text.strip()
     if len(question) < 2:
         raise HTTPException(422, "请输入至少两个字符")
@@ -169,7 +181,10 @@ def ask(item: Question, user=Depends(signed_in)):
             if rows:
                 result = campus_ai.answer(question, scope, rows)
                 # A slow model response may arrive after a document is withdrawn.
-                refreshed = campus_store.profile(db, user)
+                current = identity.current(request)
+                if not current or current != user:
+                    raise HTTPException(401, "会话已变化，请重新登录")
+                refreshed = campus_store.profile(db, current)
                 allowed = {row["id"] for row in campus_store.materials(db, refreshed, document=item.document)}
                 if any(row["id"] not in allowed for row in rows):
                     result = {"mode": "unanswered", "answer": "资料已更新，请重新查询。", "sources": []}
