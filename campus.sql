@@ -1,0 +1,70 @@
+CREATE TABLE IF NOT EXISTS campus_access (
+    account_id bigint PRIMARY KEY REFERENCES accounts(id),
+    department text NOT NULL,
+    position text NOT NULL DEFAULT '',
+    insights boolean NOT NULL DEFAULT false
+);
+INSERT INTO campus_access(account_id, department, position, insights)
+SELECT id, '信息学院', CASE WHEN login = 'teacher01' THEN '辅导员' ELSE '' END, login = 'teacher01'
+FROM accounts WHERE login IN ('student01', 'teacher01') ON CONFLICT DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS campus_sources (
+    key text PRIMARY KEY,
+    name text NOT NULL,
+    kind text NOT NULL CHECK (kind IN ('学校政策','部门新闻','官方数据','人工补充','校园墙','匿名反馈','匿名问卷')),
+    owner text NOT NULL,
+    homepage text NOT NULL,
+    department text NOT NULL,
+    cadence text NOT NULL,
+    active boolean NOT NULL DEFAULT true
+);
+CREATE TABLE IF NOT EXISTS campus_documents (
+    key text PRIMARY KEY,
+    source text NOT NULL REFERENCES campus_sources(key)
+);
+CREATE TABLE IF NOT EXISTS campus_versions (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    document text NOT NULL REFERENCES campus_documents(key),
+    version text NOT NULL,
+    title text NOT NULL,
+    category text NOT NULL CHECK (category IN ('政策','办事指引','活动','工作资料','官方入口')),
+    keywords text[] NOT NULL,
+    publisher text NOT NULL,
+    audience text NOT NULL,
+    department text NOT NULL,
+    audience_roles text[] NOT NULL,
+    position text NOT NULL,
+    original_url text NOT NULL,
+    official_url text,
+    body text NOT NULL,
+    effective_on date NOT NULL,
+    expires_on date,
+    activity_at timestamptz,
+    activity_end_at timestamptz,
+    location text,
+    state text NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','published','superseded','withdrawn')),
+    UNIQUE (document, version),
+    CHECK (expires_on IS NULL OR expires_on >= effective_on),
+    CHECK (activity_end_at IS NULL OR activity_end_at >= activity_at),
+    CHECK (category <> '活动' OR (activity_at IS NOT NULL AND location IS NOT NULL))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS campus_one_published_version ON campus_versions(document)
+WHERE state = 'published';
+
+CREATE TABLE IF NOT EXISTS campus_audit (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    action text NOT NULL,
+    target text NOT NULL,
+    operator text NOT NULL,
+    recorded_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS campus_events (
+    department text NOT NULL,
+    source text NOT NULL,
+    external_id uuid NOT NULL,
+    topic text NOT NULL,
+    event_day date NOT NULL,
+    unanswered boolean NOT NULL,
+    PRIMARY KEY(department, source, external_id)
+);
+CREATE INDEX IF NOT EXISTS campus_events_window ON campus_events(department, event_day);

@@ -1,23 +1,23 @@
-import os
 from contextlib import asynccontextmanager
-from pathlib import Path
-from typing import Literal
+from uuid import UUID
 
-import psycopg
+import campus_ai
+import campus_insights
+import campus_store
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, RedirectResponse
 import identity
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-def connect():
-    return psycopg.connect(os.environ["DATABASE_URL"])
+connect = identity.connect
 
 @asynccontextmanager
 async def lifespan(app):
+    campus_ai.validate_configuration()
     with connect() as db:
         identity.initialize(db)
-        db.execute("CREATE TABLE IF NOT EXISTS feedback (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, category text NOT NULL, note text NOT NULL, created_at timestamptz NOT NULL DEFAULT now())")
+        campus_store.initialize(db)
     yield
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -51,7 +51,8 @@ def logout(request: Request, response: Response):
 def me(user=Depends(identity.current)):
     if not user:
         raise HTTPException(401, "请登录")
-    return user
+    with connect() as db:
+        return campus_store.profile(db, user)
 
 @app.get("/health/ready")
 def ready():
@@ -60,28 +61,131 @@ def ready():
     return {"ready": True}
 
 
-class Feedback(BaseModel):
-    category: Literal["入口", "内容", "其他"]
-    note: str = Field(min_length=1, max_length=500, pattern=r"\S")
+def signed_in(user=Depends(identity.current)):
+    if user is None:
+        raise HTTPException(401, "请登录")
+    return user
 
-@app.get("/api/material")
-def material(user=Depends(identity.require_role('student'))):
-    source = Path("docs/development.md").read_text()
-    section = source.split("### 学生手机网页", 1)[1].split("### 教师电脑网页", 1)[0]
-    rows = [line.strip("|").split("|") for line in section.splitlines() if line.startswith("|")][2:]
-    return [{"title": row[0], "description": row[1]} for row in rows]
 
-@app.post("/api/feedback", status_code=201)
-def feedback(item: Feedback, user=Depends(identity.require_role('student'))):
+student = identity.require_role("student")
+teacher = identity.require_role("teacher")
+
+
+@app.get("/api/student/services")
+def student_services(user=Depends(student)):
     with connect() as db:
-        db.execute("INSERT INTO feedback(category, note) VALUES (%s, %s)", (item.category, item.note.strip()))
-    return {"saved": True}
+        scope = campus_store.profile(db, user)
+        rows = campus_store.materials(db, scope)
+    return {
+        "activities": [row for row in rows if row["category"] == "活动"],
+        "guides": [row for row in rows if row["category"] in ("办事指引", "官方入口")],
+    }
 
-@app.get("/api/summary")
-def summary(user=Depends(identity.require_role('teacher'))):
+
+@app.get("/api/staff/materials")
+def staff_materials(search: str = "", category: str = "", user=Depends(teacher)):
     with connect() as db:
-        rows = db.execute("SELECT category, count(*) FROM feedback GROUP BY category ORDER BY category").fetchall()
-    return {"total": sum(count for _, count in rows), "categories": dict(rows)}
+        scope = campus_store.profile(db, user)
+        return [(row | campus_store.source_metadata(row))
+                for row in campus_store.materials(db, scope, category=category, search=search)]
+
+
+@app.get("/api/staff/insights")
+def staff_insights(user=Depends(teacher)):
+    with connect() as db:
+        scope = campus_store.profile(db, user, insights=True)
+        return {
+            "reports": campus_insights.reports(db, scope["department"]),
+            "threshold": campus_insights.MIN_EVENTS,
+            "definitions": campus_insights.DEFINITIONS,
+        }
+
+
+@app.get("/api/citations/{version_id}")
+def citation(version_id: int, user=Depends(signed_in)):
+    if version_id <= 0:
+        raise HTTPException(404, "资料当前不可查看")
+    with connect() as db:
+        scope = campus_store.profile(db, user)
+        matches = campus_store.materials(db, scope, version_id=version_id)
+    if not matches:
+        raise HTTPException(404, "资料当前不可查看")
+    return RedirectResponse(matches[0]["original_url"], status_code=303)
+
+
+class Question(BaseModel):
+    text: str = Field(min_length=2, max_length=600, pattern=r"\S")
+    event_id: UUID | None = None
+    document: str = Field(default="", max_length=64)
+
+
+def statistics_response(report, topic):
+    topics = report["topics"]
+    if topic != "其他议题":
+        topics = [item for item in topics if item["topic"] == topic]
+    if not topics:
+        return {"mode": "unanswered", "answer": "当前统计窗口内没有达到展示门槛的匹配议题。", "sources": []}
+    details = [
+        f"{item['topic']}：{item['count']} 个事件。{item['work']}" for item in topics
+    ]
+    return {"mode": "statistics", "answer": "\n".join(details), "sources": [{
+        "title": "本院议题统计", "publisher": "智汇学工", "audience": "按本院研判授权",
+        "version": f"{report['start']} 至 {report['end']}", "original_url": "/staff/definitions",
+    }]}
+
+
+@app.post("/api/questions")
+def ask(item: Question, user=Depends(signed_in)):
+    question = item.text.strip()
+    if len(question) < 2:
+        raise HTTPException(422, "请输入至少两个字符")
+    with connect() as db:
+        scope = campus_store.profile(db, user)
+        topic = campus_store.classify(question)
+        statistical_question = user["role"] == "teacher" and not item.document and any(
+            word in question for word in ("议题", "统计", "环比", "趋势", "计算", "口径", "怎么算")
+        )
+        if statistical_question:
+            campus_store.profile(db, user, insights=True)
+            report = campus_insights.weekly(db, scope["department"])
+            if any(word in question for word in ("口径", "计算", "怎么算")):
+                result = {"mode": "statistics", "answer": (
+                    "按事件计数，按来源分别去重。环比使用对照周相同星期范围；覆盖来源变化时不计算环比。"
+                    f"单独展示门槛为 {campus_insights.MIN_EVENTS} 个事件。"
+                ), "sources": [{"title": "数据口径与来源", "publisher": "智汇学工",
+                                "audience": "按本院研判授权", "version": str(report["end"]),
+                                "original_url": "/staff/definitions"}]}
+            else:
+                if not any(word in question for words in campus_store.TOPICS.values() for word in words
+                           if word not in ("就业", "政策", "活动")):
+                    topic = "其他议题"
+                result = statistics_response(report, topic)
+        else:
+            eligible = campus_store.materials(db, scope, document=item.document)
+            if item.document and not eligible:
+                raise HTTPException(404, "当前账号无法查看该资料")
+            rows = ([row for row in eligible if row["category"] != "官方入口"] if item.document
+                    else campus_store.evidence(eligible, question))
+            if rows:
+                result = campus_ai.answer(question, scope, rows)
+                # A slow model response may arrive after a document is withdrawn.
+                refreshed = campus_store.profile(db, user)
+                allowed = {row["id"] for row in campus_store.materials(db, refreshed, document=item.document)}
+                if any(row["id"] not in allowed for row in rows):
+                    result = {"mode": "unanswered", "answer": "资料已更新，请重新查询。", "sources": []}
+            else:
+                result = {"mode": "unanswered", "answer": (
+                    "暂未找到适用的已审核依据，请通过官方办事入口向负责部门确认。"
+                ), "sources": []}
+        if user["role"] == "student" and item.event_id and scope["department"]:
+            # No account, question text, session, or model response is stored with the event.
+            db.execute("""
+                INSERT INTO campus_events(department, source, external_id, topic, event_day, unanswered)
+                VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING
+            """, (scope["department"], campus_insights.QA_SOURCE, item.event_id, topic,
+                  campus_store.today(), result["mode"] in ("unanswered", "unavailable")))
+    return result
+
 
 app.mount("/assets", StaticFiles(directory="static/assets"), name="assets")
 
@@ -96,6 +200,9 @@ def page(path: str, user=Depends(identity.current)):
     if not user:
         return RedirectResponse("/login", status_code=303)
     home = user["home"]
-    if "/" + path != home:
+    student_paths = {"", "ask", "activities", "services"}
+    staff_paths = {"staff/", "staff/topic", "staff/ask", "staff/materials", "staff/reports", "staff/definitions"}
+    allowed = student_paths if user["role"] == "student" else staff_paths
+    if path not in allowed:
         return RedirectResponse(home, status_code=303)
     return FileResponse("static" + home + "index.html")

@@ -1,6 +1,6 @@
 # 智汇学工
 
-## 启动双端框架 Demo
+## 启动学生端和教师工作台
 
 本机需要 Python 3.10 或更高版本和正在运行的 Docker。Windows、macOS 可使用自带 Compose 的 Docker Desktop，Linux 需要 Docker Engine 和 Compose V2。Compose 须支持 `up --wait`。
 
@@ -13,15 +13,15 @@
 
 脚本检查 Python、Docker 和 Compose，按需创建 `.venv`，生成初始密码，构建镜像并等待应用与数据库通过健康检查。应用所需的 Python 和 Node.js 依赖由镜像构建过程安装。启动成功后访问 `http://localhost:8080/login`，登录后进入学生端或教师端。应用默认只监听本机。
 
-重复运行启动脚本会使用已有的 `.env` 和数据库卷。运行 `docker compose down` 停止服务，数据库卷继续保存账号和反馈。
+重复运行启动脚本会使用已有的 `.env` 和数据库卷。运行 `docker compose down` 停止服务，数据库卷继续保存账号、资料和统计。
 
-学生阅读本项目开发方案中的真实页面说明并提交体验反馈，教师页面刷新后可查看提交总数及分类计数。此版本展示公开项目资料；校方政策问答、学校统一认证和正式周报属于后续需求。体验环境限本机使用，请勿提交身份资料。
+学生端包含政策问答、学院活动和办事指引。教师工作台包含议题看板、专题详情、教师 Agent 问答、工作资料库、周报与趋势、数据口径。首次启动需要管理员导入已获准的来源、资料及匿名数据。具体命令见[运行手册](docs/operations.md)。
 
 ## 登录与身份管理
 
-访问 `http://localhost:8080/login`。学生账号为 `student01`，教师账号为 `teacher01`。初始密码分别保存在本机项目根目录私有文件 `.env` 的 `STUDENT_DEMO_PASSWORD` 和 `TEACHER_DEMO_PASSWORD` 中。首次启动时将账号写入数据库；重启保留密码和启用状态。升级已有 Demo 时保留原数据库卷，执行同一个启动脚本。已有自定义 `.env` 时，请确认包含两个初始密码字段。
+访问 `http://localhost:8080/login`。学生账号为 `student01`，教师账号为 `teacher01`。初始密码分别保存在本机项目根目录私有文件 `.env` 的 `STUDENT_DEMO_PASSWORD` 和 `TEACHER_DEMO_PASSWORD` 中。首次启动时将账号写入数据库；重启保留密码和启用状态。升级已有部署时保留原数据库卷，执行同一个启动脚本。已有自定义 `.env` 时，请确认包含两个初始密码字段。
 
-学生可读服务说明和提交反馈，教师可读反馈汇总。访问其他角色页面时返回本人入口。业务接口对未登录请求返回 401，对无权访问的账号返回 403。会话有效期为八小时。部署到 HTTPS 环境时设置 `COOKIE_SECURE=true`。
+学生只能查本人可见知识和服务。教师可查岗位资料，取得研判授权后可查询本院趋势。访问其他角色页面时返回本人入口。业务接口对未登录请求返回 401，对无权访问的账号返回 403。会话有效期为八小时。部署到 HTTPS 环境时设置 `COOKIE_SECURE=true`。
 
 部署管理员运行 `docker compose exec app python identity.py list` 可查看账号、角色和状态。以下命令接在 `docker compose exec app python identity.py` 后执行。
 
@@ -43,4 +43,4 @@
 - [开发方案与按需选用的专题提示词](docs/development.md)
 - [单智能体启动、需求评估、开发测试及版本复核提示词](docs/agent-runbook.md)
 
-文档验证使用 `python3 scripts/check_docs.py`。浏览器测试命令与依赖见 `.github/workflows/demo.yml`；测试需要已启动的 Demo。
+文档验证使用 `python3 scripts/check_docs.py`。浏览器测试命令与依赖见 `.github/workflows/demo.yml`；测试需要已启动的应用和隔离测试数据库。

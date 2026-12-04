@@ -18,6 +18,8 @@ services:
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
       STUDENT_DEMO_PASSWORD: ${STUDENT_DEMO_PASSWORD:?请先运行 python3 scripts/init_accounts.py}
       TEACHER_DEMO_PASSWORD: ${TEACHER_DEMO_PASSWORD:?请先运行 python3 scripts/init_accounts.py}
+      DIFY_BASE_URL: ${DIFY_BASE_URL:-}
+      DIFY_WORKFLOW_KEY: ${DIFY_WORKFLOW_KEY:-}
       DATABASE_URL: postgresql://demo:local-demo@db/demo
     ports:
       - "127.0.0.1:8080:8080"
