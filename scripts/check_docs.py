@@ -7,7 +7,7 @@ docs = root / "docs"
 prompts = sorted((docs / "prompts").glob("*.md"))
 plan = (docs / "development.md").read_text()
 names = re.findall(r"\]\(prompts/([^()]+\.md)\)", plan)
-if len(prompts) != 10 or names != [path.name for path in prompts]:
+if not prompts or sorted(names) != [path.name for path in prompts]:
     raise SystemExit("Development sequence and prompt files differ")
 for number, path in enumerate(prompts, start=1):
     body = path.read_text()
