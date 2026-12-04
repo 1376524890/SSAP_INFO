@@ -93,7 +93,7 @@ test('学生手机首页、问答引用、官方入口和活动页', async ({pag
   const href = await link.getAttribute('href')
   const original = await page.request.get(base + href, {maxRedirects: 0})
   expect(original.status()).toBe(303)
-  expect(original.headers().location).toBe(repo + '#智汇学工')
+  expect(original.headers().location).toBe(new URL(repo + '#智汇学工').href)
   await expect(page.getByRole('link', {name: '官方办理入口'})).toHaveAttribute('href', repo)
   await ask(page, '查看智汇学工项目开发说明')
   await expect(page.getByText('暂未找到适用的已审核依据', {exact: false})).toBeVisible()
@@ -146,6 +146,21 @@ test('教师岗位资料能带入问答，资料撤回后旧引用失效', async
   expect((await page.request.get(url, {maxRedirects: 0})).status()).toBe(404)
   await page.getByRole('button', {name: '退出登录'}).click()
   await expect(page).toHaveURL(base + '/login')
+})
+
+test('调到其他学院后，旧会话失效，资料和统计按新范围返回', async ({page}) => {
+  await login(page, 'teacher01')
+  operations('grant', ['teacher01', '其他学院', '--position', '辅导员', '--insights'])
+  try {
+    expect((await page.request.get(base + '/api/me')).status()).toBe(401)
+    await login(page, 'teacher01')
+    const data = await (await page.request.get(base + '/api/staff/insights')).json()
+    expect(data.reports[0].topics).toEqual([])
+    const sources = await (await page.request.get(base + '/api/staff/materials')).json()
+    expect(sources).toEqual([])
+  } finally {
+    operations('grant', ['teacher01', '信息学院', '--position', '辅导员', '--insights'])
+  }
 })
 
 test('暂停账号撤销已有会话', async ({page}) => {
