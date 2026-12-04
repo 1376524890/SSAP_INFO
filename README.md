@@ -2,9 +2,30 @@
 
 ## 启动双端框架 Demo
 
-安装 Docker Compose 后，在仓库根目录运行 `docker compose up --build -d --wait`。学生手机布局入口为 `http://localhost:8080/`，教师电脑布局入口为 `http://localhost:8080/staff/`。应用默认只监听本机。运行 `docker compose down` 停止服务；反馈保存在数据库卷中。
+安装 Docker Compose 后，首次在仓库根目录运行 `python3 scripts/init_accounts.py` 生成本机初始密码，再运行 `docker compose up --build -d --wait`。学生手机布局入口为 `http://localhost:8080/`，教师电脑布局入口为 `http://localhost:8080/staff/`。应用默认只监听本机。运行 `docker compose down` 停止服务；反馈保存在数据库卷中。
 
-学生阅读本项目开发方案中的真实页面说明并提交体验反馈，教师页面刷新后可查看提交总数及分类计数。此版本展示公开项目资料；校方政策问答、岗位认证和正式周报属于后续需求。体验环境限本机使用，请勿提交身份资料。
+学生阅读本项目开发方案中的真实页面说明并提交体验反馈，教师页面刷新后可查看提交总数及分类计数。此版本展示公开项目资料；校方政策问答、学校统一认证和正式周报属于后续需求。体验环境限本机使用，请勿提交身份资料。
+
+## 登录与身份管理
+
+访问 `http://localhost:8080/login`。学生账号为 `student01`，教师账号为 `teacher01`。初始密码分别保存在本机项目根目录私有文件 `.env` 的 `STUDENT_DEMO_PASSWORD` 和 `TEACHER_DEMO_PASSWORD` 中。首次启动时将账号写入数据库；重启保留密码和启用状态。升级已有 Demo 时保留原数据库卷，执行相同的初始化及构建命令。
+
+学生可读服务说明和提交反馈，教师可读反馈汇总。访问其他角色页面时返回本人入口。业务接口对未登录请求返回 401，对无权访问的账号返回 403。会话有效期为八小时。部署到 HTTPS 环境时设置 `COOKIE_SECURE=true`。
+
+部署管理员运行 `docker compose exec app python identity.py list` 可查看账号、角色和状态。以下命令接在 `docker compose exec app python identity.py` 后执行。
+
+|命令|用途|
+|---|---|
+|`create 学号 student` 或 `create 工号 teacher`|创建账号，交互输入密码|
+|`role 账号 teacher`|设为教师角色；学生角色使用 student|
+|`disable 账号` / `enable 账号`|停用或恢复账号|
+|`password 账号`|交互输入新密码|
+
+变更密码、角色或启用状态时，数据库同时撤销该账号已有会话。管理员通过部署主机命令行操作。
+
+### 学校统一认证接入
+
+本地凭据验证由 `identity.authenticate` 完成。未来学校认证回调验证成功后，通过预留的 `identity_links(issuer, subject, account_id)` 查找经管理员确认关联的有效内部账号，复用 `issue_session` 创建会话。业务权限继续由内部角色决定。学校协议和回调需在获得校方配置后接入。
 
 ## 开发入口
 

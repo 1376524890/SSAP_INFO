@@ -1,0 +1,120 @@
+"""Local credentials, platform identities and revocable browser sessions."""
+import argparse
+import getpass
+import hashlib
+import hmac
+import os
+import secrets
+
+import psycopg
+from fastapi import Depends, HTTPException, Request, Response
+
+HOME = {"student": "/", "teacher": "/staff/"}
+COOKIE = "ssap_session"
+HOURS = 8
+
+def connect():
+    return psycopg.connect(os.environ["DATABASE_URL"])
+
+def password_hash(password, salt):
+    return hashlib.scrypt(password.encode(), salt=salt, n=2**15, r=8, p=1,
+                          maxmem=64 * 1024**2, dklen=32)
+
+def credential(password):
+    salt = secrets.token_bytes(16)
+    return salt, password_hash(password, salt)
+
+def initialize(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS accounts (
+        id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        login text NOT NULL UNIQUE, role text NOT NULL CHECK(role IN ('student','teacher')),
+        active boolean NOT NULL DEFAULT true, salt bytea NOT NULL, digest bytea NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS sessions (
+        digest bytea PRIMARY KEY, account_id bigint NOT NULL REFERENCES accounts(id),
+        expires timestamptz NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS identity_links (
+        issuer text NOT NULL, subject text NOT NULL, account_id bigint NOT NULL REFERENCES accounts(id),
+        PRIMARY KEY(issuer,subject))""")
+    for role in HOME:
+        login = role + "01"
+        if not db.execute("SELECT 1 FROM accounts WHERE login=%s", (login,)).fetchone():
+            password = os.environ[role.upper() + "_DEMO_PASSWORD"]
+            if len(password) < 12:
+                raise ValueError("Initial password must have at least 12 characters")
+            db.execute("INSERT INTO accounts(login,role,salt,digest) VALUES(%s,%s,%s,%s) ON CONFLICT(login) DO NOTHING",
+                       (login, role, *credential(password)))
+
+def authenticate(db, login, password):
+    row = db.execute("SELECT id,role,active,salt,digest FROM accounts WHERE login=%s FOR SHARE", (login,)).fetchone()
+    digest = password_hash(password, bytes(row[3]) if row else bytes(16))
+    if not row or not hmac.compare_digest(digest, bytes(row[4])) or not row[2]:
+        raise HTTPException(401, "账号或密码错误，或账号已停用")
+    return row[0], row[1]
+
+def session_digest(request):
+    return hashlib.sha256(request.cookies.get(COOKIE, "").encode()).digest()
+
+def issue_session(db, account_id, request, response):
+    token = secrets.token_urlsafe(32)
+    db.execute("DELETE FROM sessions WHERE expires <= now() OR digest=%s", (session_digest(request),))
+    db.execute("INSERT INTO sessions VALUES(%s,%s,now()+%s * interval '1 hour')",
+               (hashlib.sha256(token.encode()).digest(), account_id, HOURS))
+    response.set_cookie(COOKIE, token, max_age=HOURS*3600, httponly=True, samesite="strict",
+                        secure=os.getenv("COOKIE_SECURE") == "true")
+
+def current(request: Request):
+    if COOKIE not in request.cookies:
+        return None
+    with connect() as db:
+        row = db.execute("""SELECT a.login,a.role FROM sessions s JOIN accounts a ON a.id=s.account_id
+                            WHERE s.digest=%s AND s.expires>now() AND a.active""", (session_digest(request),)).fetchone()
+    if row:
+        return {"login": row[0], "role": row[1], "home": HOME[row[1]]}
+    return None
+
+def require_role(role):
+    def authorize(user=Depends(current)):
+        if not user:
+            raise HTTPException(401, "请登录")
+        if user["role"] != role:
+            raise HTTPException(403, "当前身份没有此权限")
+        return user
+    return authorize
+
+def manage():
+    parser = argparse.ArgumentParser(description="平台账号管理")
+    commands = parser.add_subparsers(dest="action", required=True)
+    commands.add_parser("list")
+    for action in ("create", "role", "enable", "disable", "password"):
+        command = commands.add_parser(action)
+        command.add_argument("login")
+        if action in ("create", "role"):
+            command.add_argument("role", choices=HOME)
+    args = parser.parse_args()
+    with connect() as db:
+        if args.action == "list":
+            for row in db.execute("SELECT login,role,active FROM accounts ORDER BY login"):
+                print(*row)
+            return
+        if args.action in ("password", "create"):
+            password = getpass.getpass("新密码（至少 12 个字符）：")
+            if not 12 <= len(password) <= 256:
+                parser.error("密码长度须在 12 至 256 个字符之间")
+            salt, digest = credential(password)
+        if args.action == "create":
+            db.execute("INSERT INTO accounts(login,role,salt,digest) VALUES(%s,%s,%s,%s)",
+                       (args.login, args.role, salt, digest))
+            return
+        row = db.execute("SELECT id FROM accounts WHERE login=%s FOR UPDATE", (args.login,)).fetchone()
+        if not row:
+            parser.error("账号不存在")
+        if args.action == "role":
+            db.execute("UPDATE accounts SET role=%s WHERE id=%s", (args.role, row[0]))
+        elif args.action == "password":
+            db.execute("UPDATE accounts SET salt=%s,digest=%s WHERE id=%s", (salt, digest, row[0]))
+        else:
+            db.execute("UPDATE accounts SET active=%s WHERE id=%s", (args.action == "enable", row[0]))
+        db.execute("DELETE FROM sessions WHERE account_id=%s", (row[0],))
+
+if __name__ == "__main__":
+    manage()
