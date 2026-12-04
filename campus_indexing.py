@@ -1,0 +1,166 @@
+"""Publish and retire indexed versions without making Dify a source of authorization."""
+import asyncio
+import logging
+
+from psycopg import OperationalError
+from psycopg.rows import dict_row
+
+from campus_dify import DIFY_ERRORS, INDEXABLE, INDEX_LOCK, KnowledgeError, matched_segments
+from campus_operations import activate_version, audit
+from campus_store import today
+from identity import connect
+
+logger = logging.getLogger(__name__)
+
+
+def wanted(job):
+    return (job["active"] and job["valid"] and job["category"] in INDEXABLE
+            and (job["state"] == "published" or (
+                job["state"] in ("pending", "superseded") and job["requested_by"] is not None
+            )))
+
+
+def next_job(db, dataset):
+    db.execute("""
+        INSERT INTO campus_dify_index(dataset_id, version_id)
+        SELECT %s, v.id
+        FROM campus_versions v JOIN campus_documents d ON d.key = v.document
+        JOIN campus_sources s ON s.key = d.source
+        WHERE s.active AND v.state = 'published' AND v.category = ANY(%s)
+          AND v.effective_on <= %s AND (v.expires_on IS NULL OR v.expires_on >= %s)
+        ON CONFLICT DO NOTHING
+    """, (dataset, list(INDEXABLE), today(), today()))
+    with db.cursor(row_factory=dict_row) as cursor:
+        return cursor.execute("""
+            SELECT i.*, v.document, v.version, v.category, v.state, v.title, v.body, s.active,
+                   v.effective_on <= %(day)s AND (v.expires_on IS NULL OR v.expires_on >= %(day)s) AS valid
+            FROM campus_dify_index i JOIN campus_versions v ON v.id = i.version_id
+            JOIN campus_documents d ON d.key = v.document JOIN campus_sources s ON s.key = d.source
+            WHERE i.dataset_id = %(dataset)s AND i.next_attempt <= now()
+            ORDER BY (i.ready AND i.requested_by IS NULL AND s.active AND v.state = 'published'
+                      AND (v.expires_on IS NULL OR v.expires_on >= %(day)s)),
+                     i.next_attempt, i.version_id LIMIT 1
+        """, {"day": today(), "dataset": dataset}).fetchone()
+
+
+def update_index(db, job, document_id, ready, delay, error=None):
+    db.execute("""
+        UPDATE campus_dify_index SET document_id = %s, ready = %s,
+            next_attempt = now() + make_interval(secs => %s), last_error = %s
+        WHERE dataset_id = %s AND version_id = %s
+    """, (document_id, ready, delay, error, job["dataset_id"], job["version_id"]))
+
+
+def synchronize(db, knowledge, job):
+    marker = job["marker"]
+    name = f"ssap-{marker}"
+    document_id = job["document_id"]
+    if not wanted(job):
+        matches = set(knowledge.find_documents(name))
+        if document_id:
+            matches.add(document_id)
+        for match in matches:
+            knowledge.remove_document(match)
+        with db.transaction():
+            # Keep a new publish request submitted while the remote deletion ran.
+            db.execute("SELECT 1 FROM campus_documents WHERE key = %s FOR UPDATE", (job["document"],))
+            if not db.execute("""
+                DELETE FROM campus_dify_index
+                WHERE dataset_id = %s AND version_id = %s
+                  AND requested_by IS NOT DISTINCT FROM %s
+            """, (job["dataset_id"], job["version_id"], job["requested_by"])).rowcount:
+                update_index(db, job, None, False, 0)
+        return
+
+    if not document_id:
+        matches = knowledge.find_documents(name)
+        if matches:
+            document_id, *duplicates = matches
+            for duplicate in duplicates:
+                knowledge.remove_document(duplicate)
+        else:
+            document_id = knowledge.add_document(name, job["title"], job["body"])
+        update_index(db, job, document_id, False, 2)
+        return
+
+    remote = knowledge.request("GET", f"/documents/{document_id}", missing=True)
+    if remote is None:
+        update_index(db, job, None, False, 2, "Dify 文档不存在，等待重新创建")
+        return
+    if remote["name"] != name:
+        raise KnowledgeError("Dify 文档名称与索引记录不匹配")
+    status = remote["indexing_status"]
+    if status == "error":
+        knowledge.remove_document(document_id)
+        update_index(db, job, None, False, 60, "Dify 索引失败，请检查嵌入服务和文档索引日志")
+        return
+    if status != "completed":
+        update_index(db, job, document_id, False, 5)
+        return
+    if not remote["enabled"] or remote["archived"]:
+        update_index(db, job, document_id, False, 60, "Dify 文档已停用或归档")
+        return
+
+    if not job["ready"]:
+        knowledge.set_marker(document_id, marker)
+        records = knowledge.retrieve(job["title"], [marker])
+        if not list(matched_segments(records, {str(document_id): (job["version_id"], str(marker))})):
+            raise KnowledgeError("Dify 已生成索引，但未通过带权限条件的混合检索验证")
+
+    with db.transaction(), db.cursor(row_factory=dict_row) as cursor:
+        # Lock in the same order as the publisher. Remote calls finish before taking these locks.
+        cursor.execute("""
+            SELECT s.active FROM campus_documents d JOIN campus_sources s ON s.key = d.source
+            WHERE d.key = %s FOR UPDATE OF d FOR SHARE OF s
+        """, (job["document"],))
+        active = cursor.fetchone()["active"]
+        current = cursor.execute("""
+            SELECT i.requested_by, v.state, v.category,
+                   v.effective_on <= %s AND (v.expires_on IS NULL OR v.expires_on >= %s) AS valid
+            FROM campus_dify_index i JOIN campus_versions v ON v.id = i.version_id
+            WHERE i.dataset_id = %s AND i.version_id = %s
+        """, (today(), today(), job["dataset_id"], job["version_id"])).fetchone()
+        if not wanted(dict(current, active=active)):
+            update_index(db, job, document_id, False, 0)
+            return
+        if current["requested_by"]:
+            activate_version(db, job["document"], job["version_id"])
+            audit(db, "publish", f'{job["document"]}:{job["version"]}', current["requested_by"])
+            db.execute("""
+                UPDATE campus_dify_index SET requested_by = NULL, next_attempt = now()
+                WHERE version_id IN (SELECT id FROM campus_versions WHERE document = %s)
+            """, (job["document"],))
+        update_index(db, job, document_id, True, 300)
+
+
+def synchronize_one(knowledge):
+    with connect() as db:
+        db.autocommit = True
+        if not db.execute("SELECT pg_try_advisory_lock(%s)", (INDEX_LOCK,)).fetchone()[0]:
+            return False
+        job = next_job(db, knowledge.dataset)
+        if job is None:
+            return False
+        try:
+            synchronize(db, knowledge, job)
+        except DIFY_ERRORS as error:
+            message = str(error) if isinstance(error, KnowledgeError) else "Dify API 回复格式与预期不一致"
+            db.execute("""
+                UPDATE campus_dify_index SET next_attempt = now() + interval '60 seconds', last_error = %s
+                WHERE dataset_id = %s AND version_id = %s
+            """, (message, job["dataset_id"], job["version_id"]))
+            logger.warning("Dify 索引同步失败，资料版本 %s。%s", job["version_id"], message)
+        return True
+
+
+async def run(knowledge, stopped):
+    while not stopped.is_set():
+        try:
+            worked = await asyncio.to_thread(synchronize_one, knowledge)
+        except OperationalError:
+            logger.warning("Dify 索引任务暂时无法连接 PostgreSQL")
+            worked = False
+        try:
+            await asyncio.wait_for(stopped.wait(), timeout=1 if worked else 3)
+        except TimeoutError:
+            continue

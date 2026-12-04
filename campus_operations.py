@@ -8,6 +8,7 @@ from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, Field, HttpUrl, model_validator
 
+import campus_dify
 from campus_insights import reports
 from campus_store import TOPICS, today
 from campus_files import MAX_BATCH, MAX_FILE, extract
@@ -169,7 +170,21 @@ def import_files(db, manifest, operator):
     return len(entries)
 
 
-def publish(db, document, version):
+def activate_version(db, document, version_id):
+    db.execute("UPDATE campus_versions SET state = 'superseded' WHERE document = %s AND state = 'published'",
+               (document,))
+    db.execute("UPDATE campus_versions SET state = 'published' WHERE id = %s", (version_id,))
+
+
+def cancel_publication(db, document):
+    return db.execute("""
+        UPDATE campus_dify_index i SET requested_by = NULL, next_attempt = now()
+        FROM campus_versions v
+        WHERE i.version_id = v.id AND v.document = %s AND i.requested_by IS NOT NULL
+    """, (document,)).rowcount
+
+
+def publish(db, document, version, operator):
     source = db.execute("""
         SELECT s.active FROM campus_documents d JOIN campus_sources s ON s.key = d.source
         WHERE d.key = %s FOR UPDATE OF d FOR SHARE OF s
@@ -177,15 +192,28 @@ def publish(db, document, version):
     if not source or not source[0]:
         raise SystemExit("资料或来源无效。")
     row = db.execute("""
-        SELECT state, effective_on, expires_on FROM campus_versions WHERE document = %s AND version = %s
+        SELECT id, state, effective_on, expires_on, category
+        FROM campus_versions WHERE document = %s AND version = %s
     """, (document, version)).fetchone()
-    if (not row or row[0] not in ("pending", "superseded") or row[1] > today()
-            or (row[2] and row[2] < today())):
+    day = today()
+    if (not row or row[1] not in ("pending", "superseded") or row[2] > day
+            or (row[3] and row[3] < day)):
         raise SystemExit("只可发布当前有效的待审或上一已审版本。")
-    db.execute("UPDATE campus_versions SET state = 'superseded' WHERE document = %s AND state = 'published'",
-               (document,))
-    db.execute("UPDATE campus_versions SET state = 'published' WHERE document = %s AND version = %s",
-               (document, version))
+    version_id, _, _, _, category = row
+    knowledge = campus_dify.configuration()
+    cancel_publication(db, document)
+    if knowledge and category in campus_dify.INDEXABLE:
+        db.execute("""
+            INSERT INTO campus_dify_index(dataset_id, version_id, requested_by)
+            VALUES (%s, %s, %s)
+            ON CONFLICT (dataset_id, version_id) DO UPDATE
+            SET requested_by = EXCLUDED.requested_by, next_attempt = now(), last_error = NULL
+        """, (knowledge.dataset, version_id, operator))
+        audit(db, "publish-request", f"{document}:{version}", operator)
+        return False
+    activate_version(db, document, version_id)
+    audit(db, "publish", f"{document}:{version}", operator)
+    return True
 
 
 def register_events(db, data):
@@ -207,7 +235,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--operator", required=True, help="执行人的校内审计标识")
     commands = parser.add_subparsers(dest="action", required=True)
-    for action in ("register-source", "stage", "import-events", "weekly"):
+    for action in ("register-source", "stage", "import-events", "weekly", "dify-status"):
         command = commands.add_parser(action)
         if action == "weekly":
             command.add_argument("department")
@@ -253,22 +281,43 @@ def main():
             print(json.dumps([row[0] for row in rows], ensure_ascii=False, indent=2))
             return
         elif args.action == "publish":
-            publish(db, args.document, args.version)
-            target = f"{args.document}:{args.version}"
+            published = publish(db, args.document, args.version, args.operator)
+            print("资料已发布。" if published else "已登记发布请求，等待 Dify 索引验证。")
+            return
         elif args.action == "withdraw":
             db.execute("SELECT 1 FROM campus_documents WHERE key = %s FOR UPDATE", (args.document,))
             changed = db.execute("""
                 UPDATE campus_versions SET state = 'withdrawn' WHERE document = %s AND state = 'published'
             """, (args.document,)).rowcount
-            if not changed:
-                raise SystemExit("没有可撤回的有效发布版本。")
+            cancelled = cancel_publication(db, args.document)
+            if not changed and not cancelled:
+                raise SystemExit("没有可撤回的发布版本或待处理的发布请求。")
+            db.execute("""
+                UPDATE campus_dify_index SET next_attempt = now()
+                WHERE version_id IN (SELECT id FROM campus_versions WHERE document = %s)
+            """, (args.document,))
             target = args.document
         elif args.action == "disable-source":
             changed = db.execute("UPDATE campus_sources SET active = false WHERE key = %s AND active",
                                  (args.key,)).rowcount
             if not changed:
                 raise SystemExit("没有可停用的来源。")
+            db.execute("""
+                UPDATE campus_dify_index i SET next_attempt = now()
+                FROM campus_versions v JOIN campus_documents d ON d.key = v.document
+                WHERE i.version_id = v.id AND d.source = %s
+            """, (args.key,))
             target = args.key
+        elif args.action == "dify-status":
+            rows = db.execute("""
+                SELECT v.document, v.version, v.state, i.dataset_id, i.ready,
+                       i.requested_by, i.next_attempt, i.last_error
+                FROM campus_dify_index i JOIN campus_versions v ON v.id = i.version_id
+                ORDER BY i.requested_by IS NULL, v.document, v.id DESC
+            """)
+            columns = [column.name for column in rows.description]
+            print(json.dumps([dict(zip(columns, row)) for row in rows], ensure_ascii=False, default=str))
+            return
         elif args.action == "import-events":
             data = EventImport.model_validate_json(sys.stdin.read())
             register_events(db, data)

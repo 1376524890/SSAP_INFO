@@ -1,8 +1,12 @@
+import asyncio
+import logging
 from contextlib import asynccontextmanager
 from uuid import UUID
 from urllib.parse import quote
 
 import campus_ai
+import campus_dify
+import campus_indexing
 import campus_insights
 import campus_store
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
@@ -12,14 +16,26 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 connect = identity.connect
+logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app):
     campus_ai.validate_configuration()
+    knowledge = campus_dify.configuration()
+    app.state.knowledge = knowledge
     with connect() as db:
         identity.initialize(db)
         campus_store.initialize(db)
-    yield
+    if knowledge is None:
+        yield
+        return
+    stopped = asyncio.Event()
+    async with asyncio.TaskGroup() as tasks:
+        tasks.create_task(campus_indexing.run(knowledge, stopped))
+        try:
+            yield
+        finally:
+            stopped.set()
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -146,6 +162,15 @@ def statistics_response(report, topic):
     }]}
 
 
+def evidence_is_current(db, request, user, document, evidence):
+    current = identity.current(request)
+    if not current or current != user:
+        raise HTTPException(401, "会话已变化，请重新登录")
+    scope = campus_store.profile(db, current)
+    allowed = {row["id"] for row in campus_store.materials(db, scope, document=document)}
+    return all(row["id"] in allowed for row in evidence)
+
+
 @app.post("/api/questions")
 def ask(item: Question, request: Request, user=Depends(signed_in)):
     question = item.text.strip()
@@ -176,22 +201,34 @@ def ask(item: Question, request: Request, user=Depends(signed_in)):
             eligible = campus_store.materials(db, scope, document=item.document)
             if item.document and not eligible:
                 raise HTTPException(404, "当前账号无法查看该资料")
-            rows = ([row for row in eligible if row["category"] != "官方入口"] if item.document
-                    else campus_store.evidence(eligible, question))
-            if rows:
-                result = campus_ai.answer(question, scope, rows)
-                # A slow model response may arrive after a document is withdrawn.
-                current = identity.current(request)
-                if not current or current != user:
-                    raise HTTPException(401, "会话已变化，请重新登录")
-                refreshed = campus_store.profile(db, current)
-                allowed = {row["id"] for row in campus_store.materials(db, refreshed, document=item.document)}
-                if any(row["id"] not in allowed for row in rows):
-                    result = {"mode": "unanswered", "answer": "资料已更新，请重新查询。", "sources": []}
+            knowledge = request.app.state.knowledge
+            retrieval_failed = False
+            if knowledge is not None:
+                if len(question) > campus_dify.MAX_QUERY:
+                    raise HTTPException(422, f"知识库问题最多 {campus_dify.MAX_QUERY} 个字符")
+                try:
+                    rows = campus_dify.evidence(db, knowledge, eligible, question)
+                except campus_dify.DIFY_ERRORS as error:
+                    logger.warning("Dify 检索失败：%s", error if isinstance(error, campus_dify.KnowledgeError)
+                                   else type(error).__name__)
+                    rows = []
+                    retrieval_failed = True
+            elif item.document:
+                rows = [row for row in eligible if row["category"] != "官方入口"]
             else:
+                rows = campus_store.evidence(eligible, question)
+            if retrieval_failed:
+                result = {"mode": "unavailable", "answer": "知识检索暂不可用，请使用官方办事入口。", "sources": []}
+            elif not rows:
                 result = {"mode": "unanswered", "answer": (
                     "暂未找到适用的已审核依据，请通过官方办事入口向负责部门确认。"
                 ), "sources": []}
+            else:
+                result = {"mode": "unanswered", "answer": "资料已更新，请重新查询。", "sources": []}
+                if knowledge is None or evidence_is_current(db, request, user, item.document, rows):
+                    answer = campus_ai.answer(question, scope, rows)
+                    if evidence_is_current(db, request, user, item.document, rows):
+                        result = answer
         if user["role"] == "student" and item.event_id and scope["department"]:
             # No account, question text, session, or model response is stored with the event.
             db.execute("""

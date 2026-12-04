@@ -94,9 +94,8 @@ def main():
             audit(db, "register-source", SOURCE, "demo-fixtures")
             import_files(db, args.output / "manifest.json", "demo-fixtures")
             for row in data if args.load_demo else []:
-                publish(db, row["document"], row["version"])
-                audit(db, "publish", row["document"] + ":" + row["version"], "demo-fixtures")
-    print(f"已生成 {len(data)} 份虚构资料" + ("并发布到演示数据库。" if args.load_demo else
+                publish(db, row["document"], row["version"], "demo-fixtures")
+    print(f"已生成 {len(data)} 份虚构资料" + ("并向演示数据库提交发布请求。" if args.load_demo else
                                     "并登记为待审。" if args.stage_demo else "。"))
 
 

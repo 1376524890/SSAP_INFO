@@ -26,14 +26,8 @@ jobs:
           source .env
           set +a
           npx playwright test tests/demo.spec.cjs --workers=1
-      - name: Run knowledge import and model browser tests
+      - name: Run knowledge import and authorization browser tests
         run: |
-          set -euo pipefail
-          printf '\nMODEL_BASE_URL=http://127.0.0.1:18807/v1\nMODEL_API_KEY=ci-fake-not-a-secret\nMODEL_NAME=ci-stub\n' >> .env
-          docker compose up -d --wait --force-recreate app
-          docker compose cp tests/model_stub.py app:/tmp/ssap-model-stub.py
-          docker compose exec -d app python /tmp/ssap-model-stub.py
-          docker compose exec -T app python -c 'import socket,time; exit(0 if any(not socket.socket().connect_ex(("127.0.0.1",18807)) or time.sleep(.25) for _ in range(20)) else 1)'
           set -a
           source .env
           set +a

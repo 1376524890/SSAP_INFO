@@ -74,3 +74,18 @@ CREATE TABLE IF NOT EXISTS campus_attachments (
     filename text NOT NULL,
     content bytea NOT NULL CHECK (octet_length(content) BETWEEN 1 AND 8388608)
 );
+
+CREATE TABLE IF NOT EXISTS campus_dify_index (
+    dataset_id uuid NOT NULL,
+    version_id bigint NOT NULL REFERENCES campus_versions(id),
+    marker uuid NOT NULL DEFAULT gen_random_uuid() UNIQUE,
+    document_id uuid,
+    ready boolean NOT NULL DEFAULT false,
+    requested_by text,
+    next_attempt timestamptz NOT NULL DEFAULT now(),
+    last_error text,
+    PRIMARY KEY (dataset_id, version_id),
+    UNIQUE (dataset_id, document_id),
+    CHECK (NOT ready OR document_id IS NOT NULL)
+);
+CREATE INDEX IF NOT EXISTS campus_dify_index_due ON campus_dify_index(dataset_id, next_attempt);
