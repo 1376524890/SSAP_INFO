@@ -49,7 +49,7 @@ test('八种文件可检索；学生页面从问答结果下载授权 DOCX 原�
   }
   await ask(page, '实习证明怎么申请')
   await expect(page.getByText('演示申请表 A', {exact:false})).toBeVisible()
-  const link = page.getByRole('link', {name: '查看原文'})
+  const link = page.getByRole('link', {name: '查看原文'}).first()
   const url = base + await link.getAttribute('href')
   expect((await request.get(url)).status()).toBe(401)
   const downloadReady = page.waitForEvent('download')
@@ -70,7 +70,7 @@ test('教师岗位资料隔离，撤回后停止查询和下载', async ({page, 
   await page.getByRole('link', {name: '教师 Agent 问答'}).click()
   await ask(page, '岗位督导查什么')
   await expect(page.getByText('STAFF-QA-735', {exact:false})).toBeVisible()
-  const url = base + await page.getByRole('link', {name: '查看原文'}).getAttribute('href')
+  const url = base + await page.getByRole('link', {name: '查看原文'}).first().getAttribute('href')
   const student = await browser.newPage()
   await login(student, 'student')
   expect((await student.request.get(url)).status()).toBe(404)
