@@ -3,6 +3,7 @@ import json
 import math
 import os
 from dataclasses import dataclass
+from functools import lru_cache
 from itertools import batched
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
@@ -30,8 +31,9 @@ class Knowledge:
     url: str
     key: str
     dataset: UUID
-    provider: str
-    model: str
+    provider: str = ""
+    model: str = ""
+    min_score: float | None = None
 
     def request(self, method, path="", payload=None, *, missing=False):
         route = f"/datasets/{self.dataset}{path}"
@@ -100,17 +102,29 @@ class Knowledge:
     def remove_document(self, document):
         self.request("DELETE", f"/documents/{document}", missing=True)
 
+    @lru_cache(maxsize=16)
+    def embedding(self):
+        info = self.request("GET")
+        return info["embedding_model_provider"], info["embedding_model"]
+
+    def reranking(self):
+        # Without a rerank model Dify scores hybrid hits by weighted vector and keyword similarity.
+        if self.provider and self.model:
+            return {"reranking_enable": True, "reranking_mode": "reranking_model", "reranking_model": {
+                "reranking_provider_name": self.provider, "reranking_model_name": self.model}}
+        provider, model = self.embedding()
+        return {"reranking_enable": True, "reranking_mode": "weighted_score", "weights": {
+            "weight_type": "customized",
+            "vector_setting": {"vector_weight": 0.7, "embedding_provider_name": provider,
+                               "embedding_model_name": model},
+            "keyword_setting": {"keyword_weight": 0.3}}}
+
     def retrieve(self, question, markers):
         return self.request("POST", "/retrieve", {
             "query": question,
             "retrieval_model": {
                 "search_method": "hybrid_search",
-                "reranking_enable": True,
-                "reranking_mode": "reranking_model",
-                "reranking_model": {
-                    "reranking_provider_name": self.provider,
-                    "reranking_model_name": self.model,
-                },
+                **self.reranking(),
                 "top_k": 12,
                 "score_threshold_enabled": False,
                 "metadata_filtering_conditions": {
@@ -125,23 +139,33 @@ class Knowledge:
 
 
 def configuration():
-    names = ("DIFY_KNOWLEDGE_BASE_URL", "DIFY_KNOWLEDGE_KEY", "DIFY_DATASET_ID",
-             "DIFY_RERANK_PROVIDER", "DIFY_RERANK_MODEL")
-    values = [os.getenv(name, "").strip() for name in names]
+    connection = ("DIFY_KNOWLEDGE_BASE_URL", "DIFY_KNOWLEDGE_KEY", "DIFY_DATASET_ID")
+    optional = ("DIFY_RERANK_PROVIDER", "DIFY_RERANK_MODEL", "DIFY_MIN_SCORE")
+    values = [os.getenv(name, "").strip() for name in connection + optional]
     if not any(values):
         return None
-    if not all(values):
-        raise ValueError("Dify 知识库配置须同时填写 " + "、".join(names))
-    url, key, dataset, provider, model = values
+    if not all(values[:3]):
+        raise ValueError("Dify 知识库配置须同时填写 " + "、".join(connection))
+    url, key, dataset, provider, model, min_score = values
+    if bool(provider) != bool(model):
+        raise ValueError("Dify 重排模型须同时填写 " + "、".join(optional[:2]))
+    threshold = None
+    if min_score:
+        try:
+            threshold = float(min_score)
+        except ValueError:
+            threshold = None
+        if threshold is None or not 0 <= threshold <= 1:
+            raise ValueError("DIFY_MIN_SCORE 须为 0 到 1 之间的数字")
     parsed = urlsplit(url)
     if (parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username
             or parsed.password or parsed.query or parsed.fragment or not parsed.path.rstrip("/").endswith("/v1")):
         raise ValueError("DIFY_KNOWLEDGE_BASE_URL 必须为以 /v1 结尾的校内 Dify API 地址")
     _ = parsed.port
-    return Knowledge(url.rstrip("/"), key, UUID(dataset), provider, model)
+    return Knowledge(url.rstrip("/"), key, UUID(dataset), provider, model, threshold)
 
 
-def matched_segments(records, allowed):
+def matched_segments(records, allowed, min_score=None):
     for record in records:
         segment = record["segment"]
         match = allowed.get(segment["document_id"])
@@ -153,7 +177,7 @@ def matched_segments(records, allowed):
             raise KnowledgeError("Dify 检索结果的资料版本标记不匹配")
         content = segment.get("sign_content") or segment["content"]
         score = record["score"]
-        if content.strip() and math.isfinite(score):
+        if content.strip() and math.isfinite(score) and (min_score is None or score >= min_score):
             yield score, version_id, content[:1200]
 
 
@@ -170,7 +194,7 @@ def evidence(db, knowledge, eligible, question):
     for batch in batched(mapped, 50):
         allowed = {str(document): (version_id, str(marker)) for version_id, marker, document in batch}
         records = knowledge.retrieve(question, [marker for _, marker, _ in batch])
-        hits.extend(matched_segments(records, allowed))
+        hits.extend(matched_segments(records, allowed, knowledge.min_score))
     result = {}
     for _, version_id, content in sorted(hits, reverse=True):
         if version_id not in result:
