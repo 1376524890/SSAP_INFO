@@ -148,14 +148,17 @@ test('索引失败期间旧版继续服务，恢复后继续处理', async ({pag
   await login(page, 'student')
   const document = 'outage-drill'
   const day = python(['-c', 'from campus_store import today; print(today())']).trim()
-  const fixture = {source: 'fictional-kb-fixtures', document, category: '政策', keywords: ['故障演练预约'],
+  // Dify caches embeddings by text. A text that an earlier run already indexed would not need the embedding
+  // service, and the outage would be a no-op; every run uses a keyword of its own.
+  const keyword = '故障演练' + randomUUID().slice(0, 8)
+  const fixture = {source: 'fictional-kb-fixtures', document, category: '政策', keywords: [keyword],
     publisher: '虚构信息学院（测试）', audience: '仅测试环境', department: '信息学院',
     audience_roles: ['student'], original_url: 'https://example.invalid/outage-drill', effective_on: day}
-  publishFixture({...fixture, version: 'v1', title: '演示｜故障演练预约',
-    body: '虚构验收资料。故障演练预约在演示服务台办理。'})
+  publishFixture({...fixture, version: 'v1', title: `演示｜${keyword}预约`,
+    body: `虚构验收资料。${keyword}预约在演示服务台办理。`})
   await expect.poll(() => indexed(document, 'v1'), {timeout: 120000, intervals: [2000, 5000]}).toBe(true)
   const query = async () => (await page.request.post(base + '/api/questions',
-    {data: {text: '故障演练预约', document}})).json()
+    {data: {text: `${keyword}预约`, document}})).json()
   const first = await query()
   expect(first.mode).toBe('evidence')
   expect(first.sources[0].version).toBe('v1')
@@ -166,8 +169,8 @@ test('索引失败期间旧版继续服务，恢复后继续处理', async ({pag
 
   execSync(outageCommand, {encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']})
   try {
-    publishFixture({...fixture, version: 'v2', title: '演示｜故障演练预约更新',
-      body: '虚构验收资料。故障演练预约改为线上登记。'})
+    publishFixture({...fixture, version: 'v2', title: `演示｜${keyword}预约更新`,
+      body: `虚构验收资料。${keyword}预约改为线上登记。`})
     // 失败可查：发布请求保留，新版没有生效。
     await expect.poll(() => {
       const row = indexStatus().find(item => item.document === document && item.version === 'v2')
@@ -177,7 +180,7 @@ test('索引失败期间旧版继续服务，恢复后继续处理', async ({pag
     expect(await citationStatus()).toBe(303)
     // 故障期间提问：要么明确返回暂不可用，要么仍引用旧版。空来源不算查到旧版，新版内容不得出现。
     // 第二个问题此前没有问过，Dify 没有缓存它的问题向量。
-    for (const text of ['故障演练预约', '故障演练预约现在还能线下登记吗']) {
+    for (const text of [`${keyword}预约`, `${keyword}预约现在还能线下登记吗`]) {
       const result = await (await page.request.post(base + '/api/questions', {data: {text, document}})).json()
       if (result.mode !== 'unavailable') {
         expect(result.mode, text).toBe('evidence')
