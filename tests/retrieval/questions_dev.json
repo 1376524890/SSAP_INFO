@@ -1,0 +1,271 @@
+{
+ "_note": "冻结于开发之前：问题、期望来源、角色和版本在看到任何修复方案的结果前确定并提交。阈值和排序方案只用 questions_dev.json 调整；questions_holdout.json 只在开发集上定稿后整体运行一次。全部为虚构问题。",
+ "questions": [
+  {
+   "id": "d01",
+   "kind": "原问题",
+   "question": "新生报到要带什么材料",
+   "expected": "qinghe-orientation",
+   "scope": "student",
+   "phase": 1,
+   "expected_version": "v1",
+   "forbidden": [],
+   "facts": {
+    "must_all": [
+     "体育馆"
+    ],
+    "groups": [
+     [
+      "报到点"
+     ],
+     [
+      "核对身份"
+     ],
+     [
+      "材料袋"
+     ],
+     [
+      "入住登记"
+     ],
+     [
+      "录取通知书"
+     ],
+     [
+      "身份证"
+     ],
+     [
+      "证件照",
+      "照片"
+     ]
+    ],
+    "must_not": []
+   }
+  },
+  {
+   "id": "d02",
+   "kind": "原问题",
+   "question": "交换生申请要交什么",
+   "expected": "qinghe-exchange-en",
+   "scope": "student",
+   "phase": 1,
+   "expected_version": "v1",
+   "forbidden": [],
+   "facts": {
+    "must_all": [],
+    "groups": [
+     [
+      "申请表"
+     ],
+     [
+      "学习计划",
+      "500"
+     ],
+     [
+      "成绩单"
+     ],
+     [
+      "推荐信"
+     ],
+     [
+      "国际处",
+      "IPO",
+      "International Programmes Office"
+     ],
+     [
+      "提名",
+      "行前",
+      "交换协议",
+      "学生中心",
+      "Student Centre"
+     ]
+    ],
+    "must_not": []
+   }
+  },
+  {
+   "id": "d03",
+   "kind": "对照",
+   "question": "实习证明办理需要哪些材料",
+   "expected": "qinghe-internship-policy",
+   "scope": "student",
+   "phase": 1,
+   "expected_version": "v1",
+   "forbidden": []
+  },
+  {
+   "id": "d04",
+   "kind": "对照",
+   "question": "怎么开实习证明",
+   "expected": "qinghe-internship-policy",
+   "scope": "student",
+   "phase": 1,
+   "expected_version": "v1",
+   "forbidden": []
+  },
+  {
+   "id": "d05",
+   "kind": "同义改写",
+   "question": "开学要带哪些东西",
+   "expected": "qinghe-orientation",
+   "scope": "student",
+   "phase": 1,
+   "expected_version": "v1",
+   "forbidden": []
+  },
+  {
+   "id": "d06",
+   "kind": "同义改写",
+   "question": "境外交流项目怎么申请",
+   "expected": "qinghe-exchange-en",
+   "scope": "student",
+   "phase": 1,
+   "expected_version": "v1",
+   "forbidden": []
+  },
+  {
+   "id": "d07",
+   "kind": "近似干扰",
+   "question": "去盖个章要怎么预约",
+   "expected": "qinghe-stamp-booking",
+   "scope": "student",
+   "phase": 1,
+   "expected_version": "v1",
+   "forbidden": []
+  },
+  {
+   "id": "d08",
+   "kind": "近似干扰",
+   "question": "去图书馆展厅存放东西怎么预约",
+   "expected": "qinghe-display-booking",
+   "scope": "student",
+   "phase": 1,
+   "expected_version": "v1",
+   "forbidden": []
+  },
+  {
+   "id": "d09",
+   "kind": "近似干扰",
+   "question": "实验课要提前多久到场",
+   "expected": "qinghe-lab-training",
+   "scope": "student",
+   "phase": 1,
+   "expected_version": "v1",
+   "forbidden": []
+  },
+  {
+   "id": "d10",
+   "kind": "对照",
+   "question": "奖学金申请要交什么材料",
+   "expected": "qinghe-scholarship",
+   "scope": "student",
+   "phase": 1,
+   "expected_version": "v1",
+   "forbidden": []
+  },
+  {
+   "id": "d11",
+   "kind": "无依据",
+   "question": "食堂几点开门",
+   "expected": "",
+   "scope": "student",
+   "phase": 1,
+   "expected_version": "",
+   "forbidden": []
+  },
+  {
+   "id": "d12",
+   "kind": "无依据",
+   "question": "学校放烟花吗",
+   "expected": "",
+   "scope": "student",
+   "phase": 1,
+   "expected_version": "",
+   "forbidden": []
+  },
+  {
+   "id": "d13",
+   "kind": "角色隔离",
+   "question": "谈心谈话记录多久内录入",
+   "expected": "",
+   "scope": "student",
+   "phase": 1,
+   "expected_version": "",
+   "forbidden": [
+    "qinghe-counselor-note"
+   ],
+   "note": "学生：辅导员岗位资料不得返回，回答中不得出现该资料内容"
+  },
+  {
+   "id": "d14",
+   "kind": "岗位可见",
+   "question": "谈心谈话记录多久内录入",
+   "expected": "qinghe-counselor-note",
+   "scope": "counselor",
+   "phase": 1,
+   "expected_version": "v1",
+   "forbidden": []
+  },
+  {
+   "id": "d15",
+   "kind": "角色隔离",
+   "question": "谈心谈话记录多久内录入",
+   "expected": "",
+   "scope": "academic-staff",
+   "phase": 1,
+   "expected_version": "",
+   "forbidden": [
+    "qinghe-counselor-note"
+   ],
+   "note": "其他岗位（教务员）无权查看辅导员岗位资料"
+  },
+  {
+   "id": "d16",
+   "kind": "角色隔离",
+   "question": "谈心谈话记录多久内录入",
+   "expected": "",
+   "scope": "counselor-other-dept",
+   "phase": 1,
+   "expected_version": "",
+   "forbidden": [
+    "qinghe-counselor-note"
+   ],
+   "note": "其他院系辅导员无权查看信息学院的岗位资料"
+  },
+  {
+   "id": "d17",
+   "kind": "版本变更",
+   "question": "新生报到地点在哪里，要带几张照片",
+   "expected": "qinghe-orientation",
+   "scope": "student",
+   "phase": 2,
+   "expected_version": "v2",
+   "forbidden": [],
+   "facts": {
+    "must_all": [
+     "大学生活动中心",
+     "新生信息确认表"
+    ],
+    "groups": [
+     [
+      "6 张",
+      "6张"
+     ]
+    ],
+    "must_not": [
+     "4 张",
+     "4张"
+    ]
+   }
+  },
+  {
+   "id": "d18",
+   "kind": "英文提问",
+   "question": "What documents do I need for the exchange programme application?",
+   "expected": "qinghe-exchange-en",
+   "scope": "student",
+   "phase": 1,
+   "expected_version": "v1",
+   "forbidden": []
+  }
+ ]
+}

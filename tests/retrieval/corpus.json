@@ -1,0 +1,1586 @@
+{
+ "_note": "全部为虚构资料：青禾大学及其部门、地点、日期和规定均不存在，不对应任何真实学校。非中文文档的双语检索关键词写在 keywords 中。",
+ "source": {
+  "key": "synthetic-qinghe",
+  "name": "青禾大学虚构资料（检索评测）",
+  "kind": "人工补充",
+  "owner": "检索评测",
+  "homepage": "https://example.invalid/qinghe",
+  "department": "",
+  "cadence": "仅测试"
+ },
+ "scopes": [
+  {
+   "id": "student",
+   "login": "student01",
+   "role": "student",
+   "department": "信息学院",
+   "position": ""
+  },
+  {
+   "id": "counselor",
+   "login": "teacher01",
+   "role": "teacher",
+   "department": "信息学院",
+   "position": "辅导员"
+  },
+  {
+   "id": "academic-staff",
+   "login": "teacher02",
+   "role": "teacher",
+   "department": "信息学院",
+   "position": "教务员"
+  },
+  {
+   "id": "counselor-other-dept",
+   "login": "teacher03",
+   "role": "teacher",
+   "department": "机械工程学院",
+   "position": "辅导员"
+  }
+ ],
+ "documents": [
+  {
+   "document": "qinghe-orientation",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学 2026 级新生报到须知",
+   "category": "政策",
+   "keywords": [
+    "迎新",
+    "新生报到",
+    "入学材料",
+    "报到点"
+   ],
+   "publisher": "青禾大学学生工作部",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/orientation/v1",
+   "body": "一、报到时间与地点\n2026 级新生报到时间为 9 月 6 日（周日）8:00 至 17:00，报到地点为青禾大学体育馆一层各学院报到点。\n二、报到须携带的材料\n1. 录取通知书原件。\n2. 身份证原件及正反面复印件 2 份。\n3. 一寸免冠证件照 4 张。\n4. 党、团组织关系转接材料（党团员提供）。\n5. 个人档案由生源中学密封寄出的，本人无需携带。\n三、报到流程\n新生先到所在学院报到点核对身份并领取材料袋，再到体育馆二层办理宿舍入住登记、校园卡激活和学费缴纳确认。未能按期报到的新生，须在 9 月 1 日前向招生办公室提交书面请假。\n四、接站安排\n报到当天学校在青禾站、青禾南站设有新生接站点，接站时间为 7:00 至 18:00。随行家长可在志愿者引导下到体育馆三层休息区等候。",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-orientation",
+   "source": "synthetic-qinghe",
+   "version": "v2",
+   "title": "青禾大学 2026 级新生报到须知（地点调整）",
+   "category": "政策",
+   "keywords": [
+    "迎新",
+    "新生报到",
+    "入学材料",
+    "报到点"
+   ],
+   "publisher": "青禾大学学生工作部",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/orientation/v2",
+   "body": "一、报到时间与地点\n2026 级新生报到时间为 9 月 6 日（周日）8:00 至 17:00。因体育馆承办市级赛事，报到地点调整为大学生活动中心一层各学院报到点。\n二、报到须携带的材料\n1. 录取通知书原件。\n2. 身份证原件及正反面复印件 2 份。\n3. 一寸免冠证件照 6 张。\n4. 填写完整的《新生信息确认表》（在新生服务网下载打印）。\n5. 党、团组织关系转接材料（党团员提供）。\n三、报到流程\n新生到大学生活动中心一层学院报到点核对身份、提交《新生信息确认表》并领取材料袋，再到活动中心二层办理宿舍入住登记。校园卡激活和学费缴纳确认改为 9 月 1 日至 9 月 5 日在新生服务网线上办理，现场不再受理。\n四、接站安排\n报到当天学校在青禾站、青禾南站设有新生接站点，接站时间为 7:00 至 18:00。随行家长可在志愿者引导下到大学生活动中心三层休息区等候。",
+   "effective_on": "2026-12-01"
+  },
+  {
+   "document": "qinghe-exchange-en",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "Exchange Programme Application Guide",
+   "category": "政策",
+   "keywords": [
+    "exchange programme",
+    "exchange student",
+    "交换生",
+    "交换生项目",
+    "境外交流",
+    "国际处"
+   ],
+   "publisher": "Qinghe University International Programmes Office",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/exchange-en/v1",
+   "body": "1. Eligibility\nExchange placements are open to second- and third-year undergraduates with a cumulative GPA of 3.0 or above and no unresolved disciplinary record.\n2. Application materials\nApplicants must submit the following through the International Programmes Office (IPO) portal:\na. the online application form;\nb. a study plan of about 500 words;\nc. an official transcript issued by the Academic Affairs Office;\nd. one letter of recommendation from a course instructor.\nAll materials must be uploaded as PDF files. Paper copies are not accepted.\n3. Deadlines\nApplications for the autumn semester close on 15 March; applications for the spring semester close on 15 October. Late applications are not reviewed.\n4. Next steps\nWithin ten working days after the deadline, the IPO reviews the applications and publishes the nomination list on the IPO portal. Nominated students attend a pre-departure briefing and sign the exchange agreement at the IPO office (Student Centre, Room 204).",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-exchange-en",
+   "source": "synthetic-qinghe",
+   "version": "v2",
+   "title": "Exchange Programme Application Guide (2026/27)",
+   "category": "政策",
+   "keywords": [
+    "exchange programme",
+    "exchange student",
+    "交换生",
+    "交换生项目",
+    "境外交流",
+    "国际处"
+   ],
+   "publisher": "Qinghe University International Programmes Office",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/exchange-en/v2",
+   "body": "1. Eligibility\nExchange placements are open to second- and third-year undergraduates with a cumulative GPA of 3.0 or above and no unresolved disciplinary record.\n2. Application materials\nApplicants must upload the following to the International Programmes Office (IPO) portal:\na. the online application form;\nb. a study plan of about 500 words;\nc. an official transcript issued by the Academic Affairs Office;\nd. a copy of an English-language certificate (IELTS 6.0, TOEFL 80 or an equivalent score) for placements taught in English.\nSince the 2026/27 academic year a letter of recommendation is no longer required. All materials must be uploaded as PDF files. Paper copies are not accepted.\n3. Deadlines\nApplications for the autumn semester close on 15 March; applications for the spring semester close on 15 October. Late applications are not reviewed.\n4. Next steps\nWithin ten working days after the deadline, the IPO publishes the nomination list on the IPO portal. Nominated students sign the exchange agreement online through the IPO portal and attend the online pre-departure briefing.",
+   "effective_on": "2026-12-01"
+  },
+  {
+   "document": "qinghe-summer-school-en",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "International Summer School Application Notes",
+   "category": "政策",
+   "keywords": [
+    "summer school",
+    "暑期学校",
+    "国际暑期项目",
+    "暑期课程"
+   ],
+   "publisher": "Qinghe University International Programmes Office",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/summer-school-en/v1",
+   "body": "1. Programme dates\nThe four-week International Summer School runs from 6 July to 31 July at the Qinghe campus.\n2. Application materials\nApplicants upload the summer school application form, proof of English proficiency (CET-6, IELTS 6.0 or an equivalent score) and a 200-word statement of purpose to the Summer School portal. One letter of recommendation is optional.\n3. Deadlines\nApplications close on 30 April. The result is published within fifteen working days.\n4. Next steps\nAdmitted students pay a deposit of CNY 1,000 at the Finance Office within two weeks of receiving the offer letter; the remaining tuition is due before 10 June.",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-exchange-funding",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学学生赴境外交流资助办法",
+   "category": "政策",
+   "keywords": [
+    "境外交流资助",
+    "交流资助",
+    "交换生资助",
+    "资助申请"
+   ],
+   "publisher": "青禾大学国际处、财务处",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/exchange-funding/v1",
+   "body": "参加交换生项目、暑期学校等境外交流活动的全日制学生，可以申请境外交流资助。资助申请须提交《境外交流资助申请表》、交流项目录取通知或外方邀请函、费用预算说明，由国际处与财务处联合审核。\n资助每学年 3 月和 10 月各受理一次，审核结果公示 5 个工作日后发放至学生银行卡。资助申请与交流项目申请分别提交，项目申请材料不作为资助申请材料。",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-internship-policy",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学学生实习证明办理规定",
+   "category": "政策",
+   "keywords": [
+    "实习证明",
+    "申请材料"
+   ],
+   "publisher": "青禾大学教务处",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/internship-policy/v1",
+   "body": "第一条 为规范学生实习证明办理，依据学校有关规定制定本规定。\n第二条 在读本科生、研究生申请实习证明，须填写《青禾大学实习证明申请表》，并附实习单位出具、加盖公章的《实习单位确认单》，纸质材料交至所在学院教学办公室。\n第三条 学院教学办公室收到材料后 2 个工作日内完成审核，审核通过后开具实习证明。\n第四条 本规定自 2026 年 3 月 1 日起施行，由青禾大学教务处负责解释。",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-scholarship",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学学生奖学金评定办法",
+   "category": "政策",
+   "keywords": [
+    "奖学金",
+    "奖学金申请",
+    "评定"
+   ],
+   "publisher": "青禾大学学生工作部",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/scholarship/v1",
+   "body": "奖学金每学年评定一次。申请奖学金的学生须在 9 月 20 日前向所在学院提交《奖学金申请表》、上一学年成绩单和获奖证书复印件，学院评审小组于 10 月中旬完成初审并公示 3 个工作日。\n国家奖学金由学生工作部组织复审，校级奖学金由学院直接确定等第。奖学金申请材料由学院辅导员统一收取，不接受个人向学生工作部递交。",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-hardship",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学家庭经济困难学生认定工作细则",
+   "category": "政策",
+   "keywords": [
+    "困难认定",
+    "家庭经济困难",
+    "认定申请"
+   ],
+   "publisher": "青禾大学学生资助管理中心",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/hardship/v1",
+   "body": "申请家庭经济困难认定的学生须在每学年 9 月提交《家庭经济困难学生认定申请表》和家庭经济状况核查授权书，低保、建档立卡等学生另附相应证明材料。\n认定工作由班级评议小组、学院认定工作组和学校学生资助管理中心三级审核，认定结果有效期为一学年。通过认定的学生方可申请助学金和助学贷款。",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-suspension",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学本科生休学与复学办理指引",
+   "category": "办事指引",
+   "keywords": [
+    "休学",
+    "复学",
+    "休学申请"
+   ],
+   "publisher": "青禾大学教务处",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/suspension/v1",
+   "body": "学生申请休学须提交《休学申请表》、家长同意书和医院诊断证明（因病休学者），经学院审核、教务处批准后办理离校手续。休学期限一般为一年，最长不超过两年。\n休学期满申请复学的学生，须在开学前两周向教务处提交《复学申请表》和县级以上医院康复证明。",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-dorm-change",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学学生宿舍调整管理办法",
+   "category": "政策",
+   "keywords": [
+    "宿舍调整",
+    "调换宿舍",
+    "宿舍"
+   ],
+   "publisher": "青禾大学学生公寓管理中心",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/dorm-change/v1",
+   "body": "学生申请调整宿舍须提交《宿舍调整申请表》，说明调整原因并经辅导员签署意见，到学生公寓管理中心（学生公寓 1 号楼 101 室）登记。每学期第 1 至第 2 周集中受理，其他时间原则上不予办理。\n因身体等特殊原因需要调整的，须附医院证明。",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-club-founding",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学学生社团成立登记办法",
+   "category": "政策",
+   "keywords": [
+    "社团成立",
+    "学生社团",
+    "成立申请"
+   ],
+   "publisher": "青禾大学校团委",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/club-founding/v1",
+   "body": "申请成立学生社团须提交成立申请表、社团章程、指导教师意见书和发起人名单（不少于 15 名学生），报校团委审批。校团委在 10 个工作日内完成审核并组织答辩。\n经批准筹备的社团有 3 个月筹备期，筹备期满后予以注册登记。",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-volunteer-hours",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学学生志愿服务时长认定办法",
+   "category": "政策",
+   "keywords": [
+    "志愿服务",
+    "志愿时长",
+    "时长认定"
+   ],
+   "publisher": "青禾大学校团委",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/volunteer-hours/v1",
+   "body": "学生申请志愿服务时长认定须提交《志愿服务时长认定表》、活动组织方签字盖章的服务证明和活动名单，由学院青年志愿者协会每月末汇总后报校团委认定。\n时长在志愿服务系统中记录，作为评奖评优的参考。",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-major-change",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学本科生转专业实施办法",
+   "category": "政策",
+   "keywords": [
+    "转专业",
+    "专业调整"
+   ],
+   "publisher": "青禾大学教务处",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/major-change/v1",
+   "body": "申请转专业的学生须在每学年第二学期第 8 至第 10 周提交《转专业申请表》、当前成绩单和接收学院考核意见。接收学院组织笔试或面试，按考核成绩择优录取。\n每位学生在校期间只能申请转专业一次。",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-enrollment-certificate",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学在读证明与毕业证明办理指引",
+   "category": "办事指引",
+   "keywords": [
+    "在读证明",
+    "毕业证明",
+    "证明办理"
+   ],
+   "publisher": "青禾大学教务处",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/enrollment-certificate/v1",
+   "body": "学生办理在读证明须提交《证明办理申请表》和身份证复印件，学院教务员审核后盖章。申请后 1 个工作日到所在学院办公室领取。\n毕业证明由校友本人提交申请表和学位证书复印件，到行政楼 203 室办理。",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-student-loan",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学校园地国家助学贷款申请指引",
+   "category": "办事指引",
+   "keywords": [
+    "助学贷款",
+    "国家助学贷款",
+    "贷款申请"
+   ],
+   "publisher": "青禾大学学生资助管理中心",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/student-loan/v1",
+   "body": "申请校园地国家助学贷款的学生须提交贷款申请表、本人身份证复印件、录取通知书或学生证复印件和共同借款人身份证复印件，到学生资助管理中心（行政楼 105 室）现场确认。\n贷款申请每年 9 月至 10 月集中受理，经银行审批后签订借款合同。",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-orientation-education",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学 2026 级新生入学教育安排",
+   "category": "政策",
+   "keywords": [
+    "入学教育",
+    "新生教育"
+   ],
+   "publisher": "青禾大学学生工作部",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/orientation-education/v1",
+   "body": "新生入学教育于 9 月 7 日至 9 月 9 日进行，内容包括校史校情介绍、安全教育、图书馆使用培训和专业思想教育，地点为大学生活动中心报告厅。\n新生凭校园卡入场，考勤纳入新生必修环节。各学院另行组织专业见面会。",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-military-training",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学 2026 级学生军训安排",
+   "category": "政策",
+   "keywords": [
+    "军训",
+    "新生军训"
+   ],
+   "publisher": "青禾大学学生工作部",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/military-training/v1",
+   "body": "军训时间为 9 月 10 日至 9 月 24 日，地点在东区田径场。参训学生须自备运动鞋、水杯和防晒用品，统一穿着学校发放的军训服。\n因身体原因不能参训的学生，凭医院证明申请缓训或免训。",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-dorm-checkin",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学学生宿舍入住须知",
+   "category": "政策",
+   "keywords": [
+    "宿舍入住",
+    "入住登记",
+    "新生入住"
+   ],
+   "publisher": "青禾大学学生公寓管理中心",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/dorm-checkin/v1",
+   "body": "新生入住宿舍时须出示录取通知书和身份证，到宿管员处登记并领取钥匙，入住当日完成设施检查登记。\n住宿费按学年缴纳，可在校园卡服务中心或线上缴费平台缴纳。宿舍调整须按宿舍调整管理办法申请。",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-student-status-registration",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学新生学籍电子注册办法",
+   "category": "政策",
+   "keywords": [
+    "学籍注册",
+    "电子注册",
+    "学籍信息"
+   ],
+   "publisher": "青禾大学教务处",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/student-status-registration/v1",
+   "body": "新生报到后，教务处依据报到信息和学历信息进行学籍电子注册。新生须在 9 月 30 日前登录教务系统核对个人学籍信息，发现错误及时到学院教务员处更正。\n未按期报到且未请假的新生，按取消入学资格处理。",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-household-transfer",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学学生户口迁移办理说明",
+   "category": "办事指引",
+   "keywords": [
+    "户口迁移",
+    "集体户",
+    "户口"
+   ],
+   "publisher": "青禾大学保卫处",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/household-transfer/v1",
+   "body": "新生可自愿办理户口迁入学校集体户。办理时须携带录取通知书、身份证和户口迁移证，到保卫处户籍窗口（行政楼 108 室）登记。\n户口迁移证由生源地派出所开具，有效期 30 天。毕业生离校时须将户口迁出。",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-organization-transfer",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学新生党团组织关系转接指引",
+   "category": "办事指引",
+   "keywords": [
+    "组织关系转接",
+    "党团关系"
+   ],
+   "publisher": "青禾大学党委组织部",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/organization-transfer/v1",
+   "body": "新生党员须携带党组织关系介绍信，到所在学院党委秘书处办理转入；新生团员须携带团员证和入团志愿书，在智慧团建系统发起组织关系转接。\n办理时间为 9 月 6 日至 9 月 30 日。",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-training-exemption",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学学生军训免训与缓训申请办法",
+   "category": "政策",
+   "keywords": [
+    "军训免训",
+    "缓训",
+    "免训申请"
+   ],
+   "publisher": "青禾大学学生工作部",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/training-exemption/v1",
+   "body": "申请军训免训或缓训的学生须提交《军训免（缓）训申请表》、县级以上医院诊断证明和辅导员意见，报学生工作部审批。\n批准免训的学生须参加军事理论课学习并参加考核。",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-green-channel",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学新生入学绿色通道实施办法",
+   "category": "政策",
+   "keywords": [
+    "绿色通道",
+    "新生入学",
+    "缓缴学费"
+   ],
+   "publisher": "青禾大学学生资助管理中心",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/green-channel/v1",
+   "body": "家庭经济困难新生可在报到时通过绿色通道先办理入学手续。申请时须提交《绿色通道申请表》，学院资助专员核实后予以登记，缓缴学费和住宿费。\n入学后学生须按规定申请困难认定和助学贷款。",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-tuition",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学学生学费与住宿费缴纳办法",
+   "category": "政策",
+   "keywords": [
+    "学费缴纳",
+    "住宿费",
+    "缴费"
+   ],
+   "publisher": "青禾大学财务处",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/tuition/v1",
+   "body": "新生学费和住宿费可通过新生服务网在线缴纳，也可在报到当日到财务处现场缴费点办理。学校原则上不收取现金。\n缴费后可在财务处网站下载电子票据。",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-textbook",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学教材订购与领取办法",
+   "category": "政策",
+   "keywords": [
+    "教材领取",
+    "教材订购"
+   ],
+   "publisher": "青禾大学教务处",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/textbook/v1",
+   "body": "教材由学生自愿订购。新生教材于报到当日在各学院教材发放点凭教材订购确认单领取，老生教材于每学期开学第一周在校内教材服务中心领取。\n多领或漏领的，两周内到教材服务中心调换。",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-orientation-volunteers",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "2026 年迎新志愿者招募",
+   "category": "活动",
+   "keywords": [
+    "迎新志愿者",
+    "志愿者招募",
+    "迎新"
+   ],
+   "publisher": "青禾大学校团委",
+   "audience": "青禾大学大二及以上学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/orientation-volunteers/v1",
+   "body": "校团委面向大二及以上学生招募迎新志愿者，负责 9 月 6 日在青禾站、青禾南站和校门口的接站与引导。志愿者须参加 9 月 5 日下午的培训，报到当天 7:00 前到岗。\n招募 9 月 1 日截止，名额 300 人。",
+   "effective_on": "2026-01-01",
+   "activity_at": "2026-09-06T07:00:00+08:00",
+   "location": "青禾大学各迎新点"
+  },
+  {
+   "document": "qinghe-international-office",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学国际处办公时间与联系方式",
+   "category": "办事指引",
+   "keywords": [
+    "国际处",
+    "国际处办公时间",
+    "外事咨询"
+   ],
+   "publisher": "青禾大学国际处",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/international-office/v1",
+   "body": "国际处（International Programmes Office）办公地点为学生中心 204 室，办公时间为工作日 8:30 至 17:00。国际处负责交换生项目、暑期学校、境外交流资助和来华交流等事项的咨询，各项目申请均通过国际处门户在线提交。",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-global-buddy",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学国际学生伙伴项目说明",
+   "category": "政策",
+   "keywords": [
+    "国际学生伙伴",
+    "伙伴项目",
+    "国际学生"
+   ],
+   "publisher": "青禾大学国际处",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/global-buddy/v1",
+   "body": "国际学生伙伴项目面向全校学生招募志愿者，与来华交换的国际学生结对，帮助其适应校园生活。申请者须提交报名表和英文自我介绍，经国际处面试后录用，服务一学期。\n项目不涉及我校学生赴外交流。",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-graduate-overseas",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学研究生赴境外研修管理规定",
+   "category": "政策",
+   "keywords": [
+    "境外研修",
+    "研究生出国",
+    "研修计划"
+   ],
+   "publisher": "青禾大学研究生院",
+   "audience": "青禾大学研究生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/graduate-overseas/v1",
+   "body": "研究生赴境外研修须提交研修计划、导师推荐信和外方邀请函，经导师同意、学院审核后报研究生院审批。研修期限一般为 3 至 12 个月。\n本科生交流项目由国际处管理，不适用本规定。",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-stamp-booking",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学行政公章使用申请与盖章预约办法",
+   "category": "办事指引",
+   "keywords": [
+    "盖章预约",
+    "公章使用",
+    "用印"
+   ],
+   "publisher": "青禾大学校长办公室",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/stamp-booking/v1",
+   "body": "校内单位或个人使用学校行政公章，须提前 2 个工作日在 OA 系统提交用印申请单，经部门负责人审批后，到行政楼 205 室盖章窗口办理。\n盖章窗口开放时间为每周三上午 9:00 至 11:30，取号办理。",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-display-booking",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学图书馆展厅展柜使用预约办法",
+   "category": "办事指引",
+   "keywords": [
+    "展柜预约",
+    "展厅预约",
+    "展柜"
+   ],
+   "publisher": "青禾大学图书馆",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/display-booking/v1",
+   "body": "图书馆一层展厅展柜供师生展示学生作品和社团文化使用，须提前 3 个工作日在图书馆服务台登记预约，凭预约编号当天到服务台领取展柜钥匙，使用完毕当日归还。\n展柜不得存放个人物品。",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-lab-training",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学实验室安全培训与准入规定",
+   "category": "政策",
+   "keywords": [
+    "实验培训",
+    "实验室安全",
+    "实验室准入"
+   ],
+   "publisher": "青禾大学实验室与设备管理处",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/lab-training/v1",
+   "body": "进入实验室的学生须先完成实验室安全培训并考核合格。实验课学生须提前 15 分钟到场签到，听取教师讲解安全注意事项后方可开始操作。\n未签到或迟到的学生不得进入实验室。",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-campus-tour",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学校园参观预约办法",
+   "category": "办事指引",
+   "keywords": [
+    "校园参观",
+    "园区导览",
+    "参观预约"
+   ],
+   "publisher": "青禾大学保卫处",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/campus-tour/v1",
+   "body": "校园参观路线图在校园服务网“校园导览”栏目查看。个人参观无需预约；团体参观（20 人以上）须提前 3 个工作日在校园服务网提交预约申请，经保卫处审核后入校。",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-campus-card",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学校园卡使用说明",
+   "category": "办事指引",
+   "keywords": [
+    "校园卡",
+    "校园卡充值",
+    "挂失"
+   ],
+   "publisher": "青禾大学信息化建设办公室",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/campus-card/v1",
+   "body": "校园卡可在校内食堂、超市、图书馆和洗浴中心使用。校园卡支持在校园卡服务中心和校园卡 App 充值，单日消费超过 200 元须输入密码。\n校园卡遗失后须立即在 App 挂失，再到服务中心补办。",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-shuttle",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学校园班车运行时刻表",
+   "category": "办事指引",
+   "keywords": [
+    "校车",
+    "班车",
+    "校园班车"
+   ],
+   "publisher": "青禾大学后勤保障处",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/shuttle/v1",
+   "body": "校内班车分为东线、西线两条线路，运行时间为工作日 7:00 至 21:00，每 30 分钟一班，周末和节假日停开。\n班车路线和到站时间可在校园服务网查询。",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-library-rules",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学图书馆借阅规则",
+   "category": "政策",
+   "keywords": [
+    "图书馆",
+    "借阅规则",
+    "图书续借"
+   ],
+   "publisher": "青禾大学图书馆",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/library-rules/v1",
+   "body": "本科生每次可借图书 10 册，借期 30 天，可续借 2 次。图书逾期按每册每天 0.1 元收取滞纳金。\n借阅和续借可在图书馆自助机或图书馆网站办理。",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-internship-agreement",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学学生实习协议签订与备案办法",
+   "category": "政策",
+   "keywords": [
+    "实习协议",
+    "实习备案",
+    "校外实习"
+   ],
+   "publisher": "青禾大学教务处",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/internship-agreement/v1",
+   "body": "学生参加校外实习前，须由学生、实习单位和学校三方签订实习协议。协议在实习管理系统中填写，经学院实习负责人审核后备案。\n实习结束后，实习单位在系统中完成鉴定。",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-career-website",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学就业信息网使用说明",
+   "category": "官方入口",
+   "keywords": [
+    "就业信息网",
+    "校园招聘",
+    "就业手续"
+   ],
+   "publisher": "青禾大学就业指导中心",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/career-website/v1",
+   "body": "就业信息网发布校园招聘公告、宣讲会安排和就业政策。学生使用学号登录后可投递简历、预约就业咨询。\n就业证明、报到证相关业务在就业信息网“手续办理”栏目申请。",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-academic-calendar",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学 2026—2027 学年校历",
+   "category": "政策",
+   "keywords": [
+    "校历",
+    "学期安排",
+    "考试周"
+   ],
+   "publisher": "青禾大学教务处",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/academic-calendar/v1",
+   "body": "秋季学期 9 月 6 日开学，9 月 7 日上课，1 月 18 日至 1 月 29 日期末考试，1 月 30 日放寒假。\n春季学期 2 月 22 日上课，7 月 5 日至 7 月 16 日期末考试。法定节假日按国家规定安排。",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-exam-rules",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学课程考核与考试纪律规定",
+   "category": "政策",
+   "keywords": [
+    "考试纪律",
+    "课程考核",
+    "考试"
+   ],
+   "publisher": "青禾大学教务处",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/exam-rules/v1",
+   "body": "学生须凭学生证或校园卡参加考试，开考 15 分钟后不得入场。携带具有存储或通讯功能电子设备的，按考试违纪处理。\n考试违纪记入学生诚信档案。",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-course-selection",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学本科生选课管理办法",
+   "category": "政策",
+   "keywords": [
+    "选课",
+    "补退选",
+    "课程"
+   ],
+   "publisher": "青禾大学教务处",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/course-selection/v1",
+   "body": "选课分为预选、正选和补退选三个阶段。预选阶段容量不限，正选阶段超出容量的课程按年级优先抽签。补退选时间为开学第 1 至第 2 周。\n必修课不及格须在下一年度重修。",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-grade-appeal",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学课程成绩复核申请办法",
+   "category": "政策",
+   "keywords": [
+    "成绩复核",
+    "成绩异议",
+    "复核申请"
+   ],
+   "publisher": "青禾大学教务处",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/grade-appeal/v1",
+   "body": "学生对课程成绩有异议的，可在成绩公布后 10 个工作日内提交《成绩复核申请表》，经学院教务员审核后由开课单位复核。\n复核仅核查评分登记和合分是否有误，不重新评阅答卷。",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-academic-warning",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学本科生学业预警实施办法",
+   "category": "政策",
+   "keywords": [
+    "学业预警",
+    "学分预警"
+   ],
+   "publisher": "青禾大学教务处",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/academic-warning/v1",
+   "body": "一学期不及格学分达到 6 学分的学生予以学业预警，学院通知学生本人和家长。达到 12 学分的予以留级预警。\n受到预警的学生须制定学习计划，辅导员每月跟踪一次。",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-attendance-leave",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学本科生考勤与请假管理办法",
+   "category": "政策",
+   "keywords": [
+    "请假",
+    "考勤",
+    "销假"
+   ],
+   "publisher": "青禾大学教务处",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/attendance-leave/v1",
+   "body": "学生请假 3 天以内的由辅导员审批，3 天以上 7 天以内的由学院分管领导审批，7 天以上的报教务处备案。请假期满须及时销假。\n一学期缺课超过某门课程学时三分之一的，不得参加该课程考核。",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-double-degree",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学辅修专业与辅修学士学位管理办法",
+   "category": "政策",
+   "keywords": [
+    "辅修",
+    "辅修学位",
+    "双学位"
+   ],
+   "publisher": "青禾大学教务处",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/double-degree/v1",
+   "body": "主修专业成绩良好、学有余力的二年级本科生可申请修读辅修专业。申请须提交《辅修专业申请表》，经主修学院和开设学院审核。\n辅修课程安排在晚间和周末。",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-innovation-credit",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学创新创业实践学分认定办法",
+   "category": "政策",
+   "keywords": [
+    "创新创业学分",
+    "学科竞赛",
+    "实践学分"
+   ],
+   "publisher": "青禾大学教务处",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/innovation-credit/v1",
+   "body": "学科竞赛获奖、大学生创新创业训练计划和发表论文可申请认定创新创业实践学分。认定每学期第 12 周受理一次，学生须提交获奖证书、立项通知书或论文首页复印件。",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-english-test",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学全国大学英语四、六级考试报名通知",
+   "category": "政策",
+   "keywords": [
+    "四六级",
+    "英语考试",
+    "CET"
+   ],
+   "publisher": "青禾大学教务处",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/english-test/v1",
+   "body": "下半年笔试考试时间为 12 月 12 日，报名时间为 9 月下旬。学生登录全国大学英语四、六级考试报名网站报名，报名费由学校统一代扣。\n缺考学生停考一次。",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-computer-test",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学全国计算机等级考试报考说明",
+   "category": "政策",
+   "keywords": [
+    "计算机等级考试",
+    "等级考试"
+   ],
+   "publisher": "青禾大学教务处",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/computer-test/v1",
+   "body": "全国计算机等级考试每年开考 3 月和 9 月两次。在校生在考点报名系统报名，考试地点为主教学楼机房。\n合格证书在考后 60 天到教务处领取。",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-psych-appointment",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学心理咨询预约指南",
+   "category": "办事指引",
+   "keywords": [
+    "心理咨询",
+    "心理预约"
+   ],
+   "publisher": "青禾大学心理健康教育中心",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/psych-appointment/v1",
+   "body": "心理健康教育中心为学生提供免费心理咨询服务，地点为学生中心 306 室。学生通过学生心理健康系统预约，工作日 8:30 至 17:00 可约。\n首次咨询须提前 10 分钟到前台登记。",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-medical",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学校医院就诊须知",
+   "category": "办事指引",
+   "keywords": [
+    "校医院",
+    "就诊",
+    "转诊"
+   ],
+   "publisher": "青禾大学校医院",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/medical/v1",
+   "body": "校医院门诊时间为 8:00 至 21:00，急诊 24 小时开放。就诊时携带校园卡挂号。\n校医院不能处理的疾病由值班医生开具转诊单。",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-lost-found",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学失物招领服务说明",
+   "category": "办事指引",
+   "keywords": [
+    "失物招领",
+    "拾物"
+   ],
+   "publisher": "青禾大学学生工作部",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/lost-found/v1",
+   "body": "校内拾到的物品统一交至学生活动中心 102 室失物招领处登记。学生凭有效证件认领，描述物品特征核对无误后领回。\n无人认领的物品保存 3 个月。",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-wifi",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学校园网开户与使用说明",
+   "category": "办事指引",
+   "keywords": [
+    "校园网",
+    "网络开户",
+    "WiFi"
+   ],
+   "publisher": "青禾大学信息化建设办公室",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/wifi/v1",
+   "body": "学生使用学号在校园网自助服务系统开户，初始密码为身份证后 6 位。校园网覆盖教学区、图书馆和宿舍区，每账号同时在线设备不超过 3 台。",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-email",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学学生邮箱申请与使用规定",
+   "category": "办事指引",
+   "keywords": [
+    "学生邮箱",
+    "邮箱"
+   ],
+   "publisher": "青禾大学信息化建设办公室",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/email/v1",
+   "body": "学校为每名学生提供以学号命名的邮箱，在校园服务网自助开通。邮箱容量为 10 GB，毕业后保留 6 个月。\n邮箱用于接收教务和学院通知。",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-activity-room",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学学生活动室预约办法",
+   "category": "办事指引",
+   "keywords": [
+    "活动室预约",
+    "活动室"
+   ],
+   "publisher": "青禾大学校团委",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/activity-room/v1",
+   "body": "学生活动中心的活动室供学生组织和班级使用，须提前 5 个工作日在学生活动中心 101 室登记预约。\n活动室内禁止使用大功率电器，使用后须恢复原状。",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-parking",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学校园机动车入校管理规定",
+   "category": "政策",
+   "keywords": [
+    "机动车入校",
+    "停车",
+    "车辆"
+   ],
+   "publisher": "青禾大学保卫处",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/parking/v1",
+   "body": "教职工车辆凭校园卡在门禁系统登记入校。学生车辆原则上不予办理入校。\n外来车辆须由接待单位在访客系统预约。",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-insurance",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学学生参加城乡居民基本医疗保险指南",
+   "category": "办事指引",
+   "keywords": [
+    "医保参保",
+    "学生医保",
+    "保险"
+   ],
+   "publisher": "青禾大学校医院",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/insurance/v1",
+   "body": "在校学生可自愿参加学校所在地的城乡居民基本医疗保险。参保学生须提交身份证复印件和一寸证件照 1 张，到校医院医保窗口办理，每年 9 月至 10 月集中受理。",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-foreign-competition",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学英语演讲比赛报名通知",
+   "category": "活动",
+   "keywords": [
+    "英语演讲比赛",
+    "演讲比赛"
+   ],
+   "publisher": "青禾大学外国语学院",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/foreign-competition/v1",
+   "body": "第 12 届青禾大学英语演讲比赛以“我与世界”为主题，面向全体本科生。初赛 10 月 18 日在外国语学院报告厅举行，报名截止 10 月 10 日。",
+   "effective_on": "2026-01-01",
+   "activity_at": "2026-10-18T14:00:00+08:00",
+   "location": "外国语学院报告厅"
+  },
+  {
+   "document": "qinghe-lecture-0915",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "“人工智能与职业发展”专题讲座",
+   "category": "活动",
+   "keywords": [
+    "专题讲座",
+    "人工智能讲座",
+    "讲座"
+   ],
+   "publisher": "青禾大学校团委",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/lecture-0915/v1",
+   "body": "图书馆报告厅举办“人工智能与职业发展”专题讲座，主讲人为计算机学院教授。讲座 9 月 15 日 19:00 开始，学生通过第二课堂系统报名，计第二课堂学分 0.1 分。",
+   "effective_on": "2026-01-01",
+   "activity_at": "2026-09-15T19:00:00+08:00",
+   "location": "图书馆报告厅"
+  },
+  {
+   "document": "qinghe-job-fair-0920",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "2027 届毕业生秋季校园招聘会",
+   "category": "活动",
+   "keywords": [
+    "校园招聘会",
+    "招聘会",
+    "秋招"
+   ],
+   "publisher": "青禾大学就业指导中心",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/job-fair-0920/v1",
+   "body": "学校体育馆（主馆）举行 2027 届毕业生秋季校园招聘会，预计 200 家用人单位参加。学生凭学生证入场，简历可在就业信息网提前投递。",
+   "effective_on": "2026-01-01",
+   "activity_at": "2026-09-20T09:00:00+08:00",
+   "location": "青禾大学体育馆主馆"
+  },
+  {
+   "document": "qinghe-club-fair",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "2026 年学生社团招新活动",
+   "category": "活动",
+   "keywords": [
+    "社团招新",
+    "百团大战",
+    "社团"
+   ],
+   "publisher": "青禾大学校团委",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/club-fair/v1",
+   "body": "百团大战社团招新在东区广场举行，全校 80 余家学生社团现场招新。新生可现场登记加入，每人最多加入 3 个社团。",
+   "effective_on": "2026-01-01",
+   "activity_at": "2026-09-12T10:00:00+08:00",
+   "location": "东区广场"
+  },
+  {
+   "document": "qinghe-sports-meet",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学 2026 年秋季运动会通知",
+   "category": "活动",
+   "keywords": [
+    "运动会",
+    "校运会"
+   ],
+   "publisher": "青禾大学体育部",
+   "audience": "青禾大学全体学生",
+   "department": "",
+   "audience_roles": [
+    "student",
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/sports-meet/v1",
+   "body": "秋季运动会于 10 月 24 日至 10 月 25 日在东区田径场举行。学生以学院为单位报名，报名截止 10 月 10 日。",
+   "effective_on": "2026-01-01",
+   "activity_at": "2026-10-24T08:00:00+08:00",
+   "location": "东区田径场"
+  },
+  {
+   "document": "qinghe-counselor-note",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学辅导员谈心谈话记录工作提示",
+   "category": "工作资料",
+   "keywords": [
+    "谈心谈话",
+    "工作记录"
+   ],
+   "publisher": "青禾大学学生工作部",
+   "audience": "青禾大学信息学院辅导员",
+   "department": "信息学院",
+   "audience_roles": [
+    "teacher"
+   ],
+   "position": "辅导员",
+   "original_url": "https://example.invalid/qinghe/counselor-note/v1",
+   "body": "辅导员每学期与所带学生开展谈心谈话。谈话记录须在谈话结束后 3 个工作日内录入青禾大学学生工作系统，纸质记录由学院辅导员工作室留存备查。",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-counselor-handbook",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学辅导员基础工作清单",
+   "category": "工作资料",
+   "keywords": [
+    "辅导员工作",
+    "工作清单",
+    "主题班会"
+   ],
+   "publisher": "青禾大学学生工作部",
+   "audience": "青禾大学辅导员",
+   "department": "",
+   "audience_roles": [
+    "teacher"
+   ],
+   "position": "辅导员",
+   "original_url": "https://example.invalid/qinghe/counselor-handbook/v1",
+   "body": "辅导员每学期初更新所带学生联系台账，每月至少走访学生宿舍 1 次，每学期组织主题班会不少于 2 次，并在期末提交工作总结。",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-academic-staff-note",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学教学秘书期末成绩录入提示",
+   "category": "工作资料",
+   "keywords": [
+    "成绩录入",
+    "教学秘书",
+    "期末成绩"
+   ],
+   "publisher": "青禾大学教务处",
+   "audience": "青禾大学信息学院教学秘书",
+   "department": "信息学院",
+   "audience_roles": [
+    "teacher"
+   ],
+   "position": "教务员",
+   "original_url": "https://example.invalid/qinghe/academic-staff-note/v1",
+   "body": "教学秘书须在考试结束后 5 个工作日内完成成绩录入，并核对缓考、缺考名单。成绩提交后需修改的，填写《成绩更正审批表》报教务处审批。",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-counselor-visit-mech",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学机械工程学院辅导员家访工作提示",
+   "category": "工作资料",
+   "keywords": [
+    "家访",
+    "辅导员家访",
+    "家访记录"
+   ],
+   "publisher": "青禾大学机械工程学院",
+   "audience": "青禾大学机械工程学院辅导员",
+   "department": "机械工程学院",
+   "audience_roles": [
+    "teacher"
+   ],
+   "position": "辅导员",
+   "original_url": "https://example.invalid/qinghe/counselor-visit-mech/v1",
+   "body": "辅导员开展家访后，须在 1 周内整理家访记录，经学院学生工作办公室审阅后归档。",
+   "effective_on": "2026-01-01"
+  },
+  {
+   "document": "qinghe-college-affairs-minutes",
+   "source": "synthetic-qinghe",
+   "version": "v1",
+   "title": "青禾大学信息学院学生工作例会纪要（第 9 周）",
+   "category": "工作资料",
+   "keywords": [
+    "学工例会",
+    "例会纪要"
+   ],
+   "publisher": "青禾大学信息学院学生工作办公室",
+   "audience": "青禾大学信息学院教师",
+   "department": "信息学院",
+   "audience_roles": [
+    "teacher"
+   ],
+   "position": "",
+   "original_url": "https://example.invalid/qinghe/college-affairs-minutes/v1",
+   "body": "本周重点：核对 2026 级新生学籍信息，完成学业预警学生谈话，布置秋季运动会报名。",
+   "effective_on": "2026-01-01"
+  }
+ ]
+}
