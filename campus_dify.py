@@ -155,8 +155,8 @@ def configuration():
             threshold = float(min_score)
         except ValueError:
             threshold = None
-        if threshold is None or not 0 <= threshold <= 1:
-            raise ValueError("DIFY_MIN_SCORE 须为 0 到 1 之间的数字")
+        if threshold is None or not math.isfinite(threshold) or threshold < 0:
+            raise ValueError("DIFY_MIN_SCORE 须为不小于 0 的数字")
     parsed = urlsplit(url)
     if (parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username
             or parsed.password or parsed.query or parsed.fragment or not parsed.path.rstrip("/").endswith("/v1")):
