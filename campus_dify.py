@@ -11,12 +11,17 @@ from urllib.request import Request
 from uuid import UUID
 
 from campus_ai import opener
+from campus_store import normalized
 
 METADATA = "ssap_version"
 INDEXABLE = ("政策", "办事指引", "活动", "工作资料")
 INDEX_LOCK = 0x5353415044494659
 MAX_REPLY = 4 * 1024 * 1024
 MAX_QUERY = 250
+# A rerank model scores near-topic documents alike. When the question itself contains a document's retrieval
+# keyword, that document goes first, but only among documents whose scores are this close to the best one.
+TRUST_MARGIN = 0.05
+TRUST_LENGTH = 3
 
 
 class KnowledgeError(RuntimeError):
@@ -181,6 +186,29 @@ def matched_segments(records, allowed, min_score=None):
             yield score, version_id, content[:1200]
 
 
+def trusted(keywords, question):
+    text = "".join(normalized(question).split())
+    return any(len(term) >= TRUST_LENGTH and term in text
+               for term in ("".join(normalized(word).split()) for word in keywords))
+
+
+def ranked(hits, rows, question, reranked):
+    """At most four documents by their best segment score.
+
+    Only a rerank model's scores are comparable with TRUST_MARGIN; the weighted scores of the integration
+    mode mix BM25 values and are left in Dify's order.
+    """
+    best = {}
+    for score, version_id, _ in sorted(hits, reverse=True):
+        best.setdefault(version_id, score)
+    order = sorted(best, key=best.get, reverse=True)
+    if reranked and order:
+        near = [version_id for version_id in order if best[version_id] >= best[order[0]] - TRUST_MARGIN]
+        trusted_first = [version_id for version_id in near if trusted(rows[version_id]["keywords"], question)]
+        order = trusted_first + [version_id for version_id in near if version_id not in trusted_first] + order[len(near):]
+    return order[:4]
+
+
 def evidence(db, knowledge, eligible, question):
     if not eligible:
         return []
@@ -195,14 +223,17 @@ def evidence(db, knowledge, eligible, question):
         allowed = {str(document): (version_id, str(marker)) for version_id, marker, document in batch}
         records = knowledge.retrieve(question, [marker for _, marker, _ in batch])
         hits.extend(matched_segments(records, allowed, knowledge.min_score))
-    result = {}
+    order = ranked(hits, rows, question, bool(knowledge.provider and knowledge.model))
+    # Dify indexes the title of a longer document as a segment of its own. Such a segment still counts for the
+    # document's rank, but it is shown in its place only when nothing of the text itself was found.
+    excerpts, title_only = {version_id: [] for version_id in order}, {}
     for _, version_id, content in sorted(hits, reverse=True):
-        if version_id not in result:
-            if len(result) == 4:
-                continue
-            result[version_id] = []
-        excerpts = result[version_id]
-        if len(excerpts) < 2 and content not in excerpts:
-            excerpts.append(content)
-    return [dict(rows[version_id], excerpt="\n…\n".join(excerpts))
-            for version_id, excerpts in result.items()]
+        selected = excerpts.get(version_id)
+        if selected is None:
+            continue
+        if content.strip() == rows[version_id]["title"].strip():
+            title_only.setdefault(version_id, content)
+        elif len(selected) < 2 and content not in selected:
+            selected.append(content)
+    return [dict(rows[version_id], excerpt="\n…\n".join(excerpts[version_id] or [title_only.get(version_id, "")]))
+            for version_id in order]
