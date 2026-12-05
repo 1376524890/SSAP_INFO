@@ -2,7 +2,7 @@
 
 | 项目 | 记录 |
 | --- | --- |
-| 本轮复查 | M1 检索质量，2026-12-06（北京时间）。基于 PR #7 的 `0f888c4`，修复代码为 `ac48d7d`，其后只有评测脚本、测试、CI 和文档的提交 |
+| 本轮复查 | M1 检索质量，2026-12-06（北京时间）。基于 PR #7 的 `0f888c4`，修复代码为 `ac48d7d`，其后只有评测脚本、测试、CI 和文档的提交。开工后 PR #6、#7 在 02:01 由仓库负责人合并，main 为 `0b2168b`，内容与 `0f888c4` 相同；本 PR 的 base 随之从 PR #7 的分支改为 main |
 | 本轮结论 | **暂缓**。检索质量的验收条件没有达到，见「尚未通过」；平台逻辑的固定回归和浏览器回归通过 |
 | 上一轮 | 2026-12-05 PR #6、PR #7 的验收记录，见文末。重排模型是本地 `bge-reranker-base`，仓库负责人已认可它用于上一轮验收；它不等于获准用于学校正式资料 |
 
@@ -142,16 +142,20 @@
 
 ## CI
 
-本 PR 是 [PR #9](https://github.com/1376524890/SSAP_INFO/pull/9)。它把两个工作流的 `pull_request` 触发目标扩展到 PR #7 所在的两个分支，所以本 PR 会运行文档检查、Python 回归和浏览器回归。没有使用 `pull_request_target`，不注入密钥。`pull_request` 事件下测试的是 GitHub 生成的合并提交，不是 head。
+本 PR 是 [PR #9](https://github.com/1376524890/SSAP_INFO/pull/9)。两个工作流的 `pull_request` 触发目标原本只有 main，PR #7 的 base 不是 main，所以 PR #6、#7 在合并前没有 CI 记录。本 PR 把 PR #7 所在的两个分支加进触发目标，在 base 还是 `feat/knowledge-model-interface` 时跑通了一次。没有使用 `pull_request_target`，不注入密钥。PR #7 合并后这两个分支名不再有用途，可以删掉。
+
+`pull_request` 事件下测试的是 GitHub 生成的合并提交，不是 head。
 
 | 工作流 | 运行 | 事件 | head | base | 实际执行的提交 | 结果 |
 | --- | --- | --- | --- | --- | --- | --- |
 | Documentation | [47556862364](https://github.com/1376524890/SSAP_INFO/actions/runs/47556862364) | pull_request | `0fd0537` | `0f888c4` | `6bbaae7`，head 合入 base 的合并提交 | 通过 |
 | Campus platform | [47556862403](https://github.com/1376524890/SSAP_INFO/actions/runs/47556862403) | pull_request | `0fd0537` | `0f888c4` | `6bbaae7`，同上 | 通过：Python 回归 13 项；`demo.spec.cjs` 6 项；`knowledge.spec.cjs` 2 项通过、3 项跳过 |
+| Documentation | [47557212937](https://github.com/1376524890/SSAP_INFO/actions/runs/47557212937) | pull_request | `0a4e3e7` | `0f888c4` | `eb61eea`，同上 | 通过 |
+| Campus platform | [47557212989](https://github.com/1376524890/SSAP_INFO/actions/runs/47557212989) | pull_request | `0a4e3e7` | `0f888c4` | `eb61eea`，同上 | 通过：同上 |
 
-`0fd0537` 是修复和测试定稿后的提交。此后只有报告的提交，它触发的运行记在 PR 的评论里。
+`0fd0537` 是修复和测试定稿后的提交，`0a4e3e7` 只改报告。base 改为 main 之后的运行，以及合并后 main 上的运行（`c4422e4`、`0b2168b`，push 事件，都通过），记在 PR 的评论里。
 
-本地用与 CI 相同的启动方式运行过一次：Python 回归 13 项通过；浏览器 6 项和 2 项通过，3 项真实 Dify 用例跳过。托管环境不能访问隔离的 Dify 和模型，真实测试只在这些本地运行里做。PR #7 自身仍然没有 CI 记录。
+本地用与 CI 相同的启动方式运行过一次：Python 回归 13 项通过；浏览器 6 项和 2 项通过，3 项真实 Dify 用例跳过。托管环境不能访问隔离的 Dify 和模型，真实测试只在这些本地运行里做。
 
 ## 尚未通过和没有做的
 
@@ -161,7 +165,7 @@
 - 重排模型：`bge-reranker-v2-m3` 只是本地对照，没有获认可，也没有按平台的完整流程跑过。
 - 中文分词 `gse_ch` 只做了对照测量，没有按平台流程重跑留出集。
 - 真实资料：没有导入，校内模型、身份和 Dify 的授权都未确认。
-- PR #7 自身仍然没有 CI 记录；本 PR 的 CI 不替代它。
+- PR #6、#7 在合并前没有 CI 记录；合并到 main 之后才有。
 
 ## 诊断记录
 
