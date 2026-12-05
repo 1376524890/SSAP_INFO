@@ -20,12 +20,14 @@ def percentile(values, share):
 
 
 def generated_ok(line):
+    """The answer cites the expected source first, in the expected version, and states what the question asks for.
+    Further sources are allowed as long as the expected source is not cited in another version."""
     answer = line["answer"]
     facts = answer["facts"]
     return (answer["mode"] == "generated" and bool(answer["sources"])
-            and answer["sources"][0][0] == line["expected"]
-            and all(document == line["expected"] and version == line["expected_version"]
-                    for document, version in answer["sources"])
+            and tuple(answer["sources"][0]) == (line["expected"], line["expected_version"])
+            and all(version == line["expected_version"] for document, version in answer["sources"]
+                    if document == line["expected"])
             and not facts["must_all"] and not facts["missing"] and not facts["must_not"])
 
 
@@ -65,6 +67,10 @@ def metrics(lines):
         "引用错误版本": [line["id"] for line in lines if line["wrong_version"]],
         "返回无权资料": [line["id"] for line in lines if line["forbidden"]],
         "真实模型回答通过": f"{sum(generated_ok(line) for line in generated)}/{len(generated)}" if generated else "未运行",
+        "真实模型回答耗时（中位数／P95，秒）": (
+            f"{statistics.median(times):.1f}／{percentile(times, 0.95):.1f}"
+            if (times := [line["answer"]["seconds"] for line in lines if "answer" in line]) else "未运行"),
+        "真实模型暂不可用（超时或出错）": [line["id"] for line in lines if line.get("answer", {}).get("mode") == "unavailable"],
         "检索延迟中位数（秒）": round(statistics.median(seconds), 3),
         "检索延迟 P95（秒）": round(percentile(seconds, 0.95), 3),
         "Dify 检索请求（中位数／最大）": f"{statistics.median(requests):g}／{max(requests)}",
@@ -118,8 +124,8 @@ def main():
     for label, path in zip(args.labels, args.files):
         lines = [json.loads(row) for row in Path(path).read_text(encoding="utf-8").splitlines() if row.strip()]
         results[label] = [line for line in lines if "id" in line]
-        run = next((json.loads(row)["run"] for row in Path(path).read_text(encoding="utf-8").splitlines()
-                    if row.strip() and '"run"' in json.loads(row)), {})
+        run = next((parsed["run"] for row in Path(path).read_text(encoding="utf-8").splitlines()
+                    if row.strip() and "run" in (parsed := json.loads(row))), {})
         print(f"\n## {label}\n")
         print("运行信息：", json.dumps(run, ensure_ascii=False))
         table(results[label])

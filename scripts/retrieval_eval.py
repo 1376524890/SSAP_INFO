@@ -15,6 +15,7 @@ are not on one scale: they are recorded side by side as a controlled comparison 
 """
 import argparse
 from collections import Counter
+from dataclasses import replace
 import json
 from pathlib import Path
 import random
@@ -98,7 +99,8 @@ def index_rows(db, dataset):
 
 def load(args):
     wanted = [item for item in read(args.corpus)["documents"] if (item["version"] == "v1") == (args.phase == 1)]
-    keys = {item["document"] + ":" + item["version"] for item in wanted}
+    # Documents of a category the platform does not index never get an index row.
+    keys = {item["document"] + ":" + item["version"] for item in wanted if item["category"] in campus_dify.INDEXABLE}
     knowledge = campus_dify.configuration()
     with identity.connect() as db:
         source = read(args.corpus)["source"]
@@ -136,7 +138,8 @@ def ask(args):
     questions = [item for item in read(args.questions)["questions"] if item["phase"] == args.phase
                  and (not args.only or item["id"] in args.only)]
     profiles = {profile["id"]: profile for profile in corpus["scopes"]}
-    knowledge = campus_dify.configuration()
+    configured = campus_dify.configuration()
+    knowledge = replace(configured, min_score=args.min_score) if args.min_score is not None else configured
     original = campus_dify.Knowledge.request
     counter = Counter()
 
@@ -231,6 +234,7 @@ def main():
     command.add_argument("--phase", type=int, choices=(1, 2), default=1)
     command.add_argument("--repeat", type=int, default=3, help="每题调用平台检索的次数（延迟统计）")
     command.add_argument("--generation", action="store_true", help="同时调用已配置的回答模型")
+    command.add_argument("--min-score", type=float, help="覆盖 DIFY_MIN_SCORE（阈值校准用），不给则用实例配置")
     command.add_argument("--only", nargs="*", help="只运行这些题目编号")
     command = commands.add_parser("crossbatch", help="同一问题按不同分批顺序请求，比较结果是否漂移")
     command.add_argument("questions")
