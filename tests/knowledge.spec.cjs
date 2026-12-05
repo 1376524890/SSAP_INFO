@@ -1,9 +1,13 @@
 const { test, expect } = require('@playwright/test')
-const { execFileSync } = require('node:child_process')
+const { execFileSync, execSync } = require('node:child_process')
 const { randomUUID } = require('node:crypto')
 const { join } = require('node:path')
 const base = 'http://localhost:8080'
 const liveDify = process.env.SSAP_TEST_DIFY === '1'
+const liveGeneration = process.env.SSAP_TEST_GENERATION === '1'
+// Commands that stop and restore the embedding service, used by the outage test.
+const outageCommand = process.env.SSAP_TEST_DIFY_OUTAGE
+const restoreCommand = process.env.SSAP_TEST_DIFY_RESTORE
 test.describe.configure({mode: 'serial'})
 
 function python(args, body) {
@@ -32,6 +36,26 @@ async function ask(page, text) {
 
 function indexStatus() {
   return JSON.parse(python(['campus_operations.py', '--operator', 'browser-fixtures', 'dify-status']))
+}
+
+// Ask through the page and return the /api/questions response.
+async function answered(page, text) {
+  const pending = page.waitForResponse(response =>
+    response.url().includes('/api/questions') && response.request().method() === 'POST')
+  await page.getByLabel('输入问题').fill(text)
+  await page.getByRole('button', {name: '发送', exact: true}).click()
+  const response = await pending
+  await expect(page.getByText(text, {exact: true}).last()).toBeVisible()
+  return response.json()
+}
+
+const operation = ['campus_operations.py', '--operator', 'browser-fixtures']
+const indexed = (document, version) => indexStatus().some(row =>
+  row.document === document && row.version === version && row.ready && row.state === 'published')
+
+function publishFixture(payload) {
+  python([...operation, 'stage'], payload)
+  expect(python([...operation, 'publish', payload.document, payload.version])).toContain('等待 Dify 索引')
 }
 
 test('八种文件可检索；学生页面从问答结果下载授权 DOCX 原件', async ({page, request}) => {
@@ -114,4 +138,98 @@ test('真实 Dify 索引就绪后切换版本，旧引用失效', async ({page})
   const second = await query()
   expect(second.sources[0]).toMatchObject({version: 'v2', excerpt: expect.stringContaining('演示登记表 C')})
   expect((await page.request.get(oldLink)).status()).toBe(404)
+})
+
+test('索引失败期间旧版继续服务，恢复后继续处理', async ({page}) => {
+  test.skip(!liveDify, '需要配置真实 Dify 知识库')
+  test.skip(!outageCommand || !restoreCommand,
+    '需要用 SSAP_TEST_DIFY_OUTAGE 和 SSAP_TEST_DIFY_RESTORE 指定中断和恢复嵌入服务的命令')
+  test.setTimeout(420000)
+  await login(page, 'student')
+  const document = 'outage-drill'
+  const day = python(['-c', 'from campus_store import today; print(today())']).trim()
+  const fixture = {source: 'fictional-kb-fixtures', document, category: '政策', keywords: ['故障演练预约'],
+    publisher: '虚构信息学院（测试）', audience: '仅测试环境', department: '信息学院',
+    audience_roles: ['student'], original_url: 'https://example.invalid/outage-drill', effective_on: day}
+  publishFixture({...fixture, version: 'v1', title: '演示｜故障演练预约',
+    body: '虚构验收资料。故障演练预约在演示服务台办理。'})
+  await expect.poll(() => indexed(document, 'v1'), {timeout: 120000, intervals: [2000, 5000]}).toBe(true)
+  const query = async () => (await page.request.post(base + '/api/questions',
+    {data: {text: '故障演练预约', document}})).json()
+  const first = await query()
+  expect(first.mode).toBe('evidence')
+  expect(first.sources[0].version).toBe('v1')
+  // 文本登记的资料没有本地原件：引用地址在资料有效时跳转到登记的原文链接，失效后返回 404。
+  const original = first.sources[0].citation_url
+  const citationStatus = async () => (await page.request.get(base + original, {maxRedirects: 0})).status()
+  expect(await citationStatus()).toBe(303)
+
+  execSync(outageCommand, {encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']})
+  try {
+    publishFixture({...fixture, version: 'v2', title: '演示｜故障演练预约更新',
+      body: '虚构验收资料。故障演练预约改为线上登记。'})
+    // 失败可查：发布请求保留，新版没有生效，旧版原件仍可访问。
+    await expect.poll(() => {
+      const row = indexStatus().find(item => item.document === document && item.version === 'v2')
+      return Boolean(row && !row.ready && row.state === 'pending' && row.last_error)
+    }, {timeout: 90000, intervals: [2000, 5000]}).toBe(true)
+    expect(await citationStatus()).toBe(303)
+    const during = await query()
+    expect(during.mode === 'unavailable' || during.sources.every(source => source.version === 'v1')).toBe(true)
+  } finally {
+    execSync(restoreCommand, {encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']})
+  }
+  await expect.poll(() => indexed(document, 'v2'), {timeout: 180000, intervals: [2000, 5000]}).toBe(true)
+  const second = await query()
+  expect(second.mode).toBe('evidence')
+  expect(second.sources[0]).toMatchObject({version: 'v2', excerpt: expect.stringContaining('线上登记')})
+  expect(await citationStatus()).toBe(404)
+})
+
+// 合成政策：学校名称、文号和条款均为虚构，不对应任何真实学校。
+const syntheticPolicy = {source: 'fictional-kb-fixtures', document: 'synthetic-internship-policy',
+  category: '政策', keywords: ['实习证明', '申请材料'], publisher: '青禾大学教务处',
+  audience: '青禾大学全体在校学生', department: '', audience_roles: ['student'],
+  original_url: 'https://example.invalid/synthetic-internship-policy'}
+const cited = (result, version) => result.sources.some(source =>
+  source.document === syntheticPolicy.document && source.version === version)
+
+test('真实模型依据合成政策回答，并引用已生效版本', async ({page}) => {
+  test.skip(!liveDify, '需要配置真实 Dify 知识库')
+  test.skip(!liveGeneration, '需要配置生成模型，并设置 SSAP_TEST_GENERATION=1')
+  test.setTimeout(300000)
+  await login(page, 'student')
+  await page.getByRole('link', {name: '政策问答'}).click()
+  publishFixture({...syntheticPolicy, version: 'v1', title: '青禾大学学生实习证明办理规定',
+    effective_on: '2026-03-01', body: [
+      '第一条 为规范学生实习证明办理，依据学校有关规定制定本规定。',
+      '第二条 在读本科生、研究生申请实习证明，须填写《青禾大学实习证明申请表》，并附实习单位出具、加盖公章的《实习单位确认单》，纸质材料交至所在学院教学办公室。',
+      '第三条 学院教学办公室收到材料后 2 个工作日内完成审核，审核通过后开具实习证明。',
+      '第四条 本规定自 2026 年 3 月 1 日起施行，由青禾大学教务处负责解释。'].join('\n')})
+  await expect.poll(() => indexed(syntheticPolicy.document, 'v1'),
+    {timeout: 120000, intervals: [2000, 5000]}).toBe(true)
+  const first = await answered(page, '实习证明需要提交哪些材料')
+  expect(first.mode).toBe('generated')
+  expect(cited(first, 'v1')).toBe(true)
+  expect(first.answer).toContain('实习证明申请表')
+  expect(first.answer).toContain('实习单位确认单')
+  await expect(page.getByRole('heading', {name: '问答结果'})).toBeVisible()
+  await expect(page.getByRole('link', {name: '查看原文'}).first()).toBeVisible()
+
+  publishFixture({...syntheticPolicy, version: 'v2', title: '青禾大学学生实习证明办理规定（2026 年修订）',
+    effective_on: '2026-12-01', body: [
+      '第一条 为规范学生实习证明办理，依据学校有关规定制定本规定。',
+      '第二条 自 2026 年 12 月 1 日起，申请实习证明一律通过青禾大学实习管理系统在线提交《实习证明线上申请单》，并在系统中登记实习单位联系人。不再收取纸质申请表，也不再要求实习单位出具确认单。',
+      '第三条 学院教学办公室在系统中收到申请后 3 个工作日内完成审核，审核通过后可在系统下载实习证明电子版。',
+      '第四条 本规定自 2026 年 12 月 1 日起施行，原《青禾大学学生实习证明办理规定》同时废止。'].join('\n')})
+  await expect.poll(() => indexed(syntheticPolicy.document, 'v2'),
+    {timeout: 120000, intervals: [2000, 5000]}).toBe(true)
+  const second = await answered(page, '实习证明怎么办')
+  expect(second.mode).toBe('generated')
+  expect(cited(second, 'v2')).toBe(true)
+  expect(second.answer).toContain('实习管理系统')
+  expect(second.answer).not.toContain('加盖公章')
+  const unrelated = await answered(page, '学校体育馆周末几点开门')
+  expect(unrelated.mode).toBe('unanswered')
+  expect(unrelated.sources).toEqual([])
 })
