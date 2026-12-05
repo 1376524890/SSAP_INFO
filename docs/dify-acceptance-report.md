@@ -142,7 +142,14 @@
 
 ## CI
 
-本 PR 把两个工作流的 `pull_request` 触发目标扩展到 PR #7 所在的两个分支，所以本 PR 会运行文档检查、Python 回归和浏览器回归。没有使用 `pull_request_target`，不注入密钥。`pull_request` 事件下测试的是 GitHub 生成的合并提交，不是 head。每次运行的链接、事件、head、base 和实际执行的提交记录在本 PR 的评论里。
+本 PR 是 [PR #9](https://github.com/1376524890/SSAP_INFO/pull/9)。它把两个工作流的 `pull_request` 触发目标扩展到 PR #7 所在的两个分支，所以本 PR 会运行文档检查、Python 回归和浏览器回归。没有使用 `pull_request_target`，不注入密钥。`pull_request` 事件下测试的是 GitHub 生成的合并提交，不是 head。
+
+| 工作流 | 运行 | 事件 | head | base | 实际执行的提交 | 结果 |
+| --- | --- | --- | --- | --- | --- | --- |
+| Documentation | [47556862364](https://github.com/1376524890/SSAP_INFO/actions/runs/47556862364) | pull_request | `0fd0537` | `0f888c4` | `6bbaae7`，head 合入 base 的合并提交 | 通过 |
+| Campus platform | [47556862403](https://github.com/1376524890/SSAP_INFO/actions/runs/47556862403) | pull_request | `0fd0537` | `0f888c4` | `6bbaae7`，同上 | 通过：Python 回归 13 项；`demo.spec.cjs` 6 项；`knowledge.spec.cjs` 2 项通过、3 项跳过 |
+
+`0fd0537` 是修复和测试定稿后的提交。此后只有报告的提交，它触发的运行记在 PR 的评论里。
 
 本地用与 CI 相同的启动方式运行过一次：Python 回归 13 项通过；浏览器 6 项和 2 项通过，3 项真实 Dify 用例跳过。托管环境不能访问隔离的 Dify 和模型，真实测试只在这些本地运行里做。PR #7 自身仍然没有 CI 记录。
 
