@@ -191,10 +191,15 @@ const syntheticPolicy = {source: 'fictional-kb-fixtures', document: 'synthetic-i
   category: '政策', keywords: ['实习证明', '申请材料'], publisher: '青禾大学教务处',
   audience: '青禾大学全体在校学生', department: '', audience_roles: ['student'],
   original_url: 'https://example.invalid/synthetic-internship-policy'}
-const cited = (result, version) => result.sources.some(source =>
-  source.document === syntheticPolicy.document && source.version === version)
+const cites = (result, document, version) => result.sources.some(source =>
+  source.document === document && source.version === version)
+// 合成岗位资料：内容同样为虚构，仅辅导员可见。
+const syntheticStaffNote = {source: 'fictional-kb-fixtures', document: 'synthetic-counselor-note',
+  category: '工作资料', keywords: ['谈心谈话', '工作记录'], publisher: '青禾大学学生工作部',
+  audience: '青禾大学辅导员', department: '信息学院', audience_roles: ['teacher'], position: '辅导员',
+  original_url: 'https://example.invalid/synthetic-counselor-note'}
 
-test('真实模型依据合成政策回答，并引用已生效版本', async ({page}) => {
+test('真实模型依据合成资料回答，并引用已生效版本', async ({page, browser, request}) => {
   test.skip(!liveDify, '需要配置真实 Dify 知识库')
   test.skip(!liveGeneration, '需要配置生成模型，并设置 SSAP_TEST_GENERATION=1')
   test.setTimeout(300000)
@@ -210,11 +215,14 @@ test('真实模型依据合成政策回答，并引用已生效版本', async ({
     {timeout: 120000, intervals: [2000, 5000]}).toBe(true)
   const first = await answered(page, '实习证明需要提交哪些材料')
   expect(first.mode).toBe('generated')
-  expect(cited(first, 'v1')).toBe(true)
+  expect(cites(first, syntheticPolicy.document, 'v1')).toBe(true)
   expect(first.answer).toContain('实习证明申请表')
   expect(first.answer).toContain('实习单位确认单')
   await expect(page.getByRole('heading', {name: '问答结果'})).toBeVisible()
-  await expect(page.getByRole('link', {name: '查看原文'}).first()).toBeVisible()
+  // 原件链接指向被引用版本的引用地址，未登录时不可访问。
+  const original = await page.getByRole('link', {name: '查看原文'}).first().getAttribute('href')
+  expect(original).toBe(first.sources.find(source => source.document === syntheticPolicy.document).citation_url)
+  expect((await request.get(base + original)).status()).toBe(401)
 
   publishFixture({...syntheticPolicy, version: 'v2', title: '青禾大学学生实习证明办理规定（2026 年修订）',
     effective_on: '2026-12-01', body: [
@@ -226,10 +234,26 @@ test('真实模型依据合成政策回答，并引用已生效版本', async ({
     {timeout: 120000, intervals: [2000, 5000]}).toBe(true)
   const second = await answered(page, '实习证明怎么办')
   expect(second.mode).toBe('generated')
-  expect(cited(second, 'v2')).toBe(true)
+  expect(cites(second, syntheticPolicy.document, 'v2')).toBe(true)
   expect(second.answer).toContain('实习管理系统')
   expect(second.answer).not.toContain('加盖公章')
   const unrelated = await answered(page, '学校体育馆周末几点开门')
   expect(unrelated.mode).toBe('unanswered')
   expect(unrelated.sources).toEqual([])
+
+  publishFixture({...syntheticStaffNote, version: 'v1', title: '青禾大学辅导员谈心谈话记录工作提示',
+    effective_on: '2026-03-01', body: '辅导员每学期与所带学生开展谈心谈话。谈话记录须在谈话结束后 3 个工作日内录入青禾大学学生工作系统，纸质记录由学院辅导员工作室留存备查。'})
+  await expect.poll(() => indexed(syntheticStaffNote.document, 'v1'),
+    {timeout: 120000, intervals: [2000, 5000]}).toBe(true)
+  // 岗位资料只对教师开放：学生提问得不到回答，辅导员能得到带引用的回答。
+  const denied = await answered(page, '谈心谈话记录多久内录入')
+  expect(denied.mode).toBe('unanswered')
+  const colleague = await browser.newPage()
+  await login(colleague, 'teacher')
+  await colleague.getByRole('link', {name: '教师 Agent 问答'}).click()
+  const staff = await answered(colleague, '谈心谈话记录多久内录入')
+  expect(staff.mode).toBe('generated')
+  expect(cites(staff, syntheticStaffNote.document, 'v1')).toBe(true)
+  expect(staff.answer.replace(/\s+/g, '')).toContain('3个工作日')
+  await colleague.close()
 })

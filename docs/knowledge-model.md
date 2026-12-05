@@ -122,13 +122,13 @@ SSAP_TEST_DIFY=1 npx playwright test tests/knowledge.spec.cjs --workers=1
 另有两个用例默认跳过，按需开启：
 
 - 索引失败与恢复：用 `SSAP_TEST_DIFY_OUTAGE` 和 `SSAP_TEST_DIFY_RESTORE` 指定中断、恢复嵌入服务的命令。用例在中断期间提交新版本，确认失败信息可查、旧版继续生效且原件可访问，恢复后新版本自动完成索引。
-- 生成式回答：应用配置了生成模型后，设置 `SSAP_TEST_GENERATION=1`。用例导入一份合成政策，学校名称和条款均为虚构，确认回答带引用，并在新版生效后引用新版。演示样例带有「演示」标注，部分模型不引用，所以这一项使用不带标注的合成政策。前三个用例要求未配置生成模型，需分开运行。
+- 生成式回答：应用配置了生成模型后，设置 `SSAP_TEST_GENERATION=1`。用例导入一份合成政策和一份合成岗位资料，学校名称和条款均为虚构，确认回答带引用、原件链接可用，并在新版生效后引用新版；岗位资料只对教师生效。演示样例带有「演示」标注，部分模型不引用，所以这一项使用不带标注的合成资料。前三个用例要求未配置生成模型，需分开运行。
 
 ```sh
 # 联调模式或已配置重排模型，未配置生成模型
 SSAP_TEST_DIFY=1 npx playwright test tests/knowledge.spec.cjs --workers=1
 # 已配置生成模型
-SSAP_TEST_DIFY=1 SSAP_TEST_GENERATION=1 npx playwright test tests/knowledge.spec.cjs --workers=1 --grep 合成政策
+SSAP_TEST_DIFY=1 SSAP_TEST_GENERATION=1 npx playwright test tests/knowledge.spec.cjs --workers=1 --grep 合成
 # 中断与恢复命令由测试环境提供
 SSAP_TEST_DIFY=1 SSAP_TEST_DIFY_OUTAGE='…' SSAP_TEST_DIFY_RESTORE='…' \
   npx playwright test tests/knowledge.spec.cjs --workers=1 --grep 索引失败
