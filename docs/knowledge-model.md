@@ -39,7 +39,7 @@ API Key 留在宿主机私有 `.env`，不用写进前端或 Git。校内正式�
 |---|---|---|---|
 |联调模式，Weaviate 默认分词|0.45 以上|0.35 以下|0.4|
 |联调模式，启用 GSE 中文分词|1.3 以上，两条同义或宽泛问法低于下限|0.53 至 1.43，并随知识库内容变化|1.3，仅够通过用例|
-|重排模型，本地 `bge-reranker-base`（非获准）|0.44 至 0.999，两条同义问法排序变差|0.03 以下|0.1|
+|重排模型，本地 `bge-reranker-base`|0.44 至 0.999，两条同义问法排序变差|0.03 以下|0.1|
 
 联调模式的得分含 BM25 原始分，可以超过 1，无关资料与相关资料的区间重叠，无法用固定下限稳定区分。重排模型的得分在 0 到 1 之间，区分明显。
 
@@ -57,7 +57,7 @@ API Key 留在宿主机私有 `.env`，不用写进前端或 Git。校内正式�
 3. 新建普通文本知识库，索引方式选高质量，嵌入模型选 `bge-m3`，再创建知识库 API 密钥。
 4. 按上表填写三项连接配置，重排两项留空，`DIFY_MIN_SCORE` 按上表取值，重新创建应用容器。
 
-- Ollama 不提供重排接口，所以联调时重排两项留空。需要验证重排链路时，Dify 的 Ollama 插件可以把 Rerank 模型的 Base URL 指向兼容的外部重排服务：地址以 `/rerank` 结尾，返回 `results[].relevance_score`。接入的模型须经校方获准。
+- Ollama 不提供重排接口，所以联调时重排两项留空。需要验证重排链路时，Dify 的 Ollama 插件可以把 Rerank 模型的 Base URL 指向兼容的外部重排服务：地址以 `/rerank` 结尾，返回 `results[].relevance_score`。联调可以使用本地开源重排模型；正式运行接入的模型须经校方获准，并按同一组用例复测排序。
 - 容器内的 `127.0.0.1` 不是宿主机。Ollama 运行在宿主机时，把它绑定到 Dify 所在 Docker 网桥的网关地址，在 Dify 的 `SSRF_PROXY_ALLOW_PRIVATE_IPS` 中放行该地址，并在宿主机防火墙上只对这个网桥放行 Ollama 端口。不要让 Ollama 监听 `0.0.0.0`。
 - Dify 1.20.0 默认的 Weaviate 全文索引按词切分，无法匹配没有空格的中文，混合检索的全文一半对中文不起作用。在 Dify 的 `.env` 设置 `WEAVIATE_ENABLE_TOKENIZER_GSE=true` 和 `WEAVIATE_TOKENIZATION=gse` 可启用 GSE 分词。`semitechnologies/weaviate:1.39.13` 镜像缺少 GSE 的日语词典：把 `github.com/go-ego/gse v0.80.3` 的 `data/dict/jp/dict.txt` 挂载到容器内同名的相对路径（工作目录为 `/`），否则词典加载失败，全文检索返回空。设置后新建的知识库才生效。
 
