@@ -1,7 +1,8 @@
 name: Campus platform
 on:
   pull_request:
-    branches: [main]
+    # main and the branches that the stacked knowledge-base pull requests target, so those run the keyless checks too
+    branches: [main, feat/knowledge-file-model, feat/knowledge-model-interface]
   push:
     branches: [main]
 permissions:
@@ -12,12 +13,29 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Download commit
+        # The commit under test is GITHUB_SHA; the next step says whether that is the PR head or a merge commit.
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           gh api "repos/$GITHUB_REPOSITORY/tarball/$GITHUB_SHA" | tar -xz --strip-components=1
+      - name: Record event, head, base and the executed commit
+        # On pull_request, GITHUB_SHA is GitHub's merge commit of the PR head into its base, not the head itself.
+        run: |
+          set -euo pipefail
+          echo "event=${GITHUB_EVENT_NAME}"
+          echo "head=${{ github.event.pull_request.head.sha || github.sha }}"
+          echo "base=${{ github.event.pull_request.base.sha || github.sha }}"
+          echo "executed=${GITHUB_SHA}"
+          if [ "${GITHUB_SHA}" = "${{ github.event.pull_request.head.sha || github.sha }}" ]; then
+            echo "executed commit is the pushed commit"
+          else
+            echo "executed commit is the merge commit of head into base"
+          fi
       - run: ./start.sh
+      - name: Run retrieval and authorization unit tests
+        # Scripted Dify and model responses on loopback; no keys and no real services.
+        run: docker compose exec -T app python -m unittest discover -s tests/python -v
       - run: npm install --no-save @playwright/test@1.56.1
       - run: google-chrome --version
       - name: Run campus browser tests
