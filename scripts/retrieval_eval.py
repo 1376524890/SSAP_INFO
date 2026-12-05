@@ -180,8 +180,9 @@ def ask(args):
                                                 if document == item["expected"] and version != line["expected_version"]})
                 line["forbidden"] = sorted(set(item.get("forbidden", ())) & {document for document, _ in line["evidence"]})
                 if args.generation:
+                    started = time.perf_counter()
                     result = campus_ai.answer(item["question"], scope_for(profiles[item["scope"]]), evidence)
-                    line["answer"] = {"mode": result["mode"], "text": result["answer"],
+                    line["answer"] = {"mode": result["mode"], "text": result["answer"], "seconds": round(time.perf_counter() - started, 3),
                                       "sources": [[source["document"], source["version"]] for source in result["sources"]]}
                     if item.get("facts"):
                         line["answer"]["facts"] = check_facts(result["answer"], item["facts"])
