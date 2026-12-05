@@ -23,6 +23,8 @@ async def lifespan(app):
     campus_ai.validate_configuration()
     knowledge = campus_dify.configuration()
     app.state.knowledge = knowledge
+    if knowledge and not (knowledge.provider and knowledge.model):
+        logger.warning("Dify 知识库未配置重排模型，按加权混合得分检索（联调模式）")
     with connect() as db:
         identity.initialize(db)
         campus_store.initialize(db)
