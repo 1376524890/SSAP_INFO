@@ -58,7 +58,7 @@ async function send() {
               <p class="muted">适用范围：{{ source.audience }}</p>
               <p v-if="source.excerpt" class="preserve">{{ source.excerpt }}</p>
               <div class="actions">
-                <a :href="source.citation_url || source.original_url" :target="source.original_url.startsWith('/') ? undefined : '_blank'" rel="noopener noreferrer">{{ source.original_url.startsWith('/') ? '查看数据口径' : '查看原文' }}</a>
+                <a :href="source.citation_url || source.original_url" :target="source.original_url.startsWith('/') ? undefined : '_blank'" rel="noopener noreferrer">{{ source.original_url === '/staff/definitions' ? '查看数据口径' : '查看原文' }}</a>
                 <a v-if="source.official_url" :href="source.official_url" target="_blank" rel="noopener noreferrer">官方办理入口 ↗</a>
               </div>
             </li>

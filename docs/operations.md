@@ -44,6 +44,8 @@ docker compose exec -T app python campus_operations.py --operator actual-operato
 
 ## Dify 和校内服务
 
+Dify 知识库、重排模型和索引状态的配置见[知识库与模型问答](knowledge-model.md)。
+
 设置 `DIFY_BASE_URL` 为校内 Dify 应用 API 基础地址（包括 `/v1`），同时设置 `DIFY_WORKFLOW_KEY`。将两项写入宿主机私有 `.env`，由 Compose 启动应用。配置一个经校方批准的 Workflow，输入为文本 `question` 和 JSON 文本 `evidence`。`evidence` 中每条仅有授权范围内的 `citation`、`title`、`audience` 和 `content`。成功输出包含纯文本 `answer` 和引用序号数组 `citations`。工作流应只用收到的证据，遇到适用范围冲突应列出差异与待核项。服务端校验序号，将原文及适用范围从授权材料中返回。
 
 校内工作流需设置为只处理提交的证据，不连接混合权限的未过滤资料库。模型日志与留存需经校方批准。接入 Dify 后须用校内真实 Workflow 进行验收，包含问答质量、多岗位授权、版本更新、撤回和模型不可用。部署仍需确认学校统一认证、真实官方门户、来源、权限及统计数据。

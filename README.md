@@ -17,6 +17,12 @@
 
 学生端包含政策问答、学院活动和办事指引。教师工作台包含议题看板、专题详情、教师 Agent 问答、工作资料库、周报与趋势、数据口径。首次启动需要管理员导入已获准的来源、资料及匿名数据。具体命令见[运行手册](docs/operations.md)。
 
+## 接入模型并试跑知识库
+
+启动后在宿主机私有 `.env` 填入模型服务的 API 基础地址、API Key、模型 ID，重建 app 容器即可。支持 OpenAI-compatible Chat Completions，也保留已有 Dify Workflow 模式；二选一。没有模型配置时，仍可查看按权限命中的已审核依据。
+
+[三项模型配置、文件导入与八格式演示](docs/knowledge-model.md)
+
 ## 登录与身份管理
 
 访问 `http://localhost:8080/login`。学生账号为 `student01`，教师账号为 `teacher01`。初始密码分别保存在本机项目根目录私有文件 `.env` 的 `STUDENT_DEMO_PASSWORD` 和 `TEACHER_DEMO_PASSWORD` 中。首次启动时将账号写入数据库；重启保留密码和启用状态。升级已有部署时保留原数据库卷，执行同一个启动脚本。已有自定义 `.env` 时，请确认包含两个初始密码字段。
