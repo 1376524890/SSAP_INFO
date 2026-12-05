@@ -168,14 +168,24 @@ test('索引失败期间旧版继续服务，恢复后继续处理', async ({pag
   try {
     publishFixture({...fixture, version: 'v2', title: '演示｜故障演练预约更新',
       body: '虚构验收资料。故障演练预约改为线上登记。'})
-    // 失败可查：发布请求保留，新版没有生效，旧版原件仍可访问。
+    // 失败可查：发布请求保留，新版没有生效。
     await expect.poll(() => {
       const row = indexStatus().find(item => item.document === document && item.version === 'v2')
       return Boolean(row && !row.ready && row.state === 'pending' && row.last_error)
     }, {timeout: 90000, intervals: [2000, 5000]}).toBe(true)
+    // 旧链接仍可用。这一条单独检查，不用它代替「新问题能否检索」。
     expect(await citationStatus()).toBe(303)
-    const during = await query()
-    expect(during.mode === 'unavailable' || during.sources.every(source => source.version === 'v1')).toBe(true)
+    // 故障期间提问：要么明确返回暂不可用，要么仍引用旧版。空来源不算查到旧版，新版内容不得出现。
+    // 第二个问题此前没有问过，Dify 没有缓存它的问题向量。
+    for (const text of ['故障演练预约', '故障演练预约现在还能线下登记吗']) {
+      const result = await (await page.request.post(base + '/api/questions', {data: {text, document}})).json()
+      if (result.mode !== 'unavailable') {
+        expect(result.mode, text).toBe('evidence')
+        expect(result.sources.length, text).toBeGreaterThan(0)
+        expect(result.sources.every(source => source.version === 'v1'), text).toBe(true)
+      }
+      expect(JSON.stringify(result), text).not.toContain('线上登记')
+    }
   } finally {
     execSync(restoreCommand, {encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']})
   }
@@ -246,8 +256,11 @@ test('真实模型依据合成资料回答，并引用已生效版本', async ({
   await expect.poll(() => indexed(syntheticStaffNote.document, 'v1'),
     {timeout: 120000, intervals: [2000, 5000]}).toBe(true)
   // 岗位资料只对教师开放：学生提问得不到回答，辅导员能得到带引用的回答。
+  // 学生拿不到岗位资料：不看 401／404，直接检查回答和引用，回答里也不能出现岗位资料的内容。
   const denied = await answered(page, '谈心谈话记录多久内录入')
   expect(denied.mode).toBe('unanswered')
+  expect(denied.sources).toEqual([])
+  expect(denied.answer).not.toContain('3 个工作日')
   const colleague = await browser.newPage()
   await login(colleague, 'teacher')
   await colleague.getByRole('link', {name: '教师 Agent 问答'}).click()
@@ -255,5 +268,16 @@ test('真实模型依据合成资料回答，并引用已生效版本', async ({
   expect(staff.mode).toBe('generated')
   expect(cites(staff, syntheticStaffNote.document, 'v1')).toBe(true)
   expect(staff.answer.replace(/\s+/g, '')).toContain('3个工作日')
+  // 其他院系、其他岗位无权：改动同一账号的院系或岗位后再问，不得引用岗位资料。授权变更后需要重新登录。
+  for (const grant of [['其他学院', '--position', '辅导员', '--insights'], ['信息学院', '--position', '教务员', '--insights']]) {
+    python([...operation, 'grant', 'teacher01', ...grant])
+    await login(colleague, 'teacher')
+    await colleague.getByRole('link', {name: '教师 Agent 问答'}).click()
+    const notAllowed = await answered(colleague, '谈心谈话记录多久内录入')
+    expect(notAllowed.mode, grant.join(' ')).toBe('unanswered')
+    expect(notAllowed.sources, grant.join(' ')).toEqual([])
+    expect(notAllowed.answer, grant.join(' ')).not.toContain('3 个工作日')
+  }
+  python([...operation, 'grant', 'teacher01', '信息学院', '--position', '辅导员', '--insights'])
   await colleague.close()
 })
