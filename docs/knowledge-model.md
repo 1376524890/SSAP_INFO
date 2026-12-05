@@ -39,9 +39,18 @@ API Key 留在宿主机私有 `.env`，不用写进前端或 Git。校内正式�
 |---|---|---|---|
 |联调模式，Weaviate 默认分词|0.45 以上|0.35 以下|0.4|
 |联调模式，启用 GSE 中文分词|1.3 以上，两条同义或宽泛问法低于下限|0.53 至 1.43，并随知识库内容变化|1.3，仅够通过用例|
-|重排模型，本地 `bge-reranker-base`|0.44 至 0.999，两条同义问法排序变差|0.03 以下|0.1|
+|重排模型，本地 `bge-reranker-base`，8 份演示样例|0.44 至 0.999，两条同义问法排序变差|0.03 以下|0.1|
+|重排模型，本地 `bge-reranker-base`，65 份虚构评测资料|0.23 以上|0.09 以下，最高的是与问题同主题的岗位资料|0.1；开发集上 0.10 至 0.20 结果相同|
 
-联调模式的得分含 BM25 原始分，可以超过 1，无关资料与相关资料的区间重叠，无法用固定下限稳定区分。重排模型的得分在 0 到 1 之间，区分明显。
+联调模式的得分含 BM25 原始分，可以超过 1，无关资料与相关资料的区间重叠，无法用固定下限稳定区分。原因是 Dify 计算加权得分时，把全文检索的原始 BM25 分当作向量相似度使用。重排模型的得分在 0 到 1 之间，区分明显。下限须按实际配置的模型和资料重新测定，见下文的检索质量评测。
+
+### 排序、摘录和交给模型的内容
+
+Dify 返回片段后，平台只对当前账号可看的资料做三步处理：
+
+- 近似资料：配置了重排模型时，重排得分与最高分相差不超过 0.05 的资料里，问题中直接出现其检索关键词的排到前面。不足 3 个字符的关键词不算，避免「考试」「宿舍」这类通用词把无关资料提前。联调模式的得分不在同一量纲，不做这一步。因此检索关键词要填资料的通用叫法，非中文资料同时填写中文叫法。
+- 摘录：每份资料最多两段，按片段的重排得分选取。较长的资料在 Dify 中会把标题单独分成一段，这一段常拿到最高分，摘录却只有标题；有正文片段时不取它。它仍参与资料的排名。
+- 交给回答模型：排在首位的资料不超过 6000 字符时整篇发送，其余资料和更长的首位资料只发检索片段。片段按重排得分挑选，跨语言时并不可靠：中文问题检索英文资料，实测「后续步骤」片段 0.50、「材料清单」片段 0.17，模型因此回答无法确认要交什么。
 
 - 发布命令登记发布请求。后台创建文档，等待索引完成，写入版本元数据，再实际调用混合检索和已配置的重排进行验证。验证成功后在 PostgreSQL 切换发布版本，旧版本此前继续提供服务。
 - 每次检索都按当前账号可看版本提交元数据条件，返回片段须匹配本地记录的 Dify 文档编号和版本标记。生成前及返回前重新检查资料状态。Dify 检索异常时页面提示暂不可用。
@@ -59,7 +68,10 @@ API Key 留在宿主机私有 `.env`，不用写进前端或 Git。校内正式�
 
 - Ollama 不提供重排接口，所以联调时重排两项留空。需要验证重排链路时，Dify 的 Ollama 插件可以把 Rerank 模型的 Base URL 指向兼容的外部重排服务：地址以 `/rerank` 结尾，返回 `results[].relevance_score`。联调可以使用本地开源重排模型；正式运行接入的模型须经校方获准，并按同一组用例复测排序。
 - 容器内的 `127.0.0.1` 不是宿主机。Ollama 运行在宿主机时，把它绑定到 Dify 所在 Docker 网桥的网关地址，在 Dify 的 `SSRF_PROXY_ALLOW_PRIVATE_IPS` 中放行该地址，并在宿主机防火墙上只对这个网桥放行 Ollama 端口。不要让 Ollama 监听 `0.0.0.0`。
-- Dify 1.20.0 默认的 Weaviate 全文索引按词切分，无法匹配没有空格的中文，混合检索的全文一半对中文不起作用。在 Dify 的 `.env` 设置 `WEAVIATE_ENABLE_TOKENIZER_GSE=true` 和 `WEAVIATE_TOKENIZATION=gse` 可启用 GSE 分词。`semitechnologies/weaviate:1.39.13` 镜像缺少 GSE 的日语词典：把 `github.com/go-ego/gse v0.80.3` 的 `data/dict/jp/dict.txt` 挂载到容器内同名的相对路径（工作目录为 `/`），否则词典加载失败，全文检索返回空。设置后新建的知识库才生效。
+- Dify 1.20.0 默认的 Weaviate 全文索引按词切分，无法匹配没有空格的中文，混合检索的全文一半对中文不起作用。`semitechnologies/weaviate:1.39.13` 镜像不带 GSE 分词的词典，需要把 `github.com/go-ego/gse v0.80.3` 的词典文件挂载到容器内同名的相对路径（工作目录为 `/`），否则词典加载失败，全文检索返回空。设置后新建的知识库才生效。有两种词典：
+  - 日语词典：Dify 的 `.env` 设 `WEAVIATE_ENABLE_TOKENIZER_GSE=true`、`WEAVIATE_TOKENIZATION=gse`，挂载 `data/dict/jp/dict.txt`。实测它把中文切成单字、英文切成单个字母，全文检索只能按单字命中，「材料」这类通用字也能命中。
+  - 中文词典：Weaviate 1.39.13 自带 `gse_ch`。Dify 1.20.0 没有对应的环境变量映射，要在 Weaviate 服务上直接设 `ENABLE_TOKENIZER_GSE_CH=true`，`.env` 设 `WEAVIATE_TOKENIZATION=gse_ch`，挂载 `data/dict/zh/s_1.txt` 和 `data/dict/zh/t_1.txt`。实测中文按词切分（实习／证明／办理），英文仍是单字母。
+  - 65 份评测资料上，两种词典的最终名次和拒答结果相差不超过一题，排序主要靠向量检索和重排模型。中文词典下，口语化的单字提问（去盖个章）会失去全文命中。是否换用由部署方决定，换词典后只对新建的知识库生效，不要把旧索引和新配置混用。
 
 ## 实际点检
 
@@ -105,6 +117,29 @@ docker compose exec -T app python campus_operations.py --operator your-id publis
 
 支持 PDF（须有文本层）、DOCX（段落及表格）、XLSX（可见工作表的值）、PPTX（主要文本及表格）、TXT、Markdown、CSV、JSON。未支持 OCR、旧版 Office、带密码文件或公式计算。每个文件最多 8 MiB、提取文本最多 5 万字符；每批最多 30 份、32 MiB。同一版本内容改变时需新版本号；批量导入出错回滚。运营人员从宿主机执行导入，不开放师生自行上传。
 
+
+## 不依赖密钥的回归
+
+平台自身的检索和授权逻辑用脚本化的 Dify 与模型接口做固定回归，只需要 Compose 里的 PostgreSQL：
+
+```sh
+docker compose exec -T app python -m unittest discover -s tests/python -v
+```
+
+检查发给 Dify 的权限标记只含当前账号可看的版本、标记不符即拒绝、交给回答模型的依据不含岗位资料、近似资料的排序、阈值拒答、换版、撤回、超过 50 份时的分批合并，以及索引失败时旧版继续服务。接口是模拟的，通过只说明平台逻辑正确，不代表真实 Dify 或真实模型通过。
+
+## 检索质量评测
+
+评测集在 `tests/retrieval/`，全部是虚构资料和问题，在开发修复之前冻结：`corpus.json` 是青禾大学的 65 份资料，学生可见 60 份（超过一次请求 50 份的上限），含同词不同主题、主题近似、非中文资料和三类岗位资料；`questions_dev.json` 18 题只用于调整，`questions_holdout.json` 15 题只在方案定稿后运行。在隔离实例的应用容器里执行：
+
+```sh
+python scripts/retrieval_eval.py load tests/retrieval/corpus.json --phase 1
+python scripts/retrieval_eval.py ask tests/retrieval/questions_dev.json --out /tmp/dev.jsonl --repeat 3
+python scripts/retrieval_eval.py crossbatch tests/retrieval/questions_dev.json
+python3 scripts/retrieval_report.py /tmp/dev.jsonl --labels 开发集
+```
+
+`ask` 逐题记录关键词、向量、候选池、加权和重排各阶段的名次与得分、平台最终引用、延迟和 Dify 请求数；加 `--generation` 时同时调用已配置的回答模型并检查要点。Dify 接口一次只返回一种检索配置的最终得分，所以各阶段是分别请求得到的对照测量，分数不同量纲，不能相互比较。`--phase 2` 登记第二版资料后复问，检查引用的是新版。样本很小，报告只给分子和分母。
 
 ## 真实知识库验收
 

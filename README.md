@@ -49,4 +49,4 @@
 - [开发方案与按需选用的专题提示词](docs/development.md)
 - [单智能体启动、需求评估、开发测试及版本复核提示词](docs/agent-runbook.md)
 
-文档验证使用 `python3 scripts/check_docs.py`。浏览器测试命令与依赖见 `.github/workflows/demo.yml`；测试需要已启动的应用和隔离测试数据库。
+文档验证使用 `python3 scripts/check_docs.py`。浏览器测试命令与依赖见 `.github/workflows/demo.yml`；测试需要已启动的应用和隔离测试数据库。检索与授权的固定回归用脚本化的 Dify 和模型接口，不需要密钥：`docker compose exec -T app python -m unittest discover -s tests/python -v`。检索质量的评测方法见[知识库配置](docs/knowledge-model.md#检索质量评测)。
