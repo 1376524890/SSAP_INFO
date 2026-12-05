@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { nextTick, ref } from 'vue'
+import Icon from './Icon.vue'
 import { api, params, type Answer } from './api'
 
 const props = defineProps<{ student: boolean }>()
@@ -8,6 +9,7 @@ const document = params.get('document') ?? ''
 const consent = ref(false)
 const busy = ref(false)
 const error = ref('')
+const history = ref<HTMLElement>()
 const turns = ref<{question: string; answer: Answer}[]>([])
 
 async function send() {
@@ -26,6 +28,12 @@ async function send() {
     })
     turns.value.push({question: text, answer})
     draft.value = ''
+    await nextTick()
+    if (props.student && history.value?.lastElementChild) {
+      const box = history.value.getBoundingClientRect()
+      const latest = history.value.lastElementChild.getBoundingClientRect()
+      history.value.scrollTop += latest.top - box.top
+    }
   } catch (failure) {
     error.value = (failure as Error).message
   } finally {
@@ -35,8 +43,9 @@ async function send() {
 </script>
 
 <template>
-  <div class="ask-card">
-    <div v-if="!turns.length" class="card">
+  <div class="ask-card" :class="{'ask-mobile': student}">
+    <div v-if="!turns.length" class="card ask-welcome">
+      <span class="shortcut-icon"><Icon name="ask" /></span>
       <h2>{{ student ? '你想了解哪项政策或办事流程？' : '查询本院议题和授权工作资料' }}</h2>
       <div class="chips">
         <button type="button" class="chip" v-for="example in (student
@@ -45,12 +54,13 @@ async function send() {
           :key="example" @click="draft = example">{{ example }}</button>
       </div>
     </div>
-    <div class="turns" aria-live="polite">
+    <div ref="history" class="turns" aria-live="polite" :aria-busy="busy">
       <article v-for="(turn, index) in turns" :key="index" class="turn">
         <p class="question">{{ turn.question }}</p>
-        <div class="card" :class="{ notice: ['unanswered', 'unavailable'].includes(turn.answer.mode) }">
+        <div class="card answer-card" :class="{ notice: ['unanswered', 'unavailable'].includes(turn.answer.mode) }">
           <h2>{{ turn.answer.mode === 'evidence' ? '已审核依据' : '问答结果' }}</h2>
           <p class="preserve">{{ turn.answer.answer }}</p>
+          <p v-if="turn.answer.sources.length" class="source-heading">依据与出处 <span>{{ turn.answer.sources.length }} 项</span></p>
           <ol v-if="turn.answer.sources.length" class="citations">
             <li v-for="source in turn.answer.sources" :key="source.title + source.version">
               <strong>{{ source.title }}</strong>
@@ -58,8 +68,8 @@ async function send() {
               <p class="muted">适用范围：{{ source.audience }}</p>
               <p v-if="source.excerpt" class="preserve">{{ source.excerpt }}</p>
               <div class="actions">
-                <a :href="source.citation_url || source.original_url" :target="source.original_url.startsWith('/') ? undefined : '_blank'" rel="noopener noreferrer">{{ source.original_url === '/staff/definitions' ? '查看数据口径' : '查看原文' }}</a>
-                <a v-if="source.official_url" :href="source.official_url" target="_blank" rel="noopener noreferrer">官方办理入口 ↗</a>
+                <a class="source-link" :href="source.citation_url || source.original_url" :target="source.original_url.startsWith('/') ? undefined : '_blank'" rel="noopener noreferrer">{{ source.original_url === '/staff/definitions' ? '查看数据口径' : '查看原文' }}</a>
+                <a v-if="source.official_url" class="source-link official-link" :href="source.official_url" target="_blank" rel="noopener noreferrer">官方办理入口 ↗</a>
               </div>
             </li>
           </ol>
@@ -68,6 +78,7 @@ async function send() {
       </article>
     </div>
     <form @submit.prevent="send" class="ask-form">
+      <p v-if="error" role="alert" class="notice ask-error">{{ error }}</p>
       <label class="sr-only" for="question">输入问题</label>
       <div class="input-row">
         <input id="question" v-model="draft" maxlength="600" minlength="2" placeholder="输入问题" required>
@@ -75,6 +86,5 @@ async function send() {
       </div>
       <label v-if="student" class="consent"><input v-model="consent" type="checkbox">自愿纳入匿名主题统计，仅记录主题及是否有答复</label>
     </form>
-    <p v-if="error" role="alert" class="notice">{{ error }}</p>
   </div>
 </template>
