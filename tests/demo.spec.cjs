@@ -263,6 +263,67 @@ test('调到其他学院后，旧会话失效，资料和统计按新范围返�
   }
 })
 
+test('实习证明：查流程、按事项追问、官方兜底与换版撤回', async ({page}) => {
+  const title = '演示｜实习证明办理指引'
+  const document = 'internship-service-pilot'
+  const official = 'https://example.invalid/pilot/internship'
+  const body = readFileSync('tests/fixtures/internship-guide.md', 'utf8')
+  const addGuide = (version, text, officialUrl = official) => {
+    operations('stage', [], {
+      source: 'project-ci', document, title, version, body: text, category: '办事指引',
+      keywords: ['实习证明', '盖章'], publisher: '演示信息学院', audience: '仅测试',
+      audience_roles: ['student'], department: '信息学院', effective_on: '2026-01-01',
+      original_url: repo, official_url: officialUrl,
+    })
+    operations('publish', [document, version])
+  }
+  addGuide('v1', body)
+  await page.setViewportSize({width: 390, height: 844})
+  await login(page, 'student01')
+  await page.goto(base + '/services')
+  await page.getByLabel('筛选办事指引').fill('实习证明')
+  await page.getByRole('link', {name: /查看办理详情.*实习证明办理指引/}).click()
+  await expect(page.getByRole('heading', {name: title})).toBeVisible()
+  await expect(page.getByText('演示申请表 A', {exact: true})).toBeVisible()
+  await expect(page.getByRole('heading', {name: '办理时限'})).toBeVisible()
+  await expect(page.getByText('现行指引未说明，请向负责部门核实。')).toBeVisible()
+  await expect(page.getByRole('link', {name: /到官方入口办理/})).toHaveAttribute('href', official)
+  await page.getByRole('link', {name: '问一下这件事'}).click()
+  await expect(page.getByText('本次只查询这项指引')).toBeVisible()
+  await ask(page, '实习证明需要准备哪些材料？')
+  const evidence = page.getByRole('link', {name: '查看原文'}).last()
+  await expect(evidence).toBeVisible()
+  const old = await evidence.getAttribute('href')
+  expect((await page.request.get(base + old, {maxRedirects: 0})).status()).toBe(303)
+  await ask(page, '还要盖章吗？')
+  await expect(page.locator('.answer-card').last()).toContainText('按演示要求盖章')
+  await ask(page, '奖学金评定标准是什么？')
+  await expect(page.locator('.answer-card').last()).toContainText('暂未找到适用的已审核依据')
+  await expect(page.getByRole('link', {name: /前往官方渠道核实/}).last()).toHaveAttribute('href', official)
+  await page.route(base + '/api/questions', route => route.fulfill({json: {
+    mode: 'unavailable', answer: '问答服务暂不可用，请使用官方办事入口。', sources: [],
+  }}), {times: 1})
+  await ask(page, '再次查询实习证明')
+  await expect(page.locator('.answer-card').last()).toContainText('问答服务暂不可用')
+  await expect(page.getByRole('link', {name: /前往官方渠道核实/}).last()).toHaveAttribute('href', official)
+
+  addGuide('v2', body.replace('演示申请表 A', '演示新版申请表 C'), '')
+  await page.goto(base + '/services?id=' + document)
+  await expect(page.getByText('演示新版申请表 C', {exact: true})).toBeVisible()
+  await expect(page.getByText('演示申请表 A', {exact: true})).toHaveCount(0)
+  await expect(page.getByRole('link', {name: /到官方入口办理/})).toHaveCount(0)
+  await expect(page.getByText('暂无已核实的办理链接，请向负责部门确认。')).toBeVisible()
+  expect((await page.request.get(base + old, {maxRedirects: 0})).status()).toBe(404)
+  await page.getByRole('link', {name: '问一下这件事'}).click()
+  await ask(page, '实习证明需要准备哪些材料？')
+  await expect(page.locator('.answer-card').last()).toContainText('演示新版申请表 C')
+  operations('withdraw', [document])
+  await page.reload()
+  await expect(page.getByRole('status')).toContainText('该事项当前不可查看')
+  const denied = await page.request.post(base + '/api/questions', {data: {text: '实习证明', document}})
+  expect(denied.status()).toBe(404)
+})
+
 test('暂停账号撤销已有会话', async ({page}) => {
   await login(page, 'student01')
   const manage = action => command('identity.py', [action, 'student01'])

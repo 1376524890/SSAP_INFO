@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import Ask from './Ask.vue'
+import Guide from './Guide.vue'
 import Icon from './Icon.vue'
 import { api, dateTime, params, route, type Profile, type Services } from './api'
 
@@ -25,6 +26,8 @@ const questions = ['校外实习证明在哪里申请？', '就业协议与实�
 const services = ref<Services>()
 const tag = ref('')
 const upcoming = ref(false)
+const guideKey = (path === '/services' ? params.get('id') : path === '/ask' ? params.get('document') : '') || ''
+const currentGuide = computed(() => services.value?.guides.find(item => item.document === guideKey))
 const failure = ref('')
 const query = ref(params.get('topic') ?? '')
 const selected = computed(() => services.value?.activities.find(item => item.document === params.get('id')))
@@ -38,9 +41,9 @@ const guides = computed(() => (services.value?.guides ?? [])
   .filter(item => [item.title, item.publisher, ...item.keywords].some(value => value.includes(query.value.trim()))))
 
 onMounted(async () => {
-  if (path !== '/activities' && path !== '/services') return
+  if (path !== '/activities' && path !== '/services' && !(path === '/ask' && guideKey)) return
   try {
-    services.value = await api<Services>('/api/student/services')
+    services.value = await api<Services>(guideKey ? route('/api/student/services', {document: guideKey}) : '/api/student/services')
   } catch (error) {
     failure.value = (error as Error).message
   }
@@ -79,7 +82,9 @@ onMounted(async () => {
       </template>
       <template v-else-if="path === '/ask'">
         <div class="student-hero compact-hero"><p class="eyebrow">学生服务 · 政策咨询</p><h1>政策问答</h1><p>查看现行依据、适用范围和官方入口</p></div>
-        <Ask student />
+        <Ask v-if="!guideKey || currentGuide?.category === '办事指引'" student :guide="currentGuide" />
+        <p v-else-if="!services && !failure" role="status">正在核对事项版本</p>
+        <div v-else class="card" role="status">该事项当前不可查看。<a href="/ask">返回通用问答</a></div>
       </template>
       <template v-else-if="path === '/activities'">
         <div class="student-hero">
@@ -114,14 +119,20 @@ onMounted(async () => {
       </template>
       <template v-else-if="path === '/services'">
         <div class="student-hero"><h1>办事指引</h1><p>查找负责部门、适用对象与官方办理入口</p></div>
-        <label class="sr-only" for="search-guide">筛选办事指引</label>
-        <input id="search-guide" v-model="query" placeholder="筛选事项或部门">
-        <article v-for="item in guides" :key="item.document" class="card">
-          <h2>{{ item.title }}</h2><p class="muted">负责部门：{{ item.publisher }} ／ {{ item.audience }}</p>
-          <p class="preserve">{{ item.body }}</p>
-          <a class="button full" :href="item.official_url || item.original_url" target="_blank" rel="noopener noreferrer">打开学校官方服务页 ↗</a>
-        </article>
-        <p v-if="services && !guides.length" class="card" role="status">暂无符合条件的已发布办事指引。</p>
+        <template v-if="guideKey">
+          <p v-if="!services && !failure" role="status">正在加载事项</p>
+          <Guide v-else-if="currentGuide" :guide="currentGuide" />
+          <div v-else-if="!failure" class="card" role="status">该事项当前不可查看。<a href="/services">返回办事指引</a></div>
+        </template>
+        <template v-else>
+          <label class="sr-only" for="search-guide">筛选办事指引</label>
+          <input id="search-guide" v-model="query" placeholder="筛选事项或部门">
+          <article v-for="item in guides" :key="item.document" class="card">
+            <h2>{{ item.title }}</h2><p class="muted">负责部门：{{ item.publisher }} ／ {{ item.audience }}</p>
+            <a class="button secondary" :href="route('/services', {id: item.document})">查看办理详情 <span class="sr-only">：{{ item.title }}</span></a>
+          </article>
+          <p v-if="services && !guides.length" class="card" role="status">暂无符合条件的已发布办事指引。</p>
+        </template>
       </template>
     </main>
   </div>

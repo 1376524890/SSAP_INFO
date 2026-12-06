@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { nextTick, ref } from 'vue'
 import Icon from './Icon.vue'
-import { api, params, type Answer } from './api'
+import { api, params, route, type Answer, type Material } from './api'
 
-const props = defineProps<{ student: boolean }>()
+const props = defineProps<{ student: boolean; guide?: Material }>()
 const draft = ref((params.get('q') ?? '').slice(0, 600))
 const document = params.get('document') ?? ''
 const consent = ref(false)
@@ -47,12 +47,17 @@ async function send() {
 
 <template>
   <div class="ask-card" :class="{'ask-mobile': student}">
+    <div v-if="guide" class="ask-guide-context">
+      <a :href="route('/services', {id: guide.document})">{{ guide.title }} · 办理详情</a>
+      <span class="muted">本次只查询这项指引</span>
+      <a href="/ask">换个事项</a>
+    </div>
     <div v-if="!turns.length" class="card ask-welcome">
       <span class="shortcut-icon"><Icon name="ask" /></span>
       <h2>{{ student ? '你想了解哪项政策或办事流程？' : '查询本院议题和授权工作资料' }}</h2>
       <div class="chips">
         <button type="button" class="chip" v-for="example in (student
-          ? ['实习证明在哪里办？', '就业协议与实习协议有什么区别？']
+          ? (guide ? ['需要准备哪些材料？', '办理步骤是什么？'] : ['实习证明在哪里办？', '就业协议与实习协议有什么区别？'])
           : ['本院近期有哪些实习就业议题？', '议题事件数是怎么算出来的？'])"
           :key="example" @click="draft = example">{{ example }}</button>
       </div>
@@ -72,11 +77,13 @@ async function send() {
               <p v-if="source.excerpt" class="preserve">{{ source.excerpt }}</p>
               <div class="actions">
                 <a class="source-link" :href="source.citation_url || source.original_url" :target="source.original_url.startsWith('/') ? undefined : '_blank'" rel="noopener noreferrer">{{ source.original_url === '/staff/definitions' ? '查看数据口径' : '查看原文' }}</a>
+                <a v-if="student && !guide && source.service_guide && source.document" class="source-link" :href="route('/services', {id: source.document})">查看办理详情</a>
                 <a v-if="source.official_url" class="source-link official-link" :href="source.official_url" target="_blank" rel="noopener noreferrer">官方办理入口 ↗</a>
               </div>
             </li>
           </ol>
-          <a v-if="student" class="button secondary" href="/services">查看办事指引</a>
+          <a v-if="student && guide?.official_url && ['unanswered', 'unavailable'].includes(turn.answer.mode)" class="source-link official-link" :href="guide.official_url" target="_blank" rel="noopener noreferrer">前往官方渠道核实 ↗</a>
+          <a v-if="student && !guide" class="button secondary" href="/services">查看办事指引</a>
         </div>
       </article>
     </div>
