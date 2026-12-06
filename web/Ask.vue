@@ -78,11 +78,11 @@ async function send() {
               <div class="actions">
                 <a class="source-link" :href="source.citation_url || source.original_url" :target="source.original_url.startsWith('/') ? undefined : '_blank'" rel="noopener noreferrer">{{ source.original_url === '/staff/definitions' ? '查看数据口径' : '查看原文' }}</a>
                 <a v-if="student && !guide && source.service_guide && source.document" class="source-link" :href="route('/services', {id: source.document})">查看办理详情</a>
-                <a v-if="source.official_url" class="source-link official-link" :href="source.official_url" target="_blank" rel="noopener noreferrer">官方办理入口 ↗</a>
+                <a v-if="source.official_entry_url" class="source-link official-link" :href="source.official_entry_url" target="_blank" rel="noopener noreferrer">官方办理入口 ↗</a>
               </div>
             </li>
           </ol>
-          <a v-if="student && guide?.official_url && ['unanswered', 'unavailable'].includes(turn.answer.mode)" class="source-link official-link" :href="guide.official_url" target="_blank" rel="noopener noreferrer">前往官方渠道核实 ↗</a>
+          <a v-if="student && guide && turn.answer.official_entry_url && ['unanswered', 'unavailable'].includes(turn.answer.mode)" class="source-link official-link" :href="turn.answer.official_entry_url" target="_blank" rel="noopener noreferrer">前往官方渠道核实 ↗</a>
           <a v-if="student && !guide" class="button secondary" href="/services">查看办事指引</a>
         </div>
       </article>

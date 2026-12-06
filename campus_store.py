@@ -62,13 +62,19 @@ def materials(db, scope, *, category="", document="", search="", version_id=0):
     return [dict(zip(columns, row)) for row in rows]
 
 
+def official_entry_url(row):
+    """Link to a fresh permission/version check instead of a cached external URL."""
+    return f"/api/citations/{row['id']}/official" if row.get("official_url") else None
+
+
 def source_metadata(row):
     result = {key: row[key] for key in (
         "document", "title", "publisher", "audience", "version", "effective_on",
         "original_url", "official_url", "source",
     )}
     return dict(result, citation_url=f"/api/citations/{row['id']}",
-                service_guide=row["category"] == "办事指引")
+                service_guide=row["category"] == "办事指引",
+                official_entry_url=official_entry_url(row))
 
 
 def classify(question):

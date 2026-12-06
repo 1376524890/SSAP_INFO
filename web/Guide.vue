@@ -38,9 +38,9 @@ const structured = computed(() => sections.value.some(field => field.items.lengt
       <p v-if="guide.body" class="preserve">{{ guide.body }}</p>
     </template>
     <div class="actions">
-      <a v-if="guide.official_url" class="button" :href="guide.official_url" target="_blank" rel="noopener noreferrer">到官方入口办理 ↗</a>
+      <a v-if="guide.official_entry_url" class="button" :href="guide.official_entry_url" target="_blank" rel="noopener noreferrer">到官方入口办理 ↗</a>
       <a v-if="guide.category === '办事指引'" class="button secondary" :href="route('/ask', {document: guide.document, q: '关于「' + guide.title + '」，需要准备哪些材料？'})">问一下这件事</a>
     </div>
-    <p v-if="!guide.official_url" class="muted">暂无已核实的办理链接，请向负责部门确认。</p>
+    <p v-if="!guide.official_entry_url" class="muted">暂无已核实的办理链接，请向负责部门确认。</p>
   </article>
 </template>

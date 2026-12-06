@@ -17,6 +17,7 @@ export interface Citation {
   citation_url?: string
   original_url: string
   official_url?: string | null
+  official_entry_url?: string | null
   source?: string
   excerpt?: string
   service_guide?: boolean
@@ -64,6 +65,7 @@ export interface Answer {
   mode: 'generated' | 'evidence' | 'unanswered' | 'unavailable' | 'statistics'
   answer: string
   sources: Citation[]
+  official_entry_url?: string | null
 }
 
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {

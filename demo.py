@@ -97,7 +97,8 @@ def student_services(document: str = "", user=Depends(student)):
         rows = campus_store.materials(db, scope, document=document)
     return {
         "activities": [row for row in rows if row["category"] == "活动"],
-        "guides": [row for row in rows if row["category"] in ("办事指引", "官方入口")],
+        "guides": [dict(row, official_entry_url=campus_store.official_entry_url(row))
+                   for row in rows if row["category"] in ("办事指引", "官方入口")],
     }
 
 
@@ -141,6 +142,19 @@ def citation(version_id: int, user=Depends(signed_in)):
                 "X-Content-Type-Options": "nosniff",
             })
     return RedirectResponse(original, status_code=303)
+
+
+@app.get("/api/citations/{version_id}/official")
+def official_entry(version_id: int, user=Depends(signed_in)):
+    if version_id <= 0:
+        raise HTTPException(404, "当前没有可用的官方办理入口")
+    with connect() as db:
+        scope = campus_store.profile(db, user)
+        matches = campus_store.materials(db, scope, version_id=version_id)
+        url = matches[0]["official_url"] if matches else None
+    if not url:
+        raise HTTPException(404, "当前没有可用的官方办理入口")
+    return RedirectResponse(url, status_code=303, headers={"Cache-Control": "no-store"})
 
 
 class Question(BaseModel):
@@ -233,6 +247,15 @@ def ask(item: Question, request: Request, user=Depends(signed_in)):
                     answer = campus_ai.answer(question, scope, rows)
                     if evidence_is_current(db, request, user, item.document, rows):
                         result = answer
+        if user["role"] == "student" and item.document and result["mode"] in ("unanswered", "unavailable"):
+            current_guides = campus_store.materials(db, scope, category="办事指引", document=item.document)
+            entry = campus_store.official_entry_url(current_guides[0]) if current_guides else None
+            result["official_entry_url"] = entry
+            if entry is None and result["answer"] != "资料已更新，请重新查询。":
+                if result["mode"] == "unavailable":
+                    result["answer"] = "问答服务暂不可用。暂无已核实的办理链接，请向负责部门核实。"
+                else:
+                    result["answer"] = "暂未找到适用的已审核依据。暂无已核实的办理链接，请向负责部门核实。"
         if user["role"] == "student" and item.event_id and scope["department"]:
             # No account, question text, session, or model response is stored with the event.
             db.execute("""
