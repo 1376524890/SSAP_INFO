@@ -1,7 +1,7 @@
 name: Documentation
 on:
   pull_request:
-    branches: [main]
+    branches: [main, feat/knowledge-file-model, feat/knowledge-model-interface]
   push:
     branches: [main]
 permissions:
@@ -10,10 +10,24 @@ jobs:
   documentation:
     runs-on: ubuntu-latest
     steps:
-      - name: Download the exact commit under test
+      - name: Download the commit under test
+        # GITHUB_SHA; on pull_request that is GitHub's merge commit of the PR head into its base.
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           gh api "repos/$GITHUB_REPOSITORY/tarball/$GITHUB_SHA" | tar -xz --strip-components=1
+      - name: Record event, head, base and the executed commit
+        # On pull_request, GITHUB_SHA is GitHub's merge commit of the PR head into its base, not the head itself.
+        run: |
+          set -euo pipefail
+          echo "event=${GITHUB_EVENT_NAME}"
+          echo "head=${{ github.event.pull_request.head.sha || github.sha }}"
+          echo "base=${{ github.event.pull_request.base.sha || github.sha }}"
+          echo "executed=${GITHUB_SHA}"
+          if [ "${GITHUB_SHA}" = "${{ github.event.pull_request.head.sha || github.sha }}" ]; then
+            echo "executed commit is the pushed commit"
+          else
+            echo "executed commit is the merge commit of head into base"
+          fi
       - run: python3 scripts/check_docs.py

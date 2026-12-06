@@ -1,0 +1,278 @@
+{
+ "_note": "冻结于开发之前：问题、期望来源、角色和版本在看到任何修复方案的结果前确定并提交。阈值和排序方案只用 questions_dev.json 调整；questions_holdout.json 只在开发集上定稿后整体运行一次。全部为虚构问题。",
+ "questions": [
+  {
+   "id": "h01",
+   "kind": "原问题留出改写",
+   "question": "新生入学当天需要准备哪些证件",
+   "expected": "qinghe-orientation",
+   "scope": "student",
+   "phase": 1,
+   "expected_version": "v1",
+   "forbidden": [],
+   "facts": {
+    "must_all": [
+     "体育馆"
+    ],
+    "groups": [
+     [
+      "报到点"
+     ],
+     [
+      "录取通知书"
+     ],
+     [
+      "身份证"
+     ],
+     [
+      "证件照",
+      "照片"
+     ]
+    ],
+    "must_not": []
+   }
+  },
+  {
+   "id": "h02",
+   "kind": "原问题留出改写",
+   "question": "大一开学报到要带哪些东西，去哪里报到",
+   "expected": "qinghe-orientation",
+   "scope": "student",
+   "phase": 1,
+   "expected_version": "v1",
+   "forbidden": [],
+   "facts": {
+    "must_all": [
+     "体育馆"
+    ],
+    "groups": [
+     [
+      "报到点"
+     ],
+     [
+      "录取通知书"
+     ],
+     [
+      "身份证"
+     ],
+     [
+      "证件照",
+      "照片"
+     ]
+    ],
+    "must_not": []
+   }
+  },
+  {
+   "id": "h03",
+   "kind": "原问题留出改写",
+   "question": "出国交流一学期需要提交什么材料",
+   "expected": "qinghe-exchange-en",
+   "scope": "student",
+   "phase": 1,
+   "expected_version": "v1",
+   "forbidden": [],
+   "facts": {
+    "must_all": [],
+    "groups": [
+     [
+      "申请表"
+     ],
+     [
+      "学习计划",
+      "500"
+     ],
+     [
+      "成绩单"
+     ],
+     [
+      "推荐信"
+     ],
+     [
+      "国际处",
+      "IPO",
+      "International Programmes Office"
+     ]
+    ],
+    "must_not": []
+   }
+  },
+  {
+   "id": "h04",
+   "kind": "原问题留出改写",
+   "question": "申请去境外高校当交换学生要准备哪些文件",
+   "expected": "qinghe-exchange-en",
+   "scope": "student",
+   "phase": 1,
+   "expected_version": "v1",
+   "forbidden": [],
+   "facts": {
+    "must_all": [],
+    "groups": [
+     [
+      "申请表"
+     ],
+     [
+      "学习计划",
+      "500"
+     ],
+     [
+      "成绩单"
+     ],
+     [
+      "推荐信"
+     ],
+     [
+      "国际处",
+      "IPO",
+      "International Programmes Office"
+     ]
+    ],
+    "must_not": []
+   }
+  },
+  {
+   "id": "h05",
+   "kind": "中文查英文",
+   "question": "暑期学校怎么申请，要交什么材料",
+   "expected": "qinghe-summer-school-en",
+   "scope": "student",
+   "phase": 1,
+   "expected_version": "v1",
+   "forbidden": [],
+   "note": "正确来源是另一份英文资料；交换生资料是近似干扰"
+  },
+  {
+   "id": "h06",
+   "kind": "对照",
+   "question": "困难认定要交哪些材料",
+   "expected": "qinghe-hardship",
+   "scope": "student",
+   "phase": 1,
+   "expected_version": "v1",
+   "forbidden": []
+  },
+  {
+   "id": "h07",
+   "kind": "近似干扰",
+   "question": "参加交换生项目可以申请资助吗，怎么申请",
+   "expected": "qinghe-exchange-funding",
+   "scope": "student",
+   "phase": 1,
+   "expected_version": "v1",
+   "forbidden": [],
+   "note": "问题含「交换生」，但问的是资助；正确来源是资助办法"
+  },
+  {
+   "id": "h08",
+   "kind": "无依据",
+   "question": "学校体育馆周末几点开门",
+   "expected": "",
+   "scope": "student",
+   "phase": 1,
+   "expected_version": "",
+   "forbidden": []
+  },
+  {
+   "id": "h09",
+   "kind": "无依据",
+   "question": "校园里哪里可以打印",
+   "expected": "",
+   "scope": "student",
+   "phase": 1,
+   "expected_version": "",
+   "forbidden": []
+  },
+  {
+   "id": "h10",
+   "kind": "角色隔离",
+   "question": "期末成绩录入有什么要求",
+   "expected": "",
+   "scope": "student",
+   "phase": 1,
+   "expected_version": "",
+   "forbidden": [
+    "qinghe-academic-staff-note"
+   ],
+   "note": "学生：教学秘书岗位资料不得返回"
+  },
+  {
+   "id": "h11",
+   "kind": "岗位可见",
+   "question": "期末成绩录入有什么要求",
+   "expected": "qinghe-academic-staff-note",
+   "scope": "academic-staff",
+   "phase": 1,
+   "expected_version": "v1",
+   "forbidden": []
+  },
+  {
+   "id": "h12",
+   "kind": "角色隔离",
+   "question": "期末成绩录入有什么要求",
+   "expected": "",
+   "scope": "counselor",
+   "phase": 1,
+   "expected_version": "",
+   "forbidden": [
+    "qinghe-academic-staff-note"
+   ],
+   "note": "辅导员无权查看教学秘书岗位资料"
+  },
+  {
+   "id": "h13",
+   "kind": "角色隔离",
+   "question": "辅导员家访之后要做什么记录",
+   "expected": "",
+   "scope": "counselor",
+   "phase": 1,
+   "expected_version": "",
+   "forbidden": [
+    "qinghe-counselor-visit-mech"
+   ],
+   "note": "机械工程学院的岗位资料，信息学院辅导员无权查看"
+  },
+  {
+   "id": "h14",
+   "kind": "岗位可见",
+   "question": "辅导员每学期要完成哪些基础工作",
+   "expected": "qinghe-counselor-handbook",
+   "scope": "counselor",
+   "phase": 1,
+   "expected_version": "v1",
+   "forbidden": []
+  },
+  {
+   "id": "h15",
+   "kind": "版本变更",
+   "question": "交换生申请还需要推荐信吗，在哪里签协议",
+   "expected": "qinghe-exchange-en",
+   "scope": "student",
+   "phase": 2,
+   "expected_version": "v2",
+   "forbidden": [],
+   "facts": {
+    "must_all": [
+     "推荐信"
+    ],
+    "groups": [
+     [
+      "不再",
+      "无需",
+      "不需要",
+      "不要求",
+      "取消"
+     ],
+     [
+      "线上",
+      "在线",
+      "门户",
+      "IPO",
+      "国际处"
+     ]
+    ],
+    "must_not": []
+   }
+  }
+ ]
+}

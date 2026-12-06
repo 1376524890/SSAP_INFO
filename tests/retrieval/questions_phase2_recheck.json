@@ -1,0 +1,227 @@
+{
+ "_note": "第 2 阶段复问：第 1 阶段做过真实回答的题目原样再问一次，期望来源相同，版本改为 v2，要点按第二版内容检查。",
+ "questions": [
+  {
+   "id": "d01",
+   "kind": "原问题",
+   "question": "新生报到要带什么材料",
+   "expected": "qinghe-orientation",
+   "scope": "student",
+   "phase": 2,
+   "expected_version": "v2",
+   "forbidden": [],
+   "facts": {
+    "must_all": [
+     "大学生活动中心"
+    ],
+    "groups": [
+     [
+      "6 张",
+      "6张"
+     ],
+     [
+      "新生信息确认表"
+     ],
+     [
+      "录取通知书"
+     ],
+     [
+      "身份证"
+     ]
+    ],
+    "must_not": [
+     "4 张",
+     "4张"
+    ]
+   }
+  },
+  {
+   "id": "d02",
+   "kind": "原问题",
+   "question": "交换生申请要交什么",
+   "expected": "qinghe-exchange-en",
+   "scope": "student",
+   "phase": 2,
+   "expected_version": "v2",
+   "forbidden": [],
+   "facts": {
+    "must_all": [],
+    "groups": [
+     [
+      "申请表"
+     ],
+     [
+      "成绩单"
+     ],
+     [
+      "推荐信"
+     ],
+     [
+      "不再",
+      "无需",
+      "不需要",
+      "不要求",
+      "取消"
+     ],
+     [
+      "语言"
+     ],
+     [
+      "国际处",
+      "IPO",
+      "International Programmes Office"
+     ]
+    ],
+    "must_not": []
+   }
+  },
+  {
+   "id": "h01",
+   "kind": "原问题留出改写",
+   "question": "新生入学当天需要准备哪些证件",
+   "expected": "qinghe-orientation",
+   "scope": "student",
+   "phase": 2,
+   "expected_version": "v2",
+   "forbidden": [],
+   "facts": {
+    "must_all": [
+     "大学生活动中心"
+    ],
+    "groups": [
+     [
+      "6 张",
+      "6张"
+     ],
+     [
+      "新生信息确认表"
+     ],
+     [
+      "录取通知书"
+     ],
+     [
+      "身份证"
+     ]
+    ],
+    "must_not": [
+     "4 张",
+     "4张"
+    ]
+   }
+  },
+  {
+   "id": "h02",
+   "kind": "原问题留出改写",
+   "question": "大一开学报到要带哪些东西，去哪里报到",
+   "expected": "qinghe-orientation",
+   "scope": "student",
+   "phase": 2,
+   "expected_version": "v2",
+   "forbidden": [],
+   "facts": {
+    "must_all": [
+     "大学生活动中心"
+    ],
+    "groups": [
+     [
+      "6 张",
+      "6张"
+     ],
+     [
+      "新生信息确认表"
+     ],
+     [
+      "录取通知书"
+     ],
+     [
+      "身份证"
+     ]
+    ],
+    "must_not": [
+     "4 张",
+     "4张"
+    ]
+   }
+  },
+  {
+   "id": "h03",
+   "kind": "原问题留出改写",
+   "question": "出国交流一学期需要提交什么材料",
+   "expected": "qinghe-exchange-en",
+   "scope": "student",
+   "phase": 2,
+   "expected_version": "v2",
+   "forbidden": [],
+   "facts": {
+    "must_all": [],
+    "groups": [
+     [
+      "申请表"
+     ],
+     [
+      "成绩单"
+     ],
+     [
+      "推荐信"
+     ],
+     [
+      "不再",
+      "无需",
+      "不需要",
+      "不要求",
+      "取消"
+     ],
+     [
+      "语言"
+     ],
+     [
+      "国际处",
+      "IPO",
+      "International Programmes Office"
+     ]
+    ],
+    "must_not": []
+   }
+  },
+  {
+   "id": "h04",
+   "kind": "原问题留出改写",
+   "question": "申请去境外高校当交换学生要准备哪些文件",
+   "expected": "qinghe-exchange-en",
+   "scope": "student",
+   "phase": 2,
+   "expected_version": "v2",
+   "forbidden": [],
+   "facts": {
+    "must_all": [],
+    "groups": [
+     [
+      "申请表"
+     ],
+     [
+      "成绩单"
+     ],
+     [
+      "推荐信"
+     ],
+     [
+      "不再",
+      "无需",
+      "不需要",
+      "不要求",
+      "取消"
+     ],
+     [
+      "语言"
+     ],
+     [
+      "国际处",
+      "IPO",
+      "International Programmes Office"
+     ]
+    ],
+    "must_not": []
+   }
+  }
+ ]
+}
