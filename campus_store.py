@@ -67,7 +67,8 @@ def source_metadata(row):
         "document", "title", "publisher", "audience", "version", "effective_on",
         "original_url", "official_url", "source",
     )}
-    return dict(result, citation_url=f"/api/citations/{row['id']}")
+    return dict(result, citation_url=f"/api/citations/{row['id']}",
+                service_guide=row["category"] == "办事指引")
 
 
 def classify(question):

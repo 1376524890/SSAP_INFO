@@ -337,3 +337,14 @@ th { background: #eef3f8; }
 @media (min-width: 1640px) {
   .student-home .shortcut-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
+
+.guide-detail > * + * { margin-top: 14px; }
+.guide-checklist { display: grid; gap: 12px; }
+.guide-checklist section { border-radius: 10px; background: var(--surface); padding: 12px 14px; }
+.guide-checklist li, .guide-checklist p { line-height: 1.65; margin-top: 5px; }
+.guide-checklist ul, .guide-checklist ol { margin: 4px 0 0; padding-inline-start: 20px; }
+.ask-guide-context { display: flex; flex: none; align-items: center; flex-wrap: wrap; gap: 5px 12px; padding: 7px 10px; background: var(--tint); border-radius: 9px; font-size: .82rem; }
+.ask-guide-context > a:last-child { margin-left: auto; }
+@media (min-width: 851px) {
+  .guide-checklist { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

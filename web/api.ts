@@ -19,6 +19,7 @@ export interface Citation {
   official_url?: string | null
   source?: string
   excerpt?: string
+  service_guide?: boolean
 }
 
 export interface Material extends Citation {
