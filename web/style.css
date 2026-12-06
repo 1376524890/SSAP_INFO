@@ -277,3 +277,63 @@ th { background: #eef3f8; }
   .staff-banner .button { margin-left: auto; }
   .staff-banner-scope { display: none; }
 }
+
+/* Keep phone navigation and reading widths; let the app frame follow the window. */
+.student-nav { order: 1; }
+.student-faq .question-list { margin-top: 15px; }
+@media (min-width: 851px) {
+  .student-shell {
+    max-width: none; box-shadow: none;
+    display: grid; grid-template-columns: clamp(184px, 15vw, 248px) minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-areas: "top top" "nav content";
+  }
+  .student-top {
+    grid-area: top; min-height: 66px; padding-inline: clamp(24px, 3vw, 48px);
+  }
+  .student-nav, .student-conversation .student-nav {
+    grid-area: nav; position: static; padding: 22px 14px;
+    display: flex; flex-direction: column; align-items: stretch; gap: 7px;
+    border: 0; border-right: 1px solid var(--border);
+  }
+  .student-nav a {
+    display: flex; justify-content: flex-start; align-items: center; gap: 11px;
+    padding: 8px 12px; font-size: .92rem;
+  }
+  .student-nav a:hover { background: var(--tint); text-decoration: none; }
+  .student-content {
+    grid-area: content; width: 100%; max-width: 1180px;
+    margin-inline: auto; padding: clamp(24px, 3vw, 48px);
+  }
+  .student-home {
+    max-width: none; display: grid; gap: clamp(16px, 2vw, 30px); align-content: start;
+  }
+  .student-home > * + * { margin-top: 0; }
+  .student-home .student-welcome { padding: clamp(24px, 4vw, 64px); }
+  .student-welcome .question-entry { max-width: 38rem; }
+  .student-home .shortcut-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .student-home .shortcut { padding: 17px; }
+  .student-home .question-list a { min-height: 50px; }
+  .student-home .notice { max-width: 68ch; }
+  .student-conversation .student-content { max-width: 1080px; }
+  .staff-shell {
+    width: 100%; min-height: calc(100dvh - 66px);
+    margin: 0; border: 0; border-radius: 0; box-shadow: none;
+    grid-template-columns: clamp(196px, 15vw, 252px) minmax(0, 1fr);
+  }
+  .staff-sidebar { border-radius: 0; }
+  .staff-content { padding: 24px clamp(22px, 2.5vw, 48px) 34px; }
+  .staff-content .two-columns.wide-left {
+    grid-template-columns: minmax(0, 1fr) minmax(240px, min(31%, 480px));
+  }
+  .staff-content .trend { height: clamp(202px, 29dvh, 320px); }
+}
+@media (min-width: 1180px) {
+  .student-home { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); }
+  .student-home .student-welcome { grid-column: 1 / -1; }
+  .student-home .shortcut-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .student-home .notice { grid-column: 1 / -1; }
+}
+@media (min-width: 1640px) {
+  .student-home .shortcut-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}

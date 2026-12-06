@@ -56,7 +56,10 @@ onMounted(async () => {
       <span v-if="profile.department" class="chip compact">{{ profile.department }}</span>
       <button type="button" class="link-button" @click="$emit('logout')">退出登录</button>
     </header>
-    <main class="student-content">
+    <nav class="student-nav" aria-label="学生服务导航">
+      <a v-for="item in items" :key="item.path" :href="item.path" :aria-current="path === item.path ? 'page' : undefined"><Icon :name="item.icon" />{{ item.label }}</a>
+    </nav>
+    <main class="student-content" :class="{'student-home': path === '/'}">
       <p v-if="failure" role="alert" class="notice">{{ failure }}</p>
       <template v-if="path === '/'">
         <div class="student-hero student-welcome">
@@ -66,10 +69,12 @@ onMounted(async () => {
         <div class="shortcut-grid">
           <a v-for="item in shortcuts" :key="item.title" class="card shortcut" :href="item.href"><span class="shortcut-icon"><Icon :name="item.icon" /></span><strong>{{ item.title }}</strong><span>{{ item.detail }}</span></a>
         </div>
-        <div class="section-label"><h2>常见问题</h2><span>快捷提问</span></div>
-        <div class="question-list">
-          <a v-for="question in questions" :key="question" class="card" :href="route('/ask', {q: question})">{{ question }}<span>›</span></a>
-        </div>
+        <section class="student-faq" aria-label="常见问题">
+          <div class="section-label"><h2>常见问题</h2><span>快捷提问</span></div>
+          <div class="question-list">
+            <a v-for="question in questions" :key="question" class="card" :href="route('/ask', {q: question})">{{ question }}<span>›</span></a>
+          </div>
+        </section>
         <p class="notice blue">政策以正式文件为准。具体办理请使用学校官方渠道。</p>
       </template>
       <template v-else-if="path === '/ask'">
@@ -119,8 +124,5 @@ onMounted(async () => {
         <p v-if="services && !guides.length" class="card" role="status">暂无符合条件的已发布办事指引。</p>
       </template>
     </main>
-    <nav class="student-nav" aria-label="学生服务导航">
-      <a v-for="item in items" :key="item.path" :href="item.path" :aria-current="path === item.path ? 'page' : undefined"><Icon :name="item.icon" />{{ item.label }}</a>
-    </nav>
   </div>
 </template>

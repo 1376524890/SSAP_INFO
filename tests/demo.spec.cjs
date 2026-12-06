@@ -109,6 +109,44 @@ test('学生手机首页、问答引用、官方入口和活动页', async ({pag
   await expect(page.getByRole('status')).toHaveText('暂无符合条件的已发布活动。')
 })
 
+test('桌面双端占满窗口，移动端保留底部导航', async ({page}) => {
+  const viewport = {width: 1920, height: 1080}
+  const fullFrame = async (frame, width, height) => {
+    const box = await page.locator(frame).boundingBox()
+    expect(box.x).toBe(0)
+    expect(box.width).toBe(width)
+    expect(box.y + box.height).toBeGreaterThanOrEqual(height)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
+  }
+
+  await page.setViewportSize(viewport)
+  await login(page, 'student01')
+  await fullFrame('.student-shell', viewport.width, viewport.height)
+  const nav = page.getByRole('navigation', {name: '学生服务导航'})
+  const content = page.locator('.student-content')
+  const [railBox, contentBox] = await Promise.all([nav.boundingBox(), content.boundingBox()])
+  expect(railBox.x + railBox.width).toBeLessThanOrEqual(contentBox.x + 1)
+  await nav.getByRole('link', {name: '问答', exact: true}).click()
+  await expect(page.getByLabel('输入问题')).toBeInViewport({ratio: 1})
+  await page.setViewportSize({width: 360, height: 760})
+  await expect(nav).toBeInViewport({ratio: 1})
+  expect((await nav.boundingBox()).width).toBe(360)
+  expect((await nav.boundingBox()).y).toBeGreaterThan(680)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360)
+
+  await page.context().clearCookies()
+  await page.setViewportSize(viewport)
+  await login(page, 'teacher01')
+  await fullFrame('.staff-shell', viewport.width, viewport.height)
+  for (const width of [1440, 1024, 851]) {
+    await page.setViewportSize({width, height: 800})
+    await fullFrame('.staff-shell', width, 800)
+  }
+  await page.setViewportSize({width: 768, height: 800})
+  await expect(page.getByRole('navigation', {name: '教师工作台导航'})).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(768)
+})
+
 test('学生问答等待回复时保留下一问草稿，失败时可重试', async ({page}) => {
   await page.setViewportSize({width: 360, height: 760})
   await login(page, 'student01')
