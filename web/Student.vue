@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import Ask from './Ask.vue'
+import Icon from './Icon.vue'
 import { api, dateTime, params, route, type Profile, type Services } from './api'
 
 defineProps<{profile: Profile}>()
@@ -8,17 +9,17 @@ defineEmits<{logout: []}>()
 
 const path = location.pathname
 const items = [
-  {path: '/', label: '首页', title: '学工服务', icon: '⌂'},
-  {path: '/ask', label: '问答', title: '政策问答', icon: '◇'},
-  {path: '/activities', label: '活动', title: '学院活动', icon: '▦'},
-  {path: '/services', label: '办事指引', title: '办事指引', icon: '☷'},
+  {path: '/', label: '首页', title: '学工服务', icon: 'home'},
+  {path: '/ask', label: '问答', title: '政策问答', icon: 'ask'},
+  {path: '/activities', label: '活动', title: '学院活动', icon: 'calendar'},
+  {path: '/services', label: '办事指引', title: '办事指引', icon: 'guide'},
 ]
 const title = items.find(item => item.path === path)?.title
 const shortcuts = [
-  {title: '政策问答', detail: '向 AI 咨询政策', href: '/ask'},
-  {title: '就业指导', detail: '实习与签约', href: route('/services', {topic: '就业'})},
-  {title: '学院活动', detail: '宣讲与通知', href: '/activities'},
-  {title: '服务目录', detail: '查部门与入口', href: '/services'},
+  {title: '政策问答', detail: '向 AI 咨询政策', icon: 'ask', href: '/ask'},
+  {title: '就业指导', detail: '实习与签约', icon: 'career', href: route('/services', {topic: '就业'})},
+  {title: '学院活动', detail: '宣讲与通知', icon: 'calendar', href: '/activities'},
+  {title: '服务目录', detail: '查部门与入口', icon: 'guide', href: '/services'},
 ]
 const questions = ['校外实习证明在哪里申请？', '就业协议与实习协议有什么区别？', '如何查询学院活动和报名入口？']
 const services = ref<Services>()
@@ -47,29 +48,32 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="student-shell">
+  <div class="student-shell" :class="{'student-conversation': path === '/ask'}">
     <header class="student-top">
       <a v-if="path !== '/'" :href="selected ? '/activities' : '/'" aria-label="返回">‹</a>
-      <strong>{{ title }}</strong>
+      <span v-if="path === '/'" class="brand-mark" aria-hidden="true"><Icon name="topics" /></span>
+      <strong>{{ path === '/' ? '智汇学工' : title }}</strong>
       <span v-if="profile.department" class="chip compact">{{ profile.department }}</span>
       <button type="button" class="link-button" @click="$emit('logout')">退出登录</button>
     </header>
     <main class="student-content">
       <p v-if="failure" role="alert" class="notice">{{ failure }}</p>
       <template v-if="path === '/'">
-        <div class="student-hero"><h1>今天想办什么？</h1><p>政策查询、就业指导、活动通知</p></div>
-        <a class="question-entry" href="/ask">◇　向 AI 提问，例如实习证明在哪里办？ <span>›</span></a>
-        <div class="shortcut-grid">
-          <a v-for="item in shortcuts" :key="item.title" class="card shortcut" :href="item.href"><strong>{{ item.title }}</strong><span>{{ item.detail }}</span></a>
+        <div class="student-hero student-welcome">
+          <p class="eyebrow">学生服务中心</p><h1>今天想办什么？</h1><p>查政策、找入口、看学院活动。</p>
+          <a class="question-entry" href="/ask"><Icon name="ask" /><span>向 AI 提问，例如实习证明在哪里办？</span><Icon name="arrow" /></a>
         </div>
-        <h2>常见问题</h2>
+        <div class="shortcut-grid">
+          <a v-for="item in shortcuts" :key="item.title" class="card shortcut" :href="item.href"><span class="shortcut-icon"><Icon :name="item.icon" /></span><strong>{{ item.title }}</strong><span>{{ item.detail }}</span></a>
+        </div>
+        <div class="section-label"><h2>常见问题</h2><span>快捷提问</span></div>
         <div class="question-list">
           <a v-for="question in questions" :key="question" class="card" :href="route('/ask', {q: question})">{{ question }}<span>›</span></a>
         </div>
         <p class="notice blue">政策以正式文件为准。具体办理请使用学校官方渠道。</p>
       </template>
       <template v-else-if="path === '/ask'">
-        <div class="student-hero"><h1>政策问答</h1><p>查看现行依据、适用范围和官方入口</p></div>
+        <div class="student-hero compact-hero"><p class="eyebrow">学生服务 · 政策咨询</p><h1>政策问答</h1><p>查看现行依据、适用范围和官方入口</p></div>
         <Ask student />
       </template>
       <template v-else-if="path === '/activities'">
@@ -116,7 +120,7 @@ onMounted(async () => {
       </template>
     </main>
     <nav class="student-nav" aria-label="学生服务导航">
-      <a v-for="item in items" :key="item.path" :href="item.path" :aria-current="path === item.path ? 'page' : undefined"><span aria-hidden="true">{{ item.icon }}</span>{{ item.label }}</a>
+      <a v-for="item in items" :key="item.path" :href="item.path" :aria-current="path === item.path ? 'page' : undefined"><Icon :name="item.icon" />{{ item.label }}</a>
     </nav>
   </div>
 </template>

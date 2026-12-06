@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import Ask from './Ask.vue'
 import Trend from './Trend.vue'
+import Icon from './Icon.vue'
 import { api, params, route, type Insights, type Material, type Profile, type Topic } from './api'
 
 const props = defineProps<{profile: Profile}>()
@@ -9,11 +10,11 @@ defineEmits<{logout: []}>()
 
 const path = location.pathname
 const menu = [
-  {path: '/staff/', title: '议题看板', detail: '从已授权的问答统计和匿名来源中查看本院共性议题。'},
-  {path: '/staff/ask', title: '教师 Agent 问答', detail: '查询本院聚合数据、现行政策与岗位授权资料。'},
-  {path: '/staff/materials', title: '工作资料库', detail: '按标题、发布部门或主题查找当前岗位可见资料。'},
-  {path: '/staff/reports', title: '周报与趋势', detail: '按周核对议题变化，查看历史简报和工作参考。'},
-  {path: '/staff/definitions', title: '数据口径与来源', detail: '核对统计单位、来源覆盖与当前账号的访问范围。'},
+  {path: '/staff/', title: '议题看板', icon: 'topics', detail: '从已授权的问答统计和匿名来源中查看本院共性议题。'},
+  {path: '/staff/ask', title: '教师 Agent 问答', icon: 'ask', detail: '查询本院聚合数据、现行政策与岗位授权资料。'},
+  {path: '/staff/materials', title: '工作资料库', icon: 'guide', detail: '按标题、发布部门或主题查找当前岗位可见资料。'},
+  {path: '/staff/reports', title: '周报与趋势', icon: 'trend', detail: '按周核对议题变化，查看历史简报和工作参考。'},
+  {path: '/staff/definitions', title: '数据口径与来源', icon: 'info', detail: '核对统计单位、来源覆盖与当前账号的访问范围。'},
 ]
 const page = menu.find(item => item.path === path)
 const insights = ref<Insights>()
@@ -26,7 +27,9 @@ const period = ref(0)
 const topicFilter = ref('')
 const activeReport = computed(() => insights.value?.reports[period.value])
 const selectedTopic = computed(() => activeReport.value?.topics.find(topic => topic.topic === params.get('name')))
-const preview = computed(() => activeReport.value?.topics.find(topic => topic.topic === topicFilter.value) ?? activeReport.value?.topics[0])
+const preview = computed(() => topicFilter.value
+  ? activeReport.value?.topics.find(topic => topic.topic === topicFilter.value)
+  : activeReport.value?.topics[0])
 const categories = ['政策', '办事指引', '工作资料', '活动', '官方入口']
 const matches = computed(() => (library.value ?? []).filter(item => (!category.value || category.value === item.category)
   && [item.title, item.publisher, ...item.keywords].some(value => value.toLowerCase().includes(filter.value.trim().toLowerCase()))))
@@ -55,7 +58,9 @@ onMounted(async () => {
 
 <template>
   <header class="staff-banner">
-    <div><a href="/staff/" class="wordmark">智汇学工</a><h1>{{ path === '/staff/topic' ? '专题研判详情' : page?.title }}</h1><p>{{ page?.detail || '查看议题证据、统计范围与工作参考。' }}</p></div>
+    <a href="/staff/" class="wordmark"><span class="brand-mark"><Icon name="topics" /></span>智汇学工</a>
+    <span class="staff-banner-label">教师工作台</span>
+    <span v-if="profile.department" class="staff-banner-scope">{{ profile.department }}<span v-if="profile.position"> · {{ profile.position }}</span></span>
     <button type="button" class="button secondary" @click="$emit('logout')">退出登录</button>
   </header>
   <div class="staff-shell">
@@ -63,11 +68,15 @@ onMounted(async () => {
       <div class="side-title"><strong>教师工作台</strong><p>{{ profile.department || '部门待授权' }}</p></div>
       <nav aria-label="教师工作台导航">
         <a v-for="item in menu" :key="item.path" :href="item.path"
-          :aria-current="path === item.path || path === '/staff/topic' && item.path === '/staff/' ? 'page' : undefined">{{ item.title }}</a>
+          :aria-current="path === item.path || path === '/staff/topic' && item.path === '/staff/' ? 'page' : undefined"><Icon :name="item.icon" />{{ item.title }}</a>
       </nav>
       <div class="scope-box"><strong>{{ profile.position || '教师' }}</strong><p>{{ profile.department || '部门待授权' }}</p><p>{{ profile.insights ? '可查看本院聚合数据' : '研判数据待授权' }}</p></div>
     </aside>
     <main class="staff-content">
+      <div class="page-heading"><p class="eyebrow">教师工作台 / {{ page?.title || '议题详情' }}</p>
+        <h1>{{ path === '/staff/topic' ? '专题研判详情' : page?.title }}</h1>
+        <p>{{ page?.detail || '查看议题证据、统计范围与工作参考。' }}</p>
+      </div>
       <p v-if="error" role="alert" class="notice">{{ error }}</p>
       <section v-if="path === '/staff/ask'">
         <div class="two-columns wide-left"><Ask :student="false" /><aside class="card">
@@ -106,27 +115,27 @@ onMounted(async () => {
       <p v-else-if="!activeReport && !error" role="status">正在加载研判数据</p>
       <template v-else-if="activeReport && insights">
         <section v-if="path === '/staff/'">
-          <div class="toolbar"><h2>议题工作台</h2><span class="chip compact">{{ profile.department }}</span><span class="chip compact">{{ timeRange(activeReport) }}</span></div>
+          <div class="toolbar dashboard-scope"><span class="chip compact">统计范围 · {{ profile.department }}</span><span class="chip compact">{{ timeRange(activeReport) }}</span><a href="/staff/reports">周报与趋势 <Icon name="arrow" /></a></div>
           <div class="metrics">
             <div class="card"><span>纳入展示的事件</span><strong>{{ activeReport.total }}</strong></div>
             <div class="card"><span>达到门槛的议题</span><strong>{{ activeReport.topics.length }}</strong></div>
-            <div class="card"><span>单独展示门槛</span><strong>{{ insights.threshold }}</strong></div>
-            <a class="card" href="/staff/reports"><span>周报与趋势</span><strong>查看 ›</strong></a>
+
           </div>
           <div class="two-columns wide-left">
             <div class="column">
-              <div class="card"><div class="toolbar"><h2>议题趋势</h2><label class="sr-only" for="dashboard-topic">选择图表议题</label><select id="dashboard-topic" v-model="topicFilter"><option value="">全部议题</option><option v-for="name in topicOptions" :key="name">{{ name }}</option></select></div>
+              <div class="card trend-panel"><div class="toolbar"><h2>议题趋势</h2><label class="sr-only" for="dashboard-topic">选择图表议题</label><select id="dashboard-topic" v-model="topicFilter"><option value="">全部议题</option><option v-for="name in topicOptions" :key="name">{{ name }}</option></select></div>
                 <Trend v-if="values.some(value => value !== null)" :labels="labels" :values="values" /><p v-else class="empty">暂无达到展示门槛的趋势数据。</p>
+                <p class="muted chart-note">按事件计数 · <a href="/staff/definitions">查看统计口径</a></p>
               </div>
               <div class="card"><h2>重点议题</h2>
                 <table v-if="activeReport.topics.length"><thead><tr><th>议题</th><th>事件数</th><th>较上周</th></tr></thead><tbody><tr v-for="topic in activeReport.topics" :key="topic.topic"><td><a :href="detailUrl(topic.topic)">{{ topic.topic }}</a></td><td>{{ topic.count }}</td><td>{{ formatChange(topic) }}</td></tr></tbody></table>
                 <p v-else role="status">本周暂无达到展示门槛的议题。</p>
               </div>
             </div>
-            <aside class="card subtle"><h2>{{ preview?.topic || '议题详情' }}</h2>
+            <aside class="card subtle topic-focus"><p class="eyebrow">议题观察</p><h2>{{ preview?.topic || topicFilter || '议题详情' }}</h2>
               <template v-if="preview"><p>按事件计数，本周 {{ preview.count }} 个事件。</p><h3>工作参考</h3><p>{{ preview.work }}</p><a class="button" :href="detailUrl(preview.topic)">查看议题简报</a></template>
-              <p v-else>统计达到展示门槛后，可在此查看议题证据和工作参考。</p>
-              <a class="button secondary" :href="askUrl('本院近期有哪些实习就业议题？')">问教师 Agent</a>
+              <p v-else>本期暂无可展示数据。达到展示门槛后可查看议题证据和工作参考。</p>
+              <a class="button secondary" :href="askUrl(preview ? '本院' + preview.topic + '议题有哪些数据和工作参考？' : topicFilter ? '本院' + topicFilter + '议题的数据覆盖和统计口径是什么？' : '本院本期可查看哪些议题？')">问教师 Agent</a>
             </aside>
           </div>
         </section>

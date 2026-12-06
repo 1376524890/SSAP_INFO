@@ -95,12 +95,62 @@ test('学生手机首页、问答引用、官方入口和活动页', async ({pag
   expect(original.status()).toBe(303)
   expect(original.headers().location).toBe(new URL(repo + '#智汇学工').href)
   await expect(page.getByRole('link', {name: '官方办理入口'})).toHaveAttribute('href', repo)
+  // The reply history may scroll, but the mobile composer and navigation stay in the viewport.
+  await page.setViewportSize({width: 360, height: 760})
+  const composer = page.getByLabel('输入问题')
+  await expect(composer).toBeInViewport({ratio: 1})
+  await expect(page.getByRole('navigation', {name: '学生服务导航'})).toBeInViewport({ratio: 1})
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360)
   await ask(page, '查看智汇学工项目开发说明')
   await expect(page.getByText('暂未找到适用的已审核依据', {exact: false})).toBeVisible()
   await page.getByRole('navigation').getByRole('link', {name: '办事指引'}).click()
   await expect(page.getByRole('heading', {name: visibleTitle})).toBeVisible()
   await page.getByRole('navigation').getByRole('link', {name: '活动'}).click()
   await expect(page.getByRole('status')).toHaveText('暂无符合条件的已发布活动。')
+})
+
+test('学生问答等待回复时保留下一问草稿，失败时可重试', async ({page}) => {
+  await page.setViewportSize({width: 360, height: 760})
+  await login(page, 'student01')
+  await page.goto(base + '/ask')
+  const composer = page.getByLabel('输入问题')
+  const send = page.getByRole('button', {name: '发送', exact: true})
+  const first = '在哪里查看一键启动说明？'
+  const followUp = '部署之前需要检查什么？'
+  let release
+  const delayed = new Promise(resolve => { release = resolve })
+  await page.route(base + '/api/questions', async route => {
+    await delayed
+    await route.continue()
+  }, {times: 1})
+  await composer.fill(first)
+  await send.click()
+  try {
+    await expect(page.getByRole('button', {name: '查询中'})).toBeDisabled()
+    await composer.fill(followUp)
+  } finally {
+    release()
+  }
+  await expect(page.getByText(first, {exact: true})).toBeVisible()
+  await expect(composer).toHaveValue(followUp)
+  // Exercise a shorter layout separately from actual device keyboard behavior.
+  await page.setViewportSize({width: 360, height: 500})
+  await composer.focus()
+  await expect(send).toBeInViewport({ratio: 1})
+  await composer.blur()
+  await page.setViewportSize({width: 360, height: 760})
+  const citation = page.getByRole('link', {name: '查看原文'})
+  await citation.scrollIntoViewIfNeeded()
+  await expect(citation).toBeInViewport()
+  await expect(send).toBeInViewport({ratio: 1})
+
+  await page.route(base + '/api/questions', route => route.abort(), {times: 1})
+  await send.click()
+  await expect(page.getByRole('alert')).toBeVisible()
+  await expect(composer).toHaveValue(followUp)
+  await send.click()
+  await expect(page.getByText(followUp, {exact: true})).toBeVisible()
+  await expect(composer).toHaveValue('')
 })
 
 test('真实问答事件按同意入库、去重，教师在看板和 Agent 查看同一统计', async ({page, browser}) => {
@@ -116,6 +166,16 @@ test('真实问答事件按同意入库、去重，教师在看板和 Agent 查�
   expect((await submit(last)).ok()).toBeTruthy()
   expect((await submit(last)).ok()).toBeTruthy()
   await teacher.reload()
+  // Only this week has enough events. Show its value, not an empty plot with fabricated zeroes.
+  const periods = teacher.getByRole('term').filter({hasText: /\d\d-\d\d/})
+  await expect(periods).toHaveCount(4)
+  await expect(teacher.locator('.trend-periods')).toContainText('10 个事件')
+  await expect(teacher.getByText('当前仅一期有可展示数据，暂不比较趋势。')).toBeVisible()
+  await expect(teacher.locator('.trend-periods')).toContainText('暂无可展示')
+  await teacher.getByRole('combobox', {name: '选择图表议题'}).selectOption('实习证明')
+  const askTopic = teacher.getByRole('link', {name: '问教师 Agent', exact: true})
+  const askPath = await askTopic.getAttribute('href')
+  expect(new URL(askPath, base).searchParams.get('q')).toContain('实习证明')
   await teacher.getByRole('link', {name: '实习证明', exact: true}).click()
   await expect(teacher.getByRole('heading', {name: '专题研判详情'})).toBeVisible()
   await expect(teacher.getByText('共 10 个事件。', {exact: false})).toBeVisible()
