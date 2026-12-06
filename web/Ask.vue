@@ -13,9 +13,11 @@ const history = ref<HTMLElement>()
 const turns = ref<{question: string; answer: Answer}[]>([])
 
 async function send() {
-  const text = draft.value.trim()
+  const submittedDraft = draft.value
+  const text = submittedDraft.trim()
   if (busy.value || text.length < 2) return
   busy.value = true
+  draft.value = ''
   error.value = ''
   try {
     const answer = await api<Answer>('/api/questions', {
@@ -27,7 +29,6 @@ async function send() {
       }),
     })
     turns.value.push({question: text, answer})
-    draft.value = ''
     await nextTick()
     if (props.student && history.value?.lastElementChild) {
       const box = history.value.getBoundingClientRect()
@@ -35,6 +36,8 @@ async function send() {
       history.value.scrollTop += latest.top - box.top
     }
   } catch (failure) {
+    // Restore a failed question only if the user has not started the next one.
+    if (!draft.value) draft.value = submittedDraft
     error.value = (failure as Error).message
   } finally {
     busy.value = false

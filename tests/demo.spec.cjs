@@ -109,6 +109,50 @@ test('学生手机首页、问答引用、官方入口和活动页', async ({pag
   await expect(page.getByRole('status')).toHaveText('暂无符合条件的已发布活动。')
 })
 
+test('学生问答等待回复时保留下一问草稿，失败时可重试', async ({page}) => {
+  await page.setViewportSize({width: 360, height: 760})
+  await login(page, 'student01')
+  await page.goto(base + '/ask')
+  const composer = page.getByLabel('输入问题')
+  const send = page.getByRole('button', {name: '发送', exact: true})
+  const first = '在哪里查看一键启动说明？'
+  const followUp = '部署之前需要检查什么？'
+  let release
+  const delayed = new Promise(resolve => { release = resolve })
+  await page.route(base + '/api/questions', async route => {
+    await delayed
+    await route.continue()
+  }, {times: 1})
+  await composer.fill(first)
+  await send.click()
+  try {
+    await expect(page.getByRole('button', {name: '查询中'})).toBeDisabled()
+    await composer.fill(followUp)
+  } finally {
+    release()
+  }
+  await expect(page.getByText(first, {exact: true})).toBeVisible()
+  await expect(composer).toHaveValue(followUp)
+  // Exercise a shorter layout separately from actual device keyboard behavior.
+  await page.setViewportSize({width: 360, height: 500})
+  await composer.focus()
+  await expect(send).toBeInViewport({ratio: 1})
+  await composer.blur()
+  await page.setViewportSize({width: 360, height: 760})
+  const citation = page.getByRole('link', {name: '查看原文'})
+  await citation.scrollIntoViewIfNeeded()
+  await expect(citation).toBeInViewport()
+  await expect(send).toBeInViewport({ratio: 1})
+
+  await page.route(base + '/api/questions', route => route.abort(), {times: 1})
+  await send.click()
+  await expect(page.getByRole('alert')).toBeVisible()
+  await expect(composer).toHaveValue(followUp)
+  await send.click()
+  await expect(page.getByText(followUp, {exact: true})).toBeVisible()
+  await expect(composer).toHaveValue('')
+})
+
 test('真实问答事件按同意入库、去重，教师在看板和 Agent 查看同一统计', async ({page, browser}) => {
   await login(page, 'student01')
   const request = page.request
