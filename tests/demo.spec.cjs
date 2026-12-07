@@ -64,6 +64,26 @@ test.beforeAll(() => {
     original_url: repo + '/blob/main/docs/development.md', body: development,
   })
   operations('publish', ['project-development', 'main'])
+  operations('stage', [], {
+    ...document, document: 'project-workshop', title: '演示学院活动：实习经验分享会', category: '活动',
+    keywords: ['实习经验分享会', '学院活动'], audience_roles: ['student'],
+    original_url: repo, official_url: 'https://example.invalid/activity/workshop',
+    body: '实习经验分享会的报名方式以演示活动入口为准。', audience: '演示信息学院学生',
+    activity_at: '2026-12-18T14:00:00+08:00', location: '演示教学楼 101',
+  })
+  operations('publish', ['project-workshop', 'main'])
+  operations('stage', [], {
+    ...document, document: 'workshop-historical-guide', title: '实习经验分享会在哪里举行？', category: '办事指引',
+    keywords: ['实习经验分享会在哪里举行'], audience_roles: ['student'],
+    original_url: repo, body: '演示历史场务手册。旧活动安排不用于本次活动。', audience: '演示信息学院学生',
+  })
+  operations('publish', ['workshop-historical-guide', 'main'])
+  operations('stage', [], {
+    ...document, document: 'internship-policy', title: '演示校外实习管理规定', category: '政策',
+    keywords: ['校外实习管理规定'], audience_roles: ['student'], original_url: repo,
+    body: '此文件是演示校外实习管理规定，不是学校现行政策。', audience: '演示信息学院学生',
+  })
+  operations('publish', ['internship-policy', 'main'])
 })
 
 test('未登录跳转，业务接口拒绝匿名请求，错误密码给出提示', async ({page, request}) => {
@@ -79,14 +99,13 @@ test('未登录跳转，业务接口拒绝匿名请求，错误密码给出提�
   await expect(page.getByRole('alert')).toContainText('账号或密码错误')
 })
 
-test('学生手机首页、问答引用、官方入口和活动页', async ({page}) => {
+test('学生手机登录直达问答，查看引用与官方入口，旧入口回到同一页面', async ({page}) => {
   await page.setViewportSize({width: 390, height: 844})
   await login(page, 'student01')
   await expect(page.getByRole('heading', {name: '今天想办什么？'})).toBeVisible()
   expect((await page.request.get(base + '/api/staff/materials')).status()).toBe(403)
   await page.goto(base + '/staff/definitions')
   await expect(page).toHaveURL(base + '/')
-  await page.getByRole('link', {name: '政策问答'}).click()
   await ask(page, '在哪里查看一键启动说明？')
   const link = page.getByRole('link', {name: '查看原文'})
   await expect(link).toBeVisible()
@@ -94,22 +113,42 @@ test('学生手机首页、问答引用、官方入口和活动页', async ({pag
   const original = await page.request.get(base + href, {maxRedirects: 0})
   expect(original.status()).toBe(303)
   expect(original.headers().location).toBe(new URL(repo + '#智汇学工').href)
-  await expect(page.getByRole('link', {name: '官方办理入口'})).toHaveAttribute('href', repo)
-  // The reply history may scroll, but the mobile composer and navigation stay in the viewport.
+  const firstEntry = await page.getByRole('link', {name: '官方办理入口'}).getAttribute('href')
+  const officialRedirect = await page.request.get(base + firstEntry, {maxRedirects: 0})
+  expect(officialRedirect.status()).toBe(303)
+  expect(officialRedirect.headers().location).toBe(repo)
+  // The reply history may scroll, but the mobile composer stays in the viewport.
   await page.setViewportSize({width: 360, height: 760})
   const composer = page.getByLabel('输入问题')
   await expect(composer).toBeInViewport({ratio: 1})
-  await expect(page.getByRole('navigation', {name: '学生服务导航'})).toBeInViewport({ratio: 1})
+  await expect(page.getByRole('navigation')).toHaveCount(0)
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360)
   await ask(page, '查看智汇学工项目开发说明')
   await expect(page.getByText('暂未找到适用的已审核依据', {exact: false})).toBeVisible()
-  await page.getByRole('navigation').getByRole('link', {name: '办事指引'}).click()
-  await expect(page.getByRole('heading', {name: visibleTitle})).toBeVisible()
-  await page.getByRole('navigation').getByRole('link', {name: '活动'}).click()
-  await expect(page.getByRole('status')).toHaveText('暂无符合条件的已发布活动。')
+  await ask(page, '实习经验分享会在哪里举行？')
+  const activity = page.locator('.answer-card').last()
+  await expect(activity.getByText('地点：演示教学楼 101')).toBeVisible()
+  await expect(activity.getByText(/演示历史场务手册/)).toHaveCount(0)
+  await expect(activity.getByText(/时间：.*14:00/)).toBeVisible()
+  const activityEntry = await activity.getByRole('link', {name: '官方活动入口'}).getAttribute('href')
+  expect((await page.request.get(base + activityEntry, {maxRedirects: 0})).headers().location)
+    .toBe('https://example.invalid/activity/workshop')
+  await ask(page, '校外实习管理规定的政策原文是什么？')
+  await expect(page.locator('.answer-card').last().getByText('演示校外实习管理规定', {exact: true})).toBeVisible()
+  await expect(page.locator('.answer-card').last().getByRole('link', {name: '查看原文'})).toHaveCount(1)
+  await ask(page, '怎么办？')
+  await expect(page.locator('.answer-card').last()).toContainText('你想问哪件事？')
+  await expect(page.locator('.answer-card').last().getByRole('link')).toHaveCount(0)
+  for (const old of ['/services?id=project-start', '/activities', '/activities?id=demo']) {
+    await page.goto(base + old)
+    await expect(page).toHaveURL(base + '/')
+    await expect(composer).toBeVisible()
+  }
+  await page.goto(base + '/ask?q=' + encodeURIComponent('如何办理实习证明？'))
+  await expect(composer).toHaveValue('如何办理实习证明？')
 })
 
-test('桌面双端占满窗口，移动端保留底部导航', async ({page}) => {
+test('桌面双端占满窗口，学生手机直接打开输入框', async ({page}) => {
   const viewport = {width: 1920, height: 1080}
   const fullFrame = async (frame, width, height) => {
     const box = await page.locator(frame).boundingBox()
@@ -122,16 +161,11 @@ test('桌面双端占满窗口，移动端保留底部导航', async ({page}) =>
   await page.setViewportSize(viewport)
   await login(page, 'student01')
   await fullFrame('.student-shell', viewport.width, viewport.height)
-  const nav = page.getByRole('navigation', {name: '学生服务导航'})
-  const content = page.locator('.student-content')
-  const [railBox, contentBox] = await Promise.all([nav.boundingBox(), content.boundingBox()])
-  expect(railBox.x + railBox.width).toBeLessThanOrEqual(contentBox.x + 1)
-  await nav.getByRole('link', {name: '问答', exact: true}).click()
-  await expect(page.getByLabel('输入问题')).toBeInViewport({ratio: 1})
+  await expect(page.getByRole('navigation')).toHaveCount(0)
+  const composer = page.getByLabel('输入问题')
+  await expect(composer).toBeInViewport({ratio: 1})
   await page.setViewportSize({width: 360, height: 760})
-  await expect(nav).toBeInViewport({ratio: 1})
-  expect((await nav.boundingBox()).width).toBe(360)
-  expect((await nav.boundingBox()).y).toBeGreaterThan(680)
+  await expect(composer).toBeInViewport({ratio: 1})
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360)
 
   await page.context().clearCookies()
@@ -261,6 +295,95 @@ test('调到其他学院后，旧会话失效，资料和统计按新范围返�
   } finally {
     operations('grant', ['teacher01', '信息学院', '--position', '辅导员', '--insights'])
   }
+})
+
+test('实习证明：查流程、按事项追问、官方兜底与换版撤回', async ({page}) => {
+  const title = '演示｜实习证明办理指引'
+  const document = 'internship-service-pilot'
+  const official = 'https://example.invalid/pilot/internship'
+  const body = readFileSync('tests/fixtures/internship-guide.md', 'utf8')
+  const addGuide = (version, text, officialUrl = official) => {
+    operations('stage', [], {
+      source: 'project-ci', document, title, version, body: text, category: '办事指引',
+      keywords: ['实习证明', '盖章'], publisher: '演示信息学院', audience: '仅测试',
+      audience_roles: ['student'], department: '信息学院', effective_on: '2026-01-01',
+      original_url: repo, official_url: officialUrl,
+    })
+    operations('publish', [document, version])
+  }
+  addGuide('v1', body)
+  await page.setViewportSize({width: 390, height: 844})
+  await login(page, 'student01')
+  const currentChat = page.url()
+  const composer = page.getByLabel('输入问题')
+  const suggestion = '实习证明需要准备哪些材料？'
+  await page.getByRole('button', {name: suggestion, exact: true}).click()
+  await expect(composer).toHaveValue(suggestion)
+  await expect(composer).toBeFocused()
+  await ask(page, suggestion)
+  const card = page.locator('.answer-card').last()
+  await expect(card.getByText(title)).toBeVisible()
+  await card.getByText('办理要点', {exact: true}).click()
+  await expect(card.getByText('演示申请表 A', {exact: true})).toBeVisible()
+  await expect(card.getByRole('heading', {name: '办理时限'})).toBeVisible()
+  await expect(card.getByText('现行指引未说明，请向负责部门核实。')).toBeVisible()
+  const oldEntry = await card.getByRole('link', {name: '官方办理入口'}).getAttribute('href')
+  expect(oldEntry).toMatch(/^\/api\/citations\/\d+\/official$/)
+  const activate = await page.request.get(base + oldEntry, {maxRedirects: 0})
+  expect(activate.status()).toBe(303)
+  expect(activate.headers().location).toBe(official)
+  expect(activate.headers()['cache-control']).toBe('no-store')
+  const evidence = card.getByRole('link', {name: '查看原文'})
+  await expect(evidence).toBeVisible()
+  const old = await evidence.getAttribute('href')
+  expect((await page.request.get(base + old, {maxRedirects: 0})).status()).toBe(303)
+  await card.getByRole('button', {name: '继续问这件事'}).click()
+  await expect(page.getByText('正在追问：' + title)).toBeVisible()
+  await expect(page).toHaveURL(currentChat)
+  await ask(page, '还要盖章吗？')
+  await card.getByText('办理要点', {exact: true}).click()
+  await expect(card.getByText(/按演示要求盖章/)).toBeVisible()
+  await ask(page, '奖学金评定标准是什么？')
+  await expect(page.locator('.answer-card').last()).toContainText('暂未找到适用的已审核依据')
+  await expect(page.getByRole('link', {name: /前往官方渠道核实/}).last()).toHaveAttribute('href', oldEntry)
+  await page.route(base + '/api/questions', route => route.fulfill({json: {
+    mode: 'unavailable', answer: '问答服务暂不可用，请使用官方办事入口。', sources: [], official_entry_url: oldEntry,
+  }}), {times: 1})
+  await ask(page, '再次查询实习证明')
+  await expect(page.locator('.answer-card').last()).toContainText('问答服务暂不可用')
+  await expect(page.getByRole('link', {name: /前往官方渠道核实/}).last()).toHaveAttribute('href', oldEntry)
+
+  const oldSourceAction = await page.getByRole('link', {name: '官方办理入口'}).first().getAttribute('href')
+  const oldFallback = await page.getByRole('link', {name: /前往官方渠道核实/}).first().getAttribute('href')
+  expect(oldSourceAction).toBe(oldEntry)
+  expect(oldFallback).toBe(oldEntry)
+
+  addGuide('v2', body.replace('演示申请表 A', '演示新版申请表 C'), null)
+  // Keep the original chat tab open through the change; neither old action can redirect.
+  expect((await page.request.get(base + oldSourceAction, {maxRedirects: 0})).status()).toBe(404)
+  expect((await page.request.get(base + oldFallback, {maxRedirects: 0})).status()).toBe(404)
+  await ask(page, '奖学金评定标准是什么？')
+  await expect(page.locator('.answer-card').last()).toContainText('暂无已核实的办理链接')
+  await expect(page.locator('.answer-card').last().getByRole('link', {name: /前往官方渠道核实/})).toHaveCount(0)
+  await ask(page, '实习证明新版需要准备哪些材料？')
+  await card.getByText('办理要点', {exact: true}).click()
+  await expect(card.getByText('演示新版申请表 C', {exact: true})).toBeVisible()
+  await expect(card.getByText('演示申请表 A', {exact: true})).toHaveCount(0)
+  await expect(card.getByRole('link', {name: '官方办理入口'})).toHaveCount(0)
+  expect((await page.request.get(base + old, {maxRedirects: 0})).status()).toBe(404)
+  operations('withdraw', [document])
+  expect(page.url()).toBe(currentChat)
+  expect((await page.request.get(base + oldEntry, {maxRedirects: 0})).status()).toBe(404)
+  await page.getByLabel('输入问题').fill('再次核实实习证明')
+  await page.getByRole('button', {name: '发送', exact: true}).click()
+  await expect(page.getByRole('alert')).toContainText('当前账号无法查看该资料')
+  await page.getByRole('button', {name: '换个问题'}).click()
+  await expect(page.getByText('正在追问：' + title)).toHaveCount(0)
+  await ask(page, '在哪里查看一键启动说明？')
+  await expect(card.getByText(visibleTitle)).toBeVisible()
+  await expect(page).toHaveURL(currentChat)
+  const denied = await page.request.post(base + '/api/questions', {data: {text: '实习证明', document}})
+  expect(denied.status()).toBe(404)
 })
 
 test('暂停账号撤销已有会话', async ({page}) => {

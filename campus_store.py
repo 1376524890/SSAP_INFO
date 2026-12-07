@@ -62,17 +62,54 @@ def materials(db, scope, *, category="", document="", search="", version_id=0):
     return [dict(zip(columns, row)) for row in rows]
 
 
+def official_entry_url(row):
+    """Link to a fresh permission/version check instead of a cached external URL."""
+    return f"/api/citations/{row['id']}/official" if row.get("official_url") else None
+
+
 def source_metadata(row):
     result = {key: row[key] for key in (
         "document", "title", "publisher", "audience", "version", "effective_on",
         "original_url", "official_url", "source",
     )}
-    return dict(result, citation_url=f"/api/citations/{row['id']}")
+    return dict(result, citation_url=f"/api/citations/{row['id']}",
+                service_guide=row["category"] == "办事指引",
+                official_entry_url=official_entry_url(row))
+
+
+def service_fields(row):
+    """Optional structured fields from editorial headings, not model output."""
+    labels = ("适用对象", "所需材料", "办理步骤", "办理时限")
+    fields = {label: [] for label in labels}
+    heading = ""
+    for line in row["body"].splitlines():
+        match = re.fullmatch(r"#{1,6}\s+(.+?)\s*", line)
+        if match:
+            heading = match[1]
+        elif heading in fields and line.strip():
+            fields[heading].append(re.sub(r"^(?:[-*]|\d+[.、])\s+", "", line.strip()))
+    return [{"label": label, "items": values} for label, values in fields.items()] if any(fields.values()) else []
 
 
 def classify(question):
     return next((topic for topic, keywords in TOPICS.items()
                  if any(word in question for word in keywords)), "其他议题")
+
+
+def student_route(question, document):
+    """Conservative first-pass routing; uncertain requests still use campus knowledge."""
+    if document:
+        return "service_followup"
+    text = normalized(question)
+    if re.fullmatch(r"(?:请问)?(?:你好|在吗|帮帮我|帮我查一下|我想咨询|怎么办|要什么材料)[吧呀吗？?！!。\s]*", text):
+        return "clarify"
+    activity = any(word in text for word in ("学院活动", "活动报名", "分享会", "宣讲会", "讲座", "报告会"))
+    policy = any(word in text for word in ("政策原文", "政策条文", "政策文件", "管理规定", "实施办法"))
+    if activity and not policy:
+        return "activity"
+    if policy and not activity:
+        return "policy"
+    return "knowledge"
 
 
 def normalized(value):

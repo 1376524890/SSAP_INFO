@@ -17,8 +17,12 @@ export interface Citation {
   citation_url?: string
   original_url: string
   official_url?: string | null
+  official_entry_url?: string | null
   source?: string
   excerpt?: string
+  service_guide?: boolean
+  service_fields?: {label: string; items: string[]}[]
+  activity?: {activity_at: string | null; activity_end_at: string | null; location: string | null}
 }
 
 export interface Material extends Citation {
@@ -30,11 +34,6 @@ export interface Material extends Citation {
   activity_end_at: string | null
   location: string | null
   expires_on: string | null
-}
-
-export interface Services {
-  activities: Material[]
-  guides: Material[]
 }
 
 export interface Topic {
@@ -63,6 +62,7 @@ export interface Answer {
   mode: 'generated' | 'evidence' | 'unanswered' | 'unavailable' | 'statistics'
   answer: string
   sources: Citation[]
+  official_entry_url?: string | null
 }
 
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
@@ -87,6 +87,6 @@ export const params = new URLSearchParams(location.search)
 const activityDate = new Intl.DateTimeFormat('zh-CN', {
   timeZone: 'Asia/Shanghai', dateStyle: 'medium', timeStyle: 'short',
 })
-export function dateTime(iso: string | null) {
-  return iso ? activityDate.format(new Date(iso)) : '见原文'
+export function dateTime(iso: string) {
+  return activityDate.format(new Date(iso))
 }

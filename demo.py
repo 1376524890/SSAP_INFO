@@ -91,13 +91,14 @@ teacher = identity.require_role("teacher")
 
 
 @app.get("/api/student/services")
-def student_services(user=Depends(student)):
+def student_services(document: str = "", user=Depends(student)):
     with connect() as db:
         scope = campus_store.profile(db, user)
-        rows = campus_store.materials(db, scope)
+        rows = campus_store.materials(db, scope, document=document)
     return {
         "activities": [row for row in rows if row["category"] == "活动"],
-        "guides": [row for row in rows if row["category"] in ("办事指引", "官方入口")],
+        "guides": [dict(row, official_entry_url=campus_store.official_entry_url(row))
+                   for row in rows if row["category"] in ("办事指引", "官方入口")],
     }
 
 
@@ -143,6 +144,19 @@ def citation(version_id: int, user=Depends(signed_in)):
     return RedirectResponse(original, status_code=303)
 
 
+@app.get("/api/citations/{version_id}/official")
+def official_entry(version_id: int, user=Depends(signed_in)):
+    if version_id <= 0:
+        raise HTTPException(404, "当前没有可用的官方办理入口")
+    with connect() as db:
+        scope = campus_store.profile(db, user)
+        matches = campus_store.materials(db, scope, version_id=version_id)
+        url = matches[0]["official_url"] if matches else None
+    if not url:
+        raise HTTPException(404, "当前没有可用的官方办理入口")
+    return RedirectResponse(url, status_code=303, headers={"Cache-Control": "no-store"})
+
+
 class Question(BaseModel):
     text: str = Field(min_length=2, max_length=600, pattern=r"\S")
     event_id: UUID | None = None
@@ -181,6 +195,10 @@ def ask(item: Question, request: Request, user=Depends(signed_in)):
     with connect() as db:
         scope = campus_store.profile(db, user)
         topic = campus_store.classify(question)
+        student_intent = campus_store.student_route(question, item.document) if user["role"] == "student" else None
+        if student_intent == "clarify":
+            return {"mode": "unanswered", "answer": "你想问哪件事？说一下事项、政策或活动名称，我就能帮你查。",
+                    "sources": []}
         statistical_question = user["role"] == "teacher" and not item.document and any(
             word in question for word in ("议题", "统计", "环比", "趋势", "计算", "口径", "怎么算")
         )
@@ -200,7 +218,10 @@ def ask(item: Question, request: Request, user=Depends(signed_in)):
                     topic = "其他议题"
                 result = statistics_response(report, topic)
         else:
-            eligible = campus_store.materials(db, scope, document=item.document)
+            category = {"activity": "活动", "policy": "政策"}.get(student_intent, "")
+            eligible = campus_store.materials(db, scope, document=item.document, category=category)
+            if item.document and user["role"] == "student":
+                eligible = [row for row in eligible if row["category"] == "办事指引"]
             if item.document and not eligible:
                 raise HTTPException(404, "当前账号无法查看该资料")
             knowledge = request.app.state.knowledge
@@ -215,7 +236,7 @@ def ask(item: Question, request: Request, user=Depends(signed_in)):
                                    else type(error).__name__)
                     rows = []
                     retrieval_failed = True
-            elif item.document:
+            elif item.document and user["role"] == "teacher":
                 rows = [row for row in eligible if row["category"] != "官方入口"]
             else:
                 rows = campus_store.evidence(eligible, question)
@@ -231,6 +252,25 @@ def ask(item: Question, request: Request, user=Depends(signed_in)):
                     answer = campus_ai.answer(question, scope, rows)
                     if evidence_is_current(db, request, user, item.document, rows):
                         result = answer
+        if user["role"] == "student":
+            if result["mode"] in ("generated", "evidence"):
+                by_citation = {f"/api/citations/{row['id']}": row for row in rows}
+                for source in result["sources"]:
+                    row = by_citation.get(source.get("citation_url"))
+                    if row and row["category"] == "办事指引":
+                        source["service_fields"] = campus_store.service_fields(row)
+                    elif row and row["category"] == "活动":
+                        source["activity"] = {key: row[key] for key in ("activity_at", "activity_end_at", "location")}
+            if result["mode"] in ("unanswered", "unavailable"):
+                current_guides = campus_store.materials(
+                    db, scope, category="办事指引", document=item.document
+                ) if item.document else []
+                entry = campus_store.official_entry_url(current_guides[0]) if current_guides else None
+                result["official_entry_url"] = entry
+                if entry is None and result["answer"] != "资料已更新，请重新查询。":
+                    message = "问答服务暂不可用。" if result["mode"] == "unavailable" else "暂未找到适用的已审核依据。"
+                    result["answer"] = message + ("暂无已核实的办理链接，请向负责部门核实。" if item.document
+                                                else "可补充事项名称或适用对象后再问。")
         if user["role"] == "student" and item.event_id and scope["department"]:
             # No account, question text, session, or model response is stored with the event.
             db.execute("""
@@ -254,7 +294,7 @@ def page(path: str, user=Depends(identity.current)):
     if not user:
         return RedirectResponse("/login", status_code=303)
     home = user["home"]
-    student_paths = {"", "ask", "activities", "services"}
+    student_paths = {"", "ask"}
     staff_paths = {"staff/", "staff/topic", "staff/ask", "staff/materials", "staff/reports", "staff/definitions"}
     allowed = student_paths if user["role"] == "student" else staff_paths
     if path not in allowed:

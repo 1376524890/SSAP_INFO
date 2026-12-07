@@ -62,7 +62,6 @@ test('八种文件可检索；学生页面从问答结果下载授权 DOCX 原�
   if (liveDify) test.setTimeout(300000)
   await page.setViewportSize({width: 390, height: 844})
   await login(page, 'student')
-  await page.getByRole('link', {name: '政策问答'}).click()
   await ask(page, '实习证明在哪里办')
   await expect(page.getByText('暂未找到适用的已审核依据', {exact:false})).toBeVisible()
   for (const name of ['internship', 'calendar', 'orientation', 'exchange', 'training', 'library', 'campus', 'teacher'])
@@ -204,7 +203,6 @@ test('真实模型依据合成资料回答，并引用已生效版本', async ({
   test.skip(!liveGeneration, '需要配置生成模型，并设置 SSAP_TEST_GENERATION=1')
   test.setTimeout(300000)
   await login(page, 'student')
-  await page.getByRole('link', {name: '政策问答'}).click()
   publishFixture({...syntheticPolicy, version: 'v1', title: '青禾大学学生实习证明办理规定',
     effective_on: '2026-03-01', body: [
       '第一条 为规范学生实习证明办理，依据学校有关规定制定本规定。',
