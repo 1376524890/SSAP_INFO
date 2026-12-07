@@ -16,6 +16,27 @@
 
 按 2026-12-07 决定：当前为开发阶段，隐私保护（出域、脱敏、日志留存）**先不管**，有需要就直接用（已安装 Agent 策略插件）。开发结束后再统一评估隐私设计，对应补充脱敏与出域控制。以下 A 节的 A2–A4 保留为届时评估的输入，当前不作为阻碍。
 
+## 待设计：Workflow 与 Agent 的结合
+
+**现状**：两者**没有结合**。资料入库 Workflow（`6f31a960`）里没有 Agent 节点（`grep '"type": "agent"' dify/apps/ingest-review.app.yaml` → 0），分类/提取/校验由 Parameter Extractor + Code 完成；校园信息 Agent（`01a24fc3`）是独立 roster 实例，没有任何 Workflow 引用它。`dify/ARCHITECTURE.md` 里 `AG → HI` 只是示意。
+
+**Dify 1.20.0 原生支持这个结合**（源码 `core/workflow/nodes/agent_v2/binding_resolver.py`）：
+
+| 机制 | 说明 |
+|---|---|
+| Workflow 画布 `agent` 节点 | `DifyAgentNodeData`（`agent_node_kind: dify_agent`），可绑定 roster Agent（`ROSTER_AGENT`，须已发布的 active snapshot）或 inline Soul |
+| `copy-from-roster` | `POST /apps/{id}/workflows/draft/nodes/{node}/agent-composer/copy-from-roster`，把 roster Agent 的 Soul 复制进节点 |
+| 节点任务 | `WorkflowNodeJobConfig`：`workflow_prompt` + `previous_node_output_refs`（把上游节点输出喂给 Agent）+ `declared_outputs`（Agent 输出映射为工作流变量）+ `output_routes` |
+
+**没有设计，不自行设计。** 需要决定的问题（留给下一轮）：
+
+1. 资料入库 Workflow 的「LLM 分类与摘要」是否替换为 Agent 节点，让 7 个 Skill（尤其 `document-quality-review`）在审核前生效？
+2. Agent 的 `document-quality-review` 输出是否进 Human Input 表单，作为审核员参考？
+3. 学生/教师 Chatflow 是否引入 Agent 节点（目前是纯 KR + LLM，无 Agent 循环）？
+4. `ROSTER_AGENT` 绑定要求 Agent 已发布——校园信息 Agent 当前 API/Site 关闭但已发布 v3，满足条件；是否允许它被 Workflow 调用（内部）而不对外开放？
+
+实例上未实测 `agent` 节点在 draft sync 下的数据结构和运行时行为，下一步需先用一个最小 Workflow 验证。
+
 ## A. 需要用户授权或操作
 
 | # | 问题 | 影响 | 证据 | 所需操作 |

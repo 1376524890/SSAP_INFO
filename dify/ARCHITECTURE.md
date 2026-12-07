@@ -46,7 +46,7 @@ flowchart TB
   TC --> KB1 & KB5
   TC -->|HTTP 工具| BIZ
   SA -->|Schedule / Webhook| BIZ
-  AG -->|整理建议| HI
+  AG -.->|未接入：Agent 尚未被任何 Workflow 调用| HI
   HI -->|审核结果| VER
   VER -->|审核通过后索引| KB1 & KB2 & KB3 & KB4 & KB5
   SC & TC & SA & AG --> LLM
@@ -73,6 +73,10 @@ start → Parameter Extractor (10 字段) → Question Classifier (5 类)
   → Variable Aggregator → LLM (六种 status, JSON 输出) → Code 解析 → Answer
 Parameter Extractor → Code 推导路由 → LLM
 ```
+
+## Workflow 与 Agent 的结合
+
+**当前没有结合**。资料入库 Workflow 用 PE + Code 做分类和校验，未放 Agent 节点；校园信息 Agent 是独立 roster 实例，无调用方。Dify 1.20.0 原生支持在 Workflow 画布里放 `agent` 节点并绑定 roster Agent（`binding_resolver.py`），机制和待决问题见 `reports/open-issues.md`「待设计」一节。**尚无设计，未自行实现。**
 
 ## 应用清单
 
