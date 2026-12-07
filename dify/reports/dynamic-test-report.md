@@ -103,6 +103,17 @@
 
 `POST /workspaces/current/skills/import` × 7 → 全部 201。`GET` → `total: 7`。
 
+## 6b. CI 覆盖范围变化（删除本地路径后）
+
+| 测试文件 | CI 是否运行 | 原因 |
+| --- | --- | --- |
+| `demo.spec.cjs` | 部分：权限、历史隔离、路由、登录 | 4 个断言问答内容的用例改为 `SSAP_TEST_DIFY=1` 门控 |
+| `student-outcomes.spec.cjs` | 否（整体门控） | 全部断言本地结构化答复（clarify/partial/conflict） |
+| `knowledge.spec.cjs` | 否（整体门控） | 前 2 个断言问答内容；后 3 个本就需真实 Dify |
+| `tests/python/` | 是，24/24 | 不依赖 Dify |
+
+CI 现在不再覆盖「问答内容正确性」——这部分由 Dify Chatflow 冻结题集（12/12）承担，不在 CI 里跑。CI 覆盖的是平台保留的能力：认证、身份空间、历史归属、引用访问控制、会话撤销。
+
 ## 7. FastAPI 接入
 
 | 测试 | 结果 |

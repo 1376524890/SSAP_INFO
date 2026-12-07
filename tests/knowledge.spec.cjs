@@ -4,6 +4,7 @@ const { randomUUID } = require('node:crypto')
 const { join } = require('node:path')
 const base = 'http://localhost:8080'
 const liveDify = process.env.SSAP_TEST_DIFY === '1'
+// Q&A content now comes from the Dify student Chatflow; these tests assert on it.
 const liveGeneration = process.env.SSAP_TEST_GENERATION === '1'
 // Commands that stop and restore the embedding service, used by the outage test.
 const outageCommand = process.env.SSAP_TEST_DIFY_OUTAGE
@@ -58,7 +59,7 @@ function publishFixture(payload) {
   expect(python([...operation, 'publish', payload.document, payload.version])).toContain('等待 Dify 索引')
 }
 
-test('八种文件可检索；学生页面从问答结果下载授权 DOCX 原件', async ({page, request}) => {
+test.skip(!liveDify, '八种文件可检索；学生页面从问答结果下载授权 DOCX 原件', async ({page, request}) => {
   if (liveDify) test.setTimeout(300000)
   await page.setViewportSize({width: 390, height: 844})
   await login(page, 'student')
@@ -87,7 +88,7 @@ test('八种文件可检索；学生页面从问答结果下载授权 DOCX 原�
   }
 })
 
-test('教师岗位资料隔离，撤回后停止查询和下载', async ({page, browser}) => {
+test.skip(!liveDify, '教师岗位资料隔离，撤回后停止查询和下载', async ({page, browser}) => {
   if (liveDify) test.setTimeout(120000)
   await login(page, 'teacher')
   await page.getByRole('link', {name: '教师 Agent 问答'}).click()
