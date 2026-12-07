@@ -52,7 +52,7 @@ curl -fsS "${DIFY_ROUTER_BASE_URL%/}/workflows/run" \
 
 ## 代码对齐事项（设计，未实施）
 
-- [官方 End User Identity](https://docs.dify.ai/en/api-reference/guides/end-user-identity) 建议每应用保持每个最终用户稳定的 `user` 值；它不是鉴权。#12 路由现在用一个共享字符串，只用于无会话的测试。正式接入时改为按应用隔离的稳定假名（例如服务端用密钥对内部账号标识做 HMAC），不传原始学号、姓名、登录名、角色或会话令牌。平台权限不由这个字段决定，验收时覆盖同账号稳定、不同账号不同、两个应用不复用及无法反推出原 ID。
+- [官方 End User Identity](https://docs.dify.ai/en/api-reference/guides/end-user-identity) 建议每应用保持每个最终用户稳定的 `user` 值；它不是鉴权。#12 路由现在用一个共享字符串，只用于无会话的测试。正式接入时改为[按账号与应用隔离的稳定随机标识](student-identity-history.md#4-dify-的-user-怎么生成)，不传原始学号、姓名、登录名、角色或会话令牌。平台权限不由这个字段决定，验收时覆盖同账号稳定、不同账号不同、两个应用不复用及无法反推出原 ID。
 - Dify 处理不当、丢失分类或超出 1.5 秒时，平台继续通用检索；1.5 秒是平台等待预算，不意味着 Dify 远端运行一定被取消。真实联调要实测两端延迟，不通过就保持关闭。
 - 结构化回答、澄清及冲突样例需单独验收；当前代码只接受 `answer/citations` 和分类的 `intent`，不宣称业务新状态已实现。
 
