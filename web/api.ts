@@ -21,6 +21,8 @@ export interface Citation {
   source?: string
   excerpt?: string
   service_guide?: boolean
+  service_fields?: {label: string; items: string[]}[]
+  activity?: {activity_at: string | null; activity_end_at: string | null; location: string | null}
 }
 
 export interface Material extends Citation {
@@ -32,11 +34,6 @@ export interface Material extends Citation {
   activity_end_at: string | null
   location: string | null
   expires_on: string | null
-}
-
-export interface Services {
-  activities: Material[]
-  guides: Material[]
 }
 
 export interface Topic {
@@ -90,6 +87,6 @@ export const params = new URLSearchParams(location.search)
 const activityDate = new Intl.DateTimeFormat('zh-CN', {
   timeZone: 'Asia/Shanghai', dateStyle: 'medium', timeStyle: 'short',
 })
-export function dateTime(iso: string | null) {
-  return iso ? activityDate.format(new Date(iso)) : '见原文'
+export function dateTime(iso: string) {
+  return activityDate.format(new Date(iso))
 }

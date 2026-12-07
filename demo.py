@@ -247,15 +247,25 @@ def ask(item: Question, request: Request, user=Depends(signed_in)):
                     answer = campus_ai.answer(question, scope, rows)
                     if evidence_is_current(db, request, user, item.document, rows):
                         result = answer
-        if user["role"] == "student" and item.document and result["mode"] in ("unanswered", "unavailable"):
-            current_guides = campus_store.materials(db, scope, category="办事指引", document=item.document)
-            entry = campus_store.official_entry_url(current_guides[0]) if current_guides else None
-            result["official_entry_url"] = entry
-            if entry is None and result["answer"] != "资料已更新，请重新查询。":
-                if result["mode"] == "unavailable":
-                    result["answer"] = "问答服务暂不可用。暂无已核实的办理链接，请向负责部门核实。"
-                else:
-                    result["answer"] = "暂未找到适用的已审核依据。暂无已核实的办理链接，请向负责部门核实。"
+        if user["role"] == "student":
+            if result["mode"] in ("generated", "evidence"):
+                by_citation = {f"/api/citations/{row['id']}": row for row in rows}
+                for source in result["sources"]:
+                    row = by_citation.get(source.get("citation_url"))
+                    if row and row["category"] == "办事指引":
+                        source["service_fields"] = campus_store.service_fields(row)
+                    elif row and row["category"] == "活动":
+                        source["activity"] = {key: row[key] for key in ("activity_at", "activity_end_at", "location")}
+            if result["mode"] in ("unanswered", "unavailable"):
+                current_guides = campus_store.materials(
+                    db, scope, category="办事指引", document=item.document
+                ) if item.document else []
+                entry = campus_store.official_entry_url(current_guides[0]) if current_guides else None
+                result["official_entry_url"] = entry
+                if entry is None and result["answer"] != "资料已更新，请重新查询。":
+                    message = "问答服务暂不可用。" if result["mode"] == "unavailable" else "暂未找到适用的已审核依据。"
+                    result["answer"] = message + ("暂无已核实的办理链接，请向负责部门核实。" if item.document
+                                                else "可补充事项名称或适用对象后再问。")
         if user["role"] == "student" and item.event_id and scope["department"]:
             # No account, question text, session, or model response is stored with the event.
             db.execute("""
@@ -279,7 +289,7 @@ def page(path: str, user=Depends(identity.current)):
     if not user:
         return RedirectResponse("/login", status_code=303)
     home = user["home"]
-    student_paths = {"", "ask", "activities", "services"}
+    student_paths = {"", "ask"}
     staff_paths = {"staff/", "staff/topic", "staff/ask", "staff/materials", "staff/reports", "staff/definitions"}
     allowed = student_paths if user["role"] == "student" else staff_paths
     if path not in allowed:

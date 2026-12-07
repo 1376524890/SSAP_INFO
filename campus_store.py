@@ -77,6 +77,20 @@ def source_metadata(row):
                 official_entry_url=official_entry_url(row))
 
 
+def service_fields(row):
+    """Optional structured fields from editorial headings, not model output."""
+    labels = ("适用对象", "所需材料", "办理步骤", "办理时限")
+    fields = {label: [] for label in labels}
+    heading = ""
+    for line in row["body"].splitlines():
+        match = re.fullmatch(r"#{1,6}\s+(.+?)\s*", line)
+        if match:
+            heading = match[1]
+        elif heading in fields and line.strip():
+            fields[heading].append(re.sub(r"^(?:[-*]|\d+[.、])\s+", "", line.strip()))
+    return [{"label": label, "items": values} for label, values in fields.items()] if any(fields.values()) else []
+
+
 def classify(question):
     return next((topic for topic, keywords in TOPICS.items()
                  if any(word in question for word in keywords)), "其他议题")
