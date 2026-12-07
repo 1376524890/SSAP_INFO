@@ -11,7 +11,6 @@ import os
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request
-from uuid import UUID
 
 from urllib.request import HTTPRedirectHandler, build_opener
 
@@ -98,56 +97,100 @@ def configuration():
 
 
 def parse_outputs(payload):
-    """Normalise Dify Answer-node outputs into the platform's reply shape.
+    """Normalise one Dify Chatflow reply into the platform's shape.
 
-    The Chatflow Answer node exposes ``status``, ``route``, ``evidence`` and
-    ``pending_fields``; the plain ``answer`` string is what the LLM wrote.
-    Anything missing is treated as ``unavailable`` — never guessed.
+    Verified against the real Dify 1.20.0 blocking ``chat-messages`` response
+    (see ``dify/reports/service-api-contract.md``): the body is
+    ``{event, task_id, id, message_id, conversation_id, mode, answer,
+    metadata{retriever_resources, usage}, created_at}`` and ``data`` is ``null``.
+    Answer-node variables are *not* part of that payload, so the Answer node
+    emits a machine-readable envelope as the ``answer`` text and this function
+    parses it. Plain-text answers (an older graph, or a model that ignored the
+    contract) still yield a usable ``answered`` reply without citations.
     """
-    outputs = payload.get("data", {}).get("outputs") if isinstance(payload.get("data"), dict) else None
-    outputs = outputs if isinstance(outputs, dict) else {}
-    status = outputs.get("status")
-    status = status if status in STATUSES else "unavailable"
-    answer = payload["answer"].strip() or "问答服务暂不可用，请前往官方办事入口。"
-    route = outputs.get("route") if isinstance(outputs.get("route"), str) else ""
-    pending = outputs.get("pending_fields") if isinstance(outputs.get("pending_fields"), list) else []
-    evidence = outputs.get("evidence") if isinstance(outputs.get("evidence"), list) else []
+    answer_text = payload["answer"].strip()
+    status, route, pending, citations = "unavailable", "", [], []
+    envelope = _envelope(answer_text)
+    if envelope is not None:
+        status = envelope.get("status") if envelope.get("status") in STATUSES else "unavailable"
+        answer_text = envelope.get("answer") if isinstance(envelope.get("answer"), str) else ""
+        route = envelope.get("route") if isinstance(envelope.get("route"), str) else ""
+        pending = envelope.get("pending_fields") if isinstance(envelope.get("pending_fields"), list) else []
+        citations = _citations(envelope.get("evidence"))
+    else:
+        status = "answered" if answer_text else "unavailable"
+    answer_text = answer_text.strip() or "问答服务暂不可用，请前往官方办事入口。"
+    if status == "unavailable":
+        # A failed service must never surface generated text or claims of evidence.
+        answer_text = "问答服务暂不可用，请前往官方办事入口。"
+        citations = []
+    # ``metadata.retriever_resources`` is the standard field; the graph emits it
+    # only when the Answer node references retrieval output directly. Honour it
+    # when present so a future graph change needs no platform change.
+    resources = payload.get("metadata") if isinstance(payload.get("metadata"), dict) else {}
+    if not citations and status != "unavailable" and isinstance(resources.get("retriever_resources"), list):
+        citations = _citations(resources["retriever_resources"])
+    return {"status": status, "answer": answer_text, "route": route,
+            "pending_fields": [str(x)[:120] for x in pending][:10], "citations": citations}
+
+
+def _envelope(text):
+    try:
+        value = json.loads(text)
+    except (ValueError, TypeError):
+        return None
+    return value if isinstance(value, dict) and isinstance(value.get("answer"), str) else None
+
+
+def _citations(items):
+    """Keep only items that carry a version_id; anything else cannot be re-checked."""
     citations = []
-    for item in evidence:
+    for item in items if isinstance(items, list) else []:
         if not isinstance(item, dict):
             continue
         meta = item.get("doc_metadata") if isinstance(item.get("doc_metadata"), dict) else {}
+        version_id = item.get("version_id") or meta.get("version_id") or ""
+        if not version_id:
+            continue
         citations.append({
-            "version_id": meta.get("version_id") or "",
-            "document_id": meta.get("document_id") or "",
-            "title": item.get("document_name") or item.get("title") or "",
-            "department": meta.get("department") or "",
-            "role": meta.get("role") or "",
+            "version_id": version_id,
+            "document_id": item.get("document_id") or meta.get("document_id") or "",
+            "title": item.get("title") or item.get("document_name") or "",
+            "department": item.get("department") or meta.get("department") or "",
+            "role": item.get("role") or meta.get("role") or "",
             "content": (item.get("content") or "")[:400],
             "score": item.get("score"),
         })
-    return {"status": status, "answer": answer, "route": route,
-            "pending_fields": [str(x)[:120] for x in pending][:10], "citations": citations}
+    return citations
 
 
 def verified_sources(db, user, citations, allowed_ids):
     """Keep only citations whose platform version is still authorized for this account.
 
     Dify's metadata is a claim; the platform's ``allowed_ids`` is the truth.
+    ``version_id`` is the platform's ``campus_versions.id`` (a positive integer
+    that the indexer writes into Dify document metadata); anything else — the
+    synthetic ``demo-v1-…`` markers, UUIDs, blanks — has no platform record and
+    is dropped here.
     """
     allowed = {str(v) for v in allowed_ids}
     sources, seen = [], set()
     for c in citations:
-        try:
-            version = str(UUID(str(c["version_id"])))
-        except (ValueError, TypeError):
-            continue
-        if version not in allowed or version in seen:
+        version = _platform_version_id(c["version_id"])
+        if version is None or version not in allowed or version in seen:
             continue
         seen.add(version)
         sources.append({"version_id": version, "title": c["title"], "department": c["department"],
                         "role": c["role"], "excerpt": c["content"], "citation_url": f"/api/citations/{version}"})
     return sources
+
+
+def _platform_version_id(value):
+    try:
+        number = int(str(value).strip())
+    except (ValueError, TypeError):
+        return None
+    return str(number) if number > 0 else None
 
 
 def chat(db, request, user, item, dify_conversation_id=""):

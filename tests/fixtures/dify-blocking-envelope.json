@@ -1,0 +1,25 @@
+{
+  "_source": "Dify 1.20.0 Community, POST /v1/chat-messages response_mode=blocking, published 智汇学工-学生统一问答 (workflow c06df99f, 2026-12-07 11:09). Retrieved via GET /v1/messages; ids redacted, answer text is the real Dify output.",
+  "_verified_on": "2026-12-07",
+  "event": "message",
+  "task_id": "eba18dbc-redacted",
+  "id": "f17f2ca3-redacted",
+  "message_id": "f17f2ca3-redacted",
+  "conversation_id": "7d921c95-redacted",
+  "mode": "advanced-chat",
+  "answer": "{\"answer\": \"根据「演示｜实习证明办理指引」，办理实习证明需准备以下材料：1）演示实习证明申请表；2）演示实习单位确认单，需单位盖章，且须为原件扫描件。该资料为合成测试资料，仅用于联调测试，并非真实办事规定。如有疑问，可联系演示学院教学办公室咨询。\", \"status\": \"answered\", \"route\": \"service\", \"pending_fields\": [], \"evidence\": [{\"citation\": 1, \"title\": \"service-internship-certificate.md\", \"version_id\": \"demo-v1-service-inte\", \"department\": \"信息学院\", \"role\": \"student\", \"content\": \"所需材料\\n- 演示实习证明申请表\\n- 演示实习单位确认单（需单位盖章）\"}, {\"citation\": 6, \"title\": \"service-internship-certificate.md\", \"version_id\": \"demo-v1-service-inte\", \"department\": \"信息学院\", \"role\": \"student\", \"content\": \"注意事项\\n- 演示单位确认单须为原件扫描件。\\n- 咨询请联系演示学院教学办公室（虚构）。\"}, {\"citation\": 2, \"title\": \"service-internship-certificate.md\", \"version_id\": \"demo-v1-service-inte\", \"department\": \"信息学院\", \"role\": \"student\", \"content\": \"演示｜实习证明办理指引（合成测试资料）\\n仅用于智汇学工 Dify 联调测试，不是任何真实学校的办事规定。学校名称、入口、表单均为虚构。\"}]}",
+  "metadata": {
+    "annotation_reply": null,
+    "retriever_resources": [],
+    "usage": {
+      "prompt_tokens": 1934,
+      "completion_tokens": 1032,
+      "total_tokens": 2966,
+      "total_price": "0",
+      "currency": "USD",
+      "latency": 16.308
+    },
+    "reasoning": {}
+  },
+  "created_at": 1796641919
+}

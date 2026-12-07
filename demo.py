@@ -248,14 +248,17 @@ def ask_via_dify(item, request, user, question):
             result = {"mode": "unavailable", "status": "unavailable",
                       "answer": "问答服务暂不可用，请使用官方办事入口。", "raw_citations": []}
         # Re-check every cited version against what this account may read right now.
-        cited = {c["version_id"] for c in result.get("raw_citations", []) if c.get("version_id")}
-        allowed = set(campus_store.allowed_ids(db, scope, [UUID(v) for v in cited])) if cited else set()
+        # version_id is campus_versions.id; non-numeric markers have no platform record.
+        cited = {campus_dify_chat._platform_version_id(c["version_id"])
+                 for c in result.get("raw_citations", []) if c.get("version_id")}
+        cited.discard(None)
+        allowed = {str(v) for v in campus_store.allowed_ids(db, scope, [int(v) for v in cited])} if cited else set()
         result["sources"] = campus_dify_chat.verified_sources(db, user, result.pop("raw_citations", []), allowed)
         if result["status"] in ("answered", "partial", "conflict") and not result["sources"]:
             # Dify claimed an answer but nothing it cited is authorized here: do not show it.
             result = {"mode": "unanswered", "status": "no_evidence",
                       "answer": "暂未找到适用的已审核依据，请通过官方办事入口向负责部门确认。", "sources": []}
-        dependencies = {UUID(s["version_id"]) for s in result["sources"]}
+        dependencies = {int(s["version_id"]) for s in result["sources"]}
         locked_session(db, request, user)
         if dependencies and not dependencies <= campus_store.allowed_ids(db, scope, dependencies, lock=True):
             dependencies.clear()
