@@ -53,11 +53,11 @@ def validate_configuration():
         raise ValueError("直接模型和 Dify 模式只能配置一种")
 
 
-def post_json(url, key, payload):
+def post_json(url, key, payload, *, timeout=25):
     request = Request(url, data=json.dumps(payload, ensure_ascii=False).encode(),
                       headers={"Authorization": "Bearer " + key, "Content-Type": "application/json",
                                "Accept": "application/json"})
-    with opener.open(request, timeout=25) as response:
+    with opener.open(request, timeout=timeout) as response:
         raw = response.read(MAX_RESPONSE + 1)
     if len(raw) > MAX_RESPONSE:
         raise ValueError("Provider response too large")

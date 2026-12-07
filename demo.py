@@ -8,6 +8,7 @@ import campus_ai
 import campus_dify
 import campus_indexing
 import campus_insights
+import campus_router
 import campus_store
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, RedirectResponse
@@ -28,16 +29,22 @@ async def lifespan(app):
     with connect() as db:
         identity.initialize(db)
         campus_store.initialize(db)
-    if knowledge is None:
-        yield
-        return
-    stopped = asyncio.Event()
-    async with asyncio.TaskGroup() as tasks:
-        tasks.create_task(campus_indexing.run(knowledge, stopped))
-        try:
+    router = campus_router.configuration()
+    app.state.student_router = router
+    try:
+        if knowledge is None:
             yield
-        finally:
-            stopped.set()
+            return
+        stopped = asyncio.Event()
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(campus_indexing.run(knowledge, stopped))
+            try:
+                yield
+            finally:
+                stopped.set()
+    finally:
+        if router:
+            router.close()
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -192,10 +199,11 @@ def ask(item: Question, request: Request, user=Depends(signed_in)):
     question = item.text.strip()
     if len(question) < 2:
         raise HTTPException(422, "请输入至少两个字符")
+    student_intent, inferred = (campus_router.plan(question, item.document, request.app.state.student_router)
+                                if user["role"] == "student" else (None, False))
     with connect() as db:
         scope = campus_store.profile(db, user)
         topic = campus_store.classify(question)
-        student_intent = campus_store.student_route(question, item.document) if user["role"] == "student" else None
         if student_intent == "clarify":
             return {"mode": "unanswered", "answer": "你想问哪件事？说一下事项、政策或活动名称，我就能帮你查。",
                     "sources": []}
@@ -219,7 +227,8 @@ def ask(item: Question, request: Request, user=Depends(signed_in)):
                 result = statistics_response(report, topic)
         else:
             category = {"activity": "活动", "policy": "政策"}.get(student_intent, "")
-            eligible = campus_store.materials(db, scope, document=item.document, category=category)
+            # Inferred intent changes order, never the authorized candidate pool.
+            eligible = campus_store.materials(db, scope, document=item.document, category="" if inferred else category)
             if item.document and user["role"] == "student":
                 eligible = [row for row in eligible if row["category"] == "办事指引"]
             if item.document and not eligible:
@@ -240,6 +249,8 @@ def ask(item: Question, request: Request, user=Depends(signed_in)):
                 rows = [row for row in eligible if row["category"] != "官方入口"]
             else:
                 rows = campus_store.evidence(eligible, question)
+            if inferred:
+                rows = sorted(rows, key=lambda row: row["category"] != category)
             if retrieval_failed:
                 result = {"mode": "unavailable", "answer": "知识检索暂不可用，请使用官方办事入口。", "sources": []}
             elif not rows:

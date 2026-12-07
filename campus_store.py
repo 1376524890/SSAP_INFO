@@ -105,9 +105,11 @@ def student_route(question, document):
         return "clarify"
     activity = any(word in text for word in ("学院活动", "活动报名", "分享会", "宣讲会", "讲座", "报告会"))
     policy = any(word in text for word in ("政策原文", "政策条文", "政策文件", "管理规定", "实施办法"))
-    if activity and not policy:
+    if activity and policy:
+        return "mixed"
+    if activity:
         return "activity"
-    if policy and not activity:
+    if policy:
         return "policy"
     return "knowledge"
 

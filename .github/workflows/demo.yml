@@ -20,6 +20,8 @@ jobs:
       - run: ./start.sh
       - run: npm install --no-save @playwright/test@1.56.1
       - run: google-chrome --version
+      - name: Test student Dify workflow contract
+        run: docker compose exec -T app python - < tests/python/test_campus_router.py
       - name: Run campus browser tests
         run: |
           set -a
