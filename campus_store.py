@@ -96,6 +96,22 @@ def classify(question):
                  if any(word in question for word in keywords)), "其他议题")
 
 
+def student_route(question, document):
+    """Conservative first-pass routing; uncertain requests still use campus knowledge."""
+    if document:
+        return "service_followup"
+    text = normalized(question)
+    if re.fullmatch(r"(?:请问)?(?:你好|在吗|帮帮我|帮我查一下|我想咨询|怎么办|要什么材料)[吧呀吗？?！!。\s]*", text):
+        return "clarify"
+    activity = any(word in text for word in ("学院活动", "活动报名", "分享会", "宣讲会", "讲座", "报告会"))
+    policy = any(word in text for word in ("政策原文", "政策条文", "政策文件", "管理规定", "实施办法"))
+    if activity and not policy:
+        return "activity"
+    if policy and not activity:
+        return "policy"
+    return "knowledge"
+
+
 def normalized(value):
     return unicodedata.normalize("NFKC", value).casefold()
 

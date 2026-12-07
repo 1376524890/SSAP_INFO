@@ -195,6 +195,10 @@ def ask(item: Question, request: Request, user=Depends(signed_in)):
     with connect() as db:
         scope = campus_store.profile(db, user)
         topic = campus_store.classify(question)
+        student_intent = campus_store.student_route(question, item.document) if user["role"] == "student" else None
+        if student_intent == "clarify":
+            return {"mode": "unanswered", "answer": "你想问哪件事？说一下事项、政策或活动名称，我就能帮你查。",
+                    "sources": []}
         statistical_question = user["role"] == "teacher" and not item.document and any(
             word in question for word in ("议题", "统计", "环比", "趋势", "计算", "口径", "怎么算")
         )
@@ -214,7 +218,8 @@ def ask(item: Question, request: Request, user=Depends(signed_in)):
                     topic = "其他议题"
                 result = statistics_response(report, topic)
         else:
-            eligible = campus_store.materials(db, scope, document=item.document)
+            category = {"activity": "活动", "policy": "政策"}.get(student_intent, "")
+            eligible = campus_store.materials(db, scope, document=item.document, category=category)
             if item.document and user["role"] == "student":
                 eligible = [row for row in eligible if row["category"] == "办事指引"]
             if item.document and not eligible:

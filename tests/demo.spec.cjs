@@ -72,6 +72,18 @@ test.beforeAll(() => {
     activity_at: '2026-12-18T14:00:00+08:00', location: '演示教学楼 101',
   })
   operations('publish', ['project-workshop', 'main'])
+  operations('stage', [], {
+    ...document, document: 'workshop-historical-guide', title: '实习经验分享会在哪里举行？', category: '办事指引',
+    keywords: ['实习经验分享会在哪里举行'], audience_roles: ['student'],
+    original_url: repo, body: '演示历史场务手册。旧活动安排不用于本次活动。', audience: '演示信息学院学生',
+  })
+  operations('publish', ['workshop-historical-guide', 'main'])
+  operations('stage', [], {
+    ...document, document: 'internship-policy', title: '演示校外实习管理规定', category: '政策',
+    keywords: ['校外实习管理规定'], audience_roles: ['student'], original_url: repo,
+    body: '此文件是演示校外实习管理规定，不是学校现行政策。', audience: '演示信息学院学生',
+  })
+  operations('publish', ['internship-policy', 'main'])
 })
 
 test('未登录跳转，业务接口拒绝匿名请求，错误密码给出提示', async ({page, request}) => {
@@ -116,10 +128,17 @@ test('学生手机登录直达问答，查看引用与官方入口，旧入口�
   await ask(page, '实习经验分享会在哪里举行？')
   const activity = page.locator('.answer-card').last()
   await expect(activity.getByText('地点：演示教学楼 101')).toBeVisible()
+  await expect(activity.getByText(/演示历史场务手册/)).toHaveCount(0)
   await expect(activity.getByText(/时间：.*14:00/)).toBeVisible()
   const activityEntry = await activity.getByRole('link', {name: '官方活动入口'}).getAttribute('href')
   expect((await page.request.get(base + activityEntry, {maxRedirects: 0})).headers().location)
     .toBe('https://example.invalid/activity/workshop')
+  await ask(page, '校外实习管理规定的政策原文是什么？')
+  await expect(page.locator('.answer-card').last().getByText('演示校外实习管理规定', {exact: true})).toBeVisible()
+  await expect(page.locator('.answer-card').last().getByRole('link', {name: '查看原文'})).toHaveCount(1)
+  await ask(page, '怎么办？')
+  await expect(page.locator('.answer-card').last()).toContainText('你想问哪件事？')
+  await expect(page.locator('.answer-card').last().getByRole('link')).toHaveCount(0)
   for (const old of ['/services?id=project-start', '/activities', '/activities?id=demo']) {
     await page.goto(base + old)
     await expect(page).toHaveURL(base + '/')
