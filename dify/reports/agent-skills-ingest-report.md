@@ -1,8 +1,28 @@
 # 信息 Agent、Skills 与资料入库 Workflow 验证报告
 
-记录日期：2026-12-07。实例：Dify 1.20.0 Community。
+记录日期：2026-12-07（第二轮追加「学生复杂问题 Agent」与「学生资料检索 Workflow Tool」）。实例：Dify 1.20.0 Community。
 
-## 结论
+## 第二轮新增：学生复杂问题 Agent + 学生资料检索工具
+
+| 能力 | 状态 | 证据 |
+| --- | --- | --- |
+| Workflow 发布为 Tool | ✅ `student_material_retrieval` | `POST /workspaces/current/tool-provider/workflow/create` → `result: success`；provider `2fb0995d`，5 个 `llm` 参数 |
+| 检索 Workflow 真实运行 | ✅ 4 类别 + 无依据 | 单次 1.0–3.7s；每条输出含 `version_id / document_id / title / score`；非法 category 在入口被拒 |
+| 新建 roster Agent | ✅ `01a2500b` | `POST /agent`（`agent_soul` 被忽略）→ `PUT /agent/{id}/composer` 写 Soul → `POST /agent/{id}/publish` |
+| Soul：4 Skills + 1 workflow tool，0 知识库 | ✅ | `config_skills` 4 个无 MISSING；`knowledge.sets: []`；`dify_tools: [workflow:student_material_retrieval]` |
+| 不绑定教师库 | ✅ | 检索 Workflow 只连 4 个学生库；Agent 无知识库直连 |
+| 对外访问 | ✅ 关闭 | 发布后 `enable_api/enable_site` 自动变 true，已显式关闭 |
+| Community 版独立预览 | ❌ `agent_preview_unavailable` | 设计如此：仅由 Chatflow 节点调用 |
+| Agent 节点 v2 接入 Chatflow | ✅ | 图 sync 自动创建 `WorkflowAgentNodeBinding`；`agent_task` 的 `{{#pe_mixed.sub_questions#}}` 派生 `previous_node_output_refs` |
+| 运行时 backend / 沙箱 | ✅ | `agent_backend.status: succeeded`，`session_snapshot_persisted: true`——**上一轮「Sandbox 未配置」的阻碍已不存在** |
+| glm-5.4 结构化输出 | ❌ | 最小探针（1 个 string 输出）也 `Exceeded maximum output retries (1)`；零 declared outputs 后成功 |
+| glm-5.4 工具调用 | ❌ | 模型把 tool call 当文本写出（`"I'll actually issue tool call now."`）；Dify 文档已警告 OpenAI-compatible 模型的此限制 |
+| Agent 日志 | ✅ | `GET /agent/01a2500b…/logs`，`source = workflow:7fd21722…:agent`，每条含注入的 `sub_questions` |
+| 真实导出 | ✅ | `dify/apps/student-complex-agent.app.yaml`（`dify.roster-agent` v1，`app.yaml` sha256 `60136085…` 与 manifest 一致）；对应关系见 `dify/apps/student-complex-agent.md` |
+
+**结论**：Dify 侧链路（Chatflow → Agent 节点 → roster Agent → 沙箱 → Workflow Tool 绑定）全部打通；唯一阻断是实例模型不支持原生 function calling。mixed 分支在当前实例按契约降级为 `unavailable`，接入支持工具调用的模型后无需改图。
+
+## 结论（第一轮）
 
 | 能力 | 状态 | 证据 |
 | --- | --- | --- |
@@ -71,7 +91,7 @@ trigger_webhook (平台提交: document_text, source_id)
 
 ## 未完成项
 
-1. **Agent 对话实测**：Agent 已发布但未跑对话（`build-draft/apply` 返回 `agent_build_sandbox_not_found`，Sandbox 未配置；对话接口需 `enable_api`）。
+1. ~~**Agent 对话实测**：Agent 已发布但未跑对话（`build-draft/apply` 返回 `agent_build_sandbox_not_found`，Sandbox 未配置；对话接口需 `enable_api`）。~~ **第二轮已解决**：Agent 节点 v2 在 Chatflow 内运行成功（backend `succeeded`，沙箱 `session_snapshot_persisted: true`）。Community 版无独立预览，Agent 只能经节点调用；glm-5.4 未能实际发起工具调用（模型能力限制，见上）。
 2. **网页搜索 / OCR**：实例无此类插件，「官方来源核验」Skill 当前只比对平台登记信息。
 3. **Human Input 端到端**：节点通过校验，未实际投递（需 SMTP；触发器执行依赖 Celery worker）。
 

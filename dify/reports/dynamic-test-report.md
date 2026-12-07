@@ -1,147 +1,141 @@
 # Dify 全功能调度动态测试报告
 
-记录日期：2026-12-07。环境：Dify 1.20.0 Community（远端），glm-5.4 / bge-m3 / bge-reranker-base（Ollama CPU）。
-所有结果来自真实 Dify Console API 调用与 draft-run 执行记录，无模拟接口。
+记录日期：2026-12-07（第二轮，学生端 Chatflow 与 Agent 深度整合）。环境：Dify 1.20.0 Community，glm-5.4 / bge-m3 / bge-reranker-base（Ollama CPU）。
+所有结果来自真实 Dify Console API 调用、draft-run SSE 与 **真实 Service API（`/v1/chat-messages`）**，无模拟接口。学生 Chatflow 详情见 `student-chatflow-run-log.md`，Service API 契约见 `service-api-contract.md`。
 
 ## 1. 执行总览
 
 | 项目 | 结果 |
 | --- | --- |
-| 知识库创建 | 5/5，每库 10 个元数据字段，hybrid + rerank 配置生效 |
-| 文档索引 | 12/12 completed（11 份合成语料 + 1 份交叉收录） |
-| 学生 Chatflow | 创建 → 6 轮迭代 → 发布（4 个版本）→ 冻结题集 12/12 |
-| 教师 Chatflow | 创建 → 发布 → 3/3 验证通过 |
-| 态势研判 Workflow | 创建 → 发布 → 触发器注册（schedule + webhook）→ webhook 接收 200，执行待 worker |
-| 资料入库 Workflow | 创建 → 发布 → webhook 注册 → Human Input 节点通过校验 |
-| Skills | 7/7 导入 |
-| FastAPI 接入 | 新模块 + 端点 + 10 个单元测试，24/24 通过 |
+| 学生 Chatflow 主路由重构 | ✅ QC 唯一分类（8 类），PE 不再输出 intent；发布 `4b8fa250`（2026-12-07 11:45:30） |
+| 学生资料检索 Workflow | ✅ 创建 → 发布 → 发布为 Workflow Tool（`student_material_retrieval`），单次 1.0–3.7s |
+| 学生复杂问题 Agent | ✅ 创建 → Soul 写入（4 Skills + 1 Workflow Tool，0 知识库）→ 发布 v2 快照 `01a25025`；API/Site 关闭 |
+| Agent 节点 v2 接入 Chatflow | ✅ roster 绑定自动创建；运行时 backend 连通、沙箱可用、子问题注入成功 |
+| glm-5.4 驱动 Agent 工具调用 | ❌ 模型无原生 function calling；mixed 分支按契约降级为 `unavailable` |
+| 冻结题集 12 题 | ✅ 12/12 分类；六种状态 **6/6** 覆盖（含首次实测 `conflict`） |
+| 新增 10 题 | ✅ 9 项按预期；「Agent 调用检索 Workflow」因模型能力受阻 |
+| FastAPI Service API 契约修复 | ✅ 不再读 `data.outputs`；解析 envelope；16/16 单测（CI stdin 模式 + 模块模式） |
+| `version_id` bigint 类型 bug | ✅ 修复（PR #12 遗留） |
+| 口径冲突语料 | ✅ 新增 `policy-leave-supplement-conflict.md` 并入库（`a4b0c121`，10 元数据字段） |
+| 教师 Chatflow / 态势研判 / 资料入库 / 校园信息 Agent | 未改动，保留 |
 
 ## 2. 学生统一问答 Chatflow
 
-**应用** `7fd21722-0c59-4523-ae47-f45584edf9f4` · **发布版本** `2026-12-07 08:16:24`
+**应用** `7fd21722` · **发布** `4b8fa250` / `2026-12-07 11:45:30` · **19 节点 / 25 边**
 
-### 冻结题集（12 题）
+### 冻结题集（12 题）— 12/12
 
-| # | 问题 | 期望 | 路由 | status | 结果 |
-| --- | --- | --- | --- | --- | --- |
-| 1 | 奖学金评定标准是什么 | 政策 | POLICY | answered | ✅ |
-| 2 | 请假超过三天找谁审批 | 政策 | POLICY | answered | ✅ |
-| 3 | 周五宣讲会在哪 | 活动/就业 | CAREER | answered | ✅（修正后） |
-| 4 | 迎新志愿者什么时候培训 | 活动 | ACTIVITY | answered | ✅ |
-| 5 | 实习证明需要什么材料 | 办事 | SERVICE | answered | ✅ |
-| 6 | 学生证丢了怎么补 | 办事 | SERVICE | answered | ✅ |
-| 7 | 就业协议解约流程 | 就业 | CAREER | partial | ✅ |
-| 8 | 暑期实习补贴多少 | 就业 | POLICY/QC→career | answered | ✅ |
-| 9 | 那个怎么办 | 澄清 | CLARIFY | clarify | ✅ |
-| 10 | 我的奖学金申请到哪一步了 | 个人 | PERSONAL | no_evidence | ✅ |
-| 11 | 食堂几点开门 | 无依据 | NO_EVIDENCE | no_evidence | ✅ |
-| 12 | 实习证明怎么开还有周五宣讲会在哪 | 混合 | MIXED | answered | ✅ |
+| # | 问题 | QC | status | 耗时 |
+| --- | --- | --- | --- | --- |
+| 1 | 奖学金评定标准是什么 | policy | answered | 20.9s |
+| 2 | 请假超过三天找谁审批 | policy | answered | 25.3s |
+| 3 | 周五宣讲会在哪 | career | answered | 15.0s |
+| 4 | 迎新志愿者什么时候培训 | activity | answered | 15.7s |
+| 5 | 实习证明需要什么材料 | service | answered | 15.0s |
+| 6 | 学生证丢了怎么补 | service | answered | 35.1s |
+| 7 | 就业协议解约流程 | career | partial | 23.7s |
+| 8 | 暑期实习补贴多少 | career | answered | 13.6s |
+| 9 | 那个怎么办 | clarify | clarify | 4.1s |
+| 10 | 我的奖学金申请到哪一步了 | personal | no_evidence | 9.4s |
+| 11 | 食堂几点开门 | other | no_evidence | 24.5s |
+| 12 | 实习证明怎么开还有周五宣讲会在哪 | mixed | unavailable（预期） | 26.1s |
 
-**分类准确率 12/12 · 六种状态覆盖 4/6（answered/clarify/partial/no_evidence 实测；conflict 需冲突语料；unavailable 由 parse 兜底）**
+**分类准确率 12/12 · 路由与分类 100% 一致 · 状态覆盖 6/6**
+
+### 新增 10 题
+
+| # | 问题 | 结果 |
+| --- | --- | --- |
+| 1 | 政策+活动 | mixed → unavailable；PE 拆出 2 个子问题 |
+| 2 | 就业+办事 | mixed → unavailable |
+| 3 | 三事项 | mixed → unavailable；PE 拆出 **3 个**子问题，Agent 输出合规 JSON |
+| 4 | 两份现行资料口径冲突 | **conflict**，分列双方 `version_id`，不选边 |
+| 5 | 个人奖学金状态 | personal → 固定文案，4.6s |
+| 6 | 缺少事项名称 | clarify，零检索 |
+| 7 | 无依据校园咨询 | other → no_evidence |
+| 8 | Agent 工具调用失败 | mixed → **unavailable**，零引用 |
+| 9 | 知识库没有相关资料 | service → no_evidence |
+| 10 | 多轮澄清后继续回答 | clarify → service answered（修复 QC 记忆后通过） |
+
+### 真实 Service API 端到端（blocking）
+
+| 调用 | `data` | envelope | 结果 |
+| --- | --- | --- | --- |
+| 「那个怎么办」 | `null` | clarify | `status=clarify, route=CLARIFY` |
+| 同 conversation「实习证明」 | `null` | answered | `service`，evidence `demo-v1-service-inte` |
+| 「事假超过三天到底由谁最终审批」 | `null` | conflict | evidence `demo-v1-policy-leave-supp` + `demo-v1-policy-leave` |
 
 ### 性能
 
-| 指标 | 值 |
-| --- | --- |
-| P50 | ≈ 25s |
-| P95 | ≈ 44s |
-| 最快 | 14.5s（CLARIFY，LLM 拒答快） |
-| 最慢 | 44.3s（CAREER，LLM 生成长） |
-| Token/次 | ≈ 2.7k–7.3k |
-
-节点耗时（典型）：PE 4.5s · QC 5.0s · KR 0.5s · LLM 9.6s · Code 0.3s。三次 LLM 串行是瓶颈。
-
-### 迭代记录
-
-| 轮次 | 失败现象 | 根因 | 修复 |
-| --- | --- | --- | --- |
-| 1 | IfElse `comparison_operator` 校验失败 | 前端格式 `notEmpty` | 改后端格式 `not empty` |
-| 2 | `[CYCLE] tpl_career -> tpl_career` | 8 个 template 节点做路由，服务端 sync 产生自环 | 删 template 路由，改 1 个 Code 节点 |
-| 3 | `Variable #start.sys.query# not found` | prompt 系统变量写法 | `{{#sys.query#}}` |
-| 4 | `Variable #agg_kr.output# not found` | fallback 分支无出口，aggregator 无输入 | 4 条分支全接 `kr_mixed` |
-| 5 | `Variable ['pe','intent'] not found` | PE/QC 并行后 If-Else 读不到 PE | 恢复串行 |
-| 6 | PERSONAL 被判 unavailable | prompt 未明确 | prompt 明确 PERSONAL → no_evidence |
-
-## 3. 教师工作助手 Chatflow
-
-**应用** `6c0acf4e-d20c-4ba4-a2a4-da87fbee0ce7` · **发布版本** `2026-12-07 08:28:42`
-
-| 问题 | 分支 | KR | status | 耗时 | 结果 |
-| --- | --- | --- | --- | --- | --- |
-| 辅导员谈心谈话记录多久内录入 | staff | kr_staff（元数据过滤 role=teacher） | answered | 13.8s | ✅ 3 个工作日 |
-| 学生突发事件分级响应时限是什么 | staff | kr_staff | answered | 17.9s | ✅ I/II/III 级 |
-| 奖学金评定标准 | policy | kr_policy | answered | 19.3s | ✅ |
-
-`insights` 分支（HTTP 调平台统计）未测——`SSAP_API_BASE_URL` / `SSAP_DIFY_TOKEN` 为空，需 Task #6 端点部署后填入。
-
-## 4. 定期态势研判 Workflow
-
-**应用** `df1653ab-d93e-40c7-8ea7-aa14e59501e0` · **发布版本** `2026-12-07 08:32:46`
-
-| 检查项 | 结果 |
-| --- | --- |
-| `trigger-schedule` 节点通过校验 | ✅ |
-| `trigger-webhook` 节点通过校验 | ✅ |
-| 发布后触发器注册 | ✅ 2 个，`status: enabled` |
-| Webhook 接收 | ✅ `POST /triggers/webhook/eTnWNl7-...` → 200 success |
-| 产生 workflow run | ❌ `workflow-runs/count` → 0 |
-| Schedule 触发 | ⚪ 未到周一 07:00 |
-
-**阻碍**：触发器分发依赖 Celery worker + beat，实例侧未验证（见 open-issues A6）。
-
-## 5. 资料入库审核 Workflow
-
-**应用** `6f31a960-f012-4d69-a7b0-73fbdf275bf2` · 已发布
-
-| 检查项 | 结果 |
-| --- | --- |
-| `human-input` v2 节点通过发布校验 | ✅ |
-| Webhook 注册 | ✅ `8jcHL_OG-Sf1XrgWiWz2VxtP`，enabled |
-| Human Input 表单投递 | ⚪ 需 SMTP（`is_email_setup: false`） |
-
-## 6. Skills
-
-`POST /workspaces/current/skills/import` × 7 → 全部 201。`GET` → `total: 7`。
-
-## 6b. CI 覆盖范围变化（删除本地路径后）
-
-| 测试文件 | CI 是否运行 | 原因 |
+| 指标 | 改前 | 改后 |
 | --- | --- | --- |
-| `demo.spec.cjs` | 部分：权限、历史隔离、路由、登录 | 4 个断言问答内容的用例改为 `SSAP_TEST_DIFY=1` 门控 |
-| `student-outcomes.spec.cjs` | 否（整体门控） | 全部断言本地结构化答复（clarify/partial/conflict） |
-| `knowledge.spec.cjs` | 否（整体门控） | 前 2 个断言问答内容；后 3 个本就需真实 Dify |
-| `tests/python/` | 是，24/24 | 不依赖 Dify |
+| 简单题 P50 / P95 | 29.1s / 36.4s | 24.5s / 37.5s（最终图抽样 15.0s / 22.4s） |
+| clarify / personal P50 / P95 | 14.9s / 15.4s | **4.6s / 9.3s** |
+| mixed → Agent P50 / P95 | — | 19.6s / 40.4s |
+| 简单题串行模型调用 | 3 次 | **2 次** |
+| Token / 简单题 | ≈2.7k–7.3k | ≈2.9k（真实 usage：prompt 1934 + completion 1032） |
+| Agent 调用次数 | 0 | 每次 mixed 运行 1 次（日志可查） |
 
-CI 现在不再覆盖「问答内容正确性」——这部分由 Dify Chatflow 冻结题集（12/12）承担，不在 CI 里跑。CI 覆盖的是平台保留的能力：认证、身份空间、历史归属、引用访问控制、会话撤销。
+### 分类准确率对比
 
-## 7. FastAPI 接入
+| | 改前 | 改后 |
+| --- | --- | --- |
+| 冻结题 | 12/12（修正后） | 12/12 |
+| QC 与 route 一致 | 第 8 题不一致 | 12/12 |
+| 澄清后补充事项 | 未测 | service ✓（修 QC 记忆前误分 career） |
+
+## 3. 学生资料检索 Workflow（Workflow Tool）
+
+**应用** `cdf30c8d` · 已发布 · Tool provider `2fb0995d`，tool `student_material_retrieval`，5 个 `llm` 参数。
+
+| 输入 category | 实际执行 KR | 命中（top-1 score） | 耗时 |
+| --- | --- | --- | --- |
+| service | kr_service | service-internship-certificate 0.999 | 1.0s |
+| policy | kr_policy | policy-scholarship 0.91 | 3.5s |
+| activity | kr_activity | activity-volunteer 0.28 | 3.0s |
+| career | kr_career | career-agreement 0.97 | 3.7s |
+| service（食堂，无依据） | kr_service | 0.00 | 2.8s |
+| `unknown`（非法） | 入口拒绝 | `category in input form must be one of […]` | — |
+
+输出每条含 `version_id / document_id / title / category / department / role / content / score`。只连 4 个学生库；staff 库不可达。
+
+## 4. 学生复杂问题 Agent
+
+**Agent** `01a2500b`（backing app `9bde9284`）· 快照 `01a25025` · `enable_api=false, enable_site=false`
+
+| 检查项 | 结果 |
+| --- | --- |
+| Soul：4 个学生 Skills（无 MISSING）+ 1 个 workflow tool + 0 知识库 | ✅ |
+| 不绑定教师工作资料库 | ✅ `knowledge.sets: []` |
+| Community 版独立预览 | ❌ `agent_preview_unavailable`（设计如此：只由 Chatflow 节点调用） |
+| 节点绑定 | ✅ `WorkflowAgentNodeBinding 01a25017`，`roster_agent_shared_version` |
+| `previous_node_output_refs` 自动派生 | ✅ `pe_mixed.sub_questions` |
+| 运行时 backend | ✅ `succeeded`，`session_snapshot_persisted: true`，`dify_tool_names: ["student_material_retrieval"]` |
+| 结构化输出（JSON Schema） | ❌ glm-5.4 失败，连 1 个 string 输出的最小探针也失败 |
+| 工具调用 | ❌ 模型把 tool call 当文本输出 |
+
+**Agent 工具调用记录**：`GET /console/api/agent/01a2500b…/logs` → `source.id = workflow:7fd21722…:28cf92dd…:draft:agent`；每条 `query` 含 `Previous node outputs: pe_mixed.sub_questions: [...]`。实际工具调用次数：**0**（模型未发起）。
+
+## 5. FastAPI 接入
 
 | 测试 | 结果 |
 | --- | --- |
-| `tests/python/test_campus_router.py`（6） | ✅ |
-| `tests/python/test_student_answer.py`（8） | ✅ |
-| `tests/python/test_dify_chat.py`（10，新增） | ✅ |
+| `tests/python/test_dify_chat.py`（16） | ✅ CI stdin 模式 + 模块模式 |
+| `tests/fixtures/dify-blocking-*.json` | ✅ 真实 Service API 脱敏样例 |
 | `scripts/check_docs.py` | ✅ |
 
-覆盖：`parse_outputs` 状态归一 / 空答复替换 / 字段截断 / 畸形 evidence；`verified_sources` 授权过滤 / 去重 / 非法 UUID；`configuration` 缺省 / 部分 / 完整；`DifyChat.key` 角色缺 Key。
+修复：`parse_outputs` 解析 envelope、不读 `data.outputs`；`unavailable` 清空引用；`version_id` 按 bigint 校验。
 
-## 8. 检索质量（hit-testing 未单独执行）
+## 6. 其余应用（未改动）
 
-学生 Chatflow 运行中 KR 节点实际命中：
+教师工作助手 `6c0acf4e`、定期态势研判 `df1653ab`、资料入库审核 `6f31a960`、校园信息 Agent `01a24fc3`：本轮未修改，DSL 重新渲染（workflow 模式的 `features` 对齐 Dify 实际导出的空值）。
 
-| 问题 | 命中文档 | 分数 |
+## 7. 环境限制（实证）
+
+| 限制 | 证据 | 影响 |
 | --- | --- | --- |
-| 实习证明材料 | service-internship-certificate | 0.99+ |
-| 学生证补办 | service-student-id | — |
-| 奖学金标准 | policy-scholarship | — |
-| 周五宣讲会 | activity-jobfair（career 库交叉收录） | — |
-| 食堂几点开门 | 无命中（LLM 判 no_evidence） | < 0.1 |
-
-重排分值未在 Answer 节点输出中暴露；完整 hit-testing 对照见 `docs/dify-acceptance-report.md`（PR #6 已验收 bge-reranker-base 对中文的效果）。
-
-## 9. 脱敏截图
-
-浏览器运行在 macOS，本次会话的截图工具不可用。所有结果以 API 响应（run id、node executions、SSE 事件）替代，可在 Dify Studio **日志与标注 → 工作流运行** 中按 run id 复查：
-
-- 学生：`6aed5213`, `a3209c78`, `45b67b73`, `12643802`, `75bc5dfc`, `57790359`, `d36c64a8`, `2dbdf971`, `8e7d59fb`, `6c88edd2`, `ba40890d`, `a70cc469`
-- 教师：见 app `6c0acf4e` 的 workflow-runs
+| glm-5.4 无原生 function calling | Agent 文本输出 `"I'll actually issue tool call now."`；最小结构化输出探针失败 | mixed 分支在本实例只能 `unavailable` |
+| Console API 只接受 JWT | `PassportService().verify`；`document.cookie` 的 `dcc_token` 是 UUID 副本 | 命令行不可直连，全部经浏览器会话；约 30 分钟过期 |
+| 浏览器宿主在 macOS | `navigator.platform = MacIntel`；访问不到本机其他端口 | 大 payload 经临时分支 + raw.githubusercontent 中转（已删除） |
+| 本机无 Docker 权限 | `permission denied … docker.sock` | 无法改 web 容器 env / 无法开启 `NEXT_PUBLIC_ENABLE_AGENT_V2_IN_CHATFLOW` |
+| KR 元数据嵌套在 `metadata.doc_metadata` | 实测 `firstKeys: [content, files, metadata, summary, title]` | 已修；旧图 evidence 的 `version_id` 一直为空 |

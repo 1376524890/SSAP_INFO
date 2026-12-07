@@ -1,0 +1,631 @@
+app:
+  name: 智汇学工-学生资料检索工具
+  description: 学生复杂问题 Agent 的检索工具：Start → If-Else 选类别 → Knowledge Retrieval（仅四个学生知识库）→ 规范化资料 → Output。输出 version_id/document_id/title/category/department/role/content/score。
+  mode: workflow
+  icon: 🔎
+  icon_background: '#ECFDF5'
+  icon_type: emoji
+  use_icon_as_answer_icon: false
+dependencies:
+- type: marketplace
+  current_identifier: null
+  value:
+    marketplace_plugin_unique_identifier: langgenius/openai_api_compatible:0.0.87@f91aff12eb99ddf7a35c82403f25f086fd65391914c3f5d48ce6f702bc7274ef
+    version: null
+kind: app
+site:
+  chat_color_theme: null
+  chat_color_theme_inverted: false
+  copyright: null
+  custom_disclaimer: ''
+  default_language: zh-Hans
+  description: null
+  icon: 🔎
+  icon_background: '#ECFDF5'
+  icon_type: emoji
+  input_placeholder: null
+  privacy_policy: null
+  prompt_public: false
+  show_workflow_steps: true
+  title: 智汇学工-学生资料检索工具
+  use_icon_as_answer_icon: false
+version: 0.7.0
+workflow:
+  conversation_variables: []
+  environment_variables: []
+  features: {}
+  graph:
+    nodes:
+    - id: start
+      type: custom
+      width: 244
+      height: 140
+      position:
+        x: 30
+        y: 300
+      positionAbsolute:
+        x: 30
+        y: 300
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: start
+        title: 开始
+        desc: ''
+        selected: false
+        variables:
+        - variable: query
+          label: query
+          type: text-input
+          required: true
+          max_length: 600
+          options: []
+          description: 子问题
+        - variable: category
+          label: category
+          type: select
+          required: true
+          options:
+          - activity
+          - policy
+          - service
+          - career
+          description: 知识类别
+        - variable: department
+          label: department
+          type: text-input
+          required: false
+          max_length: 64
+          options: []
+          description: 平台身份上下文提供的院系
+        - variable: position
+          label: position
+          type: text-input
+          required: false
+          max_length: 64
+          options: []
+          description: 平台身份上下文提供的岗位
+        - variable: role
+          label: role
+          type: text-input
+          required: true
+          max_length: 32
+          options: []
+          default: student
+          description: 固定为 student
+    - id: route
+      type: custom
+      width: 244
+      height: 200
+      position:
+        x: 330
+        y: 300
+      positionAbsolute:
+        x: 330
+        y: 300
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: if-else
+        title: 选择知识类别
+        desc: ''
+        selected: false
+        logical_operator: and
+        cases:
+        - case_id: activity
+          logical_operator: and
+          conditions:
+          - id: c_activity
+            varType: string
+            variable_selector:
+            - start
+            - category
+            comparison_operator: is
+            value: activity
+        - case_id: policy
+          logical_operator: and
+          conditions:
+          - id: c_policy
+            varType: string
+            variable_selector:
+            - start
+            - category
+            comparison_operator: is
+            value: policy
+        - case_id: service
+          logical_operator: and
+          conditions:
+          - id: c_service
+            varType: string
+            variable_selector:
+            - start
+            - category
+            comparison_operator: is
+            value: service
+        - case_id: career
+          logical_operator: and
+          conditions:
+          - id: c_career
+            varType: string
+            variable_selector:
+            - start
+            - category
+            comparison_operator: is
+            value: career
+        isInIteration: false
+        isInLoop: false
+    - id: kr_activity
+      type: custom
+      width: 244
+      height: 92
+      position:
+        x: 660
+        y: 40
+      positionAbsolute:
+        x: 660
+        y: 40
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: knowledge-retrieval
+        title: 检索活动知识库
+        desc: ''
+        selected: false
+        query_variable_selector:
+        - start
+        - query
+        dataset_ids:
+        - 6d2453bd-5ced-4969-9824-56655d663986
+        retrieval_mode: multiple
+        multiple_retrieval_config:
+          top_k: 8
+          score_threshold: null
+          reranking_enable: true
+          reranking_mode: reranking_model
+          reranking_model: &id001
+            reranking_provider_name: langgenius/ollama/ollama
+            reranking_model_name: bge-reranker-base
+          weights: null
+        metadata_filtering_mode: disabled
+        metadata_model_config: null
+        metadata_filtering_conditions: null
+        vision:
+          enabled: false
+    - id: kr_policy
+      type: custom
+      width: 244
+      height: 92
+      position:
+        x: 660
+        y: 200
+      positionAbsolute:
+        x: 660
+        y: 200
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: knowledge-retrieval
+        title: 检索政策知识库
+        desc: ''
+        selected: false
+        query_variable_selector:
+        - start
+        - query
+        dataset_ids:
+        - ba7c938d-8738-4dd8-99c2-44ef36fe5204
+        retrieval_mode: multiple
+        multiple_retrieval_config:
+          top_k: 8
+          score_threshold: null
+          reranking_enable: true
+          reranking_mode: reranking_model
+          reranking_model: *id001
+          weights: null
+        metadata_filtering_mode: disabled
+        metadata_model_config: null
+        metadata_filtering_conditions: null
+        vision:
+          enabled: false
+    - id: kr_service
+      type: custom
+      width: 244
+      height: 92
+      position:
+        x: 660
+        y: 360
+      positionAbsolute:
+        x: 660
+        y: 360
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: knowledge-retrieval
+        title: 检索办事知识库
+        desc: ''
+        selected: false
+        query_variable_selector:
+        - start
+        - query
+        dataset_ids:
+        - 6f554a17-7e9c-4361-9b98-36c59b3049f1
+        retrieval_mode: multiple
+        multiple_retrieval_config:
+          top_k: 8
+          score_threshold: null
+          reranking_enable: true
+          reranking_mode: reranking_model
+          reranking_model: *id001
+          weights: null
+        metadata_filtering_mode: disabled
+        metadata_model_config: null
+        metadata_filtering_conditions: null
+        vision:
+          enabled: false
+    - id: kr_career
+      type: custom
+      width: 244
+      height: 92
+      position:
+        x: 660
+        y: 520
+      positionAbsolute:
+        x: 660
+        y: 520
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: knowledge-retrieval
+        title: 检索就业知识库
+        desc: ''
+        selected: false
+        query_variable_selector:
+        - start
+        - query
+        dataset_ids:
+        - 81b4a1ed-2066-495c-92cc-e562e26c8d40
+        retrieval_mode: multiple
+        multiple_retrieval_config:
+          top_k: 8
+          score_threshold: null
+          reranking_enable: true
+          reranking_mode: reranking_model
+          reranking_model: *id001
+          weights: null
+        metadata_filtering_mode: disabled
+        metadata_model_config: null
+        metadata_filtering_conditions: null
+        vision:
+          enabled: false
+    - id: empty
+      type: custom
+      width: 244
+      height: 54
+      position:
+        x: 660
+        y: 700
+      positionAbsolute:
+        x: 660
+        y: 700
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: template-transform
+        title: 未知类别
+        desc: ''
+        selected: false
+        template: '[]'
+        variables: []
+    - id: empty_to_arr
+      type: custom
+      width: 244
+      height: 80
+      position:
+        x: 900
+        y: 700
+      positionAbsolute:
+        x: 900
+        y: 700
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: code
+        title: 空结果转数组
+        desc: ''
+        selected: false
+        code_language: python3
+        code: "def main(s: str) -> dict:\n    return {\"arr\": []}\n"
+        variables:
+        - variable: s
+          value_selector:
+          - empty
+          - output
+        outputs:
+          arr:
+            type: array[object]
+    - id: agg
+      type: custom
+      width: 244
+      height: 200
+      position:
+        x: 1000
+        y: 300
+      positionAbsolute:
+        x: 1000
+        y: 300
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: variable-aggregator
+        title: 合并检索
+        desc: ''
+        selected: false
+        output_type: array[object]
+        variables:
+        - - kr_activity
+          - result
+        - - kr_policy
+          - result
+        - - kr_service
+          - result
+        - - kr_career
+          - result
+        - - empty_to_arr
+          - arr
+        advanced_settings:
+          group_enabled: false
+          groups: []
+    - id: normalise
+      type: custom
+      width: 244
+      height: 140
+      position:
+        x: 1300
+        y: 300
+      positionAbsolute:
+        x: 1300
+        y: 300
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: code
+        title: 规范化资料
+        desc: ''
+        selected: false
+        code_language: python3
+        code: "import json\n\ndef main(results: list, category: str, department: str, position: str) -> dict:\n    items = []\n    for r in results or []:\n        if not isinstance(r, dict):\n            continue\n        content = r.get(\"content\") or \"\"\n        if not content.strip():\n            continue\n        # Dify 1.20.0 KR result shape: {content, title, metadata: {doc_metadata, score, document_name, ...}}.\n        # Older/other shapes keep doc_metadata at the top level; accept both.\n        top = r.get(\"metadata\") if isinstance(r.get(\"metadata\"), dict) else {}\n        meta = top.get(\"doc_metadata\") or r.get(\"doc_metadata\") or {}\n        meta = meta if isinstance(meta, dict) else {}\n        items.append({\n            \"version_id\": str(meta.get(\"version_id\") or \"\"),\n            \"document_id\": str(meta.get(\"document_id\") or top.get(\"document_id\") or r.get(\"document_id\") or \"\"),\n            \"title\": top.get(\"document_name\") or r.get(\"document_name\"\
+          ) or r.get(\"title\") or \"\",\n            \"category\": category,\n            \"department\": str(meta.get(\"department\") or department or \"\"),\n            \"role\": str(meta.get(\"role\") or \"student\"),\n            \"content\": content[:1500],\n            \"score\": top.get(\"score\") if top.get(\"score\") is not None else r.get(\"score\"),\n        })\n    return {\"items\": json.dumps(items, ensure_ascii=False), \"count\": len(items)}\n"
+        variables:
+        - variable: results
+          value_selector:
+          - agg
+          - output
+        - variable: category
+          value_selector:
+          - start
+          - category
+        - variable: department
+          value_selector:
+          - start
+          - department
+        - variable: position
+          value_selector:
+          - start
+          - position
+        outputs:
+          items:
+            type: string
+          count:
+            type: number
+    - id: end
+      type: custom
+      width: 244
+      height: 120
+      position:
+        x: 1600
+        y: 300
+      positionAbsolute:
+        x: 1600
+        y: 300
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: end
+        title: 输出资料
+        desc: ''
+        selected: false
+        outputs:
+        - variable: items
+          value_selector:
+          - normalise
+          - items
+          value_type: string
+        - variable: count
+          value_selector:
+          - normalise
+          - count
+          value_type: number
+    edges:
+    - id: start-source-route
+      source: start
+      sourceHandle: source
+      target: route
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: start
+        targetType: if-else
+    - id: route-activity-kr_activity
+      source: route
+      sourceHandle: activity
+      target: kr_activity
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: if-else
+        targetType: knowledge-retrieval
+    - id: route-policy-kr_policy
+      source: route
+      sourceHandle: policy
+      target: kr_policy
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: if-else
+        targetType: knowledge-retrieval
+    - id: route-service-kr_service
+      source: route
+      sourceHandle: service
+      target: kr_service
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: if-else
+        targetType: knowledge-retrieval
+    - id: route-career-kr_career
+      source: route
+      sourceHandle: career
+      target: kr_career
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: if-else
+        targetType: knowledge-retrieval
+    - id: route-false-empty
+      source: route
+      sourceHandle: 'false'
+      target: empty
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: if-else
+        targetType: template-transform
+    - id: empty-source-empty_to_arr
+      source: empty
+      sourceHandle: source
+      target: empty_to_arr
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: template-transform
+        targetType: code
+    - id: kr_activity-source-agg
+      source: kr_activity
+      sourceHandle: source
+      target: agg
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: knowledge-retrieval
+        targetType: variable-aggregator
+    - id: kr_policy-source-agg
+      source: kr_policy
+      sourceHandle: source
+      target: agg
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: knowledge-retrieval
+        targetType: variable-aggregator
+    - id: kr_service-source-agg
+      source: kr_service
+      sourceHandle: source
+      target: agg
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: knowledge-retrieval
+        targetType: variable-aggregator
+    - id: kr_career-source-agg
+      source: kr_career
+      sourceHandle: source
+      target: agg
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: knowledge-retrieval
+        targetType: variable-aggregator
+    - id: empty_to_arr-source-agg
+      source: empty_to_arr
+      sourceHandle: source
+      target: agg
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: code
+        targetType: variable-aggregator
+    - id: agg-source-normalise
+      source: agg
+      sourceHandle: source
+      target: normalise
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: variable-aggregator
+        targetType: code
+    - id: normalise-source-end
+      source: normalise
+      sourceHandle: source
+      target: end
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: code
+        targetType: end
+    viewport:
+      x: 0
+      y: 0
+      zoom: 0.5
+  rag_pipeline_variables: []

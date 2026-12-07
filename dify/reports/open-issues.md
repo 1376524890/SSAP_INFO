@@ -1,6 +1,42 @@
 # 未解决问题清单
 
-记录日期：2026-12-07。每条附证据与所需操作。**等待确认，不自行用重复 AI 功能代替 Dify。**
+记录日期：2026-12-07（第二轮更新：学生端 Chatflow 与 Agent 深度整合）。每条附证据与所需操作。**等待确认，不自行用重复 AI 功能代替 Dify。**
+
+## 0. 本轮已解决（2026-12-07 第二轮）
+
+| 原编号 | 问题 | 解决方式 | 证据 |
+| --- | --- | --- | --- |
+| C1 | 学生 Chatflow 两套路由标签（PE intent 与 QC class） | QC 成为唯一分类（8 类），PE 只在 mixed 分支拆 `sub_questions`，不再输出 intent | `student-chatflow-run-log.md`：冻结题 12/12，QC 与 route 100% 一致 |
+| C2 | 混合问题单 KR 四库，`sub_questions` 未消费 | mixed → PE 拆分 → Agent 节点 v2（roster 绑定）→ Workflow Tool | Agent 日志：`Previous node outputs: pe_mixed.sub_questions: [...]` |
+| C3 | `conflict` 状态未触发 | 新增同范围口径冲突语料 `policy-leave-supplement-conflict.md` | 新题 4：`conflict`，分列两份 `version_id` |
+| C4 | `retriever_resources` 为空、evidence 无 `version_id` | 根因是 KR 元数据在 `metadata.doc_metadata` 下；已修提取；Answer 节点输出 envelope | `service-api-contract.md`；evidence 带真实 `version_id` |
+| 「待设计」3 | 学生 Chatflow 是否引入 Agent 节点 | 已引入，仅在 mixed 分支 | 发布 `4b8fa250` |
+| 「待设计」4 | roster Agent 能否被 Workflow 内部调用 | 能：`WorkflowAgentNodeBinding` + `workflow_callable_active_snapshot_filter`；API/Site 保持关闭 | `agent-skills-ingest-report.md` 第二轮 |
+| 「未完成」1 | Agent 沙箱未通过运行验收 | 通过：backend `succeeded`，`session_snapshot_persisted: true` | 同上 |
+
+**实证补充（Dify 1.20.0 行为）**：
+
+| # | 现象 | 处理 |
+| --- | --- | --- |
+| B7 | KR 节点结果结构是 `{content, title, metadata:{doc_metadata, score, document_name, …}}`，不是顶层 `doc_metadata` | 两个规范化 Code 节点兼容两种形态 |
+| B8 | blocking `chat-messages` 的 `data` 为 `null`，Answer 节点 `variables` 不进响应 | Answer 输出 envelope；`parse_outputs` 不读 `data.outputs` |
+| B9 | 图 sync 时 `agent_binding: {binding_type: roster_agent, agent_id}` 自动创建 DB 绑定；`agent_task` 内 `{{#node.output#}}` 自动派生 `previous_node_output_refs` | 不需要 composer API |
+| B10 | 发布 Agent 后 `enable_api/enable_site` 自动变 true | 每次发布后显式关闭 |
+| B11 | `SyncDraftWorkflowPayload` 不接受 `environment_variables`；再次 sync 需带最新 `hash` | 只发 `graph + features`；先 GET 再 POST |
+| B12 | 新建 Workflow Tool 时 `icon` 须为 `{background, content}`；`category` 为 `select` 时非法值在入口被拒 | — |
+| B13 | Question Classifier 默认无对话记忆：澄清后补充「实习证明」误分 career | QC `memory` 开启（window 3）+ 修正 service/career 边界 |
+| B14 | Console API 只接受 JWT；`document.cookie` 的 `dcc_token` 是 UUID 副本 | 命令行不可直连，经浏览器会话；约 30 分钟过期，刷新 `/apps` 续期 |
+
+## 0.1 本轮新发现
+
+| # | 问题 | 影响 | 证据 | 所需操作 |
+| --- | --- | --- | --- | --- |
+| N1 | **glm-5.4 无原生 function calling** | mixed 分支在本实例只能 `unavailable`；Agent 结构化输出（JSON Schema）也失败 | 最小探针失败；Agent 文本 `"I'll actually issue tool call now."` | 接入支持工具调用的模型（Dify 文档建议原生 tool-calling 模型或 Responses API）。图与 Agent 不需改 |
+| N2 | `NEXT_PUBLIC_ENABLE_AGENT_V2_IN_CHATFLOW` 未确认 | Studio 画布可能不显示 Chatflow 内的 Agent 节点（不影响 API 与运行） | 本机 `docker.sock` 权限拒绝 | 在远端主机设置 web 容器 env 并重建 |
+| N3 | `verified_sources` 原用 `UUID()` 校验，而 `campus_versions.id` 是 bigint | PR #12 遗留：真实资料引用会被全部过滤 | `campus.sql:26`；旧测试用假 UUID | **已修**：`_platform_version_id()` 接受正整数 |
+| N4 | 合成语料 `version_id = demo-v1-…` 无 `campus_versions` 行 | 真实 FastAPI 流程中合成资料答复会降为 `no_evidence` | `test_real_synthetic_fixture_never_passes_authorization` | 预期行为；正式资料接入时由 `campus_indexing` 写入真实 id |
+| N5 | 教师图 `INSIGHTS_FMT` 同样读顶层 `doc_metadata` | 教师 Chatflow 的 evidence `version_id` 为空（与 C4 同根因） | `build_graphs.py` `INSIGHTS_FMT` | 教师端本轮不改动；下一轮同样修正 |
+| N6 | Dify 导入 Skill 时规范化 SKILL.md（去 `metadata.display-name`、改标题、精简描述） | 仓库 `.skill` 与导出 zip 的 sha256 不同 | 4 个 skill zip 字节数一致、hash 不同 | `dify/skills/exported/` 保存规范化版本；对应关系见 `student-complex-agent.md` |
 
 ## 0. 设计冲突已裁决
 

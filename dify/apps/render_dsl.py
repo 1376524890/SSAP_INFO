@@ -14,17 +14,30 @@ from pathlib import Path
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from build_graphs import FEATURES, INSIGHTS_ENV_VARS, STAFF_ENV_VARS, ingest_review_graph, insights_report_graph, staff_graph, student_graph  # noqa: E402
+from build_graphs import (  # noqa: E402
+    FEATURES, INSIGHTS_ENV_VARS, STAFF_ENV_VARS, ingest_review_graph, insights_report_graph,
+    staff_graph, student_agent_soul, student_graph, student_retrieval_graph,
+)
 
 APPS = {
     "student-qa": {
         "name": "智汇学工-学生统一问答",
-        "description": "学生问答调度中心：Parameter Extractor → Question Classifier → 分支 Knowledge Retrieval → LLM → Answer。"
+        "description": "学生问答调度中心：Question Classifier（唯一分类，8 类）→ 分支 Knowledge Retrieval → LLM；"
+                       "mixed → 学生复杂问题 Agent（通过 Workflow Tool 检索）；clarify/personal 固定答复不调用模型。"
                        "六种答复状态：answered/clarify/partial/conflict/no_evidence/unavailable。",
         "mode": "advanced-chat",
         "icon": "🎓", "icon_background": "#E0F2FE",
         "dify_app_id": "7fd21722-0c59-4523-ae47-f45584edf9f4",
         "graph": student_graph,
+    },
+    "student-retrieval": {
+        "name": "智汇学工-学生资料检索工具",
+        "description": "学生复杂问题 Agent 的检索工具：Start → If-Else 选类别 → Knowledge Retrieval（仅四个学生知识库）→ 规范化资料 → Output。"
+                       "输出 version_id/document_id/title/category/department/role/content/score。",
+        "mode": "workflow",
+        "icon": "🔎", "icon_background": "#ECFDF5",
+        "dify_app_id": "",
+        "graph": student_retrieval_graph,
     },
     "staff-assistant": {
         "name": "智汇学工-教师工作助手",
@@ -55,9 +68,11 @@ APPS = {
 }
 
 
-def render(key):
+def render(key, agent_binding=None):
     meta = APPS[key]
-    graph = meta["graph"]()
+    graph = meta["graph"](agent_binding) if key == "student-qa" else meta["graph"]()
+    # Workflow apps carry an empty features block; chat features only apply to advanced-chat.
+    features = FEATURES if meta["mode"] == "advanced-chat" else {}
     doc = {
         "app": {
             "name": meta["name"], "description": meta["description"], "mode": meta["mode"],
@@ -89,7 +104,7 @@ def render(key):
                  "value": v["value"], "description": v["description"]}
                 for v in meta.get("env_vars", [])
             ],
-            "features": FEATURES, "graph": graph, "rag_pipeline_variables": [],
+            "features": features, "graph": graph, "rag_pipeline_variables": [],
         },
     }
     return doc, meta
@@ -97,8 +112,12 @@ def render(key):
 
 if __name__ == "__main__":
     out_dir = Path(__file__).resolve().parent
+    binding_file = out_dir / "agent-binding.json"
+    # The roster binding is created server-side (agent-composer API); its node
+    # fields are kept next to the DSL so the rendered graph matches the published one.
+    binding = json.loads(binding_file.read_text(encoding="utf-8")) if binding_file.exists() else None
     for key in (sys.argv[1:] or list(APPS)):
-        doc, meta = render(key)
+        doc, meta = render(key, binding if key == "student-qa" else None)
         text = yaml.safe_dump(doc, allow_unicode=True, sort_keys=False, width=1000)
         target = out_dir / f"{key}.app.yaml"
         target.write_text(text, encoding="utf-8")

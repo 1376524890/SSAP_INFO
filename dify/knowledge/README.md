@@ -58,6 +58,7 @@
 | --- | --- | --- | --- | --- |
 | `policy-scholarship.md` | 学校政策 | 信息学院 | student | 2026-09-01 |
 | `policy-leave.md` | 学校政策 | 信息学院 | student | 2026-09-01 |
+| `policy-leave-supplement-conflict.md` | 学校政策 | 信息学院 | student | 2026-10-01 |
 | `activity-jobfair.md` | 校园活动 | 信息学院 | student | 2026-11-01 |
 | `activity-volunteer.md` | 校园活动 | 信息学院 | student | 2026-08-01 |
 | `service-internship-certificate.md` | 校园办事 | 信息学院 | student | 2026-09-01 |
@@ -84,3 +85,8 @@
 | 暑期实习补贴多少 | 就业实习 | career-summer-internship |
 | 谈心谈话记录几天内录入 | 教师工作资料 | staff-counselor-talk |
 | 食堂几点开门 | （无） | 无命中，重排分 < 0.1 |
+| 事假超过三天到底谁审批 | 学校政策 | policy-leave 与 policy-leave-supplement-conflict **同范围口径冲突**（审批人不同），期望 `conflict` |
+
+## 口径冲突样本
+
+`policy-leave-supplement-conflict.md` 与 `policy-leave.md` 适用对象相同（演示大学全体全日制在校学生）、都为 `published`、都现行，但对「事假超过 3 天的最终审批人」给出不同口径（学院教学负责人 vs 教务处）。用途：验证 `conflict` 状态——系统须分列双方依据，不替学生选边。这是 PR #12 `open-issues.md` C3 一直缺失的语料。

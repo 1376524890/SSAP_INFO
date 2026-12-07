@@ -30,7 +30,9 @@ Dify 是 AI 调度中心：问题分类、参数提取、向量检索、重排�
 
 | 名称 | 类型 | 输入 | 输出 | Dify ID |
 |---|---|---|---|---|
-| 智汇学工-学生统一问答 | Chatflow (advanced-chat) | `sys.query`（学生问题） | answer + status / route / pending_fields / evidence | `7fd21722` |
+| 智汇学工-学生统一问答 | Chatflow (advanced-chat) | `sys.query`（学生问题） | Answer 节点输出 JSON envelope：answer + status / route / pending_fields / evidence | `7fd21722` |
+| 智汇学工-学生资料检索工具 | Workflow → Workflow Tool | query / category / department / position / role | items（每条 version_id / document_id / title / score…） | `cdf30c8d` |
+| 智汇学工-学生复杂问题 Agent | Agent (roster) + 4 Skills + 1 Workflow Tool | Chatflow `agent` 节点的任务与 `sub_questions` | text（JSON：answer / status / pending_fields / evidence_refs） | `01a2500b` |
 | 智汇学工-教师工作助手 | Chatflow (advanced-chat) | `sys.query` | answer + status / citations / metrics / evidence | `6c0acf4e` |
 | 智汇学工-定期态势研判 | Workflow，schedule + webhook trigger | 平台匿名统计（HTTP） | report_md / trends / to_verify / suggestions / metrics_used | `df1653ab` |
 | 智汇学工-资料入库审核 | Workflow，webhook trigger + Human Input v2 | document_text / source_id | decision / reviewer_note / 元数据建议 | `6f31a960` |
@@ -53,7 +55,7 @@ flowchart TD
     C --> D{"身份"}
     D -->|学生| E["Dify 学生 Chatflow"]
     D -->|教师| F["Dify 教师 Chatflow"]
-    E --> G["PE 提取要素 → QC 分类 → 分支 KR → LLM → Answer"]
+    E --> G["QC 唯一分类 → 分支 KR → LLM；mixed → Agent 节点 → Workflow Tool；clarify / personal 固定答复"]
     F --> H["QC 分类 → 政策/工作资料 KR 或 HTTP 统计 → LLM → Answer"]
     G --> I["FastAPI：解析 status / citations"]
     H --> I
@@ -67,42 +69,46 @@ flowchart TD
 
 ## 4. 学生统一问答 Chatflow
 
-### 4.1 图结构（14 节点 / 21 边）
+Question Classifier 是**唯一**路由来源；Parameter Extractor 只在 `mixed` 分支运行，只拆 `sub_questions`，不输出意图。发布版本 `4b8fa250`（2026-12-07 11:45:30）。
+
+### 4.1 图结构（19 节点 / 25 边）
 
 ~~~mermaid
 flowchart LR
-    S[start] --> PE[Parameter Extractor<br/>10 字段]
-    S --> QC[Question Classifier<br/>5 类]
-    PE --> QC
+    S[start] --> QC[Question Classifier<br/>8 类 · memory=3]
     QC -->|activity| KRA[KR 活动库]
     QC -->|policy| KRP[KR 政策库]
     QC -->|service| KRS[KR 办事库]
     QC -->|career| KRC[KR 就业库]
-    QC -->|fallback| IF[If-Else]
-    IF -->|mixed / clarify / personal / else| KRM[KR 四库]
-    KRA & KRP & KRS & KRC & KRM --> AGG[Variable Aggregator]
-    PE --> RT[Code 推导路由]
-    AGG --> LLM[LLM 六种 status]
-    RT --> LLM
-    LLM --> P[Code 解析] --> ANS[Answer]
+    QC -->|other| KRO[KR 四库]
+    KRA & KRP & KRS & KRC & KRO --> AGGK[合并检索] --> FMT[Code 格式化证据] --> LLM[LLM 基于证据作答] --> P[Code 解析]
+    QC -->|mixed| PE[PE 只拆 sub_questions] --> AG[Agent 节点 v2<br/>roster：学生复杂问题 Agent] --> AP[Code 归一化]
+    AG -.->|Workflow Tool| RT[学生资料检索工具] -.-> AG
+    QC -->|clarify| FC[Code 固定澄清]
+    QC -->|personal| FP[Code 固定答复]
+    P & AP & FC & FP --> AGGF[Variable Aggregator<br/>string] --> FIN[Code 最终答复] --> ANS[Answer<br/>JSON envelope]
 ~~~
 
-### 4.2 Parameter Extractor 字段
+### 4.2 分类与分支
 
-`intent`（activity / policy / service / career / mixed / clarify / personal / other）、`topic`、`time_hint`、`place_hint`、`audience_hint`、`policy_ask`、`missing_info`、`is_mixed`、`sub_questions`（≤3）、`is_personal`。
-
-### 4.3 分支与状态
-
-| 分支 | 触发条件 | 处理 | 答复状态 |
+| 分支 | 触发 | 处理 | 答复状态 |
 |---|---|---|---|
-| activity / policy / service / career | QC 分类 | 检索对应库 | answered / partial / conflict |
-| mixed | `is_mixed` 或 intent=mixed | 检索四库（单 KR），LLM 合并 | answered |
-| clarify | intent=clarify 或 `missing_info` 非空 | 检索四库但不引用 | clarify |
-| personal | `is_personal` | 不查个人状态，引导官方入口 | no_evidence |
-| other / 无依据 | 以上皆否 | 检索四库，LLM 判定无关 | no_evidence |
-| 模型失败 | parse 节点兜底 | — | unavailable |
+| activity / policy / service / career | QC | 检索对应单库 → LLM | answered / partial / conflict / no_evidence |
+| other | QC | 四库通用检索 → LLM，只有证据明确支持才 answered | answered / no_evidence |
+| mixed | QC | PE 拆 ≤3 个子问题 → Agent 节点（roster）→ Workflow Tool 逐个检索 → 归一化 | answered / partial / conflict / no_evidence / unavailable |
+| clarify | QC | 固定追问事项名称，**不检索、不调模型** | clarify |
+| personal | QC | 固定引导官方入口，**不检索、不调模型**，不推测状态 | no_evidence |
+| 模型 / Agent 失败 | Code 兜底 | — | unavailable |
 
-六种状态固定：answered / clarify / partial / conflict / no_evidence / unavailable。
+`route` 取 `qc.class_label`，全图没有第二套路由信号。Agent 归一化规则：声称 answered / partial / conflict 但 `evidence_refs` 为空 → `no_evidence`；`unavailable` → 清空引用。
+
+六种状态固定：answered / clarify / partial / conflict / no_evidence / unavailable，本轮 22 题全部实测覆盖。
+
+### 4.3 实测结果（22 题）
+
+冻结 12 题 + 新增 10 题：分类 12/12（冻结题），六种状态 6/6，`conflict` 由同范围口径冲突语料触发，多轮澄清后补充事项可正确分类。详见 `dify/reports/student-chatflow-run-log.md`。
+
+**模型限制**：实例唯一的 LLM `glm-5.4` 没有原生 function calling，Agent 节点无法实际调用 Workflow Tool，mixed 分支按契约返回 `unavailable`（零引用、固定文案）。Agent 节点、roster 绑定、沙箱、工具绑定、结构化输出层均已验证可用；换用支持工具调用的模型即可，无需改图。
 
 ### 4.4 已实证的 Dify 1.20.0 行为
 

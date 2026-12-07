@@ -8,15 +8,19 @@
 | --- | --- |
 | `ARCHITECTURE.md` | 完整架构图、数据边界、应用与知识库清单 |
 | `API.md` | FastAPI ↔ Dify 接入说明（配置、请求链路、接口契约、边界） |
-| `apps/build_graphs.py` | 4 个应用的图定义（唯一真相源） |
+| `apps/build_graphs.py` | 5 个应用的图定义 + Agent Soul 构建器（唯一真相源） |
 | `apps/render_dsl.py` | 从 build_graphs 渲染 `app.yaml`（Dify DSL 0.7.0） |
-| `apps/*.app.yaml` | 已发布应用的 DSL |
+| `apps/*.app.yaml` | 已发布应用的 DSL；`student-complex-agent.app.yaml` 是 Dify **真实导出**（sha256 与 manifest 一致） |
+| `apps/agent-binding.json` | 学生 Chatflow 的 Agent 节点 roster 绑定（渲染 DSL 时注入） |
+| `apps/student-complex-agent.md` | Agent 的 Skills / 工具对应关系与导入步骤 |
 | `knowledge/README.md` | 知识库配置、元数据字段、语料映射、检索验收用例 |
-| `knowledge/fixtures/*.md` | 11 份合成语料（全虚构，「演示｜」前缀） |
+| `knowledge/fixtures/*.md` | 12 份合成语料（全虚构，「演示｜」前缀；含 1 份口径冲突样本） |
 | `skills/*/SKILL.md` + `*.skill` | 7 个可复用 Skill（Anthropic Skills 规范，已导入 Dify） |
+| `skills/exported/*/SKILL.md` | Dify 导入时规范化后的版本（与 Agent 导出包一致） |
 | `reports/dify-environment-capability.md` | Dify 1.20.0 功能清单与可用性（附 API/源码证据） |
 | `reports/dynamic-test-report.md` | 动态测试报告（冻结题集、性能、迭代记录） |
-| `reports/student-chatflow-run-log.md` | 学生 Chatflow 运行记录 |
+| `reports/student-chatflow-run-log.md` | 学生 Chatflow 运行记录（12 冻结题 + 10 新题，性能对比） |
+| `reports/service-api-contract.md` | Chatflow Service API 真实响应结构与 FastAPI 解析契约 |
 | `reports/insights-workflow-run-log.md` | 态势研判 Workflow 运行记录 |
 | `reports/agent-skills-ingest-report.md` | Agent / Skills / 资料入库验证报告 |
 | `reports/open-issues.md` | 未解决问题清单（含所需操作） |
@@ -25,7 +29,9 @@
 
 | 应用 | ID | 版本 |
 | --- | --- | --- |
-| 智汇学工-学生统一问答 | `7fd21722-0c59-4523-ae47-f45584edf9f4` | `2026-12-07 08:16:24` |
+| 智汇学工-学生统一问答 | `7fd21722-0c59-4523-ae47-f45584edf9f4` | `4b8fa250` / `2026-12-07 11:45:30` |
+| 智汇学工-学生资料检索工具 | `cdf30c8d-8ceb-4869-aa90-283fcf2b4f3a` | 已发布并发布为 Workflow Tool `student_material_retrieval` |
+| 智汇学工-学生复杂问题 Agent | `01a2500b-add2-7320-9bfe-58d35dd69973` | 快照 `01a25025`，API/Site 关闭，仅由学生 Chatflow 调用 |
 | 智汇学工-教师工作助手 | `6c0acf4e-d20c-4ba4-a2a4-da87fbee0ce7` | `2026-12-07 08:28:42` |
 | 智汇学工-定期态势研判 | `df1653ab-d93e-40c7-8ea7-aa14e59501e0` | `2026-12-07 08:32:46` |
 | 智汇学工-资料入库审核 | `6f31a960-f012-4d69-a7b0-73fbdf275bf2` | `2026-12-07 08:35` |
@@ -35,7 +41,7 @@
 
 ```bash
 python3 dify/apps/render_dsl.py            # 全部
-python3 dify/apps/render_dsl.py student-qa # 单个
+python3 dify/apps/render_dsl.py student-qa # 单个（自动注入 agent-binding.json）
 ```
 
 依赖：`pyyaml`。导入 Dify：Studio → 导入 DSL → 选择 `.app.yaml`，或 `POST /console/api/apps/imports`。
@@ -48,6 +54,7 @@ python3 dify/apps/render_dsl.py student-qa # 单个
 
 见 `reports/open-issues.md`。隐私保护按决定在开发结束后统一评估。
 
-1. **Service API Key 需在 Studio 手动创建** → FastAPI 接入才能联调
-2. **触发器执行依赖 Celery worker** → webhook 返回 200 但无 run 记录
-3. Human Input 邮件投递需 SMTP
+1. **glm-5.4 无原生 function calling** → 学生 Chatflow 的 mixed 分支在本实例按契约降级为 `unavailable`；接入支持工具调用的模型后无需改图
+2. **`NEXT_PUBLIC_ENABLE_AGENT_V2_IN_CHATFLOW` 未确认** → 只影响 Studio 画布显示，不影响 API 与运行
+3. **触发器执行依赖 Celery worker** → webhook 返回 200 但无 run 记录
+4. Human Input 邮件投递需 SMTP
