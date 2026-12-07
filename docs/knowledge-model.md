@@ -61,9 +61,9 @@ API Key 留在宿主机私有 `.env`，不用写进前端或 Git。校内正式�
 - 容器内的 `127.0.0.1` 不是宿主机。Ollama 运行在宿主机时，把它绑定到 Dify 所在 Docker 网桥的网关地址，在 Dify 的 `SSRF_PROXY_ALLOW_PRIVATE_IPS` 中放行该地址，并在宿主机防火墙上只对这个网桥放行 Ollama 端口。不要让 Ollama 监听 `0.0.0.0`。
 - Dify 1.20.0 默认的 Weaviate 全文索引按词切分，无法匹配没有空格的中文，混合检索的全文一半对中文不起作用。在 Dify 的 `.env` 设置 `WEAVIATE_ENABLE_TOKENIZER_GSE=true` 和 `WEAVIATE_TOKENIZATION=gse` 可启用 GSE 分词。`semitechnologies/weaviate:1.39.13` 镜像缺少 GSE 的日语词典：把 `github.com/go-ego/gse v0.80.3` 的 `data/dict/jp/dict.txt` 挂载到容器内同名的相对路径（工作目录为 `/`），否则词典加载失败，全文检索返回空。设置后新建的知识库才生效。
 
-## 可选：Dify 工作流辅助学生问题分流
+## Dify 多场景调度
 
-见[学生对话编排与验收](student-workflow.md)。编排工作流、知识库和回答生成可以独立配置。
+平台级 Dify 应用划分、学生多场景分流、教师研判和信息 Agent 的职责边界见 [Dify 多场景调度设计](dify-orchestration-design.md)。学生意图 Workflow 的节点配置和真实联调步骤见 [学生对话编排与验收](student-workflow.md)。知识库、意图分流和答案生成分别配置，权限及资料版本仍由平台校验。
 
 ## 实际点检
 
