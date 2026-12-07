@@ -1,0 +1,570 @@
+app:
+  name: 智汇学工-定期态势研判
+  description: 每周定时或 Webhook 触发：调用平台匿名统计接口 → LLM 分析 → 结构化报告。数字只来自平台统计。
+  mode: workflow
+  icon: 📈
+  icon_background: '#DCFCE7'
+  icon_type: emoji
+  use_icon_as_answer_icon: false
+dependencies:
+- type: marketplace
+  current_identifier: null
+  value:
+    marketplace_plugin_unique_identifier: langgenius/openai_api_compatible:0.0.87@f91aff12eb99ddf7a35c82403f25f086fd65391914c3f5d48ce6f702bc7274ef
+    version: null
+kind: app
+site:
+  chat_color_theme: null
+  chat_color_theme_inverted: false
+  copyright: null
+  custom_disclaimer: ''
+  default_language: zh-Hans
+  description: null
+  icon: 📈
+  icon_background: '#DCFCE7'
+  icon_type: emoji
+  input_placeholder: null
+  privacy_policy: null
+  prompt_public: false
+  show_workflow_steps: true
+  title: 智汇学工-定期态势研判
+  use_icon_as_answer_icon: false
+version: 0.7.0
+workflow:
+  conversation_variables: []
+  environment_variables:
+  - id: env-ssap_api_base_url
+    name: SSAP_API_BASE_URL
+    value_type: string
+    value: ''
+    description: 平台 API 基础地址，如 https://ssap.example.edu
+  - id: env-ssap_dify_token
+    name: SSAP_DIFY_TOKEN
+    value_type: secret
+    value: ''
+    description: 平台签发的只读统计 token
+  - id: env-ssap_department
+    name: SSAP_DEPARTMENT
+    value_type: string
+    value: ''
+    description: 教师所在院系，用于统计范围
+  - id: env-ssap_report_period
+    name: SSAP_REPORT_PERIOD
+    value_type: string
+    value: ''
+    description: 报告周期标签，留空时由 start/end 推导
+  features:
+    opening_statement: ''
+    suggested_questions: []
+    suggested_questions_after_answer:
+      enabled: false
+    speech_to_text:
+      enabled: false
+    text_to_speech:
+      enabled: false
+      language: ''
+      voice: ''
+    file_upload:
+      enabled: false
+      image:
+        enabled: false
+        number_limits: 3
+        transfer_methods:
+        - remote_url
+        - local_file
+      allowed_file_extensions:
+      - .JPG
+      - .JPEG
+      - .PNG
+      - .GIF
+      - .WEBP
+      - .SVG
+      allowed_file_types:
+      - image
+      allowed_file_upload_methods:
+      - local_file
+      - remote_url
+      number_limits: 3
+      fileUploadConfig:
+        audio_file_size_limit: 50
+        batch_count_limit: 5
+        file_size_limit: 15
+        image_file_size_limit: 10
+        video_file_size_limit: 100
+        workflow_file_upload_limit: 10
+    retriever_resource:
+      enabled: true
+    sensitive_word_avoidance:
+      enabled: false
+  graph:
+    nodes:
+    - id: trigger_schedule
+      type: custom
+      width: 244
+      height: 120
+      position:
+        x: 30
+        y: 200
+      positionAbsolute:
+        x: 30
+        y: 200
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: trigger-schedule
+        title: 每周一定时触发
+        desc: ''
+        selected: false
+        mode: visual
+        frequency: weekly
+        timezone: Asia/Shanghai
+        visual_config:
+          time: 7:00 AM
+          weekdays:
+          - mon
+          on_minute: 0
+          monthly_days:
+          - 1
+    - id: trigger_webhook
+      type: custom
+      width: 244
+      height: 120
+      position:
+        x: 30
+        y: 420
+      positionAbsolute:
+        x: 30
+        y: 420
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: trigger-webhook
+        title: Webhook 触发
+        desc: ''
+        selected: false
+        method: post
+        content_type: application/json
+        headers: []
+        params: []
+        body:
+        - name: period
+          type: string
+          required: false
+          description: 统计周期说明，如 2026-W49
+        async_mode: true
+        status_code: 200
+        response_body: ''
+        timeout: 30
+    - id: http_insights
+      type: custom
+      width: 244
+      height: 140
+      position:
+        x: 400
+        y: 300
+      positionAbsolute:
+        x: 400
+        y: 300
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: http-request
+        title: 调用平台统计接口
+        desc: ''
+        selected: false
+        method: get
+        url: '{{#env.SSAP_API_BASE_URL#}}/api/dify/insights'
+        authorization:
+          type: api-key
+          config:
+            type: bearer
+            api_key: '{{#env.SSAP_DIFY_TOKEN#}}'
+        headers: 'Content-Type: application/json'
+        params: department:{{#env.SSAP_DEPARTMENT#}}
+        body:
+          type: none
+          data: []
+        timeout:
+          max_connect_timeout: 10
+          max_read_timeout: 60
+          max_write_timeout: 10
+    - id: parse_insights
+      type: custom
+      width: 244
+      height: 140
+      position:
+        x: 740
+        y: 300
+      positionAbsolute:
+        x: 740
+        y: 300
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: code
+        title: 解析统计指标
+        desc: ''
+        selected: false
+        code_language: python3
+        code: "import json\n\ndef main(body: str, period: str) -> dict:\n    try:\n        data = json.loads(body) if body and body.strip().startswith(\"{\") else {}\n    except Exception:\n        data = {}\n    reports = data.get(\"reports\") or []\n    threshold = data.get(\"threshold\")\n    latest = reports[0] if reports else {}\n    topics = latest.get(\"topics\") or []\n    summary = {\n        \"period\": period,\n        \"start\": str(latest.get(\"start\", \"\")), \"end\": str(latest.get(\"end\", \"\")),\n        \"threshold\": threshold,\n        \"total\": latest.get(\"total\"),\n        \"topics\": [{\"topic\": t.get(\"topic\"), \"count\": t.get(\"count\"), \"change\": t.get(\"change\"), \"unanswered\": t.get(\"unanswered\"), \"sources\": t.get(\"sources\", [])} for t in topics],\n        \"prior_weeks_total\": [r.get(\"total\") for r in reports[1:]],\n        \"definitions\": data.get(\"definitions\", []),\n    }\n    return {\"summary\": json.dumps(summary, ensure_ascii=False),\
+          \ \"topic_count\": len(topics), \"total\": summary[\"total\"] or 0}\n"
+        variables:
+        - variable: body
+          value_selector:
+          - http_insights
+          - body
+        - variable: period
+          value_selector:
+          - env
+          - SSAP_REPORT_PERIOD
+        outputs:
+          summary:
+            type: string
+          topic_count:
+            type: number
+          total:
+            type: number
+    - id: guard
+      type: custom
+      width: 244
+      height: 160
+      position:
+        x: 1080
+        y: 300
+      positionAbsolute:
+        x: 1080
+        y: 300
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: if-else
+        title: 是否有统计数据
+        desc: ''
+        selected: false
+        logical_operator: and
+        cases:
+        - case_id: has_data
+          logical_operator: and
+          conditions:
+          - id: g1
+            comparison_operator: '>'
+            value: 0
+            varType: number
+            variable_selector:
+            - parse_insights
+            - topic_count
+        isInIteration: false
+        isInLoop: false
+    - id: llm
+      type: custom
+      width: 244
+      height: 200
+      position:
+        x: 1420
+        y: 220
+      positionAbsolute:
+        x: 1420
+        y: 220
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: llm
+        title: 生成态势研判报告
+        desc: ''
+        selected: false
+        model:
+          provider: langgenius/openai_api_compatible/openai_api_compatible
+          name: glm-5.4
+          mode: chat
+          completion_params:
+            temperature: 0
+        context:
+          enabled: false
+        vision:
+          enabled: false
+        memory:
+          enabled: false
+          window:
+            enabled: false
+            size: 10
+        prompt_template:
+        - role: system
+          text: 你是智汇学工学工态势研判助手。输入是平台提供的匿名汇总统计（已做小样本合并，threshold 以下不单列）。严格只使用输入中的数字，不得推算、不得编造。输出 JSON 对象（不要 Markdown 代码块），字段：report_md（Markdown 报告，400 字以内，包含小标题：统计周期、主要趋势、变化情况、热点议题、来源覆盖情况、待核查问题、工作参考建议）、trends（主要趋势数组）、hot_topics（热点议题数组）、to_verify（待核查问题数组，每条须说明需要哪个部门核实什么）、suggestions（工作参考建议数组，措辞为参考而非指令）、metrics_used（引用的统计字段数组，格式 topic.count / topic.change / topic.unanswered / sources）。若 change 为 null 表示本周与上周来源覆盖不一致、不可比，须在报告中说明。
+        - role: user
+          text: 统计摘要：\n{{#parse_insights.summary#}}
+        structured_output:
+          enabled: false
+        retry_config:
+          enabled: false
+          exponential_backoff:
+            enabled: false
+            max_interval: 10000
+            multiplier: 2
+          max_retries: 1
+          retry_interval: 1000
+    - id: parse_report
+      type: custom
+      width: 244
+      height: 120
+      position:
+        x: 1760
+        y: 220
+      positionAbsolute:
+        x: 1760
+        y: 220
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: code
+        title: 解析报告
+        desc: ''
+        selected: false
+        code_language: python3
+        code: "import json, re\n\ndef main(text: str) -> dict:\n    raw = (text or \"\").strip()\n    if raw.startswith(\"```\"):\n        raw = re.sub(r\"^```(?:json)?\\s*\", \"\", raw)\n        raw = re.sub(r\"\\s*```$\", \"\", raw)\n    s, e = raw.find(\"{\"), raw.rfind(\"}\")\n    out = {\"report_md\": \"\", \"trends\": [], \"hot_topics\": [], \"to_verify\": [], \"suggestions\": [], \"metrics_used\": []}\n    if 0 <= s < e:\n        try:\n            d = json.loads(raw[s:e + 1])\n        except Exception:\n            d = None\n        if isinstance(d, dict):\n            out[\"report_md\"] = (d.get(\"report_md\") or \"\").strip()\n            for k in (\"trends\", \"hot_topics\", \"to_verify\", \"suggestions\", \"metrics_used\"):\n                v = d.get(k)\n                if isinstance(v, list):\n                    out[k] = [str(x)[:200] for x in v][:20]\n    if not out[\"report_md\"]:\n        out[\"report_md\"] = \"态势研判生成失败：模型未返回有效报告。\"\n    return out\n"
+        variables:
+        - variable: text
+          value_selector:
+          - llm
+          - text
+        outputs:
+          report_md:
+            type: string
+          trends:
+            type: array[string]
+          hot_topics:
+            type: array[string]
+          to_verify:
+            type: array[string]
+          suggestions:
+            type: array[string]
+          metrics_used:
+            type: array[string]
+    - id: empty_report
+      type: custom
+      width: 244
+      height: 54
+      position:
+        x: 1420
+        y: 480
+      positionAbsolute:
+        x: 1420
+        y: 480
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: template-transform
+        title: 无数据
+        desc: ''
+        selected: false
+        template: 本周期平台未返回达到阈值的匿名统计数据，未生成研判报告。
+        variables: []
+    - id: agg_report
+      type: custom
+      width: 244
+      height: 140
+      position:
+        x: 2100
+        y: 300
+      positionAbsolute:
+        x: 2100
+        y: 300
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: variable-aggregator
+        title: 合并报告
+        desc: ''
+        selected: false
+        output_type: string
+        variables:
+        - - parse_report
+          - report_md
+        - - empty_report
+          - output
+        advanced_settings:
+          group_enabled: false
+          groups: []
+    - id: end
+      type: custom
+      width: 244
+      height: 200
+      position:
+        x: 2440
+        y: 300
+      positionAbsolute:
+        x: 2440
+        y: 300
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: end
+        title: 输出报告
+        desc: ''
+        selected: false
+        outputs:
+        - variable: report_md
+          value_selector:
+          - agg_report
+          - output
+          value_type: string
+        - variable: summary
+          value_selector:
+          - parse_insights
+          - summary
+          value_type: string
+        - variable: total
+          value_selector:
+          - parse_insights
+          - total
+          value_type: number
+        - variable: to_verify
+          value_selector:
+          - parse_report
+          - to_verify
+          value_type: array[string]
+        - variable: suggestions
+          value_selector:
+          - parse_report
+          - suggestions
+          value_type: array[string]
+        - variable: metrics_used
+          value_selector:
+          - parse_report
+          - metrics_used
+          value_type: array[string]
+    edges:
+    - id: trigger_schedule-source-http_insights
+      source: trigger_schedule
+      sourceHandle: source
+      target: http_insights
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: trigger-schedule
+        targetType: http-request
+    - id: trigger_webhook-source-http_insights
+      source: trigger_webhook
+      sourceHandle: source
+      target: http_insights
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: trigger-webhook
+        targetType: http-request
+    - id: http_insights-source-parse_insights
+      source: http_insights
+      sourceHandle: source
+      target: parse_insights
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: http-request
+        targetType: code
+    - id: parse_insights-source-guard
+      source: parse_insights
+      sourceHandle: source
+      target: guard
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: code
+        targetType: if-else
+    - id: guard-has_data-llm
+      source: guard
+      sourceHandle: has_data
+      target: llm
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: if-else
+        targetType: llm
+    - id: llm-source-parse_report
+      source: llm
+      sourceHandle: source
+      target: parse_report
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: llm
+        targetType: code
+    - id: guard-false-empty_report
+      source: guard
+      sourceHandle: 'false'
+      target: empty_report
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: if-else
+        targetType: template-transform
+    - id: parse_report-source-agg_report
+      source: parse_report
+      sourceHandle: source
+      target: agg_report
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: code
+        targetType: variable-aggregator
+    - id: empty_report-source-agg_report
+      source: empty_report
+      sourceHandle: source
+      target: agg_report
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: template-transform
+        targetType: variable-aggregator
+    - id: agg_report-source-end
+      source: agg_report
+      sourceHandle: source
+      target: end
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: variable-aggregator
+        targetType: end
+    viewport:
+      x: 0
+      y: 0
+      zoom: 0.5
+  rag_pipeline_variables: []

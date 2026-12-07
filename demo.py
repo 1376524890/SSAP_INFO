@@ -1,11 +1,13 @@
 import asyncio
 import logging
+import os
 from contextlib import asynccontextmanager
 from uuid import UUID
 from urllib.parse import quote
 
 import campus_ai
 import campus_dify
+import campus_dify_chat
 import campus_indexing
 import campus_history
 import campus_insights
@@ -34,6 +36,8 @@ async def lifespan(app):
         campus_store.initialize(db)
     router = campus_router.configuration()
     app.state.student_router = router
+    dify_chat = campus_dify_chat.configuration()
+    app.state.dify_chat = dify_chat
     try:
         if knowledge is None:
             yield
@@ -250,12 +254,98 @@ def evidence_is_current(db, request, user, document, evidence):
     return all(row["id"] in allowed for row in evidence)
 
 
+def ask_via_dify(item, request, user, question):
+    """Dify Chatflow owns classification, retrieval and generation.
+
+    This function only does what Dify must never do: session binding, citation
+    re-check against the platform's authorized versions, history and audit.
+    """
+    dify_chat = request.app.state.dify_chat
+    if not dify_chat.keys.get(user["role"]):
+        # No key for this identity space: fall through to the local path instead of failing.
+        return None
+    with connect() as db:
+        locked_session(db, request, user)
+        scope = campus_store.profile(db, user)
+        if item.conversation_id is not None:
+            campus_history.require(db, user, item.conversation_id)
+        remote_conv = campus_history.dify_conversation(db, user, item.conversation_id) if item.conversation_id else ""
+        try:
+            result = campus_dify_chat.chat(db, request, user, item, remote_conv)
+        except campus_dify_chat.ChatError as error:
+            logger.warning("Dify chat 失败：%s", error)
+            result = {"mode": "unavailable", "status": "unavailable",
+                      "answer": "问答服务暂不可用，请使用官方办事入口。", "raw_citations": []}
+        # Re-check every cited version against what this account may read right now.
+        cited = {c["version_id"] for c in result.get("raw_citations", []) if c.get("version_id")}
+        allowed = set(campus_store.allowed_ids(db, scope, [UUID(v) for v in cited])) if cited else set()
+        result["sources"] = campus_dify_chat.verified_sources(db, user, result.pop("raw_citations", []), allowed)
+        if result["status"] in ("answered", "partial", "conflict") and not result["sources"]:
+            # Dify claimed an answer but nothing it cited is authorized here: do not show it.
+            result = {"mode": "unanswered", "status": "no_evidence",
+                      "answer": "暂未找到适用的已审核依据，请通过官方办事入口向负责部门确认。", "sources": []}
+        dependencies = {UUID(s["version_id"]) for s in result["sources"]}
+        locked_session(db, request, user)
+        if dependencies and not dependencies <= campus_store.allowed_ids(db, scope, dependencies, lock=True):
+            dependencies.clear()
+            result = {"mode": "unanswered", "status": "no_evidence", "answer": "资料已更新，请重新查询。", "sources": []}
+        remote_conv = result.pop("dify_conversation_id", "")
+        result.pop("dify_message_id", None)
+        if item.save_history or item.conversation_id:
+            result["conversation_id"] = campus_history.append(
+                db, user, item.conversation_id, question, result, dependencies, "", dify_conversation_id=remote_conv)
+        if user["role"] == "student" and item.event_id and scope["department"]:
+            db.execute("""
+                INSERT INTO campus_events(department, source, external_id, topic, event_day, unanswered)
+                VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING
+            """, (scope["department"], campus_insights.QA_SOURCE, item.event_id, campus_store.classify(question),
+                  campus_store.today(), result["mode"] in ("unanswered", "unavailable")))
+    return result
+
+
+DIFY_INSIGHTS_TOKENS = frozenset(t.strip() for t in os.getenv("DIFY_INSIGHTS_TOKENS", "").split(",") if t.strip())
+
+
+def _dify_insights_authorized(request, department):
+    header = request.headers.get("Authorization", "")
+    token = header[7:].strip() if header.lower().startswith("bearer ") else ""
+    if not token or token not in DIFY_INSIGHTS_TOKENS:
+        raise HTTPException(401, "无效的统计访问凭据")
+    # Token scope is a single department: the Dify env var SSAP_DEPARTMENT must match.
+    scope = {t.split(":", 1)[1] for t in DIFY_INSIGHTS_TOKENS if t.startswith(token + ":")}
+    return not scope or department in scope
+
+
+@app.get("/api/dify/insights")
+def dify_insights(department: str = "", request: Request = None):
+    """Read-only anonymous aggregates for Dify workflows (teacher chatflow, scheduled report).
+
+    Bearer tokens are configured as ``DIFY_INSIGHTS_TOKENS="token:department,..."``.
+    No account, student identity or conversation is ever returned.
+    """
+    if not _dify_insights_authorized(request, department):
+        raise HTTPException(403, "该凭据无权访问此院系统计")
+    with connect() as db:
+        row = db.execute("SELECT 1 FROM identity_spaces WHERE department=%s LIMIT 1", (department,)).fetchone()
+        if not row:
+            raise HTTPException(404, "院系不存在")
+        return {
+            "reports": campus_insights.reports(db, department),
+            "threshold": campus_insights.MIN_EVENTS,
+            "definitions": campus_insights.DEFINITIONS,
+        }
+
+
 @app.post("/api/questions")
 def ask(item: Question, request: Request, user=Depends(signed_in)):
     submitted = item.text.strip()
     question = submitted
     if len(question) < 2:
         raise HTTPException(422, "请输入至少两个字符")
+    if request.app.state.dify_chat is not None:
+        routed = ask_via_dify(item, request, user, submitted)
+        if routed is not None:
+            return routed
     if item.conversation_id is not None:
         with connect() as db:
             locked_session(db, request, user)

@@ -13,8 +13,14 @@ MAX_TURNS = 100
 
 def provider_user(db, user, app):
     # Separate database deployment = separate environment; logical key, not API secret.
-    env_name = {"route": "DIFY_ROUTER_APP_ID", "answer": "DIFY_ANSWER_APP_ID"}[app]
-    logical_app = os.getenv(env_name, "").strip() or "default"
+    env_names = {
+        "route": "DIFY_ROUTER_APP_ID", "answer": "DIFY_ANSWER_APP_ID",
+        # Chatflow apps are separate Dify applications per identity space.
+        "student_chat": "DIFY_STUDENT_CHAT_APP_ID", "teacher_chat": "DIFY_TEACHER_CHAT_APP_ID",
+    }
+    if app not in env_names:
+        raise ValueError("unknown Dify app: " + app)
+    logical_app = os.getenv(env_names[app], "").strip() or "default"
     if len(logical_app) > 128:
         raise ValueError(env_name + " must be at most 128 characters")
     key = (user["account_id"], app + ":" + logical_app)
@@ -68,6 +74,12 @@ def read(db, user, conversation_id):
     ]}
 
 
+def dify_conversation(db, user, conversation_id):
+    row = db.execute("SELECT dify_conversation_id FROM conversations WHERE id=%s AND account_id=%s AND role=%s",
+                     owner(user, conversation_id)).fetchone()
+    return (row[0] or "") if row else ""
+
+
 def latest_clarification(db, user, conversation_id):
     row = db.execute("""
         SELECT t.question, t.answer->>'status' FROM conversation_turns t
@@ -89,16 +101,17 @@ def json_default(value):
     raise TypeError(type(value).__name__)
 
 
-def append(db, user, conversation_id, question, result, versions, insights_department):
+def append(db, user, conversation_id, question, result, versions, insights_department, dify_conversation_id=""):
     import json
 
     if conversation_id is None:
         conversation_id = uuid4()
-        db.execute("INSERT INTO conversations(id,account_id,role) VALUES(%s,%s,%s)",
-                   owner(user, conversation_id))
+        db.execute("INSERT INTO conversations(id,account_id,role,dify_conversation_id) VALUES(%s,%s,%s,%s)",
+                   (*owner(user, conversation_id), dify_conversation_id or None))
     else:
         require(db, user, conversation_id, lock=True)
-        db.execute("UPDATE conversations SET updated_at=now() WHERE id=%s", (conversation_id,))
+        db.execute("UPDATE conversations SET updated_at=now(), dify_conversation_id=COALESCE(%s, dify_conversation_id) WHERE id=%s",
+                   (dify_conversation_id or None, conversation_id))
     if db.execute("SELECT count(*) FROM conversation_turns WHERE conversation_id=%s",
                   (conversation_id,)).fetchone()[0] >= MAX_TURNS:
         raise HTTPException(409, "此对话已满，请开始新对话。")

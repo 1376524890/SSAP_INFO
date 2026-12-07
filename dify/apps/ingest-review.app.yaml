@@ -1,0 +1,629 @@
+app:
+  name: 智汇学工-资料入库审核
+  description: 平台提交资料 → 提取要素 → 字段校验 → Human Input 人工审核 → 输出审核建议。只提建议，不直接发布。
+  mode: workflow
+  icon: 📥
+  icon_background: '#EDE9FE'
+  icon_type: emoji
+  use_icon_as_answer_icon: false
+dependencies:
+- type: marketplace
+  current_identifier: null
+  value:
+    marketplace_plugin_unique_identifier: langgenius/openai_api_compatible:0.0.87@f91aff12eb99ddf7a35c82403f25f086fd65391914c3f5d48ce6f702bc7274ef
+    version: null
+kind: app
+site:
+  chat_color_theme: null
+  chat_color_theme_inverted: false
+  copyright: null
+  custom_disclaimer: ''
+  default_language: zh-Hans
+  description: null
+  icon: 📥
+  icon_background: '#EDE9FE'
+  icon_type: emoji
+  input_placeholder: null
+  privacy_policy: null
+  prompt_public: false
+  show_workflow_steps: true
+  title: 智汇学工-资料入库审核
+  use_icon_as_answer_icon: false
+version: 0.7.0
+workflow:
+  conversation_variables: []
+  environment_variables: []
+  features:
+    opening_statement: ''
+    suggested_questions: []
+    suggested_questions_after_answer:
+      enabled: false
+    speech_to_text:
+      enabled: false
+    text_to_speech:
+      enabled: false
+      language: ''
+      voice: ''
+    file_upload:
+      enabled: false
+      image:
+        enabled: false
+        number_limits: 3
+        transfer_methods:
+        - remote_url
+        - local_file
+      allowed_file_extensions:
+      - .JPG
+      - .JPEG
+      - .PNG
+      - .GIF
+      - .WEBP
+      - .SVG
+      allowed_file_types:
+      - image
+      allowed_file_upload_methods:
+      - local_file
+      - remote_url
+      number_limits: 3
+      fileUploadConfig:
+        audio_file_size_limit: 50
+        batch_count_limit: 5
+        file_size_limit: 15
+        image_file_size_limit: 10
+        video_file_size_limit: 100
+        workflow_file_upload_limit: 10
+    retriever_resource:
+      enabled: true
+    sensitive_word_avoidance:
+      enabled: false
+  graph:
+    nodes:
+    - id: trigger_webhook
+      type: custom
+      width: 244
+      height: 120
+      position:
+        x: 30
+        y: 300
+      positionAbsolute:
+        x: 30
+        y: 300
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: trigger-webhook
+        title: 平台提交资料
+        desc: ''
+        selected: false
+        method: post
+        content_type: application/json
+        headers: []
+        params: []
+        body:
+        - name: document_text
+          type: string
+          required: true
+          description: 资料正文（平台已提取文本）
+        - name: source_id
+          type: string
+          required: true
+          description: 平台资料 ID
+        - name: proposed_title
+          type: string
+          required: false
+          description: 平台建议标题
+        async_mode: false
+        status_code: 200
+        response_body: ''
+        timeout: 30
+    - id: pe_meta
+      type: custom
+      width: 244
+      height: 200
+      position:
+        x: 360
+        y: 300
+      positionAbsolute:
+        x: 360
+        y: 300
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: parameter-extractor
+        title: 提取资料要素
+        desc: ''
+        selected: false
+        model:
+          provider: langgenius/openai_api_compatible/openai_api_compatible
+          name: glm-5.4
+          mode: chat
+          completion_params:
+            temperature: 0
+        query:
+        - trigger_webhook
+        - document_text
+        reasoning_mode: prompt
+        parameters:
+        - name: title
+          type: string
+          description: 资料标题
+          required: true
+        - name: category
+          type: string
+          description: 类别：政策|活动|办事指引|就业实习|工作资料|官方入口|其他
+          required: true
+        - name: department
+          type: string
+          description: 发布院系或部门
+          required: true
+        - name: audience
+          type: string
+          description: 适用对象：student|teacher|all
+          required: true
+        - name: effective_on
+          type: string
+          description: 生效日期 YYYY-MM-DD，无则空
+          required: false
+        - name: expires_on
+          type: string
+          description: 失效日期 YYYY-MM-DD，无则空
+          required: false
+        - name: summary
+          type: string
+          description: 100 字以内摘要
+          required: true
+        - name: keywords
+          type: array[string]
+          description: 检索关键词，3–8 个
+          required: true
+        - name: quality_flags
+          type: array[string]
+          description: 质量问题：缺章节、数值矛盾、含个人信息等；无则空数组
+          required: true
+        - name: is_synthetic
+          type: boolean
+          description: 是否标注为演示/合成资料
+          required: true
+        instruction: 从资料正文提取入库要素。只依据正文，不补造。quality_flags 关注：是否含学生姓名/学号/联系方式等个人信息、内部数值或时限是否矛盾、必需章节是否缺失。只输出结构化结果。
+        vision:
+          enabled: false
+    - id: validate
+      type: custom
+      width: 244
+      height: 140
+      position:
+        x: 700
+        y: 300
+      positionAbsolute:
+        x: 700
+        y: 300
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: code
+        title: 字段校验
+        desc: ''
+        selected: false
+        code_language: python3
+        code: "import re\n\ndef main(category: str, title: str, department: str, effective_on: str, summary: str, quality_flags: list) -> dict:\n    problems = []\n    if not (title or \"\").strip():\n        problems.append(\"缺少标题\")\n    if not (department or \"\").strip():\n        problems.append(\"缺少发布院系\")\n    if not re.fullmatch(r\"\\d{4}-\\d{2}-\\d{2}\", effective_on or \"\"):\n        problems.append(\"effective_on 须为 YYYY-MM-DD\")\n    if len(summary or \"\") < 20:\n        problems.append(\"摘要过短\")\n    for flag in quality_flags or []:\n        if any(k in flag for k in (\"个人信息\", \"学号\", \"姓名\", \"身份证\", \"手机\")):\n            problems.append(\"疑似含个人敏感信息：\" + flag[:60])\n    return {\"valid\": len(problems) == 0, \"problems\": problems, \"problem_count\": len(problems)}\n"
+        variables:
+        - variable: category
+          value_selector:
+          - pe_meta
+          - category
+        - variable: title
+          value_selector:
+          - pe_meta
+          - title
+        - variable: department
+          value_selector:
+          - pe_meta
+          - department
+        - variable: effective_on
+          value_selector:
+          - pe_meta
+          - effective_on
+        - variable: summary
+          value_selector:
+          - pe_meta
+          - summary
+        - variable: quality_flags
+          value_selector:
+          - pe_meta
+          - quality_flags
+        outputs:
+          valid:
+            type: boolean
+          problems:
+            type: array[string]
+          problem_count:
+            type: number
+    - id: guard
+      type: custom
+      width: 244
+      height: 160
+      position:
+        x: 1040
+        y: 300
+      positionAbsolute:
+        x: 1040
+        y: 300
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: if-else
+        title: 校验是否通过
+        desc: ''
+        selected: false
+        logical_operator: and
+        cases:
+        - case_id: ok
+          logical_operator: and
+          conditions:
+          - id: v1
+            comparison_operator: is
+            value: 'true'
+            varType: boolean
+            variable_selector:
+            - validate
+            - valid
+        isInIteration: false
+        isInLoop: false
+    - id: review
+      type: custom
+      width: 244
+      height: 200
+      position:
+        x: 1380
+        y: 240
+      positionAbsolute:
+        x: 1380
+        y: 240
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: human-input
+        title: 人工审核
+        desc: ''
+        selected: false
+        version: '2'
+        recipients_spec:
+        - type: all_workspace_contacts
+        message_template:
+          subject: 【智汇学工】资料入库审核：{{#pe_meta.title#}}
+          body: '请审核以下资料是否可进入平台正式发布流程。
+
+
+            标题：{{#pe_meta.title#}}
+
+            类别：{{#pe_meta.category#}}
+
+            院系：{{#pe_meta.department#}}
+
+            生效：{{#pe_meta.effective_on#}}
+
+
+            摘要：{{#pe_meta.summary#}}
+
+
+            质量问题：{{#validate.problems#}}
+
+
+            正文见下方表单。'
+        form_content: '## 待审核资料
+
+
+          **标题**：{{#pe_meta.title#}}
+
+          **类别**：{{#pe_meta.category#}}
+
+          **发布院系**：{{#pe_meta.department#}}
+
+          **适用对象**：{{#pe_meta.audience#}}
+
+          **生效日期**：{{#pe_meta.effective_on#}}
+
+          **摘要**：{{#pe_meta.summary#}}
+
+
+          ### 校验问题
+
+          {{#validate.problems#}}
+
+
+          ### 资料正文
+
+          {{#trigger_webhook.document_text#}}
+
+
+          > 本审核结果为平台发布前的建议，正式发布仍需平台登记审核记录。'
+        inputs:
+        - type: paragraph
+          output_variable_name: reviewer_note
+          default:
+            type: constant
+            value: ''
+        - type: select
+          output_variable_name: effective_confirm
+          option_source:
+            type: constant
+            value:
+            - effective_on_correct
+            - effective_on_unclear
+            - expires_soon
+        user_actions:
+        - id: approve
+          title: 同意入库
+          button_style: primary
+        - id: needs_edit
+          title: 需修改后重审
+          button_style: default
+        - id: reject
+          title: 不通过
+          button_style: ghost
+        timeout: 3
+        timeout_unit: day
+        debug_mode:
+          enabled: true
+          channels:
+          - email
+    - id: invalid_tpl
+      type: custom
+      width: 244
+      height: 54
+      position:
+        x: 1380
+        y: 520
+      positionAbsolute:
+        x: 1380
+        y: 520
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: template-transform
+        title: 校验未通过
+        desc: ''
+        selected: false
+        template: VALIDATION_FAILED
+        variables: []
+    - id: decision
+      type: custom
+      width: 244
+      height: 120
+      position:
+        x: 1720
+        y: 300
+      positionAbsolute:
+        x: 1720
+        y: 300
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: code
+        title: 归一审核结论
+        desc: ''
+        selected: false
+        code_language: python3
+        code: "def main(action_id: str, note: str, confirm: str, invalid: str) -> dict:\n    if invalid and invalid.strip():\n        return {\"decision\": \"validation_failed\", \"note\": \"\", \"confirm\": \"\"}\n    d = {\"approve\": \"approved\", \"needs_edit\": \"needs_edit\", \"reject\": \"rejected\"}.get(action_id or \"\", \"rejected\")\n    return {\"decision\": d, \"note\": note or \"\", \"confirm\": confirm or \"\"}\n"
+        variables:
+        - variable: action_id
+          value_selector:
+          - review
+          - __action_id
+        - variable: note
+          value_selector:
+          - review
+          - reviewer_note
+        - variable: confirm
+          value_selector:
+          - review
+          - effective_confirm
+        - variable: invalid
+          value_selector:
+          - invalid_tpl
+          - output
+        outputs:
+          decision:
+            type: string
+          note:
+            type: string
+          confirm:
+            type: string
+    - id: end
+      type: custom
+      width: 244
+      height: 240
+      position:
+        x: 2060
+        y: 300
+      positionAbsolute:
+        x: 2060
+        y: 300
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: end
+        title: 输出审核建议
+        desc: ''
+        selected: false
+        outputs:
+        - variable: source_id
+          value_selector:
+          - trigger_webhook
+          - source_id
+          value_type: string
+        - variable: decision
+          value_selector:
+          - decision
+          - decision
+          value_type: string
+        - variable: reviewer_note
+          value_selector:
+          - decision
+          - note
+          value_type: string
+        - variable: effective_confirm
+          value_selector:
+          - decision
+          - confirm
+          value_type: string
+        - variable: problems
+          value_selector:
+          - validate
+          - problems
+          value_type: array[string]
+        - variable: category
+          value_selector:
+          - pe_meta
+          - category
+          value_type: string
+        - variable: title
+          value_selector:
+          - pe_meta
+          - title
+          value_type: string
+        - variable: summary
+          value_selector:
+          - pe_meta
+          - summary
+          value_type: string
+        - variable: keywords
+          value_selector:
+          - pe_meta
+          - keywords
+          value_type: array[string]
+        - variable: department
+          value_selector:
+          - pe_meta
+          - department
+          value_type: string
+        - variable: audience
+          value_selector:
+          - pe_meta
+          - audience
+          value_type: string
+        - variable: effective_on
+          value_selector:
+          - pe_meta
+          - effective_on
+          value_type: string
+        - variable: expires_on
+          value_selector:
+          - pe_meta
+          - expires_on
+          value_type: string
+        - variable: is_synthetic
+          value_selector:
+          - pe_meta
+          - is_synthetic
+          value_type: boolean
+    edges:
+    - id: trigger_webhook-source-pe_meta
+      source: trigger_webhook
+      sourceHandle: source
+      target: pe_meta
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: trigger-webhook
+        targetType: parameter-extractor
+    - id: pe_meta-source-validate
+      source: pe_meta
+      sourceHandle: source
+      target: validate
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: parameter-extractor
+        targetType: code
+    - id: validate-source-guard
+      source: validate
+      sourceHandle: source
+      target: guard
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: code
+        targetType: if-else
+    - id: guard-ok-review
+      source: guard
+      sourceHandle: ok
+      target: review
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: if-else
+        targetType: human-input
+    - id: guard-false-invalid_tpl
+      source: guard
+      sourceHandle: 'false'
+      target: invalid_tpl
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: if-else
+        targetType: template-transform
+    - id: review-source-decision
+      source: review
+      sourceHandle: source
+      target: decision
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: human-input
+        targetType: code
+    - id: invalid_tpl-source-decision
+      source: invalid_tpl
+      sourceHandle: source
+      target: decision
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: template-transform
+        targetType: code
+    - id: decision-source-end
+      source: decision
+      sourceHandle: source
+      target: end
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: code
+        targetType: end
+    viewport:
+      x: 0
+      y: 0
+      zoom: 0.5
+  rag_pipeline_variables: []

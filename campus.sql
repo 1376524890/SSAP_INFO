@@ -94,8 +94,11 @@ CREATE TABLE IF NOT EXISTS conversations (
     id uuid PRIMARY KEY,
     account_id bigint NOT NULL REFERENCES accounts(id),
     role text NOT NULL CHECK(role IN ('student','teacher')),
-    updated_at timestamptz NOT NULL DEFAULT now()
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    dify_conversation_id text
 );
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS dify_conversation_id text;
+CREATE UNIQUE INDEX IF NOT EXISTS conversations_dify ON conversations(dify_conversation_id) WHERE dify_conversation_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS conversations_owner ON conversations(account_id,role,updated_at DESC);
 CREATE TABLE IF NOT EXISTS conversation_turns (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
