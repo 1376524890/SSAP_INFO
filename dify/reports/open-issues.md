@@ -2,27 +2,25 @@
 
 记录日期：2026-12-07。每条附证据与所需操作。**等待确认，不自行用重复 AI 功能代替 Dify。**
 
-## 0. 需要先裁决的设计冲突
+## 0. 设计冲突已裁决
 
-`docs/dify-orchestration-design.md`（远端 `d780f21`，本分支）与本次任务要求方向相反：
+`docs/dify-orchestration-design.md` 原主张「不在 PR #12 引入 Chatflow」。按 2026-12-07 决定：**以本次任务要求为准**，Chatflow 为唯一问答路径。已执行：
 
-| 议题 | 编排设计文档（`docs/dify-orchestration-design.md`） | 本次任务要求（第十一章） | 本次实现 |
-| --- | --- | --- | --- |
-| 问答应用类型 | Workflow（User Input 起点），「不在 PR #12 引入 Chatflow」 | 「Dify Chatflow 管理对话上下文和消息历史」 | **Chatflow**（学生 `7fd21722`、教师 `6c0acf4e`） |
-| 对话历史归属 | FastAPI + PostgreSQL 为准，Dify 不持有会话状态 | Dify 管理对话上下文；FastAPI 保留会话归属映射 | **两者并存**：FastAPI 存归属与审计，Dify `conversation_id` 映射到 `conversations.dify_conversation_id` |
-| 定时任务归属 | 「定时任务由平台控制，平台先取得授权数据再提交 Dify」 | 「使用 Schedule Trigger 和 Webhook Trigger」 | **Dify 触发器**（`df1653ab`），但执行依赖 Celery worker |
-| 学生意图标签 | 只有 `activity / policy / knowledge` 三值，「不要增加 personal、teacher、insight」 | 覆盖「活动、政策、办事、就业实习、校园服务、个人业务状态及其他」 | **8 类**（含 personal / mixed / clarify） |
-| 教师端 | 「PR #12 不修改教师工作台，也不增加教师意图 Workflow」 | 「创建教师 Chatflow」「创建教师态势研判 Workflow」 | **已建**（`6c0acf4e`、`df1653ab`） |
+- 删除 `campus_router.py`、`campus_ai.py`（本地分流与生成）及其测试
+- 删除 Dify 上的 3 个 PR12 验收 Workflow（router / answer / illegal-label）
+- 删除 `docs/student-workflow.md`、`docs/student-local-qa-prompt.md`（旧 Workflow 操作手册）
+- 重写 `docs/dify-orchestration-design.md` 为 Chatflow 方案
+- 应用启动时若无 `DIFY_CHAT_*` 配置直接报错，不再回退本地
 
-**两种方案都能跑**。编排设计文档的 Workflow 方案已保留在 `campus_router.py` / `campus_ai.py`，无 Chat 配置时自动走它；本次新增的 Chatflow 方案通过 `DIFY_CHAT_*` 开关启用。
+## 隐私保护：开发阶段暂不评估
 
-**需要决定**：PR #12 是合并为「双方案并存 + 开关」，还是只保留其一。若保留编排设计文档的边界，本次 4 个 Dify 应用应移出 PR #12 另开 PR。
+按 2026-12-07 决定：当前为开发阶段，隐私保护（出域、脱敏、日志留存）**先不管**，有需要就直接用（已安装 Agent 策略插件）。开发结束后再统一评估隐私设计，对应补充脱敏与出域控制。以下 A 节的 A2–A4 保留为届时评估的输入，当前不作为阻碍。
 
 ## A. 需要用户授权或操作
 
 | # | 问题 | 影响 | 证据 | 所需操作 |
 | --- | --- | --- | --- | --- |
-| A1 | 无 Agent Strategy 插件 | 「校园信息 Agent」无法实例化 | `GET /workspaces/current/agent-providers` → `[]` | 在 Marketplace 安装 `langgenius/agent` 等策略插件（本地 daemon 运行，不出域） |
+| ~~A1~~ | ✅ 已解决：安装 `langgenius/agent@0.0.52` | 校园信息 Agent 已创建并发布（`01a24fc3`，API/Site 关闭） | `agent-providers` → FunctionCalling + ReAct | — |
 | A2 | 无网页搜索工具 | 「官方来源核验」Skill 只能比对平台登记，不能做真实网页核验 | 内置工具仅 `audio/code/time/webscraper` | 安装搜索插件会把**查询词**发到搜索服务商；需确认可接受的搜索源（校内 / Tavily / Bing） |
 | A3 | 无 vision / OCR | 扫描件 PDF 无法解析 | `/models/model-types/vision` → 400；无 OCR 插件 | 安装 OCR 插件或 vision 模型 |
 | A4 | LLM `glm-5.4` 端点归属未确认 | 学生问题全文发往该端点 | `openai_api_compatible` provider | 确认端点在校内；若在外部，这是最大的数据出口 |
@@ -60,13 +58,12 @@
 | # | 项目 | 说明 |
 | --- | --- | --- |
 | D1 | 本地 `.venv` Python 3.14 无 `psycopg-binary==3.2.9` wheel | 单元测试跳过 DB；CI 用项目 Dockerfile 的 Python 版本 |
-| D2 | `campus_router.py` / `campus_ai.py` 旧路径保留 | 作为无 Dify Chat 配置时的回退；配置 Dify Chat 后不再调用 |
+| ~~D2~~ | ✅ 已删除 | — |
 | D3 | Playwright E2E 未跑 | 需 Docker 环境；本次只跑了 Python 单元测试（24/24） |
 | D4 | `dify/knowledge/README.md` 中「Knowledge Pipeline 待验证」 | Pipeline 画布路由 `/rag/pipelines/{id}/workflows/draft` 未实测 |
 
 ## E. 未完成的工作
 
-- 「校园信息 Agent」实例（阻断于 A1）
 - 网页搜索 / OCR 真实核验（阻断于 A2/A3）
 - 触发器端到端运行（阻断于 A6）
 - Human Input 真实投递（阻断于 A8）

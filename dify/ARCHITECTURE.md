@@ -7,7 +7,7 @@ flowchart TB
     T["教师端 Staff.vue"]
   end
 
-  subgraph FastAPI["FastAPI（身份 / 权限 / 业务 / 审计）"]
+  subgraph FastAPI["FastAPI（身份 / 权限 / 业务 / 审计 · 无本地 AI）"]
     AUTH["登录认证 · 院系岗位权限"]
     CONV["会话归属映射<br/>conversations / dify_end_users"]
     VER["资料版本 · 审核发布"]
@@ -21,7 +21,7 @@ flowchart TB
     SC["学生统一问答<br/>Chatflow ✅ 已发布 7fd21722"]
     TC["教师工作助手<br/>Chatflow ✅ 已发布 6c0acf4e"]
     SA["定期态势研判<br/>Workflow + Trigger ✅ 已发布 df1653ab"]
-    AG["资料入库审核 Workflow ✅ 6f31a960<br/>Agent ○ 待装策略插件<br/>Skills ✅ 7 个已导入"]
+    AG["资料入库审核 Workflow ✅ 6f31a960<br/>校园信息 Agent ✅ 01a24fc3<br/>受控内部 · API/Site 关闭<br/>Skills ✅ 7 个已绑定"]
     KB1["学校政策 KB"]
     KB2["校园活动 KB"]
     KB3["校园办事 KB"]
@@ -82,10 +82,7 @@ Parameter Extractor → Code 推导路由 → LLM
 | 智汇学工-教师工作助手 | advanced-chat | ✅ 已发布 | `6c0acf4e-d20c-4ba4-a2a4-da87fbee0ce7` | `dify/apps/staff-assistant.app.yaml` |
 | 智汇学工-定期态势研判 | workflow + trigger | ✅ 已发布；触发器已注册，执行待 Celery worker 确认 | `df1653ab-d93e-40c7-8ea7-aa14e59501e0` | `dify/apps/scheduled-insights.app.yaml` |
 | 智汇学工-资料入库审核 | workflow + human-input | ✅ 已发布 | `6f31a960-f012-4d69-a7b0-73fbdf275bf2` | `dify/apps/ingest-review.app.yaml` |
-| 智汇学工-校园信息 Agent | agent | ❌ 阻断：无 Agent Strategy 插件 | — | `dify/skills/*.skill`（7 个） |
-| PR12 意图分流 router | workflow | ✅ 已有（PR #12 验收） | `1005971f-0d17-4256-9870-7b14987b716a` | — |
-| PR12 回答生成 answer | workflow | ✅ 已有 | `a6839ed5-c733-4a5b-92c0-17e7bcf1534b` | — |
-| PR12 非法标签 illegal-label | workflow | ✅ 已有 | `217c5a66-af35-4284-ba55-e7cd1042cee4` | — |
+| 智汇学工-校园信息 Agent | agent (roster) | ✅ 已发布 v3；`enable_api=false` `enable_site=false` | `01a24fc3-7fb5-7179-b8bc-92bb3e175fd0` | `dify/skills/*.skill`（7 个） |
 
 ## 知识库清单
 

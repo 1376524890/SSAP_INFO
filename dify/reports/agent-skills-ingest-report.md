@@ -10,10 +10,12 @@
 | Human Input v2 节点 | ✅ **通过发布校验** | 资料入库 Workflow 发布 `result: success`，含 `human-input` 节点（version 2, `all_workspace_contacts`） |
 | Contacts（审核人员） | ✅ 可用 | `GET /workspaces/current/human-input/v2/contacts` → 200，1 个 contact |
 | Webhook 触发器 | ✅ 注册成功 | 资料入库 Workflow `triggers` → `trigger-webhook: enabled`，webhook_id `8jcHL_OG-Sf1XrgWiWz2VxtP` |
-| Agent roster（新 Agents Beta） | ⚠️ 路由可用，0 个 | `GET /agent` → 200，`total: 0` |
-| **Agent Strategy 插件** | ❌ **缺失** | `GET /workspaces/current/agent-providers` → `[]` |
+| Agent roster（新 Agents Beta） | ✅ **已创建并发布** | `智汇学工-校园信息 Agent` `01a24fc3`，3 个版本，最新 v3 |
+| Agent Strategy 插件 | ✅ **已安装** `langgenius/agent@0.0.52` | `agent-providers` → `function_calling` + `ReAct` |
 
-**Agent 实例化被阻断**：无 Agent Strategy 插件时 Agent 节点无法选择推理策略（ReAct / Function Calling 等）。安装 `langgenius/agent` 等策略插件后可解除。插件在本地 `plugin_daemon` 运行，安装本身不出域（见环境报告 §3）。
+Agent 使用 **Agent Soul** 声明式配置（非画布 workflow）：`system_prompt` + `knowledge.sets`（5 个库，hybrid + rerank，staff 库 `role=teacher` 过滤）+ `config_skills`（7 个）。模型自动绑定 `glm-5.4`。写入路径：`PUT /agent/{id}/build-draft`（`ComposerSavePayload`，`save_strategy: save_to_current_version`）→ `POST /agent/{id}/publish`。
+
+**对外访问已关闭**：`enable_api: false`（`POST /agent/{id}/api-enable`）、`enable_site: false`（`POST /apps/{backing_app_id}/site-enable`）。发布后两者默认为 true，必须显式关闭。
 
 ## 已导入的 Skills
 
@@ -62,13 +64,17 @@ trigger_webhook (平台提交: document_text, source_id)
 
 ## 新 Agents Beta 使用边界
 
-按任务要求：**只允许用于受控内部任务，禁止未经隔离验证向学生和教师开放**。当前状态：
-- 0 个 Agent 实例，无对外暴露
-- Skills 是workspace 级资源，未绑定到任何 Agent
+- 1 个 Agent 实例，`enable_api=false`、`enable_site=false`，无对外暴露
+- 7 个 Skills 已绑定到该 Agent（`config_skills`）
+- 5 个知识库已绑定，检索结果未经平台复核，**仅供内部整理建议，不作为学生/教师答复依据**
 - 资料入库 Workflow 的 Human Input 只发给 workspace 成员（内部）
 
 ## 未完成项
 
-1. **Agent 实例**：需先安装 Agent Strategy 插件（用户授权），再创建 `智汇学工-校园信息 Agent` 并绑定 7 个 Skills。
-2. **网页搜索 / OCR**：实例无此类插件，「官方来源核验」Skill 当前只比对平台登记信息，不做真实网页核验。
-3. **Human Input 端到端**：节点通过校验，但未实际投递表单（需 SMTP 或 IM 配置，且触发器执行依赖 Celery worker，见态势研判报告）。
+1. **Agent 对话实测**：Agent 已发布但未跑对话（`build-draft/apply` 返回 `agent_build_sandbox_not_found`，Sandbox 未配置；对话接口需 `enable_api`）。
+2. **网页搜索 / OCR**：实例无此类插件，「官方来源核验」Skill 当前只比对平台登记信息。
+3. **Human Input 端到端**：节点通过校验，未实际投递（需 SMTP；触发器执行依赖 Celery worker）。
+
+## 隐私保护
+
+按 2026-12-07 决定：开发阶段暂不评估出域与脱敏，插件按需安装。开发结束后统一评估。

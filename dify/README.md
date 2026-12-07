@@ -29,6 +29,7 @@
 | 智汇学工-教师工作助手 | `6c0acf4e-d20c-4ba4-a2a4-da87fbee0ce7` | `2026-12-07 08:28:42` |
 | 智汇学工-定期态势研判 | `df1653ab-d93e-40c7-8ea7-aa14e59501e0` | `2026-12-07 08:32:46` |
 | 智汇学工-资料入库审核 | `6f31a960-f012-4d69-a7b0-73fbdf275bf2` | `2026-12-07 08:35` |
+| 智汇学工-校园信息 Agent | `01a24fc3-7fb5-7179-b8bc-92bb3e175fd0` | v3，受控内部（API/Site 关闭） |
 
 ## 重新生成 DSL
 
@@ -39,10 +40,14 @@ python3 dify/apps/render_dsl.py student-qa # 单个
 
 依赖：`pyyaml`。导入 Dify：Studio → 导入 DSL → 选择 `.app.yaml`，或 `POST /console/api/apps/imports`。
 
-## 阻碍项（需确认）
+## 本地 AI 路径已删除
 
-见 `reports/open-issues.md` A 节。最关键的三条：
+`campus_router.py`、`campus_ai.py` 及其测试已移除。FastAPI 不再做分类、检索、生成；无 `DIFY_CHAT_*` 配置时问答返回 unavailable（CI 环境即如此）。
 
-1. **无 Agent Strategy 插件** → 校园信息 Agent 无法实例化
-2. **Service API Key 需在 Studio 手动创建** → FastAPI 接入才能联调
-3. **触发器执行依赖 Celery worker** → 态势研判 / 资料入库的 webhook 返回 200 但无 run 记录
+## 剩余阻碍
+
+见 `reports/open-issues.md`。隐私保护按决定在开发结束后统一评估。
+
+1. **Service API Key 需在 Studio 手动创建** → FastAPI 接入才能联调
+2. **触发器执行依赖 Celery worker** → webhook 返回 200 但无 run 记录
+3. Human Input 邮件投递需 SMTP

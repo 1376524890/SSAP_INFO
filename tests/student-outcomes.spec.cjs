@@ -1,4 +1,7 @@
 const { test, expect } = require('@playwright/test')
+// Structured local outcomes (clarify/partial/conflict) now come from the Dify student Chatflow.
+// Requires SSAP_TEST_DIFY=1 with DIFY_CHAT_* configured; skipped otherwise.
+test.skip(process.env.SSAP_TEST_DIFY !== '1', 'needs live Dify Chatflow')
 const { execFileSync } = require('node:child_process')
 
 const base = process.env.SSAP_TEST_BASE_URL || 'http://localhost:8080'

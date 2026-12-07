@@ -64,5 +64,5 @@ Dify 请求体的 `user` 只填 `opaque_user_id`。不同账号或不同应用�
 
 - 学生端已接历史列表、打开、新建、删除；持久化发生在服务端，不在浏览器长期存储。教师工作台界面不改，身份切换按钮只对兼任账号显示；教师历史后端仍按身份隔离，可由后续界面启用。
 - 复用既有学生、教师及研判授权。主身份范围仍由 `campus_operations.py grant` 管理；兼任身份用 `identity.py grant-space <登录名> <student|teacher> <院系> [--position 岗位] [--insights]`，撤销用 `identity.py revoke-space <登录名> <student|teacher>`。兼任授权变更写入审计，可传 `--operator` 指定操作人。这是部署端命令，资料发布和身份管理继续使用已有受控命令行；不开放账号自助提权。首版通过事务内撤销会话和最终复核落实权限变更，尚未引入独立权限版本字段或图形化用户管理。
-- Dify 意图和生成通过独立映射取 UUID。用 `DIFY_ROUTER_APP_ID` 和 `DIFY_ANSWER_APP_ID`（任选稳定的非机密标识）区分逻辑应用，换应用才换值；换 Key 保持原值。已有配置不填时各用独立默认映射。一套独立数据库视为一个环境，正式环境不能复制带实名资料或对话的演示库。
+- 学生与教师 Chatflow 通过独立映射取 UUID。用 `DIFY_STUDENT_CHAT_APP_ID` 和 `DIFY_TEACHER_CHAT_APP_ID`（任选稳定的非机密标识）区分逻辑应用，换应用才换值；换 Key 保持原值。已有配置不填时各用独立默认映射。一套独立数据库视为一个环境，正式环境不能复制带实名资料或对话的演示库。
 - 真校方 SSO、正式留存/脱敏策略及真实 Dify 联调仍在试点前验收。生产需关闭 `DEMO_ACCOUNTS_ENABLED`，核查并停用已经存在的演示账号。

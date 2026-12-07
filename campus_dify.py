@@ -10,7 +10,7 @@ from urllib.parse import urlencode, urlsplit
 from urllib.request import Request
 from uuid import UUID
 
-from campus_ai import opener
+from campus_dify_chat import opener
 
 METADATA = "ssap_version"
 INDEXABLE = ("政策", "办事指引", "活动", "工作资料")

@@ -13,9 +13,8 @@ MAX_TURNS = 100
 
 def provider_user(db, user, app):
     # Separate database deployment = separate environment; logical key, not API secret.
+    # Chatflow apps are separate Dify applications per identity space.
     env_names = {
-        "route": "DIFY_ROUTER_APP_ID", "answer": "DIFY_ANSWER_APP_ID",
-        # Chatflow apps are separate Dify applications per identity space.
         "student_chat": "DIFY_STUDENT_CHAT_APP_ID", "teacher_chat": "DIFY_TEACHER_CHAT_APP_ID",
     }
     if app not in env_names:

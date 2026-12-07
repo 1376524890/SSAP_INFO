@@ -13,7 +13,16 @@ from urllib.parse import urlsplit
 from urllib.request import Request
 from uuid import UUID
 
-from campus_ai import opener
+from urllib.request import HTTPRedirectHandler, build_opener
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+# Shared opener: never follow redirects (a redirected Dify call could leak the bearer key).
+opener = build_opener(NoRedirect())
 
 logger = logging.getLogger(__name__)
 CHAT_KEYS = ("DIFY_CHAT_BASE_URL", "DIFY_STUDENT_CHAT_KEY", "DIFY_TEACHER_CHAT_KEY")

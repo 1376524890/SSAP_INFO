@@ -13,7 +13,7 @@
 | `DIFY_TEACHER_CHAT_APP_ID` | 否 | 同上 |
 | `DIFY_INSIGHTS_TOKENS` | 否 | Dify 调平台统计接口的凭据，格式 `token:院系,token2:院系2` |
 
-全部留空 = 关闭 Dify Chatflow，走原有本地路径。某个角色没配 Key 时该角色自动回退本地路径。
+**必填**（生产）。缺少配置时问答接口返回 `unavailable`，本地不再有分流或生成路径；CI 环境故意不配置。
 
 ### 获取 API Key
 
@@ -36,6 +36,8 @@ Vue → POST /api/questions
       7. campus_history.append(..., dify_conversation_id=...)（历史落库）
       8. campus_events（匿名统计事件，不带账号和正文）
 ```
+
+旧的 `campus_router.py`（本地意图分流）和 `campus_ai.py`（本地生成）已删除。
 
 ### Dify 请求体里的 `user`
 

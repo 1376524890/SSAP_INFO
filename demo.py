@@ -5,13 +5,11 @@ from contextlib import asynccontextmanager
 from uuid import UUID
 from urllib.parse import quote
 
-import campus_ai
 import campus_dify
 import campus_dify_chat
 import campus_indexing
 import campus_history
 import campus_insights
-import campus_router
 import campus_store
 import campus_student_answer
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
@@ -26,7 +24,6 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app):
-    campus_ai.validate_configuration()
     knowledge = campus_dify.configuration()
     app.state.knowledge = knowledge
     if knowledge and not (knowledge.provider and knowledge.model):
@@ -34,24 +31,21 @@ async def lifespan(app):
     with connect() as db:
         identity.initialize(db)
         campus_store.initialize(db)
-    router = campus_router.configuration()
-    app.state.student_router = router
+    # Classification, retrieval and generation live in Dify Chatflow; there is no local AI path.
     dify_chat = campus_dify_chat.configuration()
+    if dify_chat is None:
+        logger.warning("DIFY_CHAT_BASE_URL 与 DIFY_*_CHAT_KEY 未配置：问答接口将返回 unavailable")
     app.state.dify_chat = dify_chat
-    try:
-        if knowledge is None:
+    if knowledge is None:
+        yield
+        return
+    stopped = asyncio.Event()
+    async with asyncio.TaskGroup() as tasks:
+        tasks.create_task(campus_indexing.run(knowledge, stopped))
+        try:
             yield
-            return
-        stopped = asyncio.Event()
-        async with asyncio.TaskGroup() as tasks:
-            tasks.create_task(campus_indexing.run(knowledge, stopped))
-            try:
-                yield
-            finally:
-                stopped.set()
-    finally:
-        if router:
-            router.close()
+        finally:
+            stopped.set()
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -230,30 +224,6 @@ class Question(BaseModel):
     document: str = Field(default="", max_length=64)
 
 
-def statistics_response(report, topic):
-    topics = report["topics"]
-    if topic != "其他议题":
-        topics = [item for item in topics if item["topic"] == topic]
-    if not topics:
-        return {"mode": "unanswered", "answer": "当前统计窗口内没有达到展示门槛的匹配议题。", "sources": []}
-    details = [
-        f"{item['topic']}：{item['count']} 个事件。{item['work']}" for item in topics
-    ]
-    return {"mode": "statistics", "answer": "\n".join(details), "sources": [{
-        "title": "本院议题统计", "publisher": "智汇学工", "audience": "按本院研判授权",
-        "version": f"{report['start']} 至 {report['end']}", "original_url": "/staff/definitions",
-    }]}
-
-
-def evidence_is_current(db, request, user, document, evidence):
-    current = identity.current(request)
-    if not current or current != user:
-        raise HTTPException(401, "会话已变化，请重新登录")
-    scope = campus_store.profile(db, current)
-    allowed = {row["id"] for row in campus_store.materials(db, scope, document=document)}
-    return all(row["id"] in allowed for row in evidence)
-
-
 def ask_via_dify(item, request, user, question):
     """Dify Chatflow owns classification, retrieval and generation.
 
@@ -261,9 +231,10 @@ def ask_via_dify(item, request, user, question):
     re-check against the platform's authorized versions, history and audit.
     """
     dify_chat = request.app.state.dify_chat
-    if not dify_chat.keys.get(user["role"]):
-        # No key for this identity space: fall through to the local path instead of failing.
-        return None
+    if dify_chat is None or not dify_chat.keys.get(user["role"]):
+        logger.warning("Dify Chatflow 未配置，返回 unavailable（role=%s）", user["role"])
+        return {"mode": "unavailable", "status": "unavailable",
+                "answer": "问答服务暂不可用，请使用官方办事入口。", "sources": []}
     with connect() as db:
         locked_session(db, request, user)
         scope = campus_store.profile(db, user)
@@ -338,138 +309,10 @@ def dify_insights(department: str = "", request: Request = None):
 
 @app.post("/api/questions")
 def ask(item: Question, request: Request, user=Depends(signed_in)):
-    submitted = item.text.strip()
-    question = submitted
+    question = item.text.strip()
     if len(question) < 2:
         raise HTTPException(422, "请输入至少两个字符")
-    if request.app.state.dify_chat is not None:
-        routed = ask_via_dify(item, request, user, submitted)
-        if routed is not None:
-            return routed
-    if item.conversation_id is not None:
-        with connect() as db:
-            locked_session(db, request, user)
-            campus_history.require(db, user, item.conversation_id)
-            if user["role"] == "student" and not item.document:
-                question = campus_student_answer.complete_clarification(
-                    campus_history.latest_clarification(db, user, item.conversation_id),
-                    submitted, campus_dify.MAX_QUERY)
-    student_intent, inferred = (campus_router.plan(
-        question, item.document, request.app.state.student_router,
-        lambda: provider_alias(request, user, "route"),
-    ) if user["role"] == "student" else (None, False))
-    with connect() as db:
-        scope = campus_store.profile(db, user)
-        topic = campus_store.classify(question)
-        dependencies = set()
-        insights_department = ""
-        if student_intent == "clarify":
-            result = campus_student_answer.clarify()
-            locked_session(db, request, user)
-            if item.save_history or item.conversation_id:
-                result["conversation_id"] = campus_history.append(
-                    db, user, item.conversation_id, submitted, result, dependencies, insights_department)
-            return result
-        statistical_question = user["role"] == "teacher" and not item.document and any(
-            word in question for word in ("议题", "统计", "环比", "趋势", "计算", "口径", "怎么算")
-        )
-        if statistical_question:
-            campus_store.profile(db, user, insights=True)
-            insights_department = scope["department"]
-            report = campus_insights.weekly(db, scope["department"])
-            if any(word in question for word in ("口径", "计算", "怎么算")):
-                result = {"mode": "statistics", "answer": (
-                    "按事件计数，按来源分别去重。环比使用对照周相同星期范围；覆盖来源变化时不计算环比。"
-                    f"单独展示门槛为 {campus_insights.MIN_EVENTS} 个事件。"
-                ), "sources": [{"title": "数据口径与来源", "publisher": "智汇学工",
-                                "audience": "按本院研判授权", "version": str(report["end"]),
-                                "original_url": "/staff/definitions"}]}
-            else:
-                if not any(word in question for words in campus_store.TOPICS.values() for word in words
-                           if word not in ("就业", "政策", "活动")):
-                    topic = "其他议题"
-                result = statistics_response(report, topic)
-        else:
-            category = {"activity": "活动", "policy": "政策"}.get(student_intent, "")
-            # Inferred intent changes order, never the authorized candidate pool.
-            eligible = campus_store.materials(db, scope, document=item.document, category="" if inferred else category)
-            if item.document and user["role"] == "student":
-                eligible = [row for row in eligible if row["category"] == "办事指引"]
-            if item.document and not eligible:
-                raise HTTPException(404, "当前账号无法查看该资料")
-            knowledge = request.app.state.knowledge
-            retrieval_failed = False
-            if knowledge is not None:
-                if len(question) > campus_dify.MAX_QUERY:
-                    raise HTTPException(422, f"知识库问题最多 {campus_dify.MAX_QUERY} 个字符")
-                try:
-                    rows = campus_dify.evidence(db, knowledge, eligible, question)
-                except campus_dify.DIFY_ERRORS as error:
-                    logger.warning("Dify 检索失败：%s", error if isinstance(error, campus_dify.KnowledgeError)
-                                   else type(error).__name__)
-                    rows = []
-                    retrieval_failed = True
-            elif item.document and user["role"] == "teacher":
-                rows = [row for row in eligible if row["category"] != "官方入口"]
-            else:
-                rows = campus_store.evidence(eligible, question)
-            if inferred:
-                rows = sorted(rows, key=lambda row: row["category"] != category)
-            if retrieval_failed:
-                result = {"mode": "unavailable", "answer": "知识检索暂不可用，请使用官方办事入口。", "sources": []}
-            elif not rows:
-                result = {"mode": "unanswered", "answer": (
-                    "暂未找到适用的已审核依据，请通过官方办事入口向负责部门确认。"
-                ), "sources": []}
-            else:
-                result = {"mode": "unanswered", "answer": "资料已更新，请重新查询。", "sources": []}
-                if knowledge is None or evidence_is_current(db, request, user, item.document, rows):
-                    answer = campus_student_answer.structured_answer(question, rows) if user["role"] == "student" else None
-                    if answer is None:
-                        answer = campus_ai.answer(question, rows, lambda: provider_alias(request, user, "answer"))
-                    if evidence_is_current(db, request, user, item.document, rows):
-                        dependencies.update(row["id"] for row in rows)
-                        result = answer
-        if user["role"] == "student":
-            # Model failure does not discard evidence, but only after a fresh version/permission check.
-            result = campus_student_answer.outcome(result, rows if dependencies else [], retrieval_failed=retrieval_failed)
-            if result["mode"] in ("generated", "evidence"):
-                by_citation = {f"/api/citations/{row['id']}": row for row in rows}
-                for source in result["sources"]:
-                    row = by_citation.get(source.get("citation_url"))
-                    if row and (row["category"] == "办事指引" or result["status"] in ("partial", "conflict")):
-                        source["service_fields"] = campus_store.service_fields(row)
-                    elif row and row["category"] == "活动":
-                        source["activity"] = {key: row[key] for key in ("activity_at", "activity_end_at", "location")}
-            if result["mode"] in ("unanswered", "unavailable"):
-                current_guides = campus_store.materials(
-                    db, scope, category="办事指引", document=item.document
-                ) if item.document else []
-                entry = campus_store.official_entry_url(current_guides[0]) if current_guides else None
-                result["official_entry_url"] = entry
-                if entry:
-                    dependencies.add(current_guides[0]["id"])
-                if entry is None and result["answer"] != "资料已更新，请重新查询。":
-                    message = "问答服务暂不可用。" if result["mode"] == "unavailable" else "暂未找到适用的已审核依据。"
-                    result["answer"] = message + ("暂无已核实的办理链接，请向负责部门核实。" if item.document
-                                                else "可补充事项名称或适用对象后再问。")
-        locked_session(db, request, user)
-        if dependencies and not dependencies <= campus_store.allowed_ids(db, scope, dependencies, lock=True):
-            dependencies.clear()
-            result = {"mode": "unanswered", "answer": "资料已更新，请重新查询。", "sources": []}
-            if user["role"] == "student":
-                result = campus_student_answer.outcome(result, [])
-        if item.save_history or item.conversation_id:
-            result["conversation_id"] = campus_history.append(
-                db, user, item.conversation_id, submitted, result, dependencies, insights_department)
-        if user["role"] == "student" and item.event_id and scope["department"]:
-            # No account, question text, session, or model response is stored with the event.
-            db.execute("""
-                INSERT INTO campus_events(department, source, external_id, topic, event_day, unanswered)
-                VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING
-            """, (scope["department"], campus_insights.QA_SOURCE, item.event_id, topic,
-                  campus_store.today(), result["mode"] in ("unanswered", "unavailable")))
-    return result
+    return ask_via_dify(item, request, user, question)
 
 
 app.mount("/assets", StaticFiles(directory="static/assets"), name="assets")
