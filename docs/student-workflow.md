@@ -1,5 +1,7 @@
 # 学生对话编排与验收
 
+> 本文是 PR #12 学生意图 Workflow 的实施手册。平台级应用划分、教师研判和信息 Agent 的后续边界见 [Dify 多场景调度设计](dify-orchestration-design.md)。
+
 ## 运行方式
 
 学生仍从同一个对话入口进入。请求先验证会话。明确的活动、政策和限定事项走现有检索路线，明显缺少事项的提问先澄清，常见办事问法使用已有知识检索。只有本地难判断的问题才请求 Dify 的意图工作流：
@@ -21,7 +23,9 @@
 本节写的是下一阶段联调手册。先以自建实例 Studio 实际可选的节点和变量为准；旧的 Dify 1.20.0 知识库验收不能代替此次 Workflow 验收。
 
 1. **建应用**：Studio 新建 **Workflow**，起点选 **User Input / 用户输入**，添加必填短文本 `question`，长度覆盖平台的 600 字上限。用变量选择器将它接到分类节点。不要选 Chatflow，也不要选定时/事件触发起点。
-2. **原生画布方案（优先试）**：加 **Question Classifier**，配置已有的低延迟模型，输入选 `question`。创建三个互斥分类：活动时间、地点、报名 → `activity`；明确找政策原文、条款、生效口径 → `policy`；办事、就业、混合或不确定 → `knowledge`。每条分类分支各接一个 **Template** 节点，输出固定字符串，然后用 **Variable Aggregator** 将三个字符串接成一个变量。最后只接一个 **Output**，把聚合结果命名为 `intent`。画布类标题和类描述的变量语义可能随版本不同，不把 `class_name` 或 `class_label` 直接暴露给平台。
+2. **原生画布方案（优先试）**：加 **Question Classifier**，配置已有的低延迟模型，输入选 `question`。创建三个互斥分类：活动时间、地点、报名 → `activity`；明确找政策原文、条款、生效口径 → `policy`；办事、就业、混合或不确定 → `knowledge`。每条分类分支各接一个 **Template** 节点，输出固定字符串，然后用 **Variable Aggregator** 将三个字符串接成一个变量。最后只接一个 **Output**，把聚合结果命名为 `intent`。Dify 当前文档规定：分类标题对应 `class_label`，分类描述对应 `class_name`。平台不直接依赖这两个字段，通过 Template 节点映射为固定标签。
+> 多意图边界：本 Workflow 一次只输出一个标签。活动与政策混合的问题由平台映射到 knowledge 通用检索，保留完整的已授权候选资料集合。当前不增加 Parameter Extractor 或 Iteration，不拆分多次检索任务。
+
 3. **兼容方案**：如果目标实例的分类节点或变量聚合不可用，就从 User Input 接单个 **LLM** 节点，让模型只输出上述三个标签之一，最后用 **Output** 的 `intent` 绑定 LLM 文本。平台会清理首尾空白并校验固定标签；额外说明、异常响应或超时按通用检索处理。两种画布都只需一次分类模型调用。
 4. **发布和拿 Key**：先用合成问句测试三个分支，再 **Publish**。在该应用的 API Access / API 访问中创建 **应用 Key**。平台 .env 使用 `DIFY_ROUTER_BASE_URL`（以 `/v1` 结尾）、`DIFY_ROUTER_WORKFLOW_KEY`；两项留空关闭。地址须能从平台容器访问。新代码用 `docker compose up -d --build --wait app`，只换配置用 `docker compose up -d --wait --force-recreate app`；都保留数据库卷。
 
