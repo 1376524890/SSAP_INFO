@@ -67,7 +67,8 @@ def materials(db, scope, *, category="", document="", search="", version_id=0):
         SELECT v.id, v.document, v.title, v.category, v.keywords, v.publisher, v.audience,
                v.version, v.effective_on, v.expires_on,
                COALESCE(NULLIF(v.original_url, ''), '/api/citations/' || v.id) AS original_url, v.official_url,
-               v.body, v.activity_at, v.activity_end_at, v.location, s.name AS source
+               v.body, v.activity_at, v.activity_end_at, v.location, s.name AS source,
+               v.department, v.position, v.audience_roles
     """ + VISIBLE_VERSION_SQL + """
           AND (%(category)s = '' OR v.category = %(category)s)
           AND (%(document)s = '' OR v.document = %(document)s)
