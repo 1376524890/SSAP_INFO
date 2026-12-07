@@ -22,6 +22,8 @@ jobs:
       - run: google-chrome --version
       - name: Test student Dify workflow contract
         run: docker compose exec -T app python - < tests/python/test_campus_router.py
+      - name: Test student answer outcomes
+        run: docker compose exec -T app python - < tests/python/test_student_answer.py
       - name: Run campus browser tests
         run: |
           set -a

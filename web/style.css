@@ -289,3 +289,6 @@ th { background: #eef3f8; }
 .student-history { display: flex; gap: 8px; flex: none; align-items: center; flex-wrap: wrap; }
 .student-history select { min-width: 0; max-width: 100%; }
 .student-history .link-button { min-height: 36px; }
+
+.answer-conflict { padding: 8px 10px; margin-block: 7px; background: var(--surface); border-radius: 8px; }
+.answer-conflict ul { padding-inline-start: 1.15rem; }

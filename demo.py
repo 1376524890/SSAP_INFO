@@ -11,6 +11,7 @@ import campus_history
 import campus_insights
 import campus_router
 import campus_store
+import campus_student_answer
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, RedirectResponse
 import identity
@@ -251,13 +252,18 @@ def evidence_is_current(db, request, user, document, evidence):
 
 @app.post("/api/questions")
 def ask(item: Question, request: Request, user=Depends(signed_in)):
-    question = item.text.strip()
+    submitted = item.text.strip()
+    question = submitted
     if len(question) < 2:
         raise HTTPException(422, "请输入至少两个字符")
     if item.conversation_id is not None:
         with connect() as db:
             locked_session(db, request, user)
             campus_history.require(db, user, item.conversation_id)
+            if user["role"] == "student" and not item.document:
+                question = campus_student_answer.complete_clarification(
+                    campus_history.latest_clarification(db, user, item.conversation_id),
+                    submitted, campus_dify.MAX_QUERY)
     student_intent, inferred = (campus_router.plan(
         question, item.document, request.app.state.student_router,
         lambda: provider_alias(request, user, "route"),
@@ -268,12 +274,11 @@ def ask(item: Question, request: Request, user=Depends(signed_in)):
         dependencies = set()
         insights_department = ""
         if student_intent == "clarify":
-            result = {"mode": "unanswered", "answer": "你想问哪件事？说一下事项、政策或活动名称，我就能帮你查。",
-                      "sources": []}
+            result = campus_student_answer.clarify()
             locked_session(db, request, user)
             if item.save_history or item.conversation_id:
                 result["conversation_id"] = campus_history.append(
-                    db, user, item.conversation_id, question, result, dependencies, insights_department)
+                    db, user, item.conversation_id, submitted, result, dependencies, insights_department)
             return result
         statistical_question = user["role"] == "teacher" and not item.document and any(
             word in question for word in ("议题", "统计", "环比", "趋势", "计算", "口径", "怎么算")
@@ -329,16 +334,20 @@ def ask(item: Question, request: Request, user=Depends(signed_in)):
             else:
                 result = {"mode": "unanswered", "answer": "资料已更新，请重新查询。", "sources": []}
                 if knowledge is None or evidence_is_current(db, request, user, item.document, rows):
-                    answer = campus_ai.answer(question, rows, lambda: provider_alias(request, user, "answer"))
+                    answer = campus_student_answer.structured_answer(question, rows) if user["role"] == "student" else None
+                    if answer is None:
+                        answer = campus_ai.answer(question, rows, lambda: provider_alias(request, user, "answer"))
                     if evidence_is_current(db, request, user, item.document, rows):
                         dependencies.update(row["id"] for row in rows)
                         result = answer
         if user["role"] == "student":
+            # Model failure does not discard evidence, but only after a fresh version/permission check.
+            result = campus_student_answer.outcome(result, rows if dependencies else [], retrieval_failed=retrieval_failed)
             if result["mode"] in ("generated", "evidence"):
                 by_citation = {f"/api/citations/{row['id']}": row for row in rows}
                 for source in result["sources"]:
                     row = by_citation.get(source.get("citation_url"))
-                    if row and row["category"] == "办事指引":
+                    if row and (row["category"] == "办事指引" or result["status"] in ("partial", "conflict")):
                         source["service_fields"] = campus_store.service_fields(row)
                     elif row and row["category"] == "活动":
                         source["activity"] = {key: row[key] for key in ("activity_at", "activity_end_at", "location")}
@@ -358,9 +367,11 @@ def ask(item: Question, request: Request, user=Depends(signed_in)):
         if dependencies and not dependencies <= campus_store.allowed_ids(db, scope, dependencies, lock=True):
             dependencies.clear()
             result = {"mode": "unanswered", "answer": "资料已更新，请重新查询。", "sources": []}
+            if user["role"] == "student":
+                result = campus_student_answer.outcome(result, [])
         if item.save_history or item.conversation_id:
             result["conversation_id"] = campus_history.append(
-                db, user, item.conversation_id, question, result, dependencies, insights_department)
+                db, user, item.conversation_id, submitted, result, dependencies, insights_department)
         if user["role"] == "student" and item.event_id and scope["department"]:
             # No account, question text, session, or model response is stored with the event.
             db.execute("""

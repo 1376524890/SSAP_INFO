@@ -3,6 +3,13 @@ import { nextTick, onMounted, ref } from 'vue'
 import Icon from './Icon.vue'
 import { api, dateTime, params, type Answer, type Citation } from './api'
 
+const outcomeLabel = (answer: Answer) => {
+  const labels = {clarify: '需要补充', partial: '部分已确认', conflict: '口径待核',
+    no_evidence: '暂无适用依据', unavailable: '服务暂不可用'}
+  if (answer.status && answer.status !== 'answered') return labels[answer.status]
+  return answer.mode === 'evidence' ? '已审核依据' : '问答结果'
+}
+
 const props = defineProps<{ student: boolean }>()
 const draft = ref((params.get('q') ?? '').slice(0, 600))
 const context = ref<{document: string; title: string}>()
@@ -143,9 +150,20 @@ async function send() {
     <div ref="history" class="turns" aria-live="polite" :aria-busy="busy">
       <article v-for="(turn, index) in turns" :key="index" class="turn">
         <p class="question">{{ turn.question }}</p>
-        <div class="card answer-card" :class="{ notice: ['unanswered', 'unavailable'].includes(turn.answer.mode) }">
-          <h2>{{ turn.answer.mode === 'evidence' ? '已审核依据' : '问答结果' }}</h2>
+        <div class="card answer-card" :class="{ notice: ['unanswered', 'unavailable'].includes(turn.answer.mode) || turn.answer.status === 'conflict' }">
+          <h2>{{ outcomeLabel(turn.answer) }}</h2>
           <p class="preserve">{{ turn.answer.answer }}</p>
+          <section v-for="(conflict, index) in turn.answer.conflicts" :key="index" class="answer-conflict">
+            <h3>{{ conflict.field }}</h3>
+            <ul>
+              <li v-for="option in conflict.options" :key="option.title">
+                <strong>{{ option.title }}</strong>（{{ option.publisher }}）：{{ option.items.join('、') }}
+              </li>
+            </ul>
+          </section>
+          <p v-if="turn.answer.pending_fields?.length && turn.answer.status !== 'conflict'" class="muted">
+            待核：{{ turn.answer.pending_fields.join('、') }}
+          </p>
           <p v-if="turn.answer.sources.length" class="source-heading">依据与出处 <span>{{ turn.answer.sources.length }} 项</span></p>
           <ol v-if="turn.answer.sources.length" class="citations">
             <li v-for="source in turn.answer.sources" :key="source.title + source.version">

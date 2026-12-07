@@ -62,10 +62,19 @@ def read(db, user, conversation_id):
     return {"id": str(conversation_id), "turns": [
         {"question": q, "answer": result if set(deps) <= allowed and
          (not department or (scope["insights"] and scope["department"] == department)) else {
-             "mode": "unavailable", "answer": "资料或权限已变化，请重新查询。", "sources": [],
+             "mode": "unavailable", "status": "unavailable", "answer": "资料或权限已变化，请重新查询。", "sources": [],
          }}
         for q, result, deps, department in rows
     ]}
+
+
+def latest_clarification(db, user, conversation_id):
+    row = db.execute("""
+        SELECT t.question, t.answer->>'status' FROM conversation_turns t
+        JOIN conversations c ON c.id=t.conversation_id
+        WHERE c.id=%s AND c.account_id=%s AND c.role=%s ORDER BY t.id DESC LIMIT 1
+    """, owner(user, conversation_id)).fetchone()
+    return row[0] if row and row[1] == "clarify" else None
 
 
 def delete(db, user, conversation_id):

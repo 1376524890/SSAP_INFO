@@ -2,6 +2,7 @@
 import json
 import logging
 import os
+from http.client import HTTPException as HTTPProtocolError
 from urllib.error import URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -105,7 +106,7 @@ def answer(question, rows, workflow_user):
             generated = Generated.model_validate(data["outputs"])
         if any(index < 1 or index > len(sources) for index in generated.citations):
             raise ValueError("Workflow returned a citation outside authorized evidence")
-    except (URLError, OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as error:
+    except (URLError, HTTPProtocolError, OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as error:
         logger.warning("Model unavailable: %s", type(error).__name__)
         return {"mode": "unavailable", "answer": "问答服务暂不可用，请使用官方办事入口。", "sources": []}
     if not generated.citations:
