@@ -40,11 +40,11 @@ class DifyRouter:
     def close(self):
         self.pool.shutdown(wait=False, cancel_futures=True)
 
-    def _call(self, question):
+    def _call(self, question, user_alias):
         payload = post_json(self.url + "/workflows/run", self.key, {
             "inputs": {"question": question},
             "response_mode": "blocking",
-            "user": "ssap-student-routing",
+            "user": user_alias,
         }, timeout=TIMEOUT)
         data = payload["data"]
         if data["status"] != "succeeded":
@@ -54,11 +54,11 @@ class DifyRouter:
             raise ValueError("Unsupported intent")
         return intent.strip()
 
-    def route(self, question):
+    def route(self, question, user_alias):
         if not self.slots.acquire(blocking=False):
             return "knowledge"
         try:
-            future = self.pool.submit(self._call, question)
+            future = self.pool.submit(self._call, question, user_alias)
         except RuntimeError:
             self.slots.release()
             return "knowledge"
@@ -71,11 +71,11 @@ class DifyRouter:
             return "knowledge"
 
 
-def plan(question, document, router):
+def plan(question, document, router, alias):
     local = student_route(question, document)
     if local == "mixed":
         return "knowledge", False
     if local != "knowledge" or not router or classify(question) != "其他议题":
         return local, False
-    intent = router.route(question)
+    intent = router.route(question, alias())
     return intent, intent != "knowledge"

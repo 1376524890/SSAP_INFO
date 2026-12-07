@@ -6,7 +6,7 @@ import Icon from './Icon.vue'
 import { api, params, route, type Insights, type Material, type Profile, type Topic } from './api'
 
 const props = defineProps<{profile: Profile}>()
-defineEmits<{logout: []}>()
+defineEmits<{logout: []; switchSpace: [role: Profile['role']]}>()
 
 const path = location.pathname
 const menu = [
@@ -61,6 +61,7 @@ onMounted(async () => {
     <a href="/staff/" class="wordmark"><span class="brand-mark"><Icon name="topics" /></span>智汇学工</a>
     <span class="staff-banner-label">教师工作台</span>
     <span v-if="profile.department" class="staff-banner-scope">{{ profile.department }}<span v-if="profile.position"> · {{ profile.position }}</span></span>
+    <button v-if="profile.available_roles?.includes('student')" type="button" class="button secondary" @click="$emit('switchSpace', 'student')">切换为学生</button>
     <button type="button" class="button secondary" @click="$emit('logout')">退出登录</button>
   </header>
   <div class="staff-shell">

@@ -89,3 +89,26 @@ CREATE TABLE IF NOT EXISTS campus_dify_index (
     CHECK (NOT ready OR document_id IS NOT NULL)
 );
 CREATE INDEX IF NOT EXISTS campus_dify_index_due ON campus_dify_index(dataset_id, next_attempt);
+
+CREATE TABLE IF NOT EXISTS conversations (
+    id uuid PRIMARY KEY,
+    account_id bigint NOT NULL REFERENCES accounts(id),
+    role text NOT NULL CHECK(role IN ('student','teacher')),
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS conversations_owner ON conversations(account_id,role,updated_at DESC);
+CREATE TABLE IF NOT EXISTS conversation_turns (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    conversation_id uuid NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    question text NOT NULL,
+    answer jsonb NOT NULL,
+    version_ids bigint[] NOT NULL,
+    insights_department text NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS conversation_turns_thread ON conversation_turns(conversation_id,id);
+CREATE TABLE IF NOT EXISTS dify_end_users (
+    account_id bigint NOT NULL REFERENCES accounts(id),
+    app text NOT NULL CHECK(length(app) BETWEEN 1 AND 135),
+    alias uuid NOT NULL UNIQUE,
+    PRIMARY KEY(account_id,app)
+);

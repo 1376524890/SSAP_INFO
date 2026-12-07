@@ -24,12 +24,12 @@ class RouterTest(TestCase):
             ("政策原文在哪里看", "", "policy"),
         ):
             with self.subTest(question=question):
-                self.assertEqual(campus_router.plan(question, document, router), (expected, False))
+                self.assertEqual(campus_router.plan(question, document, router, lambda: "test-alias"), (expected, False))
         router.route.assert_not_called()
 
     def test_mixed_intent_does_not_narrow_corpus(self):
         router = Mock()
-        self.assertEqual(campus_router.plan("报告会的管理规定", "", router), ("knowledge", False))
+        self.assertEqual(campus_router.plan("报告会的管理规定", "", router, lambda: "test-alias"), ("knowledge", False))
         router.route.assert_not_called()
 
     def test_optional_and_reject_partial_config(self):
@@ -42,7 +42,7 @@ class RouterTest(TestCase):
     def test_ambiguous_can_use_workflow(self):
         router = Mock()
         router.route.return_value = "activity"
-        self.assertEqual(campus_router.plan("周五那场分享在哪里", "", router), ("activity", True))
+        self.assertEqual(campus_router.plan("周五那场分享在哪里", "", router, lambda: "test-alias"), ("activity", True))
 
     def test_live_http_contract_only_sends_question(self):
         calls = []
@@ -63,10 +63,10 @@ class RouterTest(TestCase):
             thread.start()
             router = campus_router.DifyRouter(f"http://127.0.0.1:{server.server_port}/v1", "local-secret")
             try:
-                self.assertEqual(router.route("去哪里确认校方口径"), "policy")
+                self.assertEqual(router.route("去哪里确认校方口径", "test-alias"), "policy")
                 self.assertEqual(calls, [("/v1/workflows/run", "Bearer local-secret", {
                     "inputs": {"question": "去哪里确认校方口径"},
-                    "response_mode": "blocking", "user": "ssap-student-routing",
+                    "response_mode": "blocking", "user": "test-alias",
                 })])
             finally:
                 router.close()
@@ -77,7 +77,7 @@ class RouterTest(TestCase):
         for data in ({}, {"status": "failed"}, {"status": "succeeded", "outputs": {"intent": "teacher"}},
                      {"status": "succeeded", "outputs": {"intent": ["policy"]}}):
             with patch("campus_router.post_json", return_value={"data": data}):
-                self.assertEqual(self.router.route("没有明确名称"), "knowledge")
+                self.assertEqual(self.router.route("没有明确名称", "test-alias"), "knowledge")
 
     def test_timeout_and_saturation_do_not_queue(self):
         release = Event()
@@ -89,9 +89,9 @@ class RouterTest(TestCase):
             with patch("campus_router.post_json", side_effect=slow) as post:
                 for _ in range(campus_router.WORKERS):
                     start = monotonic()
-                    self.assertEqual(self.router.route("没有明确名称"), "knowledge")
+                    self.assertEqual(self.router.route("没有明确名称", "test-alias"), "knowledge")
                     self.assertLess(monotonic() - start, 0.35)
-                self.assertEqual(self.router.route("没有明确名称"), "knowledge")
+                self.assertEqual(self.router.route("没有明确名称", "test-alias"), "knowledge")
                 self.assertEqual(post.call_count, campus_router.WORKERS)
         release.set()
 

@@ -1,6 +1,7 @@
 export interface Profile {
   login: string
   role: 'student' | 'teacher'
+  available_roles: Array<'student' | 'teacher'>
   home: string
   department: string
   position: string
@@ -59,6 +60,7 @@ export interface Insights {
 }
 
 export interface Answer {
+  conversation_id?: string
   mode: 'generated' | 'evidence' | 'unanswered' | 'unavailable' | 'statistics'
   answer: string
   sources: Citation[]

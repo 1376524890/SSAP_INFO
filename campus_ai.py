@@ -1,5 +1,4 @@
 """Generate answers from only the evidence already authorized by the platform."""
-import hashlib
 import json
 import logging
 import os
@@ -80,7 +79,7 @@ def model_response(base, question, evidence):
     return Generated.model_validate_json(reply)
 
 
-def answer(question, scope, rows):
+def answer(question, rows, workflow_user):
     sources = [source_metadata(row) for row in rows]
     excerpts = [row.get("excerpt", row["body"][:4000]) for row in rows]
     model_url = os.getenv("MODEL_BASE_URL", "").strip()
@@ -99,7 +98,7 @@ def answer(question, scope, rows):
             data = post_json(dify_url.rstrip("/") + "/workflows/run", os.environ["DIFY_WORKFLOW_KEY"].strip(), {
                 "inputs": {"question": question, "evidence": json.dumps(evidence, ensure_ascii=False)},
                 "response_mode": "blocking",
-                "user": hashlib.sha256(scope["login"].encode()).hexdigest(),
+                "user": workflow_user(),
             })["data"]
             if data["status"] != "succeeded":
                 raise ValueError("Dify workflow did not succeed")

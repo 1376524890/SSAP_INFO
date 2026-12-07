@@ -386,6 +386,99 @@ test('实习证明：查流程、按事项追问、官方兜底与换版撤回',
   expect(denied.status()).toBe(404)
 })
 
+test('本人跨设备看历史，其他账号的读写删除被拒，撤回的旧答复隐藏', async ({page, browser}) => {
+  const document = 'private-history-fixture'
+  operations('stage', [], {
+    source: 'project-ci', document, version: 'v1', title: '演示历史权限验证',
+    category: '办事指引', keywords: ['历史权限验证'], publisher: '演示信息学院',
+    audience: '仅测试', audience_roles: ['student'], department: '信息学院',
+    effective_on: '2026-01-01', original_url: repo, body: '历史权限验证：只用于演示的记录 PIN-DEMO-499。',
+  })
+  operations('publish', [document, 'v1'])
+  await login(page, 'student01')
+  await ask(page, '历史权限验证怎么办')
+  await expect(page.getByText(/PIN-DEMO-499/)).toBeVisible()
+  const same = await browser.newPage()
+  await login(same, 'student01')
+  const mine = await (await same.request.get(base + '/api/conversations')).json()
+  const id = mine[0].id
+  const path = base + '/api/conversations/' + id
+  await expect(same.getByLabel('历史对话')).toBeVisible()
+  await same.getByLabel('历史对话').selectOption(id)
+  await expect(same.getByText(/PIN-DEMO-499/)).toBeVisible()
+  await same.reload()
+  await same.getByLabel('历史对话').selectOption(id)
+  await expect(same.getByText('历史权限验证怎么办', {exact:true})).toBeVisible()
+
+  const other = await browser.newPage()
+  const otherSecret = randomUUID()
+  command('-c', [
+    'import json,sys,identity; login,password=json.load(sys.stdin); salt,digest=identity.credential(password); ' +
+    'db=identity.connect(); db.execute("INSERT INTO accounts(login,role,salt,digest) VALUES(%s,\'student\',%s,%s)", (login,salt,digest)); db.commit()',
+  ], ['history-other-student', otherSecret])
+  await other.goto(base + '/login')
+  await other.getByLabel('学号／工号').fill('history-other-student')
+  await other.getByLabel('密码').fill(otherSecret)
+  await other.getByRole('button', {name:'登录',exact:true}).click()
+  await expect(other).toHaveURL(base + '/')
+  expect(await (await other.request.get(base + '/api/conversations')).json()).toEqual([])
+  expect((await other.request.get(path)).status()).toBe(404)
+  expect((await other.request.delete(path)).status()).toBe(404)
+  expect((await other.request.post(base + '/api/questions', {data:{text:'历史权限验证怎么办',conversation_id:id}})).status()).toBe(404)
+  operations('withdraw', [document])
+  const after = await (await same.request.get(path)).json()
+  expect(after.turns[0].answer.sources).toEqual([])
+  expect(after.turns[0].answer.answer).toContain('资料或权限已变化')
+  expect(JSON.stringify(after)).not.toContain('PIN-DEMO-499')
+  expect((await same.request.delete(path)).ok()).toBeTruthy()
+  expect((await same.request.get(path)).status()).toBe(404)
+  await same.close()
+  await other.close()
+})
+
+test('同一账号切换身份不串历史、旧会话撤销、Dify 匿名标识按应用分隔', async ({page, browser}) => {
+  const apiPost = (ctx, path, data) => ctx.request.post(base + path, {data})
+  await login(page, 'student01')
+  expect((await apiPost(page, '/api/session/space', {role:'teacher'})).status()).toBe(403)
+  const studentResult = await (await apiPost(page, '/api/questions', {text:'一键启动说明',save_history:true})).json()
+  const studentPath = '/api/conversations/' + studentResult.conversation_id
+  command('identity.py', ['grant-space', 'student01', 'teacher', '信息学院'])
+  try {
+    expect((await page.request.get(base + '/api/me')).status()).toBe(401)
+    await login(page, 'student01')
+    const beforeSwitch = await page.context().cookies()
+    await page.getByRole('button', {name:'切换为教师'}).click()
+    await expect(page).toHaveURL(base + '/staff/')
+    const former = await browser.newContext()
+    await former.addCookies(beforeSwitch)
+    expect((await former.request.get(base + studentPath)).status()).toBe(401)
+    await former.close()
+    expect((await page.request.get(base + studentPath)).status()).toBe(404)
+    expect((await page.request.get(base + '/api/staff/insights')).status()).toBe(403)
+    const teacher = await (await apiPost(page, '/api/questions', {text:'一键启动说明',save_history:true})).json()
+    expect(teacher.conversation_id).not.toBe(studentResult.conversation_id)
+    expect((await page.request.get(base + '/api/conversations/' + teacher.conversation_id)).ok()).toBeTruthy()
+    await page.getByRole('button', {name:'切换为学生'}).click()
+    await expect(page).toHaveURL(base + '/')
+    expect((await page.request.get(base + studentPath)).ok()).toBeTruthy()
+    expect((await page.request.get(base + '/api/conversations/' + teacher.conversation_id)).status()).toBe(404)
+
+    const values = JSON.parse(command('-c', [
+      'import json,os,identity,campus_history; db=identity.connect(); ' +
+      'a,b=[{"account_id":r[0]} for r in db.execute("SELECT id FROM accounts WHERE login IN (\'student01\',\'teacher01\') ORDER BY login")]; ' +
+      'f=campus_history.provider_user; first=f(db,a,"route"); os.environ["DIFY_ROUTER_WORKFLOW_KEY"]="rotated-test-key"; ' +
+      'again=f(db,a,"route"); answer=f(db,a,"answer"); other=f(db,b,"route"); ' +
+      'os.environ["DIFY_ROUTER_APP_ID"]="second-test-app"; print(json.dumps([first,again,answer,other,f(db,a,"route")])); db.commit()',
+    ]))
+    expect(values[0]).toBe(values[1])
+    expect(new Set(values).size).toBe(4)
+    expect(values[0]).toMatch(/^[0-9a-f-]{36}$/)
+    expect(JSON.stringify(values)).not.toContain('student01')
+  } finally {
+    command('identity.py', ['revoke-space', 'student01', 'teacher'])
+  }
+})
+
 test('暂停账号撤销已有会话', async ({page}) => {
   await login(page, 'student01')
   const manage = action => command('identity.py', [action, 'student01'])

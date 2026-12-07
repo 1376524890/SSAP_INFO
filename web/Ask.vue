@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, ref } from 'vue'
+import { nextTick, onMounted, ref } from 'vue'
 import Icon from './Icon.vue'
 import { api, dateTime, params, type Answer, type Citation } from './api'
 
@@ -28,12 +28,61 @@ const consent = ref(false)
 const busy = ref(false)
 const error = ref('')
 const history = ref<HTMLElement>()
-const turns = ref<{question: string; answer: Answer}[]>([])
+type Turn = {question: string; answer: Answer}
+const turns = ref<Turn[]>([])
+const conversations = ref<{id: string; updated_at: string}[]>([])
+const conversation = ref('')
+const historyBusy = ref(false)
+
+async function refreshHistory() {
+  conversations.value = await api<typeof conversations.value>('/api/conversations')
+}
+
+onMounted(async () => {
+  if (!props.student) return
+  try { await refreshHistory() }
+  catch (failure) { error.value = (failure as Error).message }
+})
+
+function resetConversation() {
+  conversation.value = ''
+  turns.value = []
+  draft.value = ''
+  clearContext()
+}
+
+async function openConversation(id: string) {
+  if (!id || busy.value) return
+  historyBusy.value = true
+  error.value = ''
+  try {
+    const selected = await api<{id: string; turns: Turn[]}>('/api/conversations/' + id)
+    resetConversation()
+    conversation.value = selected.id
+    turns.value = selected.turns
+    await nextTick()
+    if (history.value) history.value.scrollTop = history.value.scrollHeight
+  } catch (failure) {
+    error.value = (failure as Error).message
+  } finally { historyBusy.value = false }
+}
+
+async function deleteConversation() {
+  if (!conversation.value || !window.confirm('删除这段对话？')) return
+  historyBusy.value = true
+  try {
+    await api('/api/conversations/' + conversation.value, {method: 'DELETE'})
+    resetConversation()
+    await refreshHistory()
+  } catch (failure) {
+    error.value = (failure as Error).message
+  } finally { historyBusy.value = false }
+}
 
 async function send() {
   const submittedDraft = draft.value
   const text = submittedDraft.trim()
-  if (busy.value || text.length < 2) return
+  if (busy.value || historyBusy.value || text.length < 2) return
   busy.value = true
   draft.value = ''
   error.value = ''
@@ -42,11 +91,17 @@ async function send() {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({
-        text, document: props.student ? context.value?.document : params.get('document') ?? '',
+        text, save_history: props.student, conversation_id: conversation.value || undefined,
+        document: props.student ? context.value?.document : params.get('document') ?? '',
         event_id: props.student && consent.value ? crypto.randomUUID() : undefined,
       }),
     })
     turns.value.push({question: text, answer})
+    if (answer.conversation_id) {
+      conversation.value = answer.conversation_id
+      // History refresh failure should not turn a successfully stored answer into a retry.
+      void refreshHistory().catch(() => {})
+    }
     await nextTick()
     if (props.student && history.value?.lastElementChild) {
       const box = history.value.getBoundingClientRect()
@@ -65,6 +120,16 @@ async function send() {
 
 <template>
   <div class="ask-card" :class="{'ask-mobile': student}">
+    <div v-if="student" class="student-history">
+      <label class="sr-only" for="student-history">历史对话</label>
+      <select id="student-history" :value="conversation" :disabled="busy || historyBusy"
+        @change="openConversation(($event.target as HTMLSelectElement).value)">
+        <option value="" disabled>历史对话</option>
+        <option v-for="(item, index) in conversations" :key="item.id" :value="item.id">对话 {{ index + 1 }} · {{ dateTime(item.updated_at) }}</option>
+      </select>
+      <button type="button" class="link-button" :disabled="busy || historyBusy" @click="resetConversation">新对话</button>
+      <button v-if="conversation" type="button" class="link-button" :disabled="busy || historyBusy" @click="deleteConversation">删除对话</button>
+    </div>
     <div v-if="!turns.length" class="card ask-welcome">
       <span class="shortcut-icon"><Icon name="ask" /></span>
       <h2>{{ student ? '今天想办什么？' : '查询本院议题和授权工作资料' }}</h2>
@@ -124,7 +189,7 @@ async function send() {
       <label class="sr-only" for="question">输入问题</label>
       <div class="input-row">
         <input id="question" ref="composer" v-model="draft" maxlength="600" minlength="2" placeholder="输入问题" required>
-        <button class="button" :disabled="busy">{{ busy ? '查询中' : '发送' }}</button>
+        <button class="button" :disabled="busy || historyBusy">{{ busy ? '查询中' : '发送' }}</button>
       </div>
       <label v-if="student" class="consent"><input v-model="consent" type="checkbox">自愿纳入匿名主题统计，仅记录主题及是否有答复</label>
     </form>

@@ -26,9 +26,13 @@ def initialize(db):
 
 def profile(db, user, *, insights=False):
     access = db.execute("""
-        SELECT ca.department, ca.position, ca.insights FROM accounts a
-        JOIN campus_access ca ON a.id = ca.account_id WHERE a.login = %s
-    """, (user["login"],)).fetchone()
+        SELECT m.department,m.position,m.insights FROM identity_spaces m
+          WHERE m.account_id=%(account_id)s AND m.role=%(role)s
+        UNION ALL
+        SELECT ca.department,ca.position,ca.insights FROM accounts a
+          JOIN campus_access ca ON a.id=ca.account_id
+          WHERE a.id=%(account_id)s AND a.role=%(role)s LIMIT 1
+    """, user).fetchone()
     result = dict(user, department="", position="", insights=False)
     if access:
         result.update(zip(("department", "position", "insights"), access))
@@ -37,12 +41,7 @@ def profile(db, user, *, insights=False):
     return result
 
 
-def materials(db, scope, *, category="", document="", search="", version_id=0):
-    rows = db.execute("""
-        SELECT v.id, v.document, v.title, v.category, v.keywords, v.publisher, v.audience,
-               v.version, v.effective_on, v.expires_on,
-               COALESCE(NULLIF(v.original_url, ''), '/api/citations/' || v.id) AS original_url, v.official_url,
-               v.body, v.activity_at, v.activity_end_at, v.location, s.name AS source
+VISIBLE_VERSION_SQL = """
         FROM campus_versions v JOIN campus_documents d ON v.document = d.key
         JOIN campus_sources s ON d.source = s.key
         WHERE s.active AND (s.department = '' OR s.department = %(department)s)
@@ -51,6 +50,25 @@ def materials(db, scope, *, category="", document="", search="", version_id=0):
           AND %(role)s = ANY(v.audience_roles)
           AND (v.department = '' OR v.department = %(department)s)
           AND (v.position = '' OR v.position = %(position)s)
+"""
+
+
+def allowed_ids(db, scope, ids, *, lock=False):
+    if not ids:
+        return set()
+    query = "SELECT v.id " + VISIBLE_VERSION_SQL + " AND v.id = ANY(%(ids)s) ORDER BY v.id"
+    if lock:
+        query += " FOR SHARE OF v,s"
+    return {r[0] for r in db.execute(query, dict(scope, today=today(), ids=list(ids))).fetchall()}
+
+
+def materials(db, scope, *, category="", document="", search="", version_id=0):
+    rows = db.execute("""
+        SELECT v.id, v.document, v.title, v.category, v.keywords, v.publisher, v.audience,
+               v.version, v.effective_on, v.expires_on,
+               COALESCE(NULLIF(v.original_url, ''), '/api/citations/' || v.id) AS original_url, v.official_url,
+               v.body, v.activity_at, v.activity_end_at, v.location, s.name AS source
+    """ + VISIBLE_VERSION_SQL + """
           AND (%(category)s = '' OR v.category = %(category)s)
           AND (%(document)s = '' OR v.document = %(document)s)
           AND (%(version_id)s = 0 OR v.id = %(version_id)s)
