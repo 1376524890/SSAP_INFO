@@ -25,7 +25,6 @@ function clearContext() {
   error.value = ''
   composer.value?.focus()
 }
-const pendingQuestion = ref('')
 const attemptedQuestion = ref('')
 const filePicker = ref<HTMLInputElement>()
 type SelectedFile = { file: File; preview: string }
@@ -75,7 +74,6 @@ async function send() {
   if (busy.value || text.length < 2) return
   if (props.student && selectedFiles.value.length) return
   attemptedQuestion.value = text
-  pendingQuestion.value = text
   busy.value = true
   draft.value = ''
   error.value = ''
@@ -100,7 +98,6 @@ async function send() {
     if (!draft.value) draft.value = submittedDraft
     error.value = (failure as Error).message
   } finally {
-    pendingQuestion.value = ''
     busy.value = false
   }
 }
@@ -159,7 +156,7 @@ async function send() {
       </article>
     </div>
     <div v-if="student && busy" class="pending-message" role="status">
-      <strong>正在查找可用依据</strong><span v-if="pendingQuestion">{{ pendingQuestion }}</span>
+      <strong>正在查找可用依据</strong>
     </div>
     <form @submit.prevent="send" class="ask-form">
       <p v-if="error" role="alert" class="notice ask-error">{{ error }}</p>
@@ -197,7 +194,6 @@ async function send() {
 .answer-status::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .notice .answer-status { color: #70491a; background: #f9ebd4; }
 .pending-message { flex: none; border: 1px solid #d7e6f5; background: #f4f9ff; border-radius: 9px; padding: 9px 12px; display: grid; gap: 3px; color: #2b537a; font-size: .82rem; }
-.pending-message span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .attach-button { flex: 0 0 43px; border: 1px solid #c5d8ec; border-radius: 9px; background: #edf4fc; color: #205380; font-size: 1.45rem; line-height: 1; }
 .attach-button:hover:not(:disabled) { background: #daeafa; }
 .attachment-tray { padding-bottom: 8px; }
