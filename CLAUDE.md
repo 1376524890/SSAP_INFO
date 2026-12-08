@@ -14,7 +14,7 @@
 | Dify | 1.20.0 Community，Studio `http://127.0.0.1:18090`，Console API `/console/api`，Service API `/v1` |
 | Dify Compose 项目 | `/home/marktom/ssap-qa-dify/deploy/`，项目名 `ssap_qa_dify`（**不是**目录名 `deploy`），`.env` 在 `deploy/.env` |
 | FastAPI Compose 项目 | 仓库根目录，项目名 `ssap_info`，`.env` 在仓库根（gitignored，0600） |
-| 公网 | `https://ssap.cyberpioneer.club` 首页与 `/health/ready` 均 **502**（12-07、12-08 两次核实） |
+| 公网 | `https://ssap.cyberpioneer.club` 当前 502 —— 公网实例**没有部署运行**，不是故障。验收一律在本机真实环境做，公网结果单独记 |
 | Docker | 需要 `sudo -n docker`（socket 权限） |
 
 **两个 Compose 网络互不相通**：`ssap_info_default` 与 `ssap_qa_dify_default` 是独立 bridge。FastAPI 容器要调 Dify、Dify 的 HTTP 节点要回调 FastAPI，必须：
@@ -110,4 +110,3 @@ with identity.connect() as db:
 
 - 教师问答 Agent、信息 Agent、态势研判 Agent 及其工具：图在 `build_graphs.py`，**未在 Dify 上创建**。
 - 30 次真实 DeepSeek 请求、四条业务链路端到端、DSL 导出、文档刷新。
-- 公网 502。
