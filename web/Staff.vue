@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import Ask from './Ask.vue'
 import Trend from './Trend.vue'
 import Icon from './Icon.vue'
@@ -7,6 +7,18 @@ import { api, params, route, type Insights, type Material, type Profile, type To
 
 const props = defineProps<{profile: Profile}>()
 defineEmits<{logout: []}>()
+
+const account = ref<HTMLDetailsElement>()
+function closeAccount(restoreFocus = false) {
+  if (!account.value?.open) return
+  account.value.open = false
+  if (restoreFocus) account.value.querySelector('summary')?.focus()
+}
+function dismissAccount(event: PointerEvent) {
+  if (event.target instanceof Node && !account.value?.contains(event.target)) closeAccount()
+}
+onMounted(() => document.addEventListener('pointerdown', dismissAccount))
+onBeforeUnmount(() => document.removeEventListener('pointerdown', dismissAccount))
 
 const path = location.pathname
 const menu = [
@@ -60,7 +72,19 @@ onMounted(async () => {
   <header class="staff-banner">
     <a href="/staff/" class="wordmark"><span class="brand-mark"><Icon name="topics" /></span>智汇学工</a>
     <span class="staff-banner-label">教师工作台</span>
-    <span v-if="profile.department" class="staff-banner-scope">{{ profile.department }}<span v-if="profile.position"> · {{ profile.position }}</span></span>
+    <details ref="account" class="teacher-account" @keydown.esc.stop="closeAccount(true)">
+      <summary aria-label="账号设置" :title="profile.login">
+        <span class="account-avatar" aria-hidden="true">{{ profile.login.slice(0, 1).toUpperCase() }}</span>
+        <span class="account-name">{{ profile.login }}</span><span class="account-chevron" aria-hidden="true">⌄</span>
+      </summary>
+      <section class="account-panel" aria-label="教师账号信息">
+        <strong>账号信息</strong>
+        <dl><dt>用户名</dt><dd>{{ profile.login }}</dd><dt>身份</dt><dd>教师</dd><dt>院系</dt><dd>{{ profile.department || '未设置' }}</dd><dt>岗位</dt><dd>{{ profile.position || '未设置' }}</dd></dl>
+        <h2>访问权限</h2>
+        <p>{{ profile.insights ? '可查看本院聚合数据' : '研判数据待授权' }}</p>
+        <a v-if="profile.insights" href="/staff/definitions">查看数据口径与授权范围</a>
+      </section>
+    </details>
     <button type="button" class="button secondary" @click="$emit('logout')">退出登录</button>
   </header>
   <div class="staff-shell">
@@ -270,4 +294,24 @@ onMounted(async () => {
   .staff-content .metrics { gap: 8px; }
   .metrics .metric-card { padding: 11px; gap: 7px 4px; }
 }
+
+.teacher-account { position: relative; z-index: 3; margin-left: auto; }
+.teacher-account summary { display: flex; align-items: center; gap: 7px; border-radius: 8px; min-height: 39px; padding: 4px 7px; color: #eaf4ff; cursor: pointer; list-style: none; }
+.teacher-account summary::-webkit-details-marker { display: none; }
+.teacher-account[open] summary, .teacher-account summary:hover { background: #254363; }
+.account-name { max-width: 12ch; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: .84rem; }
+.account-avatar { display: grid; place-items: center; width: 29px; height: 29px; border-radius: 50%; background: #cfe4fa; color: #1c3b5d; font-weight: 750; font-size: .78rem; flex: none; }
+.account-panel { position: absolute; top: calc(100% + 7px); right: 0; width: min(263px, calc(100vw - 24px)); padding: 14px 16px; color: #18334f; background: #fff; border: 1px solid #d4e3f1; border-radius: 12px; box-shadow: 0 10px 35px #10243e30; }
+.account-panel dl { grid-template-columns: 4em minmax(0,1fr); font-size: .8rem; overflow-wrap: anywhere; margin: 12px 0; }
+.account-panel h2 { padding-top: 10px; border-top: 1px solid #e1eaf3; margin-bottom: 6px; font-size: .9rem; }
+.account-panel p { color: #50677e; font-size: .79rem; }
+.account-panel a { display: inline-block; margin-top: 5px; font-size: .79rem; }
+.staff-banner .teacher-account ~ .button { margin-left: 0; }
+@media (max-width: 420px) {
+  .teacher-account summary { padding-inline: 4px; }
+  .teacher-account .account-name { max-width: 7ch; }
+  .teacher-account .account-chevron { display: none; }
+  .teacher-account .account-panel { right: -55px; }
+}
+@media (max-width: 359px) { .teacher-account .account-avatar { display: none; } }
 </style>
