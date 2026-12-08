@@ -21,7 +21,9 @@ jobs:
       - run: npm install --no-save @playwright/test@1.56.1
       - run: google-chrome --version
       - name: Check generated Dify Code nodes
-        run: python -m unittest discover -s tests/python
+        run: |
+          docker compose cp tests app:/app/tests
+          docker compose exec -T app python -m unittest discover -s tests/python
       - name: Run campus browser tests
         run: |
           set -a
