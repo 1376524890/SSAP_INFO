@@ -97,7 +97,7 @@ onMounted(async () => {
       <div class="scope-box"><strong>{{ profile.position || '教师' }}</strong><p>{{ profile.department || '部门待授权' }}</p><p>{{ profile.insights ? '可查看本院聚合数据' : '研判数据待授权' }}</p></div>
     </aside>
     <main class="staff-content">
-      <div class="page-heading"><p class="eyebrow">教师工作台 / 工作空间</p>
+      <div class="page-heading" :class="{ 'dashboard-heading': path === '/staff/' }"><p class="eyebrow">教师工作台 / 工作空间</p>
         <h1>{{ path === '/staff/topic' ? '专题研判详情' : page?.title }}</h1>
         <p>{{ page?.detail || '查看议题证据、统计范围与工作参考。' }}</p>
       </div>
@@ -139,15 +139,16 @@ onMounted(async () => {
       <p v-else-if="!activeReport && !error" role="status">正在加载研判数据</p>
       <template v-else-if="activeReport && insights">
         <section v-if="path === '/staff/'" class="staff-dashboard">
-          <div class="toolbar dashboard-scope"><span class="dashboard-caption">本周概览</span><span class="chip compact">统计范围 · {{ profile.department }}</span><span class="chip compact">{{ timeRange(activeReport) }}</span><a href="/staff/reports">周报与趋势 <Icon name="arrow" /></a></div>
-          <div class="metrics">
-            <div class="card metric-card"><span>纳入展示的事件</span><Icon name="trend" /><strong>{{ activeReport.total }}</strong></div>
-            <div class="card metric-card"><span>达到门槛的议题</span><Icon name="topics" /><strong>{{ activeReport.topics.length }}</strong></div>
-
-          </div>
+          <dl class="dashboard-summary" aria-label="本周统计概览">
+            <div class="summary-window"><dt>统计窗口</dt><dd>{{ timeRange(activeReport) }}</dd></div>
+            <div><dt>统计范围</dt><dd>{{ profile.department }}</dd></div>
+            <div><dt>纳入展示的事件</dt><dd>{{ activeReport.total }}<span> 个</span></dd></div>
+            <div><dt>达到门槛的议题</dt><dd>{{ activeReport.topics.length }}<span> 项</span></dd></div>
+            <div class="summary-link"><dt class="sr-only">相关页面</dt><dd><a href="/staff/reports">周报与趋势 <Icon name="arrow" /></a></dd></div>
+          </dl>
           <div class="two-columns wide-left dashboard-grid">
             <div class="column dashboard-feed" tabindex="0" role="region" aria-label="议题趋势与重点议题">
-              <div class="card trend-panel"><div class="toolbar"><h2>议题趋势</h2><label class="sr-only" for="dashboard-topic">选择图表议题</label><select id="dashboard-topic" v-model="topicFilter"><option value="">全部议题</option><option v-for="name in topicOptions" :key="name">{{ name }}</option></select></div>
+              <div class="card trend-panel"><div class="toolbar"><div><h2>议题趋势</h2><p class="trend-subtitle">最近四个统计周 · 按事件数</p></div><label class="sr-only" for="dashboard-topic">选择图表议题</label><select id="dashboard-topic" v-model="topicFilter"><option value="">全部议题</option><option v-for="name in topicOptions" :key="name">{{ name }}</option></select></div>
                 <Trend v-if="values.some(value => value !== null)" :labels="labels" :values="values" />
                 <div v-else class="empty-trend">
                   <div class="empty-trend-plot" aria-hidden="true"></div>
@@ -160,10 +161,29 @@ onMounted(async () => {
                 <p v-else role="status">本周暂无达到展示门槛的议题。</p>
               </div>
             </div>
-            <aside class="card subtle topic-focus"><p class="eyebrow">议题观察</p><h2>{{ preview?.topic || topicFilter || '议题详情' }}</h2>
-              <template v-if="preview"><p>按事件计数，本周 {{ preview.count }} 个事件。</p><h3>工作参考</h3><p>{{ preview.work }}</p><a class="button" :href="detailUrl(preview.topic)">查看议题简报</a></template>
-              <p v-else>本期暂无可展示数据。达到展示门槛后可查看议题证据和工作参考。</p>
-              <a class="button secondary" :href="askUrl(preview ? '本院' + preview.topic + '议题有哪些数据和工作参考？' : topicFilter ? '本院' + topicFilter + '议题的数据覆盖和统计口径是什么？' : '本院本期可查看哪些议题？')">问教师 Agent</a>
+            <aside class="card topic-focus">
+              <div class="focus-head"><span class="eyebrow">议题观察</span><Icon name="topics" /></div>
+              <h2>{{ preview?.topic || topicFilter || '本期暂无可展示议题' }}</h2>
+              <template v-if="preview">
+                <dl class="focus-facts">
+                  <div><dt>本周事件</dt><dd>{{ preview.count }} 个</dd></div>
+                  <div><dt>较上周</dt><dd>{{ formatChange(preview) }}</dd></div>
+                  <div><dt>未答量</dt><dd>{{ preview.unanswered ?? '依小样本规则隐藏' }}</dd></div>
+                </dl>
+                <div class="focus-work"><h3>工作参考</h3><p>{{ preview.work }}</p></div>
+              </template>
+              <template v-else>
+                <p class="focus-note">当前范围内没有达到展示门槛的议题。可调整筛选，或查看其他统计周。</p>
+                <dl class="focus-facts">
+                  <div><dt>展示门槛</dt><dd>{{ insights.threshold }} 个合格事件</dd></div>
+                  <div><dt>统计单位</dt><dd>事件，不是人数</dd></div>
+                </dl>
+              </template>
+              <div class="focus-actions">
+                <a v-if="preview" class="focus-action" :href="detailUrl(preview.topic)">查看议题简报 <Icon name="arrow" /></a>
+                <a v-else class="focus-action" href="/staff/definitions">查看统计口径 <Icon name="arrow" /></a>
+                <a class="focus-action" :href="askUrl(preview ? '本院' + preview.topic + '议题有哪些数据和工作参考？' : topicFilter ? '本院' + topicFilter + '议题的数据覆盖和统计口径是什么？' : '本院本期可查看哪些议题？')">问教师 Agent <Icon name="arrow" /></a>
+              </div>
             </aside>
           </div>
         </section>
@@ -246,56 +266,76 @@ onMounted(async () => {
 .page-heading .eyebrow { color: #365a81; letter-spacing: .14em; }
 .page-heading h1 { margin: 4px 0 4px; font-size: clamp(1.45rem, 2.2vw, 2rem); line-height: 1.2; }
 .page-heading > p:last-child { color: #455d78; }
-.dashboard-scope { min-height: 32px; margin-bottom: 11px; }
-.dashboard-caption { margin-right: 5px; font-size: 1rem; color: #192f49; font-weight: 700; }
-.dashboard-scope .chip { color: #3b5572; background: #e8eff8; white-space: normal; }
-.dashboard-scope a { min-height: 33px; font-weight: 650; }
-.staff-content .card { border-color: #dae4ef; border-radius: 13px; padding: clamp(15px, 1.6vw, 23px); }
-.staff-content .card h2 { letter-spacing: .02em; color: #182f4a; }
+
+.dashboard-heading {
+  padding: 2px 0 13px; border: 0; border-bottom: 1px solid #d8e3ef; border-radius: 0; background: transparent;
+}
+.dashboard-heading::after { display: none; }
+.dashboard-heading h1 { font-size: clamp(1.15rem, 1.75vw, 1.55rem); margin-block: 3px; }
+.dashboard-heading .eyebrow { font-size: .66rem; letter-spacing: .09em; }
+.dashboard-heading > p:last-child { font-size: .8rem; }
+.dashboard-summary {
+  margin: 0; border: 1px solid #d7e3ef; border-radius: 9px; background: #fff;
+  display: flex; align-items: stretch; flex-wrap: wrap; gap: 0; padding: 0 12px;
+}
+.dashboard-summary > div { min-width: 0; padding: 10px 13px; border-right: 1px solid #e6edf5; }
+.dashboard-summary dt { font-size: .7rem; color: #526982; }
+.dashboard-summary dd { margin-top: 2px; font-size: .89rem; color: #193651; font-weight: 650; font-variant-numeric: tabular-nums; }
+.dashboard-summary dd span { font-size: .74rem; font-weight: 400; }
+.dashboard-summary .summary-link { border: 0; margin-left: auto; display: grid; align-items: center; }
+.summary-link a, .focus-action { display: inline-flex; align-items: center; gap: 4px; font-size: .81rem; font-weight: 650; }
+.summary-link .ui-icon, .focus-action .ui-icon { width: 13px; height: 13px; }
+.staff-content .card { border-color: #dae4ef; border-radius: 11px; padding: clamp(13px, 1.35vw, 19px); }
+.staff-content .card h2 { color: #182f4a; }
 .staff-content :deep(.ask-welcome) { border-style: solid; background: #f9fbff; }
 .staff-content :deep(.ask-form) { border-radius: 12px; }
-.staff-content .metrics { gap: 14px; }
-.metrics .metric-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 4px 10px; background: #fff; }
-.metrics .metric-card > * { margin: 0; }
-.metrics .metric-card strong { grid-column: 1 / -1; font-size: clamp(1.65rem, 3.25vw, 2.6rem); line-height: 1.15; }
-.metrics .metric-card .ui-icon { color: #315f8d; width: 24px; height: 24px; padding: 3px; background: #edf4fc; border-radius: 5px; }
-.staff-content .dashboard-grid { align-items: start; }
+.staff-content .dashboard-grid { align-items: start; gap: 12px; }
 .staff-content .dashboard-feed :deep(.trend) { min-width: 0; overflow: hidden; }
-.empty-trend { position: relative; display: grid; place-items: center; min-height: 154px; isolation: isolate; margin-top: 8px; padding: 16px; }
+.staff-content .trend-panel {
+  border-color: #c3d5e8; border-top: 3px solid #2f6499;
+  box-shadow: 0 5px 16px #182f4a0b;
+}
+.trend-panel .toolbar { align-items: start; margin-bottom: 2px; }
+.staff-content .trend-panel h2 { font-size: 1.1rem; }
+.trend-subtitle { color: #506a83; font-size: .74rem; }
+.trend-panel select { font-size: .8rem; margin-left: auto; }
+.dashboard-feed .card:not(.trend-panel) h2 { font-size: .95rem; }
+.dashboard-feed th, .dashboard-feed td { padding: 7px 8px; font-size: .82rem; }
+.empty-trend { position: relative; display: grid; place-items: center; min-height: 190px; isolation: isolate; margin-top: 6px; padding: 14px; }
 .empty-trend-plot {
   position: absolute; inset: 8px 8px 10px; z-index: -1; border-left: 1px solid #dae4ef; border-bottom: 1px solid #dae4ef;
   background-image: linear-gradient(to bottom, #e9eff6 1px, transparent 1px);
   background-size: 100% 25%;
 }
-.empty-trend-label { text-align: center; padding: 9px 13px; border: 1px solid #e0e9f3; border-radius: 8px; background: #f9fbfe; }
-.empty-trend-label .ui-icon { color: #557b9d; margin-bottom: 3px; }
-.empty-trend-label .empty { padding: 0; margin: 0; color: #4d657d; }
+.empty-trend-label { text-align: center; padding: 8px 11px; border: 1px solid #e0e9f3; border-radius: 8px; background: #f9fbfe; }
+.empty-trend-label .ui-icon { color: #557b9d; width: 17px; height: 17px; }
+.empty-trend-label .empty { padding: 0; margin: 0; color: #4d657d; font-size: .8rem; }
+.staff-content .topic-focus { background: #f8fbff; color: #1f3d59; border: 1px solid #d5e2f0; }
+.topic-focus .focus-head { display: flex; align-items: center; justify-content: space-between; gap: 7px; color: #517398; }
+.focus-head .ui-icon { width: 16px; height: 16px; }
+.staff-content .topic-focus h2 { font-size: 1rem; }
+.staff-content .topic-focus p { color: #4b627c; font-size: .82rem; }
+.topic-focus .focus-facts { display: grid; grid-template-columns: 1fr; gap: 0; margin: 10px 0 0; }
+.focus-facts > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 3px 12px; padding: 6px 0; border-bottom: 1px solid #dfe9f4; }
+.focus-facts dt, .focus-facts dd { color: #48627d; font-size: .78rem; }
+.focus-facts dd { color: #203b56; font-weight: 600; }
+.focus-work h3 { font-size: .81rem; margin-bottom: 4px; }
+.focus-actions { display: grid; gap: 3px; }
+.focus-actions .focus-action { min-height: 33px; justify-content: space-between; padding: 4px 8px; border-radius: 7px; background: #eaf2fb; }
+.focus-actions .focus-action:hover { background: #dfebf8; }
 @media (min-width: 851px) {
-  .staff-content .dashboard-grid { block-size: max(340px, calc(100dvh - 465px)); align-items: stretch; }
+  .staff-content .dashboard-grid { block-size: max(340px, calc(100dvh - 350px)); align-items: stretch; }
   .dashboard-feed { min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-gutter: stable; padding: 1px 5px 1px 1px; }
-  .staff-content .dashboard-feed :deep(.trend) { height: clamp(174px, 25dvh, 260px); }
+  .staff-content .dashboard-feed :deep(.trend) { height: clamp(160px, 22dvh, 230px); }
   .staff-content .dashboard-grid .topic-focus { height: 100%; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; overscroll-behavior: contain; }
-  .dashboard-grid .topic-focus .button { flex: none; }
-  .dashboard-grid .topic-focus .button:last-child { margin-top: auto; }
-  .dashboard-grid .topic-focus .button + .button:last-child { margin-top: 10px; }
+  .topic-focus .focus-actions { margin-top: 13px; }
 }
 @media (max-width: 850px) {
   .empty-trend { min-height: 150px; }
+  .dashboard-summary { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 2px 7px; }
+  .dashboard-summary > div { border: 0; padding: 6px 7px; }
+  .dashboard-summary .summary-link { grid-column: 1 / -1; margin-left: 0; }
 }
-.staff-content .trend-panel { border-top: 1px solid #dae4ef; }
-.staff-content .topic-focus {
-  padding: clamp(18px, 2vw, 29px); border: 1px solid #234361;
-  background: radial-gradient(ellipse at 100% 0%, #235578 0%, transparent 65%), #152e4c;
-  color: #e5effb;
-}
-.staff-content .topic-focus h2 { color: #fff; font-size: 1.22rem; }
-.topic-focus .eyebrow { color: #b3d8fa; }
-.staff-content .topic-focus p:not(.eyebrow) { color: #d9e8f9; }
-.topic-focus .button { display: flex; width: 100%; }
-.topic-focus .button:not(.secondary) { background: #e7f2ff; color: #173b64; border-color: #e7f2ff; }
-.topic-focus .button:not(.secondary):hover { background: #fff; }
-.topic-focus .button.secondary { background: transparent; color: #f1f7ff; border-color: #90aec9; }
-.topic-focus .button.secondary:hover { background: #ffffff15; }
 .staff-content th { background: #eff4f9; }
 .staff-content table { line-height: 1.45; }
 .staff-content tbody tr:hover { background: #f6f9fd; }
@@ -314,11 +354,6 @@ onMounted(async () => {
   .staff-banner .wordmark { gap: 6px; }
   .staff-banner .button { padding-inline: 8px; font-size: .8rem; }
   .staff-banner .button + .button { margin-left: 0; }
-  .staff-content .dashboard-scope { gap: 6px; }
-  .dashboard-caption { width: 100%; }
-  .dashboard-scope a { margin-left: 0; }
-  .staff-content .metrics { gap: 8px; }
-  .metrics .metric-card { padding: 11px; gap: 7px 4px; }
 }
 
 .teacher-account { position: relative; z-index: 3; margin-left: auto; }
