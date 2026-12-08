@@ -24,18 +24,21 @@
 | `reports/insights-workflow-run-log.md` | 态势研判 Workflow 运行记录 |
 | `reports/agent-skills-ingest-report.md` | Agent / Skills / 资料入库验证报告 |
 | `reports/open-issues.md` | 未解决问题清单（含所需操作） |
+| `reports/llm-switch-deepseek.md` | LLM 切换记录（glm-5.4 → deepseek-flash，2026-12-08）：配置、实测、线上验证、未复测项 |
+
+实例的 LLM 自 2026-12-08 起只有 `deepseek-flash`（关闭推理），`glm-5.4` 已移除。下表版本号为切换后的现行版本，时间戳为 UTC。
 
 ## 已发布应用
 
 | 应用 | ID | 版本 |
 | --- | --- | --- |
-| 智汇学工-学生统一问答 | `7fd21722-0c59-4523-ae47-f45584edf9f4` | `4b8fa250` / `2026-12-07 11:45:30` |
-| 智汇学工-学生资料检索工具 | `cdf30c8d-8ceb-4869-aa90-283fcf2b4f3a` | 已发布并发布为 Workflow Tool `student_material_retrieval` |
-| 智汇学工-学生复杂问题 Agent | `01a2500b-add2-7320-9bfe-58d35dd69973` | 快照 `01a25025`，API/Site 关闭，仅由学生 Chatflow 调用 |
-| 智汇学工-教师工作助手 | `6c0acf4e-d20c-4ba4-a2a4-da87fbee0ce7` | `2026-12-07 08:28:42` |
-| 智汇学工-定期态势研判 | `df1653ab-d93e-40c7-8ea7-aa14e59501e0` | `2026-12-07 08:32:46` |
-| 智汇学工-资料入库审核 | `6f31a960-f012-4d69-a7b0-73fbdf275bf2` | `2026-12-07 08:35` |
-| 智汇学工-校园信息 Agent | `01a24fc3-7fb5-7179-b8bc-92bb3e175fd0` | v3，受控内部（API/Site 关闭） |
+| 智汇学工-学生统一问答 | `7fd21722-0c59-4523-ae47-f45584edf9f4` | `62e3b3af` / `2026-12-08 03:39:01`（切换前 `4b8fa250` / `2026-12-07 11:45:30`） |
+| 智汇学工-学生资料检索工具 | `cdf30c8d-8ceb-4869-aa90-283fcf2b4f3a` | 已发布并发布为 Workflow Tool `student_material_retrieval`（不含模型，未改） |
+| 智汇学工-学生复杂问题 Agent | `01a2500b-add2-7320-9bfe-58d35dd69973` | 快照 `01a253be`（v5；切换前 `01a25025`），API/Site 关闭，仅由学生 Chatflow 调用 |
+| 智汇学工-教师工作助手 | `6c0acf4e-d20c-4ba4-a2a4-da87fbee0ce7` | `bc7d430f` / `2026-12-08 03:39:02` |
+| 智汇学工-定期态势研判 | `df1653ab-d93e-40c7-8ea7-aa14e59501e0` | `68315d2f` / `2026-12-08 03:39:01` |
+| 智汇学工-资料入库审核 | `6f31a960-f012-4d69-a7b0-73fbdf275bf2` | `7a3f568b` / `2026-12-08 03:39:02` |
+| 智汇学工-校园信息 Agent | `01a24fc3-7fb5-7179-b8bc-92bb3e175fd0` | v5（快照 `01a253be`），受控内部（API/Site 关闭） |
 
 ## 重新生成 DSL
 
@@ -54,7 +57,7 @@ python3 dify/apps/render_dsl.py student-qa # 单个（自动注入 agent-binding
 
 见 `reports/open-issues.md`。隐私保护按决定在开发结束后统一评估。
 
-1. **glm-5.4 无原生 function calling** → 学生 Chatflow 的 mixed 分支在本实例按契约降级为 `unavailable`；接入支持工具调用的模型后无需改图
+1. **LLM 已是 `deepseek-flash`（2026-12-08）** → 原「`glm-5.4` 无原生 function calling，mixed 分支只能 `unavailable`」已消除，混合问题实测返回 `partial` 并带引用；但 mixed 分支的 `answer` 是嵌套 JSON 字符串（`open-issues.md` N7），且 `glm-5.4` 时期的测试记录尚未用新模型复测，见 `reports/llm-switch-deepseek.md`
 2. **`NEXT_PUBLIC_ENABLE_AGENT_V2_IN_CHATFLOW` 未确认** → 只影响 Studio 画布显示，不影响 API 与运行
 3. **触发器执行依赖 Celery worker** → webhook 返回 200 但无 run 记录
 4. Human Input 邮件投递需 SMTP

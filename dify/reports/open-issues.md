@@ -31,12 +31,14 @@
 
 | # | 问题 | 影响 | 证据 | 所需操作 |
 | --- | --- | --- | --- | --- |
-| N1 | **glm-5.4 无原生 function calling** | mixed 分支在本实例只能 `unavailable`；Agent 结构化输出（JSON Schema）也失败 | 最小探针失败；Agent 文本 `"I'll actually issue tool call now."` | 接入支持工具调用的模型（Dify 文档建议原生 tool-calling 模型或 Responses API）。图与 Agent 不需改 |
+| ~~N1~~ | ✅ 2026-12-08 已解决：LLM 由 `glm-5.4` 换为 `deepseek-flash`（关闭推理，支持工具调用）；图与 Agent 未改 | mixed 分支不再只能 `unavailable` | 真实 Service API：混合问题返回 `partial`，`evidence_refs` 两条 | 见 `llm-switch-deepseek.md`。原「Agent 结构化输出失败」的结论未用新模型复测，`declared outputs` 仍为空 |
 | N2 | `NEXT_PUBLIC_ENABLE_AGENT_V2_IN_CHATFLOW` 未确认 | Studio 画布可能不显示 Chatflow 内的 Agent 节点（不影响 API 与运行） | 本机 `docker.sock` 权限拒绝 | 在远端主机设置 web 容器 env 并重建 |
 | N3 | `verified_sources` 原用 `UUID()` 校验，而 `campus_versions.id` 是 bigint | PR #12 遗留：真实资料引用会被全部过滤 | `campus.sql:26`；旧测试用假 UUID | **已修**：`_platform_version_id()` 接受正整数 |
 | N4 | 合成语料 `version_id = demo-v1-…` 无 `campus_versions` 行 | 真实 FastAPI 流程中合成资料答复会降为 `no_evidence` | `test_real_synthetic_fixture_never_passes_authorization` | 预期行为；正式资料接入时由 `campus_indexing` 写入真实 id |
 | N5 | 教师图 `INSIGHTS_FMT` 同样读顶层 `doc_metadata` | 教师 Chatflow 的 evidence `version_id` 为空（与 C4 同根因） | `build_graphs.py` `INSIGHTS_FMT` | 教师端本轮不改动；下一轮同样修正 |
 | N6 | Dify 导入 Skill 时规范化 SKILL.md（去 `metadata.display-name`、改标题、精简描述） | 仓库 `.skill` 与导出 zip 的 sha256 不同 | 4 个 skill zip 字节数一致、hash 不同 | `dify/skills/exported/` 保存规范化版本；对应关系见 `student-complex-agent.md` |
+| N7 | mixed 分支 envelope 的 `answer` 是 Agent 输出的整段 JSON 字符串（嵌套 JSON） | 平台或前端若按纯文本展示，学生会看到 JSON 原文；N1 解决后才会出现 | `llm-switch-deepseek.md` 第 6 节：外层 `status=partial`，`answer` 里又含 `answer` / `status` / `evidence_refs` / `sub_questions` | `build_graphs.py` 的 `AGENT_PARSE` 把 `answer` 变量接在 `["agent", "text"]` 上，应改为取解析后的 `d["answer"]`；改后重新渲染并发布学生问答 |
+| N8 | DeepSeek 端点偶发 HTTP 200 空响应 | Dify 视为成功且正文为空 | 切换当天约 60 次直接调用中 13 次，成批出现，之后约 30 次未复现 | 正式接入前观察；必要时在节点上配置重试 |
 
 ## 0. 设计冲突已裁决
 
@@ -80,7 +82,7 @@
 | ~~A1~~ | ✅ 已解决：安装 `langgenius/agent@0.0.52` | 校园信息 Agent 已创建并发布（`01a24fc3`，API/Site 关闭） | `agent-providers` → FunctionCalling + ReAct | — |
 | A2 | 无网页搜索工具 | 「官方来源核验」Skill 只能比对平台登记，不能做真实网页核验 | 内置工具仅 `audio/code/time/webscraper` | 安装搜索插件会把**查询词**发到搜索服务商；需确认可接受的搜索源（校内 / Tavily / Bing） |
 | A3 | 无 vision / OCR | 扫描件 PDF 无法解析 | `/models/model-types/vision` → 400；无 OCR 插件 | 安装 OCR 插件或 vision 模型 |
-| A4 | LLM `glm-5.4` 端点归属未确认 | 学生问题全文发往该端点 | `openai_api_compatible` provider | 确认端点在校内；若在外部，这是最大的数据出口 |
+| A4 | LLM 端点在校外：2026-12-08 起为 `api.deepseek.com`（此前 `glm-5.4` 的端点归属未确认） | 学生问题全文发往该端点 | `openai_api_compatible` provider；`llm-switch-deepseek.md` | 按上方决定，开发结束后统一评估出域 |
 | A5 | Service API Key 无法通过 Console API 读取 | FastAPI 接入需明文 Key | Console 只能列出 Key 元数据 | 在 Studio 为 4 个应用各创建 Key，填入 `.env` / `compose.yaml` |
 | A6 | 触发器执行依赖 Celery worker | Webhook 返回 200 但 `workflow-runs` 为 0 | `POST /triggers/webhook/{id}` → success；`workflow-runs/count` → `total: 0` | 在远端主机 `docker compose ps` 确认 `worker` / `worker-beat` 运行；`celery inspect active_queues` 确认队列 |
 | A7 | `TRIGGER_URL` 未配 | webhook_url 前缀是 `http://localhost` | `webhook_url: "http://localhost/triggers/webhook/..."` | 设置为实例公网/校内地址 |
@@ -107,7 +109,7 @@
 | C4 | `retriever_resources` 在 `message_end` 中为空 | Answer 节点已加 `evidence` 变量；平台用 `evidence` 做复核 | 验证 Service API `chat-messages` 响应中 `retriever_resources` 是否填充 |
 | C5 | 个人业务状态分支无真实平台接口 | 输出固定「请前往官方入口」 | 平台提供授权查询接口后，用 HTTP 节点接入 |
 | C6 | 态势研判 end 节点直接读 `parse_report` 变量，走空分支时为空 | 平台按 `report_md` 判断 | 改为全部走 aggregator |
-| C7 | Ollama CPU 推理，单次问答 15–45s | 记录 P50/P95 | GPU 推理或换更快模型 |
+| C7 | Ollama CPU 推理，单次问答 15–45s（`glm-5.4` 时期） | 记录 P50/P95。换 `deepseek-flash` 后三类问题实测 3.8–9.4 s（`llm-switch-deepseek.md`） | GPU 推理或换更快模型 |
 | C8 | 知识库语料全为合成「演示｜」资料 | 冻结题集基于此 | 正式资料须经平台审核后索引入库 |
 
 ## D. 代码层面待办

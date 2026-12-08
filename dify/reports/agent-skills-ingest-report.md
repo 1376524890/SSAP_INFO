@@ -2,6 +2,8 @@
 
 记录日期：2026-12-07（第二轮追加「学生复杂问题 Agent」与「学生资料检索 Workflow Tool」）。实例：Dify 1.20.0 Community。
 
+> 2026-12-08 更新：两个 roster Agent 已按 `deepseek-flash` 重新发布（第 5 版）。本报告的结论是 `glm-5.4` 时期的，未用新模型复测；见 [llm-switch-deepseek.md](llm-switch-deepseek.md)。
+
 ## 第二轮新增：学生复杂问题 Agent + 学生资料检索工具
 
 | 能力 | 状态 | 证据 |

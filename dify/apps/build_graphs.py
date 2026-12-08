@@ -10,9 +10,10 @@ import sys
 
 MODEL = {
     "provider": "langgenius/openai_api_compatible/openai_api_compatible",
-    "name": "glm-5.4",
+    "name": "deepseek-flash",
     "mode": "chat",
-    "completion_params": {"temperature": 0},
+    # On this instance deepseek-flash is registered with thinking switched off; 4096 leaves room for long answers.
+    "completion_params": {"temperature": 0, "max_tokens": 4096},
 }
 RERANK = {
     "reranking_provider_name": "langgenius/ollama/ollama",
@@ -338,12 +339,12 @@ STUDENT_AGENT_TASK = (
     "如果无法调用检索工具或工具报错，status 必须为 unavailable，answer 写「复杂问题处理服务暂不可用，请前往官方办事入口」，evidence_refs 为 []。"
 )
 
-# Declared outputs of the Agent node. glm-5.4 over an OpenAI-compatible endpoint
-# cannot satisfy Dify's structured-output schema (verified on this instance: even a
-# single required string output fails with "Exceeded maximum output retries"), so the
-# node declares no custom outputs and the downstream Code node parses the Agent's
-# free-form ``text`` as JSON. With a model that supports native tool calling the same
-# text contract holds; the schema layer is simply not enforced by the node.
+# Declared outputs of the Agent node: none. The downstream Code node parses the Agent's
+# free-form ``text`` as JSON. The text contract was introduced because the previous LLM
+# (glm-5.4) could not satisfy Dify's structured-output schema on this instance (even a
+# single required string output failed with "Exceeded maximum output retries"). With
+# deepseek-flash that schema layer has not been re-verified for the Agent node, so the
+# node still declares no custom outputs.
 STUDENT_AGENT_DECLARED_OUTPUTS = []
 
 AGENT_PARSE = r'''import json, re

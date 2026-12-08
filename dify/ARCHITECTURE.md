@@ -34,7 +34,7 @@ flowchart TB
   end
 
   subgraph Ext["外部依赖"]
-    LLM["glm-5.4<br/>(OpenAI-compatible · 无原生 tool calling)"]
+    LLM["deepseek-flash<br/>(OpenAI-compatible · 关闭推理 · 支持工具调用)"]
     EMB["bge-m3 / bge-reranker-base<br/>(Ollama CPU)"]
     BIZ["平台统计接口<br/>(匿名汇总)"]
   end
@@ -87,7 +87,7 @@ flowchart LR
 
 | 数据 | 去向 | 不去向 |
 | --- | --- | --- |
-| 学生问题文本 | Dify Chatflow → glm-5.4；mixed 时子问题经 Workflow Tool | 不传学号、姓名、会话令牌 |
+| 学生问题文本 | Dify Chatflow → `deepseek-flash`（端点 `api.deepseek.com`，在校外）；mixed 时子问题经 Workflow Tool | 不传学号、姓名、会话令牌 |
 | Dify `user` 字段 | 按账号+应用隔离的随机 UUID（`dify_end_users`） | 不用登录名哈希 |
 | 检索结果 | Answer envelope → FastAPI 按 `version_id`（bigint）复核授权后才展示 | 不直接信任 Dify 输出 |
 | Agent 产出 | 只能引用 Workflow Tool 返回的 `version_id`；声称有依据但无引用 → 降 `no_evidence` | 不自行生成编号或政策内容 |
@@ -105,13 +105,15 @@ flowchart LR
 
 | 应用 | 类型 | 状态 | Dify ID | 仓库文件 |
 | --- | --- | --- | --- | --- |
-| 智汇学工-学生统一问答 | advanced-chat | ✅ 已发布 `4b8fa250` | `7fd21722-0c59-4523-ae47-f45584edf9f4` | `dify/apps/student-qa.app.yaml` |
+| 智汇学工-学生统一问答 | advanced-chat | ✅ 已发布 `62e3b3af`（2026-12-08 因 LLM 切换重新发布） | `7fd21722-0c59-4523-ae47-f45584edf9f4` | `dify/apps/student-qa.app.yaml` |
 | 智汇学工-学生资料检索工具 | workflow + workflow tool | ✅ 已发布并发布为工具 | `cdf30c8d-8ceb-4869-aa90-283fcf2b4f3a` | `dify/apps/student-retrieval.app.yaml` |
-| 智汇学工-学生复杂问题 Agent | agent (roster) | ✅ 已发布快照 `01a25025`；`enable_api=false` `enable_site=false` | `01a2500b-add2-7320-9bfe-58d35dd69973` | `dify/apps/student-complex-agent.app.yaml`（真实导出）+ `student-complex-agent.md` |
-| 智汇学工-教师工作助手 | advanced-chat | ✅ 已发布（本轮未改） | `6c0acf4e-d20c-4ba4-a2a4-da87fbee0ce7` | `dify/apps/staff-assistant.app.yaml` |
-| 智汇学工-定期态势研判 | workflow + trigger | ✅ 已发布；执行待 Celery worker | `df1653ab-d93e-40c7-8ea7-aa14e59501e0` | `dify/apps/scheduled-insights.app.yaml` |
-| 智汇学工-资料入库审核 | workflow + human-input | ✅ 已发布 | `6f31a960-f012-4d69-a7b0-73fbdf275bf2` | `dify/apps/ingest-review.app.yaml` |
-| 智汇学工-校园信息 Agent | agent (roster) | ✅ 已发布 v3；API/Site 关闭（本轮未改） | `01a24fc3-7fb5-7179-b8bc-92bb3e175fd0` | `dify/skills/*.skill`（7 个） |
+| 智汇学工-学生复杂问题 Agent | agent (roster) | ✅ 已发布快照 `01a253be`（v5）；`enable_api=false` `enable_site=false` | `01a2500b-add2-7320-9bfe-58d35dd69973` | `dify/apps/student-complex-agent.app.yaml`（切换前的真实导出）+ `student-complex-agent.md` |
+| 智汇学工-教师工作助手 | advanced-chat | ✅ 已发布（2026-12-08 因 LLM 切换重新发布） | `6c0acf4e-d20c-4ba4-a2a4-da87fbee0ce7` | `dify/apps/staff-assistant.app.yaml` |
+| 智汇学工-定期态势研判 | workflow + trigger | ✅ 已发布（2026-12-08 因 LLM 切换重新发布）；执行待 Celery worker | `df1653ab-d93e-40c7-8ea7-aa14e59501e0` | `dify/apps/scheduled-insights.app.yaml` |
+| 智汇学工-资料入库审核 | workflow + human-input | ✅ 已发布（2026-12-08 因 LLM 切换重新发布） | `6f31a960-f012-4d69-a7b0-73fbdf275bf2` | `dify/apps/ingest-review.app.yaml` |
+| 智汇学工-校园信息 Agent | agent (roster) | ✅ 已发布 v5；API/Site 关闭 | `01a24fc3-7fb5-7179-b8bc-92bb3e175fd0` | `dify/skills/*.skill`（7 个） |
+
+实例的 LLM 自 2026-12-08 起为 `deepseek-flash`（关闭推理），`glm-5.4` 已移除；上表 4 个含模型的应用与 2 个 Agent 随之重新发布，见 [reports/llm-switch-deepseek.md](reports/llm-switch-deepseek.md)。
 
 ## 知识库清单
 

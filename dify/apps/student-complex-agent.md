@@ -2,6 +2,8 @@
 
 Agent 导出文件 `student-complex-agent.app.yaml` 来自 Dify 1.20.0 **真实导出**（`GET /console/api/apps/9bde9284-…/export?include_secret=false`，format `dify.roster-agent` v1）。`app.yaml` 6716 字节，sha256 `601360851175b4b05ab81f99bf5fd49ab0f7e72b9b4335debce215fd983c4d3b`，与导出包内 `manifest.yaml` 记录一致。
 
+> 该导出是 LLM 切换前的快照（`01a25025`，模型 `glm-5.4`）。实例自 2026-12-08 起只有 `deepseek-flash`，Agent 现行快照为 `01a253be-ce5c-7e94-b10a-af825cada148`（v5）；本文件尚未按新快照重新导出，重新导出后需同步更新上面的 sha256 与下表。见 [../reports/llm-switch-deepseek.md](../reports/llm-switch-deepseek.md)。
+
 > Dify 的 Agent DSL **不内嵌 Skill 文件**：导出包把 Skill 作为独立条目（`s_00000N.zip`），`app.yaml` 里只保留 `file_id` 引用与 `hash`。下表记录每个引用对应的仓库源文件，导入时需另行添加。
 
 ## Agent 标识
@@ -11,8 +13,8 @@ Agent 导出文件 `student-complex-agent.app.yaml` 来自 Dify 1.20.0 **真实�
 | 名称 | 智汇学工-学生复杂问题 Agent |
 | Agent ID | `01a2500b-add2-7320-9bfe-58d35dd69973` |
 | backing app | `9bde9284-d42d-44de-a378-ac4426adfb3f` |
-| 发布快照 | `01a25025-4c95-7363-bb89-23101412961e`（v2） |
-| 模型 | `glm-5.4` / `langgenius/openai_api_compatible` |
+| 发布快照 | `01a253be-ce5c-7e94-b10a-af825cada148`（v5，2026-12-08）；导出文件对应 `01a25025-4c95-7363-bb89-23101412961e` |
+| 模型 | `deepseek-flash` / `langgenius/openai_api_compatible`（2026-12-08 起；导出文件里是切换前的 `glm-5.4`） |
 | 对外访问 | `enable_api: false`，`enable_site: false`（仅由学生 Chatflow 的 `agent` 节点内部调用） |
 | 知识库 | **无**（`knowledge.sets: []`）——所有检索经 Workflow Tool |
 
@@ -47,7 +49,7 @@ Dify 导入时会把 SKILL.md **规范化**（去掉 frontmatter 的 `metadata.d
 | 节点数据 | `agent_binding: {binding_type: roster_agent, agent_id: 01a2500b…}`（`dify/apps/agent-binding.json`） |
 | DB 绑定 | `WorkflowAgentNodeBinding 01a25017-f8ce-7473-8c6b-a172d21d4bbb`，`soul_lock: roster_agent_shared_version` |
 | 节点任务 | `STUDENT_AGENT_TASK`（`build_graphs.py`），含 `{{#pe_mixed.sub_questions#}}` 引用 → 自动派生 `previous_node_output_refs` |
-| declared outputs | 无（glm-5.4 无法通过 JSON Schema 校验；下游 Code 节点从 `text` 解析 JSON） |
+| declared outputs | 无（沿用 `glm-5.4` 时期的文本契约：下游 Code 节点从 `text` 解析 JSON；`deepseek-flash` 下结构化输出层未重新验证） |
 
 ## 导入步骤（其他工作空间）
 

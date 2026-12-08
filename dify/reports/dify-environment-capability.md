@@ -18,7 +18,7 @@ Workspace：`ssap-qa-admin's Workspace`（`98873227-d4d9-4fb9-8669-e672ae548d7a`
 
 | 类型 | Provider | 模型 | 状态 |
 | --- | --- | --- | --- |
-| LLM | `langgenius/openai_api_compatible` | `glm-5.4` | active |
+| LLM | `langgenius/openai_api_compatible` | `deepseek-flash`（2026-12-08 起，关闭推理；原 `glm-5.4` 已移除，见 `llm-switch-deepseek.md`） | active |
 | text-embedding | `langgenius/ollama` | `bge-m3` | active |
 | rerank | `langgenius/ollama` | `bge-reranker-base`, `bge-reranker-v2-m3` | active |
 | vision / moderation / tts / speech2text | — | **无** | 空 |
@@ -93,10 +93,10 @@ app.yaml        # version: 0.7.0, kind: app, app/site/dependencies/workflow
 | --- | --- | --- |
 | 无网页搜索工具 | 「官方来源核验」Skill 无法执行 | 安装搜索插件会向搜索服务商发送查询词；或改用校内可访问的搜索源 |
 | 无 vision / OCR | 扫描件 PDF 无法解析 | 安装 OCR 插件或 vision 模型 |
-| LLM `glm-5.4` 端点归属未确认 | 学生问题全文发往该端点 | 确认端点是否在校内 |
+| LLM 端点在校外（2026-12-08 起为 `api.deepseek.com`；此前 `glm-5.4` 端点归属未确认） | 学生问题全文发往该端点 | 按决定在开发结束后统一评估出域（`open-issues.md` A4） |
 | Service API Key 无法通过 Console API 读取 | FastAPI 接入需明文 Key | 在 Studio 手动为每个应用创建 Key，或提供 Workspace PAT |
 | Console 会话有时效 | 浏览器会话过期后需重新登录 | 本次会话在 2026-12-07 08:20 左右过期 |
-| Ollama CPU 推理 | 单次问答 15–45s | 生产需 GPU 或换更快模型 |
+| Ollama CPU 推理 | 单次问答 15–45s（`glm-5.4` 时期）；换 `deepseek-flash` 后三类问题实测 3.8–9.4 s | 生产需 GPU 或换更快模型 |
 
 ## 8. 实证发现（Dify 1.20.0 行为，影响后续设计）
 

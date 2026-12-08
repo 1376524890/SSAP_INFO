@@ -3,6 +3,8 @@
 记录日期：2026-12-07（第二轮，学生端 Chatflow 与 Agent 深度整合）。环境：Dify 1.20.0 Community，glm-5.4 / bge-m3 / bge-reranker-base（Ollama CPU）。
 所有结果来自真实 Dify Console API 调用、draft-run SSE 与 **真实 Service API（`/v1/chat-messages`）**，无模拟接口。学生 Chatflow 详情见 `student-chatflow-run-log.md`，Service API 契约见 `service-api-contract.md`。
 
+> 2026-12-08 更新：实例的 LLM 已换为 `deepseek-flash`，含模型的应用已重新发布。本报告的结果是 `glm-5.4` 时期的，未用新模型复测；见 [llm-switch-deepseek.md](llm-switch-deepseek.md)。
+
 ## 1. 执行总览
 
 | 项目 | 结果 |

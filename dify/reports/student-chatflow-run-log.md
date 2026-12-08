@@ -5,6 +5,8 @@
 运行方式：`POST /console/api/apps/{id}/advanced-chat/workflows/draft/run`，SSE；以及真实 `POST /v1/chat-messages`（blocking）。
 模型：`glm-5.4`（openai_api_compatible，无原生 function calling）；Embedding `bge-m3`；Rerank `bge-reranker-base`；全部 Ollama CPU。
 
+> 2026-12-08 更新：实例的 LLM 已换为 `deepseek-flash`，学生问答已按新模型重新发布（`62e3b3af`）。本记录的数字是 `glm-5.4` 时期的结果，未用新模型复测；见 [llm-switch-deepseek.md](llm-switch-deepseek.md)。
+
 ## 图结构（19 节点 / 25 边）
 
 ```

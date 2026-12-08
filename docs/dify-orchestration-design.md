@@ -108,7 +108,7 @@ flowchart LR
 
 冻结 12 题 + 新增 10 题：分类 12/12（冻结题），六种状态 6/6，`conflict` 由同范围口径冲突语料触发，多轮澄清后补充事项可正确分类。详见 `dify/reports/student-chatflow-run-log.md`。
 
-**模型限制**：实例唯一的 LLM `glm-5.4` 没有原生 function calling，Agent 节点无法实际调用 Workflow Tool，mixed 分支按契约返回 `unavailable`（零引用、固定文案）。Agent 节点、roster 绑定、沙箱、工具绑定、结构化输出层均已验证可用；换用支持工具调用的模型即可，无需改图。
+**模型**：实例的 LLM 于 2026-12-08 由 `glm-5.4` 换为 `deepseek-flash`（关闭推理，支持工具调用）。换模型前 Agent 节点无法实际调用 Workflow Tool，mixed 分支按契约返回 `unavailable`（零引用、固定文案）；换模型后经真实 Service API 实测，混合问题返回 `partial` 并带回两个事项的引用。切换前 Agent 节点、roster 绑定、沙箱、工具绑定、结构化输出层均已验证可用，图未改动。本节其余实测数字是 `glm-5.4` 时期的结果，尚未用新模型复测；切换配置与实测见 [LLM 切换记录](../dify/reports/llm-switch-deepseek.md)。
 
 ### 4.4 已实证的 Dify 1.20.0 行为
 

@@ -132,10 +132,11 @@ workflow:
         selected: false
         model: &id002
           provider: langgenius/openai_api_compatible/openai_api_compatible
-          name: glm-5.4
+          name: deepseek-flash
           mode: chat
           completion_params:
             temperature: 0
+            max_tokens: 4096
         query_variable_selector:
         - start
         - sys.query
