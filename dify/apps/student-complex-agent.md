@@ -1,4 +1,6 @@
-# 学生复杂问题 Agent：Skills 与工具对应关系
+# 学生复杂问题 Agent 的历史导出记录
+
+本页记录初版配置。当前导入和绑定说明见 [Dify 导入说明](../README.md)。旧 YAML 与规范化 Skill 副本保留在历史提交 `a15db3f`。
 
 Agent 导出文件 `student-complex-agent.app.yaml` 来自 Dify 1.20.0 **真实导出**（`GET /console/api/apps/9bde9284-…/export?include_secret=false`，format `dify.roster-agent` v1）。`app.yaml` 6716 字节，sha256 `601360851175b4b05ab81f99bf5fd49ab0f7e72b9b4335debce215fd983c4d3b`，与导出包内 `manifest.yaml` 记录一致。
 

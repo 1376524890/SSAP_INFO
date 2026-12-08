@@ -6,6 +6,7 @@ repo as a generated artefact means it can be diffed and re-imported; the
 sha256 printed by Dify's manifest.yaml is recorded in the run log for
 reconciliation.
 """
+import argparse
 import hashlib
 import json
 import sys
@@ -15,62 +16,33 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from build_graphs import (  # noqa: E402
-    FEATURES, INSIGHTS_ENV_VARS, STAFF_ENV_VARS, ingest_review_graph, insights_report_graph,
-    staff_graph, student_agent_soul, student_graph, student_retrieval_graph,
+    FEATURES, STAFF_ENV_VARS, ingest_review_graph, insights_report_graph,
+    staff_graph, staff_insights_graph, staff_retrieval_graph, student_graph, student_retrieval_graph, topic_analysis_graph,
 )
 
 APPS = {
-    "student-qa": {
-        "name": "智汇学工-学生统一问答",
-        "description": "学生问答调度中心：Question Classifier（唯一分类，8 类）→ 分支 Knowledge Retrieval → LLM；"
-                       "mixed → 学生复杂问题 Agent（通过 Workflow Tool 检索）；clarify/personal 固定答复不调用模型。"
-                       "六种答复状态：answered/clarify/partial/conflict/no_evidence/unavailable。",
-        "mode": "advanced-chat",
-        "icon": "🎓", "icon_background": "#E0F2FE",
-        "dify_app_id": "7fd21722-0c59-4523-ae47-f45584edf9f4",
-        "graph": student_graph,
-    },
-    "student-retrieval": {
-        "name": "智汇学工-学生资料检索工具",
-        "description": "学生复杂问题 Agent 的检索工具：Start → If-Else 选类别 → Knowledge Retrieval（仅四个学生知识库）→ 规范化资料 → Output。"
-                       "输出 version_id/document_id/title/category/department/role/content/score。",
-        "mode": "workflow",
-        "icon": "🔎", "icon_background": "#ECFDF5",
-        "dify_app_id": "",
-        "graph": student_retrieval_graph,
-    },
-    "staff-assistant": {
-        "name": "智汇学工-教师工作助手",
-        "description": "教师工作助手：政策与工作资料检索 + 匿名统计指标（只读 token）。",
-        "mode": "advanced-chat",
-        "icon": "🧑‍🏫", "icon_background": "#FEF3C7",
-        "dify_app_id": "6c0acf4e-d20c-4ba4-a2a4-da87fbee0ce7",
-        "graph": staff_graph,
-        "env_vars": STAFF_ENV_VARS,
-    },
-    "scheduled-insights": {
-        "name": "智汇学工-定期态势研判",
-        "description": "每周定时或 Webhook 触发：调用平台匿名统计接口 → LLM 分析 → 结构化报告。数字只来自平台统计。",
-        "mode": "workflow",
-        "icon": "📈", "icon_background": "#DCFCE7",
-        "dify_app_id": "df1653ab-d93e-40c7-8ea7-aa14e59501e0",
-        "graph": insights_report_graph,
-        "env_vars": INSIGHTS_ENV_VARS,
-    },
-    "ingest-review": {
-        "name": "智汇学工-资料入库审核",
-        "description": "平台提交资料 → 提取要素 → 字段校验 → Human Input 人工审核 → 输出审核建议。只提建议，不直接发布。",
-        "mode": "workflow",
-        "icon": "📥", "icon_background": "#EDE9FE",
-        "dify_app_id": "6f31a960-f012-4d69-a7b0-73fbdf275bf2",
-        "graph": ingest_review_graph,
-    },
+    "student-retrieval": ("学生资料检索工具", "workflow", "🔎", "#ECFDF5", student_retrieval_graph, None),
+    "staff-retrieval": ("教师资料检索工具", "workflow", "🔎", "#ECFDF5", staff_retrieval_graph, None),
+    "staff-insights": ("匿名统计查询工具", "workflow", "📊", "#DCFCE7", staff_insights_graph, None),
+    "topic-analysis": ("专题研判工具", "workflow", "📈", "#DCFCE7", topic_analysis_graph, "insights"),
+    "student-qa": ("学生统一问答", "advanced-chat", "🎓", "#E0F2FE", student_graph, "student"),
+    "staff-assistant": ("教师工作助手", "advanced-chat", "🧑‍🏫", "#FEF3C7", staff_graph, "staff"),
+    "ingest-review": ("资料入库审核", "workflow", "📥", "#EDE9FE", ingest_review_graph, "info"),
+    "scheduled-insights": ("定期态势研判", "workflow", "📈", "#DCFCE7", insights_report_graph, "insights"),
 }
 
 
-def render(key, agent_binding=None):
-    meta = APPS[key]
-    graph = meta["graph"](agent_binding) if key == "student-qa" else meta["graph"]()
+def render(key, bindings=None):
+    name, mode, icon, background, builder, binding_key = APPS[key]
+    name = f"智汇学工-{name}"
+    meta = {"name": name, "mode": mode, "icon": icon, "icon_background": background,
+            "description": name + "（Agent 调度联调）", "env_vars": STAFF_ENV_VARS if mode == "workflow" else []}
+    entry = (bindings or {}).get(binding_key)
+    graph = builder(entry) if binding_key else builder()
+    for node in graph["nodes"]:
+        data = node["data"]
+        if data["type"] == "agent" and not (data.get("agent_binding") or {}).get("agent_id"):
+            data.pop("agent_binding", None)
     # Workflow apps carry an empty features block; chat features only apply to advanced-chat.
     features = FEATURES if meta["mode"] == "advanced-chat" else {}
     doc = {
@@ -111,15 +83,25 @@ def render(key, agent_binding=None):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="生成或核对 Dify 1.20.0 应用 DSL")
+    parser.add_argument("keys", metavar="APP", nargs="*", help="应用名，可选值为 " + "、".join(APPS))
+    parser.add_argument("--check", action="store_true", help="核对现有文件")
+    args = parser.parse_args()
+    unknown = set(args.keys) - APPS.keys()
+    if unknown:
+        parser.error("未知应用：" + "、".join(sorted(unknown)))
+
     out_dir = Path(__file__).resolve().parent
     binding_file = out_dir / "agent-binding.json"
-    # The roster binding is created server-side (agent-composer API); its node
-    # fields are kept next to the DSL so the rendered graph matches the published one.
-    binding = json.loads(binding_file.read_text(encoding="utf-8")) if binding_file.exists() else None
-    for key in (sys.argv[1:] or list(APPS)):
-        doc, meta = render(key, binding if key == "student-qa" else None)
+    bindings = json.loads(binding_file.read_text(encoding="utf-8"))
+    for key in (args.keys or APPS):
+        doc, _ = render(key, bindings)
         text = yaml.safe_dump(doc, allow_unicode=True, sort_keys=False, width=1000)
         target = out_dir / f"{key}.app.yaml"
-        target.write_text(text, encoding="utf-8")
+        if args.check:
+            if not target.exists() or target.read_text(encoding="utf-8") != text:
+                raise SystemExit(f"{target.name} 与画布定义不一致")
+        else:
+            target.write_text(text, encoding="utf-8")
         digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
-        print(f"{target.name}: {len(text)} bytes sha256={digest[:16]}… dify_app_id={meta['dify_app_id']}")
+        print(f"{target.name} sha256={digest}")

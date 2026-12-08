@@ -1,34 +1,40 @@
-# 智汇学工 · Dify 调度中心交付物
+# 智汇学工 Dify 1.20.0
 
-所有应用在 Dify 1.20.0 实例上**真实创建、测试、发布**。DSL 由 `apps/build_graphs.py` 生成，可 diff、可重新导入。
+仓库中的 `apps/*.app.yaml` 是从当前画布代码生成的联调配置。工作室中的发布版本由部署端管理，发布历史见本文末尾及 `reports/`。
 
-## 目录
+## WebUI 导入
 
-| 路径 | 内容 |
+在 Dify 工作室选择「创建 → 导入 DSL 文件」。逐个导入 `apps/` 中的 YAML。先在测试工作空间创建应用，使用合成资料验证。
+
+| 应用文件 | 用途或依赖 |
 | --- | --- |
-| `ARCHITECTURE.md` | 完整架构图、数据边界、应用与知识库清单 |
-| `API.md` | FastAPI ↔ Dify 接入说明（配置、请求链路、接口契约、边界） |
-| `apps/build_graphs.py` | 5 个应用的图定义 + Agent Soul 构建器（唯一真相源） |
-| `apps/render_dsl.py` | 从 build_graphs 渲染 `app.yaml`（Dify DSL 0.7.0） |
-| `apps/*.app.yaml` | 已发布应用的 DSL；`student-complex-agent.app.yaml` 是 Dify **真实导出**（sha256 与 manifest 一致） |
-| `apps/agent-binding.json` | 学生 Chatflow 的 Agent 节点 roster 绑定（渲染 DSL 时注入） |
-| `apps/student-complex-agent.md` | Agent 的 Skills / 工具对应关系与导入步骤 |
-| `knowledge/README.md` | 知识库配置、元数据字段、语料映射、检索验收用例 |
-| `knowledge/fixtures/*.md` | 12 份合成语料（全虚构，「演示｜」前缀；含 1 份口径冲突样本） |
-| `skills/*/SKILL.md` + `*.skill` | 7 个可复用 Skill（Anthropic Skills 规范，已导入 Dify） |
-| `skills/exported/*/SKILL.md` | Dify 导入时规范化后的版本（与 Agent 导出包一致） |
-| `reports/dify-environment-capability.md` | Dify 1.20.0 功能清单与可用性（附 API/源码证据） |
-| `reports/dynamic-test-report.md` | 动态测试报告（冻结题集、性能、迭代记录） |
-| `reports/student-chatflow-run-log.md` | 学生 Chatflow 运行记录（12 冻结题 + 10 新题，性能对比） |
-| `reports/service-api-contract.md` | Chatflow Service API 真实响应结构与 FastAPI 解析契约 |
-| `reports/insights-workflow-run-log.md` | 态势研判 Workflow 运行记录 |
-| `reports/agent-skills-ingest-report.md` | Agent / Skills / 资料入库验证报告 |
-| `reports/open-issues.md` | 未解决问题清单（含所需操作） |
-| `reports/llm-switch-deepseek.md` | LLM 切换记录（glm-5.4 → deepseek-flash，2026-12-08）：配置、实测、线上验证、未复测项 |
+| `student-retrieval.app.yaml` | 学生资料检索工具，绑定四类学生知识库，发布为 `student_material_retrieval` |
+| `staff-retrieval.app.yaml` | 教师资料检索工具，绑定学校政策和教师资料知识库，发布为 `teacher_material_retrieval` |
+| `staff-insights.app.yaml` | 匿名统计工具，发布为 `anonymous_insights_query` |
+| `topic-analysis.app.yaml` | 专题研判工具，绑定态势研判 Agent，发布为 `topic_insights_analysis` |
+| `student-qa.app.yaml` | 学生问答 Chatflow，绑定学生问答 Agent |
+| `staff-assistant.app.yaml` | 教师问答 Chatflow，绑定教师问答 Agent |
+| `ingest-review.app.yaml` | 资料入库审核，绑定信息 Agent，检查人工审核接收人 |
+| `scheduled-insights.app.yaml` | 定期态势研判，绑定态势研判 Agent，检查定时触发器 |
 
-实例的 LLM 自 2026-12-08 起只有 `deepseek-flash`（关闭推理），`glm-5.4` 已移除。下表版本号为切换后的现行版本，时间戳为 UTC。
+教师与研判 Agent 在仓库绑定表中尚无实际 ID，导入后在工作室选择目标 Agent。学生与信息 Agent 引用的是原 QA 工作空间 ID，跨工作空间导入时重新绑定。四个 Agent 的系统提示词见 [Agent 配置](apps/agent-prompts.md)，七个可上传 Skill 位于 `skills/*.skill`。在 Dify 配置 `deepseek-flash`、嵌入模型 `bge-m3` 和排序模型 `bge-reranker-base`。
 
-## 已发布应用
+工作流环境变量留空供部署填写。 `SSAP_API_BASE_URL` 是 Dify 容器可达的 FastAPI 地址；`SSAP_DIFY_TOKEN` 填平台接受的 token 部分；`SSAP_DEPARTMENT` 填定期研判使用的授权院系。教师检索按角色、发布状态、院系和岗位进行精确匹配，使用真实资料前需检查元数据和权限规则。
+
+`./start.sh` 启动平台与 PostgreSQL。Dify 工作室、模型实例、Agent、工具发布与密钥配置仍由目标 Dify 环境提供。现有 `scripts/dify_deploy.py` 依赖 QA 主机上的 `dify_admin.py`，当前仓库无法独立完成自动配置和联调。
+
+## 生成和核对 DSL
+
+安装 PyYAML 后运行：
+
+```bash
+python3 dify/apps/render_dsl.py
+python3 dify/apps/render_dsl.py --check
+```
+
+旧模型的学生复杂问题 Agent YAML 已从导入目录移除。历史导出及 Skill 的旧规范化副本可从历史提交取得，源 Skill 与上传包仍保留。Dify 工作空间的应用清理须先确认替代应用已发布且旧应用没有调用方。
+
+## 历史发布记录
 
 | 应用 | ID | 版本 |
 | --- | --- | --- |
@@ -39,25 +45,3 @@
 | 智汇学工-定期态势研判 | `df1653ab-d93e-40c7-8ea7-aa14e59501e0` | `68315d2f` / `2026-12-08 03:39:01` |
 | 智汇学工-资料入库审核 | `6f31a960-f012-4d69-a7b0-73fbdf275bf2` | `7a3f568b` / `2026-12-08 03:39:02` |
 | 智汇学工-校园信息 Agent | `01a24fc3-7fb5-7179-b8bc-92bb3e175fd0` | v5（快照 `01a253be`），受控内部（API/Site 关闭） |
-
-## 重新生成 DSL
-
-```bash
-python3 dify/apps/render_dsl.py            # 全部
-python3 dify/apps/render_dsl.py student-qa # 单个（自动注入 agent-binding.json）
-```
-
-依赖：`pyyaml`。导入 Dify：Studio → 导入 DSL → 选择 `.app.yaml`，或 `POST /console/api/apps/imports`。
-
-## 本地 AI 路径已删除
-
-`campus_router.py`、`campus_ai.py` 及其测试已移除。FastAPI 不再做分类、检索、生成；无 `DIFY_CHAT_*` 配置时问答返回 unavailable（CI 环境即如此）。
-
-## 剩余阻碍
-
-见 `reports/open-issues.md`。隐私保护按决定在开发结束后统一评估。
-
-1. **LLM 已是 `deepseek-flash`（2026-12-08）** → 原「`glm-5.4` 无原生 function calling，mixed 分支只能 `unavailable`」已消除，混合问题实测返回 `partial` 并带引用；但 mixed 分支的 `answer` 是嵌套 JSON 字符串（`open-issues.md` N7），且 `glm-5.4` 时期的测试记录尚未用新模型复测，见 `reports/llm-switch-deepseek.md`
-2. **`NEXT_PUBLIC_ENABLE_AGENT_V2_IN_CHATFLOW` 未确认** → 只影响 Studio 画布显示，不影响 API 与运行
-3. **触发器执行依赖 Celery worker** → webhook 返回 200 但无 run 记录
-4. Human Input 邮件投递需 SMTP

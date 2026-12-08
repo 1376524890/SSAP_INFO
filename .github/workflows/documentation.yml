@@ -17,3 +17,8 @@ jobs:
           set -euo pipefail
           gh api "repos/$GITHUB_REPOSITORY/tarball/$GITHUB_SHA" | tar -xz --strip-components=1
       - run: python3 scripts/check_docs.py
+      - name: Check generated Dify DSL
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install PyYAML==6.0.3
+          .venv/bin/python dify/apps/render_dsl.py --check

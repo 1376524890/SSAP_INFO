@@ -1,6 +1,6 @@
 app:
   name: 智汇学工-定期态势研判
-  description: 每周定时或 Webhook 触发：调用平台匿名统计接口 → LLM 分析 → 结构化报告。数字只来自平台统计。
+  description: 智汇学工-定期态势研判（Agent 调度联调）
   mode: workflow
   icon: 📈
   icon_background: '#DCFCE7'
@@ -37,22 +37,17 @@ workflow:
     name: SSAP_API_BASE_URL
     value_type: string
     value: ''
-    description: 平台 API 基础地址，如 https://ssap.example.edu
+    description: 平台 API 基础地址（Dify 容器可达），如 http://ssap_info-app-1:8080
   - id: env-ssap_dify_token
     name: SSAP_DIFY_TOKEN
     value_type: secret
     value: ''
-    description: 平台签发的只读统计 token
+    description: 平台签发的只读统计 token（token:院系）
   - id: env-ssap_department
     name: SSAP_DEPARTMENT
     value_type: string
     value: ''
-    description: 教师所在院系，用于统计范围
-  - id: env-ssap_report_period
-    name: SSAP_REPORT_PERIOD
-    value_type: string
-    value: ''
-    description: 报告周期标签，留空时由 start/end 推导
+    description: 该凭据对应的院系，用于统计范围
   features: {}
   graph:
     nodes:
@@ -84,6 +79,9 @@ workflow:
           on_minute: 0
           monthly_days:
           - 1
+        outputs:
+        - variable: period
+          value_type: string
     - id: trigger_webhook
       type: custom
       width: 244
@@ -110,20 +108,58 @@ workflow:
         - name: period
           type: string
           required: false
-          description: 统计周期说明，如 2026-W49
+          description: 统计周期说明，如 2026-W50 或 2026-12
+        - name: period_kind
+          type: string
+          required: false
+          description: weekly | monthly
         async_mode: true
         status_code: 200
         response_body: ''
         timeout: 30
+    - id: trigger_scope
+      type: custom
+      width: 244
+      height: 100
+      position:
+        x: 330
+        y: 300
+      positionAbsolute:
+        x: 330
+        y: 300
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: code
+        title: 归一触发参数
+        desc: ''
+        selected: false
+        code_language: python3
+        code: "def main(period: str, period_kind: str) -> dict:\n    kind = (period_kind or \"\").strip().lower()\n    return {\"period\": (period or \"\").strip()[:32], \"period_kind\": kind if kind in (\"weekly\", \"monthly\") else \"weekly\"}\n"
+        variables:
+        - variable: period
+          value_selector:
+          - trigger_webhook
+          - period
+        - variable: period_kind
+          value_selector:
+          - trigger_webhook
+          - period_kind
+        outputs:
+          period:
+            type: string
+          period_kind:
+            type: string
     - id: http_insights
       type: custom
       width: 244
       height: 140
       position:
-        x: 400
+        x: 600
         y: 300
       positionAbsolute:
-        x: 400
+        x: 600
         y: 300
       sourcePosition: right
       targetPosition: left
@@ -141,7 +177,9 @@ workflow:
             type: bearer
             api_key: '{{#env.SSAP_DIFY_TOKEN#}}'
         headers: 'Content-Type: application/json'
-        params: department:{{#env.SSAP_DEPARTMENT#}}
+        params: 'department:{{#env.SSAP_DEPARTMENT#}}
+
+          period:{{#trigger_scope.period_kind#}}'
         body:
           type: none
           data: []
@@ -149,15 +187,23 @@ workflow:
           max_connect_timeout: 10
           max_read_timeout: 60
           max_write_timeout: 10
+        retry_config:
+          max_retries: 2
+          retry_enabled: true
+          retry_interval: 1000
+          exponential_backoff:
+            enabled: false
+            max_interval: 5000
+            multiplier: 2
     - id: parse_insights
       type: custom
       width: 244
       height: 140
       position:
-        x: 740
+        x: 860
         y: 300
       positionAbsolute:
-        x: 740
+        x: 860
         y: 300
       sourcePosition: right
       targetPosition: left
@@ -168,17 +214,25 @@ workflow:
         desc: ''
         selected: false
         code_language: python3
-        code: "import json\n\ndef main(body: str, period: str) -> dict:\n    try:\n        data = json.loads(body) if body and body.strip().startswith(\"{\") else {}\n    except Exception:\n        data = {}\n    reports = data.get(\"reports\") or []\n    threshold = data.get(\"threshold\")\n    latest = reports[0] if reports else {}\n    topics = latest.get(\"topics\") or []\n    summary = {\n        \"period\": period,\n        \"start\": str(latest.get(\"start\", \"\")), \"end\": str(latest.get(\"end\", \"\")),\n        \"threshold\": threshold,\n        \"total\": latest.get(\"total\"),\n        \"topics\": [{\"topic\": t.get(\"topic\"), \"count\": t.get(\"count\"), \"change\": t.get(\"change\"), \"unanswered\": t.get(\"unanswered\"), \"sources\": t.get(\"sources\", [])} for t in topics],\n        \"prior_weeks_total\": [r.get(\"total\") for r in reports[1:]],\n        \"definitions\": data.get(\"definitions\", []),\n    }\n    return {\"summary\": json.dumps(summary, ensure_ascii=False),\
-          \ \"topic_count\": len(topics), \"total\": summary[\"total\"] or 0}\n"
+        code: "import json, re\n\ndef main(body: str, status_code: int, period: str, period_kind: str) -> dict:\n    try:\n        data = json.loads(body) if body and body.strip().startswith(\"{\") else {}\n    except Exception:\n        data = {}\n    code = int(status_code or 0)\n    if code != 200 or not isinstance(data, dict):\n        return {\"summary\": \"\", \"topic_count\": 0, \"total\": 0, \"scope_label\": \"\", \"numbers\": [], \"access\": \"denied\" if code == 403 else \"error\"}\n    reports = data.get(\"reports\") or []\n    threshold = data.get(\"threshold\")\n    latest = reports[0] if reports else {}\n    topics = latest.get(\"topics\") or []\n    nums = set()\n    def collect(x):\n        if isinstance(x, bool):\n            return\n        if isinstance(x, (int, float)):\n            nums.add(str(x))\n        elif isinstance(x, dict):\n            for v in x.values():\n                collect(v)\n        elif isinstance(x, list):\n            for v in x:\n            \
+          \    collect(v)\n    collect(reports)\n    summary = {\n        \"period_kind\": period_kind or \"weekly\", \"period\": period,\n        \"start\": str(latest.get(\"start\", \"\")), \"end\": str(latest.get(\"end\", \"\")),\n        \"threshold\": threshold, \"total\": latest.get(\"total\"),\n        \"topics\": [{\"topic\": t.get(\"topic\"), \"count\": t.get(\"count\"), \"change\": t.get(\"change\"), \"unanswered\": t.get(\"unanswered\"), \"sources\": t.get(\"sources\", [])} for t in topics],\n        \"prior_periods_total\": [r.get(\"total\") for r in reports[1:]],\n        \"definitions\": data.get(\"definitions\", []),\n    }\n    return {\"summary\": json.dumps(summary, ensure_ascii=False), \"topic_count\": len(topics), \"total\": summary[\"total\"] or 0,\n            \"scope_label\": \"\", \"numbers\": sorted(nums, key=lambda s: (len(s), s)), \"access\": \"granted\"}\n"
         variables:
         - variable: body
           value_selector:
           - http_insights
           - body
+        - variable: status_code
+          value_selector:
+          - http_insights
+          - status_code
         - variable: period
           value_selector:
-          - env
-          - SSAP_REPORT_PERIOD
+          - trigger_scope
+          - period
+        - variable: period_kind
+          value_selector:
+          - trigger_scope
+          - period_kind
         outputs:
           summary:
             type: string
@@ -186,15 +240,21 @@ workflow:
             type: number
           total:
             type: number
+          scope_label:
+            type: string
+          numbers:
+            type: array[string]
+          access:
+            type: string
     - id: guard
       type: custom
       width: 244
       height: 160
       position:
-        x: 1080
+        x: 1120
         y: 300
       positionAbsolute:
-        x: 1080
+        x: 1120
         y: 300
       sourcePosition: right
       targetPosition: left
@@ -218,80 +278,253 @@ workflow:
             - topic_count
         isInIteration: false
         isInLoop: false
-    - id: llm
+    - id: agent
       type: custom
       width: 244
-      height: 200
+      height: 220
       position:
-        x: 1420
-        y: 220
+        x: 1400
+        y: 240
       positionAbsolute:
-        x: 1420
-        y: 220
+        x: 1400
+        y: 240
       sourcePosition: right
       targetPosition: left
       selected: false
       data:
-        type: llm
-        title: 生成态势研判报告
+        type: agent
+        title: 态势研判 Agent
         desc: ''
         selected: false
-        model:
-          provider: langgenius/openai_api_compatible/openai_api_compatible
-          name: deepseek-flash
-          mode: chat
-          completion_params:
-            temperature: 0
-            max_tokens: 4096
-        context:
+        version: '2'
+        agent_node_kind: dify_agent
+        agent_task: '统计周期：{{#parse_insights.summary#}}
+
+
+          平台匿名统计摘要（数字只能来自这里，threshold 以下不单列）：
+
+          {{#parse_insights.summary#}}
+
+
+          按照你的工作方法输出本周期的态势研判报告。'
+        agent_declared_outputs:
+        - id: null
+          name: report_md
+          type: string
+          description: Markdown 研判报告，400 字以内，含小标题：统计周期、主要趋势、变化情况、热点议题、来源覆盖情况、关联政策、待核实事项、工作参考建议
+          required: true
+          file: null
+          array_item: null
+          children: []
+          check: null
+          failure_strategy:
+            retry:
+              enabled: true
+              max_retries: 2
+              retry_interval_ms: 500
+            on_failure: fail_branch
+            default_value: null
+        - id: null
+          name: trends
+          type: array
+          description: 主要趋势
+          required: false
+          file: null
+          array_item:
+            type: string
+            description: null
+            children: []
+          children: []
+          check: null
+          failure_strategy:
+            retry:
+              enabled: true
+              max_retries: 2
+              retry_interval_ms: 500
+            on_failure: fail_branch
+            default_value: null
+        - id: null
+          name: hot_topics
+          type: array
+          description: 热点议题
+          required: false
+          file: null
+          array_item:
+            type: string
+            description: null
+            children: []
+          children: []
+          check: null
+          failure_strategy:
+            retry:
+              enabled: true
+              max_retries: 2
+              retry_interval_ms: 500
+            on_failure: fail_branch
+            default_value: null
+        - id: null
+          name: to_verify
+          type: array
+          description: 待核实事项，每条说明需要哪个部门核实什么
+          required: false
+          file: null
+          array_item:
+            type: string
+            description: null
+            children: []
+          children: []
+          check: null
+          failure_strategy:
+            retry:
+              enabled: true
+              max_retries: 2
+              retry_interval_ms: 500
+            on_failure: fail_branch
+            default_value: null
+        - id: null
+          name: suggestions
+          type: array
+          description: 工作参考建议，措辞为参考而非指令
+          required: false
+          file: null
+          array_item:
+            type: string
+            description: null
+            children: []
+          children: []
+          check: null
+          failure_strategy:
+            retry:
+              enabled: true
+              max_retries: 2
+              retry_interval_ms: 500
+            on_failure: fail_branch
+            default_value: null
+        - id: null
+          name: metrics_used
+          type: array
+          description: 引用的统计字段，格式 topic.count / topic.change / topic.unanswered / total
+          required: false
+          file: null
+          array_item:
+            type: string
+            description: null
+            children: []
+          children: []
+          check: null
+          failure_strategy:
+            retry:
+              enabled: true
+              max_retries: 2
+              retry_interval_ms: 500
+            on_failure: fail_branch
+            default_value: null
+        agent_output_routes:
           enabled: false
-        vision:
-          enabled: false
-        memory:
-          enabled: false
-          window:
-            enabled: false
-            size: 10
-        prompt_template:
-        - role: system
-          text: 你是智汇学工学工态势研判助手。输入是平台提供的匿名汇总统计（已做小样本合并，threshold 以下不单列）。严格只使用输入中的数字，不得推算、不得编造。输出 JSON 对象（不要 Markdown 代码块），字段：report_md（Markdown 报告，400 字以内，包含小标题：统计周期、主要趋势、变化情况、热点议题、来源覆盖情况、待核查问题、工作参考建议）、trends（主要趋势数组）、hot_topics（热点议题数组）、to_verify（待核查问题数组，每条须说明需要哪个部门核实什么）、suggestions（工作参考建议数组，措辞为参考而非指令）、metrics_used（引用的统计字段数组，格式 topic.count / topic.change / topic.unanswered / sources）。若 change 为 null 表示本周与上周来源覆盖不一致、不可比，须在报告中说明。
-        - role: user
-          text: 统计摘要：\n{{#parse_insights.summary#}}
-        structured_output:
-          enabled: false
+          routes: []
+        error_strategy: fail-branch
         retry_config:
-          enabled: false
+          max_retries: 0
+          retry_enabled: false
+          retry_interval: 0
           exponential_backoff:
             enabled: false
             max_interval: 10000
             multiplier: 2
-          max_retries: 1
-          retry_interval: 1000
-    - id: parse_report
+    - id: failed
       type: custom
       width: 244
-      height: 120
+      height: 80
       position:
-        x: 1760
-        y: 220
+        x: 1400
+        y: 520
       positionAbsolute:
-        x: 1760
-        y: 220
+        x: 1400
+        y: 520
       sourcePosition: right
       targetPosition: left
       selected: false
       data:
         type: code
-        title: 解析报告
+        title: Agent 失败
         desc: ''
         selected: false
         code_language: python3
-        code: "import json, re\n\ndef main(text: str) -> dict:\n    raw = (text or \"\").strip()\n    if raw.startswith(\"```\"):\n        raw = re.sub(r\"^```(?:json)?\\s*\", \"\", raw)\n        raw = re.sub(r\"\\s*```$\", \"\", raw)\n    s, e = raw.find(\"{\"), raw.rfind(\"}\")\n    out = {\"report_md\": \"\", \"trends\": [], \"hot_topics\": [], \"to_verify\": [], \"suggestions\": [], \"metrics_used\": []}\n    if 0 <= s < e:\n        try:\n            d = json.loads(raw[s:e + 1])\n        except Exception:\n            d = None\n        if isinstance(d, dict):\n            out[\"report_md\"] = (d.get(\"report_md\") or \"\").strip()\n            for k in (\"trends\", \"hot_topics\", \"to_verify\", \"suggestions\", \"metrics_used\"):\n                v = d.get(k)\n                if isinstance(v, list):\n                    out[k] = [str(x)[:200] for x in v][:20]\n    if not out[\"report_md\"]:\n        out[\"report_md\"] = \"态势研判生成失败：模型未返回有效报告。\"\n    return out\n"
+        code: "import json\n\ndef main(error_message: str) -> dict:\n    envelope = {\"answer\": \"问答服务暂不可用，请前往官方办事入口。\", \"status\": \"unavailable\", \"route\": \"\",\n                \"pending_fields\": [], \"evidence\": [], \"sub_questions\": [], \"metrics_used\": [], \"citations\": []}\n    return {\"answer\": envelope[\"answer\"], \"status\": \"unavailable\", \"route\": \"\", \"pending_fields\": [],\n            \"evidence\": [], \"sub_questions\": [], \"metrics_used\": [], \"citations\": [],\n            \"envelope\": json.dumps(envelope, ensure_ascii=False)}\n"
         variables:
-        - variable: text
+        - variable: error_message
           value_selector:
-          - llm
-          - text
+          - agent
+          - error_message
+        outputs:
+          answer:
+            type: string
+          status:
+            type: string
+          route:
+            type: string
+          pending_fields:
+            type: array[string]
+          evidence:
+            type: array[object]
+          sub_questions:
+            type: array[string]
+          envelope:
+            type: string
+          metrics_used:
+            type: array[string]
+          citations:
+            type: array[number]
+    - id: verify
+      type: custom
+      width: 244
+      height: 160
+      position:
+        x: 1700
+        y: 240
+      positionAbsolute:
+        x: 1700
+        y: 240
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: code
+        title: 核对统计数字
+        desc: ''
+        selected: false
+        code_language: python3
+        code: "import re\n\ndef main(report_md: str, numbers: list, trends: list, hot_topics: list, to_verify: list, suggestions: list, metrics_used: list) -> dict:\n    allowed = set(str(n) for n in (numbers or []))\n    text = \" \".join([report_md or \"\"] + [str(x) for v in (trends, hot_topics, to_verify, suggestions, metrics_used) if isinstance(v, list) for x in v])\n    cited = set(re.findall(r\"(?<![\\w.])\\d+(?:\\.\\d+)?(?![\\w.])\", text))\n    # Years and day-of-month numbers are context, not statistics; only plain counts matter.\n    unverified = sorted(c for c in cited if c not in allowed and not re.fullmatch(r\"20\\d\\d\", c))\n    ok = len(unverified) == 0\n    s = lambda v: [str(x)[:200] for x in (v or [])][:20] if isinstance(v, list) else []\n    return {\"report_md\": (report_md or \"\").strip(), \"trends\": s(trends), \"hot_topics\": s(hot_topics),\n            \"to_verify\": s(to_verify), \"suggestions\": s(suggestions), \"metrics_used\": s(metrics_used),\n           \
+          \ \"numbers_verified\": ok, \"unverified_numbers\": unverified}\n"
+        variables:
+        - variable: report_md
+          value_selector:
+          - agent
+          - report_md
+        - variable: numbers
+          value_selector:
+          - parse_insights
+          - numbers
+        - variable: trends
+          value_selector:
+          - agent
+          - trends
+        - variable: hot_topics
+          value_selector:
+          - agent
+          - hot_topics
+        - variable: to_verify
+          value_selector:
+          - agent
+          - to_verify
+        - variable: suggestions
+          value_selector:
+          - agent
+          - suggestions
+        - variable: metrics_used
+          value_selector:
+          - agent
+          - metrics_used
         outputs:
           report_md:
             type: string
@@ -305,16 +538,20 @@ workflow:
             type: array[string]
           metrics_used:
             type: array[string]
+          numbers_verified:
+            type: boolean
+          unverified_numbers:
+            type: array[string]
     - id: empty_report
       type: custom
       width: 244
       height: 54
       position:
-        x: 1420
-        y: 480
+        x: 1400
+        y: 700
       positionAbsolute:
-        x: 1420
-        y: 480
+        x: 1400
+        y: 700
       sourcePosition: right
       targetPosition: left
       selected: false
@@ -330,10 +567,10 @@ workflow:
       width: 244
       height: 140
       position:
-        x: 2100
+        x: 2000
         y: 300
       positionAbsolute:
-        x: 2100
+        x: 2000
         y: 300
       sourcePosition: right
       targetPosition: left
@@ -345,8 +582,10 @@ workflow:
         selected: false
         output_type: string
         variables:
-        - - parse_report
+        - - verify
           - report_md
+        - - failed
+          - answer
         - - empty_report
           - output
         advanced_settings:
@@ -355,12 +594,12 @@ workflow:
     - id: end
       type: custom
       width: 244
-      height: 200
+      height: 220
       position:
-        x: 2440
+        x: 2300
         y: 300
       positionAbsolute:
-        x: 2440
+        x: 2300
         y: 300
       sourcePosition: right
       targetPosition: left
@@ -381,31 +620,56 @@ workflow:
           - parse_insights
           - summary
           value_type: string
+        - variable: period
+          value_selector:
+          - trigger_scope
+          - period
+          value_type: string
+        - variable: period_kind
+          value_selector:
+          - trigger_scope
+          - period_kind
+          value_type: string
         - variable: total
           value_selector:
           - parse_insights
           - total
           value_type: number
+        - variable: access
+          value_selector:
+          - parse_insights
+          - access
+          value_type: string
         - variable: to_verify
           value_selector:
-          - parse_report
+          - verify
           - to_verify
           value_type: array[string]
         - variable: suggestions
           value_selector:
-          - parse_report
+          - verify
           - suggestions
           value_type: array[string]
         - variable: metrics_used
           value_selector:
-          - parse_report
+          - verify
           - metrics_used
           value_type: array[string]
+        - variable: numbers_verified
+          value_selector:
+          - verify
+          - numbers_verified
+          value_type: boolean
+        - variable: unverified_numbers
+          value_selector:
+          - verify
+          - unverified_numbers
+          value_type: array[string]
     edges:
-    - id: trigger_schedule-source-http_insights
+    - id: trigger_schedule-source-trigger_scope
       source: trigger_schedule
       sourceHandle: source
-      target: http_insights
+      target: trigger_scope
       targetHandle: target
       type: custom
       zIndex: 0
@@ -413,9 +677,21 @@ workflow:
         isInIteration: false
         isInLoop: false
         sourceType: trigger-schedule
-        targetType: http-request
-    - id: trigger_webhook-source-http_insights
+        targetType: code
+    - id: trigger_webhook-source-trigger_scope
       source: trigger_webhook
+      sourceHandle: source
+      target: trigger_scope
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: trigger-webhook
+        targetType: code
+    - id: trigger_scope-source-http_insights
+      source: trigger_scope
       sourceHandle: source
       target: http_insights
       targetHandle: target
@@ -424,7 +700,7 @@ workflow:
       data:
         isInIteration: false
         isInLoop: false
-        sourceType: trigger-webhook
+        sourceType: code
         targetType: http-request
     - id: http_insights-source-parse_insights
       source: http_insights
@@ -450,10 +726,10 @@ workflow:
         isInLoop: false
         sourceType: code
         targetType: if-else
-    - id: guard-has_data-llm
+    - id: guard-has_data-agent
       source: guard
       sourceHandle: has_data
-      target: llm
+      target: agent
       targetHandle: target
       type: custom
       zIndex: 0
@@ -461,18 +737,30 @@ workflow:
         isInIteration: false
         isInLoop: false
         sourceType: if-else
-        targetType: llm
-    - id: llm-source-parse_report
-      source: llm
-      sourceHandle: source
-      target: parse_report
+        targetType: agent
+    - id: agent-fail-branch-failed
+      source: agent
+      sourceHandle: fail-branch
+      target: failed
       targetHandle: target
       type: custom
       zIndex: 0
       data:
         isInIteration: false
         isInLoop: false
-        sourceType: llm
+        sourceType: agent
+        targetType: code
+    - id: agent-source-verify
+      source: agent
+      sourceHandle: source
+      target: verify
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: agent
         targetType: code
     - id: guard-false-empty_report
       source: guard
@@ -486,8 +774,20 @@ workflow:
         isInLoop: false
         sourceType: if-else
         targetType: template-transform
-    - id: parse_report-source-agg_report
-      source: parse_report
+    - id: verify-source-agg_report
+      source: verify
+      sourceHandle: source
+      target: agg_report
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: code
+        targetType: variable-aggregator
+    - id: failed-source-agg_report
+      source: failed
       sourceHandle: source
       target: agg_report
       targetHandle: target

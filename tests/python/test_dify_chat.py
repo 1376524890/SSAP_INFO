@@ -176,11 +176,15 @@ class GraphCodeNodeTest(unittest.TestCase):
         self.assertEqual(bad["decision_hint"], "duplicate")
 
     def test_context_resolve_tolerates_bad_platform_response(self):
-        out = self.run_node("scope", body='{"valid":true,"role":"teacher","department":"信息学院"}', status_code=200, fallback_department="")
+        out = self.run_node("scope", body='{"valid":true,"role":"teacher","department":"信息学院"}', status_code=200)
         self.assertEqual(out["role"], "teacher")
         self.assertTrue(out["context_valid"])
-        out = self.run_node("scope", body="<html>", status_code=403, fallback_department="信息学院")
-        self.assertEqual(out["role"], "student")
+        out = self.run_node("scope", body="<html>", status_code=403)
+        self.assertEqual(out["role"], "")
+        self.assertEqual(out["department"], "")
+        self.assertFalse(out["context_valid"])
+        out = self.run_node("scope", body='{"valid":true,"role":"teacher"}', status_code=200)
+        self.assertEqual(out["role"], "")
         self.assertFalse(out["context_valid"])
 
     def test_agent_nodes_declare_outputs_with_bounded_retry_and_fail_branch(self):

@@ -401,12 +401,10 @@ def main(results: list, category: str, department: str, position: str) -> dict:
 # Resolve the opaque request_context_id into retrieval scope by asking the
 # platform. The platform validates the handle (expiry, binding to this Dify app
 # and conversation) and returns only the scope fields allowed for retrieval.
-# A missing/invalid handle yields an empty scope, which the KR lanes honour as
-# "no department restriction" only for the public student libraries; the
-# platform still re-checks every version_id afterwards.
+# An invalid handle yields an empty role and cannot enter retrieval branches.
 CONTEXT_RESOLVE = r'''import json
 
-def main(body: str, status_code: number, fallback_department: str) -> dict:
+def main(body: str, status_code: int) -> dict:
     data = {}
     try:
         data = json.loads(body) if body and body.strip().startswith("{") else {}
@@ -414,11 +412,14 @@ def main(body: str, status_code: number, fallback_department: str) -> dict:
         data = {}
     if not isinstance(data, dict) or int(status_code or 0) != 200:
         data = {}
-    ok = int(status_code or 0) == 200 and bool(data.get("valid"))
-    return {"department": str(data.get("department") or fallback_department or ""),
-            "position": str(data.get("position") or ""),
-            "role": str(data.get("role") or "student"),
-            "context_valid": ok}
+    role = data.get("role")
+    department = str(data.get("department") or "")
+    ok = int(status_code or 0) == 200 and data.get("valid") is True and (
+        role == "student" or (role == "teacher" and bool(department))
+    )
+    return {"department": department if ok else "",
+            "position": str(data.get("position") or "") if ok else "",
+            "role": role if ok else "", "context_valid": ok}
 '''
 
 
@@ -440,8 +441,7 @@ def retrieval_tool_graph(*, title, description, categories, datasets, tool_role,
          "options": [], "description": "平台签发的请求上下文标识（不透明）"},
     ]))
     # Resolve the handle server-side. The HTTP node's retry_config is honoured by
-    # the engine (http_request implements ``retry``); failures fall through with
-    # an empty scope instead of aborting the Agent run.
+    # the engine. An unverified scope cannot enter a retrieval branch.
     nodes.append(node("resolve", "http-request", 300, 300, title="解析请求上下文", height=140,
                       method="get",
                       url="{{#env.SSAP_API_BASE_URL#}}/api/dify/context",
@@ -455,8 +455,7 @@ def retrieval_tool_graph(*, title, description, categories, datasets, tool_role,
     edges.append(edge("start", "resolve", stype="start", dtype="http-request"))
     nodes.append(node("scope", "code", 560, 300, title="得到检索范围", height=100, code_language="python3", code=CONTEXT_RESOLVE,
                       variables=[{"variable": "body", "value_selector": ["resolve", "body"]},
-                                 {"variable": "status_code", "value_selector": ["resolve", "status_code"]},
-                                 {"variable": "fallback_department", "value_selector": ["env", "SSAP_DEPARTMENT"]}],
+                                 {"variable": "status_code", "value_selector": ["resolve", "status_code"]}],
                       outputs={"department": {"type": "string"}, "position": {"type": "string"},
                                "role": {"type": "string"}, "context_valid": {"type": "boolean"}}))
     edges.append(edge("resolve", "scope", stype="http-request", dtype="code"))
@@ -464,11 +463,23 @@ def retrieval_tool_graph(*, title, description, categories, datasets, tool_role,
     cases = []
     for key in categories:
         cases.append({"case_id": key, "logical_operator": "and", "conditions": [
-            {"id": f"c_{key}", "varType": "string", "variable_selector": ["start", "category"], "comparison_operator": "is", "value": key}]})
+            {"id": f"c_{key}", "varType": "string", "variable_selector": ["start", "category"], "comparison_operator": "is", "value": key},
+            {"id": f"auth_{key}", "varType": "string", "variable_selector": ["scope", "role"], "comparison_operator": "is", "value": tool_role},
+        ]})
     nodes.append(node("route", "if-else", 820, 300, title="选择知识类别", height=200,
                       logical_operator="and", cases=cases, isInIteration=False, isInLoop=False))
     edges.append(edge("scope", "route", stype="code", dtype="if-else"))
     names = {"activity": "活动", "policy": "政策", "service": "办事", "career": "就业", "staff": "教师工作资料"}
+    # Match scope before passing retrieved content to an Agent.
+    filters = [
+        {"name": "role", "comparison_operator": "is", "value": "{{#scope.role#}}"},
+        {"name": "publish_status", "comparison_operator": "is", "value": "published"},
+    ]
+    if tool_role == "teacher":
+        filters.extend([
+            {"name": "department", "comparison_operator": "is", "value": "{{#scope.department#}}"},
+            {"name": "position", "comparison_operator": "is", "value": "{{#scope.position#}}"},
+        ])
     for i, key in enumerate(categories):
         nid = f"kr_{key}"
         # Retrieval-time authorization: only documents published for the
@@ -477,12 +488,7 @@ def retrieval_tool_graph(*, title, description, categories, datasets, tool_role,
         # unless the platform itself says role=teacher.
         lanes = kr_node(nid, 1100, 40 + i * 160, f"检索{names.get(key, key)}知识库",
                         categories[key], ["start", "query"],
-                        metadata_conditions={
-                            "logical_operator": "and",
-                            "conditions": [
-                                {"name": "role", "comparison_operator": "is", "value": "{{#scope.role#}}"},
-                                {"name": "publish_status", "comparison_operator": "is", "value": "published"},
-                            ]})
+                        metadata_conditions={"logical_operator": "and", "conditions": filters})
         nodes.append(lanes)
         edges.append(edge("route", nid, handle=key, stype="if-else", dtype="knowledge-retrieval"))
     # The Else branch must still terminate: reuse the activity lane's empty result via an empty template lane.
@@ -698,7 +704,7 @@ def staff_graph(agent_binding=None):
 
 INSIGHTS_NORMALISE = r'''import json
 
-def main(body: str, status_code: number, period: str, topic: str) -> dict:
+def main(body: str, status_code: int, period: str, topic: str) -> dict:
     try:
         data = json.loads(body) if body and body.strip().startswith("{") else {}
     except Exception:
@@ -1019,7 +1025,7 @@ def insights_report_graph(agent_binding=None):
 
 INSIGHTS_PARSE = """import json, re
 
-def main(body: str, status_code: number, period: str, period_kind: str) -> dict:
+def main(body: str, status_code: int, period: str, period_kind: str) -> dict:
     try:
         data = json.loads(body) if body and body.strip().startswith("{") else {}
     except Exception:
@@ -1166,7 +1172,7 @@ def ingest_review_graph(agent_binding=None):
                                     "exponential_backoff": {"enabled": False, "max_interval": 1000, "multiplier": 2}}))
     edges.append(edge("trigger_webhook", "dedupe", stype="trigger-webhook", dtype="http-request"))
     nodes.append(node("dedupe_norm", "code", 590, 300, title="归一查重结果", height=100, code_language="python3",
-                      code='import json\ndef main(body: str, status_code: number) -> dict:\n    try:\n        d = json.loads(body) if body and body.strip().startswith("{") else {}\n    except Exception:\n        d = {}\n    if int(status_code or 0) != 200 or not isinstance(d, dict):\n        d = {"error": "platform_check_unavailable"}\n    return {"lookup": json.dumps(d, ensure_ascii=False)[:4000], "is_duplicate": bool(d.get("is_duplicate")), "has_version_change": bool(d.get("version_changed"))}\n',
+                      code='import json\ndef main(body: str, status_code: int) -> dict:\n    try:\n        d = json.loads(body) if body and body.strip().startswith("{") else {}\n    except Exception:\n        d = {}\n    if int(status_code or 0) != 200 or not isinstance(d, dict):\n        d = {"error": "platform_check_unavailable"}\n    return {"lookup": json.dumps(d, ensure_ascii=False)[:4000], "is_duplicate": bool(d.get("is_duplicate")), "has_version_change": bool(d.get("version_changed"))}\n',
                       variables=[{"variable": "body", "value_selector": ["dedupe", "body"]},
                                  {"variable": "status_code", "value_selector": ["dedupe", "status_code"]}],
                       outputs={"lookup": {"type": "string"}, "is_duplicate": {"type": "boolean"}, "has_version_change": {"type": "boolean"}}))
