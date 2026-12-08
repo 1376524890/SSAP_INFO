@@ -765,7 +765,7 @@ STAFF_AGENT_PROMPT = (
 STAFF_ENV_VARS = [
     {"name": "SSAP_API_BASE_URL", "value_type": "string", "value": "", "description": "平台 API 基础地址（Dify 容器可达），如 http://ssap_info-app-1:8080"},
     {"name": "SSAP_DIFY_TOKEN", "value_type": "secret", "value": "", "description": "平台签发的只读统计 token（token:院系）"},
-    {"name": "SSAP_DIFY_PUBLIC_BASE_URL", "value_type": "string", "value": "", "description": "Dify Service API 地址（容器可达），用于定时任务回调自身 Webhook，如 http://api:5001/v1"},
+    {"name": "SSAP_DIFY_PUBLIC_BASE_URL", "value_type": "string", "value": "", "description": "Dify API 容器地址（不带 /v1），定时任务据此回调自身 Webhook，如 http://api:5001"},
     {"name": "SSAP_INSIGHTS_WEBHOOK_PATH", "value_type": "string", "value": "", "description": "定期态势研判应用的 Webhook 路径，如 /workflows/triggers/…（部署时写入）"},
 ]
 

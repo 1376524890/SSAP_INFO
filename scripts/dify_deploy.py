@@ -169,8 +169,16 @@ class Http:
         try:
             response = self.opener.open(request, timeout=timeout)
         except HTTPError as error:
+            detail = error.read(2000).decode("utf-8", "replace")
             error.close()
-            raise DeploymentError(f"{method} {path.partition('?')[0]} 返回 HTTP {error.code}") from None
+            # Dify validation errors carry a JSON code/message; surface those, never HTML pages or secrets.
+            reason = ""
+            if detail.startswith("{"):
+                try:
+                    reason = ": " + str(json.loads(detail).get("message") or "")[:300]
+                except ValueError:
+                    reason = ""
+            raise DeploymentError(f"{method} {path.partition('?')[0]} 返回 HTTP {error.code}{reason}") from None
         except (URLError, TimeoutError, OSError):
             raise DeploymentError(f"{method} {path.partition('?')[0]} 连接失败或超时") from None
         with response:
@@ -315,13 +323,36 @@ class Deployment:
                     raise DeploymentError(f"知识库元数据 {name} 必须是文本")
 
     def api_key(self, logical, endpoint, create_options, *, revision):
-        existing = keys_for_scope(self.request("GET", endpoint)["data"], create_options)
+        listed = self.request("GET", endpoint)["data"]
+        existing = keys_for_scope(listed, create_options)
         saved = self.keys.get(logical)
-        if saved:
-            if saved["revision"] != revision or saved["id"] not in {item["id"] for item in existing}:
-                raise DeploymentError(f"{logical} 的 Key 或授权范围与部署记录不一致")
+        if saved and saved["revision"] == revision and saved["id"] in {item["id"] for item in existing}:
             return saved["token"]
-        if existing:
+        if saved and saved["id"] in {item["id"] for item in listed}:
+            # Our own earlier key, bound to a dataset set that has since changed (a library was
+            # added). Dify keys are immutable, so retire the stale one and issue a fresh key; the
+            # platform picks the new token up on the next compose up.
+            self.request("DELETE", endpoint + "/" + saved["id"])
+            self.keys.pop(logical, None)
+            self.save()
+            existing = keys_for_scope(self.request("GET", endpoint)["data"], create_options)
+            print(f"{logical} 的授权范围已变化，重新签发 Key", flush=True)
+        elif saved and not create_options.get("dataset_ids"):
+            # An app key whose app id changed (the app was re-created or adopted under a new id):
+            # the old key belongs to a different app and cannot be reused here. Drop the record.
+            self.keys.pop(logical, None)
+            self.save()
+            print(f"{logical} 所属应用已变化，重新签发 Key", flush=True)
+        elif saved:
+            raise DeploymentError(f"{logical} 的 Key 或授权范围与部署记录不一致")
+        if existing and not create_options.get("dataset_ids") and endpoint.startswith("/apps/"):
+            # Keys on an app this deployment manages but has no local token for (an earlier manual
+            # deploy of the same project). Retire them so exactly one key per Chatflow exists.
+            for item in existing:
+                self.request("DELETE", endpoint + "/" + item["id"])
+            existing = []
+            print(f"{logical} 清理了 {len(existing) + 1} 个无本地凭据的旧 Key", flush=True)
+        elif existing:
             scope = "绑定到这组知识库" if create_options.get("dataset_ids") else "属于此应用"
             raise DeploymentError(f"{logical} 已有{scope}的 Key，但缺少本地凭据。请恢复对应部署记录。")
         result = self.request("POST", endpoint, create_options)
@@ -405,7 +436,7 @@ class Deployment:
         for node in workflow["graph"]["nodes"]:
             data = node["data"]
             if data.get("type") == "knowledge-retrieval":
-                data["dataset_ids"] = [self.datasets[key] for key in data["dataset_ids"]]
+                data["dataset_ids"] = [self.datasets[key.removeprefix("dataset:")] for key in data["dataset_ids"]]
             elif data.get("type") == "agent":
                 if binding:
                     data["agent_binding"] = binding
@@ -447,13 +478,30 @@ class Deployment:
         else:
             if self.draft_edited(record, draft, published):
                 raise DeploymentError(f"{kind} 草稿存在外部修改，暂停覆盖")
-            values = [{"id": item["id"], "name": item["name"], "value_type": item["value_type"],
-                       "value": env[item["name"]], "description": item["description"]}
-                      for item in workflow["environment_variables"] if item["name"] in env]
+            # Reconcile by *name*: an adopted app may already carry SSAP_API_BASE_URL under an
+            # older id. Reuse that id, delete variables the manifest no longer declares, and add
+            # the new ones, so the draft never holds two variables with the same name.
+            existing = {item["name"]: item for item in draft.get("environment_variables") or []}
+            desired_names = {item["name"] for item in workflow.get("environment_variables") or []}
+            values, deleted = [], [existing[name]["id"] for name in existing if name not in desired_names]
+            for item in workflow.get("environment_variables") or []:
+                if item["name"] not in env:
+                    continue
+                current = existing.get(item["name"]) or {}
+                values.append({"id": current.get("id") or item["id"], "name": item["name"],
+                               "value_type": item["value_type"], "value": env[item["name"]],
+                               "description": item["description"]})
+            id_by_name = {item["name"]: item["id"] for item in values}
+            graph_text = json.dumps(workflow["graph"], ensure_ascii=False)
+            for name, old_id in ((n, existing.get(n, {}).get("id")) for n in desired_names if n in existing):
+                if old_id and old_id != id_by_name.get(name):
+                    # The committed graph references env vars by *name* ({{#env.NAME#}}), so no id
+                    # rewrite is needed; names are what the engine resolves.
+                    pass
             body = {"graph": workflow["graph"], "features": workflow["features"], "hash": draft["hash"]}
-            if values:
+            if values or deleted:
                 body["environment_variable_patch"] = {"environment_variables": values,
-                                                       "deleted_environment_variable_ids": []}
+                                                       "deleted_environment_variable_ids": deleted}
             self.request("POST", path + "/draft", body)
             record["draft_hash"] = self.request("GET", path + "/draft")["hash"]
             self.save()
@@ -520,7 +568,9 @@ class Deployment:
         active = (composer.get("active_config_snapshot") or {}).get("id")
         prompt = PROMPTS[spec["prompt"]]
         tools = [self.tools[key] for key in spec["workflow_tools"]]
-        soul = agent_soul(prompt, workflow_tools=tools, skills=skills)
+        # Workspace Skills are bound through the skills endpoint (skill_ids), never as
+        # ``config_skills`` file references in the Soul: those need a file_id.
+        soul = agent_soul(prompt, workflow_tools=tools, skills=[])
         expected = digest([soul, skill_ids])
         if active != record.get("snapshot") and record.get("snapshot"):
             raise DeploymentError(f"{spec['name']} 发布版本存在外部修改")
@@ -550,21 +600,30 @@ class Deployment:
 
     # ------------------------------------------------------------------ webhook path
     def webhook_path(self, app_id):
-        """The public trigger URL of the scheduled-insights app, as a path for self-callback."""
-        triggers = self.request("GET", f"/apps/{app_id}/workflows/publish")["graph"]["nodes"]
-        for node in triggers:
-            data = node.get("data") or {}
-            if data.get("type") == "trigger-webhook":
-                provider = data.get("provider") or {}
-                webhook_id = data.get("webhook_id") or provider.get("webhook_id")
-                if webhook_id:
-                    return f"/v1/workflows/triggers/{webhook_id}"
-        raise DeploymentError("定期态势研判应用没有可用的 Webhook 触发器")
+        """The in-cluster path of the scheduled-insights Webhook trigger, and the schedule enabled.
+
+        The Schedule lane posts to this app's own webhook once per department. The
+        public route is ``/triggers/<webhook id>`` (controllers/trigger), reachable
+        from the workflow through the Dify API container. The schedule trigger is
+        enabled so the weekly run actually fires; the webhook stays enabled for
+        both the fan-out and manual acceptance calls.
+        """
+        triggers = self.request("GET", f"/apps/{app_id}/triggers")["data"]
+        webhook = next((item for item in triggers if item.get("trigger_type") == "trigger-webhook"), None)
+        schedule = next((item for item in triggers if item.get("trigger_type") == "trigger-schedule"), None)
+        if not webhook:
+            raise DeploymentError("定期态势研判应用没有可用的 Webhook 触发器")
+        for item in (webhook, schedule):
+            if item and item.get("status") != "enabled":
+                self.request("POST", f"/apps/{app_id}/trigger-enable",
+                             {"trigger_id": item["id"], "enable_trigger": True})
+        return f"/triggers/{webhook['id']}"
 
     # ------------------------------------------------------------------ the whole pipeline
     def provision(self):
         self.preflight()
         print("Dify 工作区、版本和模型检查通过", flush=True)
+        # 1. Five knowledge bases and the metadata the retrieval filters on.
         for slug, spec in self.spec["datasets"].items():
             self.dataset(slug, spec)
         print(f"知识库就绪：{', '.join(self.datasets)}", flush=True)
@@ -572,44 +631,44 @@ class Deployment:
         knowledge_key = self.api_key("knowledge", "/datasets/api-keys",
                                      {"dataset_ids": sorted(self.datasets.values())}, revision=digest(self.datasets))
         self.metadata(knowledge_key)
+        # 2. All Skills, published with a content digest so a changed SKILL.md is re-published.
         for entry in self.spec["skills"]:
             self.skill(entry["name"], entry["path"])
         print(f"Skill 就绪：{len(self.skills)} 个", flush=True)
         token = self.state.setdefault("platform_token", secrets.token_urlsafe(32))
         self.save()
         env = {"SSAP_API_BASE_URL": self.platform_url, "SSAP_DIFY_TOKEN": token}
-        # Workflow tools first: the Agents bind them by provider id.
-        for kind in ("student-retrieval", "staff-retrieval", "staff-insights", "topic-analysis"):
-            spec = self.spec["applications"][kind]
-            binding = None
-            if spec.get("agent"):
-                binding = self.agents[spec["agent"]]["binding"] if spec["agent"] in self.agents else None
-            app_id = self.application(kind, binding=binding if spec.get("agent") else None, env=env)
-            self.tool(kind, app_id)
+        # 3. The three tool apps that embed no Agent, then their tool providers.
+        for kind in ("student-retrieval", "staff-retrieval", "staff-insights"):
+            self.tool(kind, self.application(kind, env=env))
+        # 4. The two Agents that own no tools (insights, info) come first: the
+        #    topic-analysis tool embeds the insights Agent, and the staff Agent binds that tool.
+        for slug in ("insights", "info"):
+            self.agent(slug)
+        # 5. The topic-analysis tool, now that its embedded Agent exists.
+        self.tool("topic-analysis", self.application("topic-analysis", binding=self.agents["insights"], env=env))
         print(f"Workflow Tool 就绪：{len(self.tools)} 个", flush=True)
-        # topic-analysis embeds the insights Agent; publish it again once that Agent exists.
-        for slug in ("student", "staff", "info", "insights"):
+        # 6. The two Q&A Agents bind their tools and Skills into their Soul.
+        for slug in ("student", "staff"):
             self.agent(slug)
         print("Roster Agent 就绪：student / staff / info / insights", flush=True)
-        for kind, spec in self.spec["applications"].items():
-            binding = self.agents[spec["agent"]]["binding"] if spec.get("agent") else None
-            if kind in ("topic-analysis",):
-                self.application(kind, binding=binding, env=env)
-                self.tool(kind, self.apps[kind])
-            elif spec.get("agent"):
-                self.application(kind, binding=binding, env=env)
-        # Scheduled insights needs to know its own public webhook path for the per-department fan-out.
-        scheduled = self.apps.get("scheduled-insights") or self.application("scheduled-insights", env=env)
-        if scheduled and "scheduled-insights" not in self.apps:
-            self.apps["scheduled-insights"] = scheduled
-        webhook = self.webhook_path(scheduled)
-        self.application("scheduled-insights", env=dict(env, SSAP_DIFY_PUBLIC_BASE_URL=runtime_base,
+        # 7. Apps that embed an Agent node.
+        self.application("ingest-review", binding=self.agents["info"], env=env)
+        self.application("student-qa", binding=self.agents["student"], env=env)
+        self.application("staff-assistant", binding=self.agents["staff"], env=env)
+        # 6. Scheduled insights fans out to its own webhook: publish once, read the webhook path,
+        #    publish again with the path in the environment, then refresh the tool providers.
+        self.application("scheduled-insights", binding=self.agents["insights"], env=env)
+        webhook = self.webhook_path(self.apps["scheduled-insights"])
+        # The webhook lives under /triggers/<id>, not under the Service API prefix: use the bare origin.
+        self.application("scheduled-insights", env=dict(env, SSAP_DIFY_PUBLIC_BASE_URL=self.service_url,
                                                         SSAP_INSIGHTS_WEBHOOK_PATH=webhook))
-        self.tool("topic-analysis", self.apps["topic-analysis"])
-        # Chatflow service API keys, one per role.
+        print("应用发布完成：8 个", flush=True)
+        # 7. One Service API key per Chatflow role.
         for kind, spec in self.spec["applications"].items():
             if spec.get("service_api") and spec.get("chat_role"):
-                self.api_key(f"{spec['chat_role']}-chat", f"/apps/{self.apps[kind]}/api-keys", {}, revision=self.apps[kind])
+                self.api_key(f"{spec['chat_role']}-chat", f"/apps/{self.apps[kind]}/api-keys", {},
+                             revision=self.apps[kind])
         return {
             "DIFY_CHAT_BASE_URL": runtime_base,
             "DIFY_STUDENT_CHAT_KEY": self.keys["student-chat"]["token"],
@@ -712,7 +771,9 @@ def main():
             platform_env, platform_token = deployment.provision()
             # The committed DSLs stay workspace-neutral; record the real bindings privately for the next render.
             save_private(config_path.with_name("agent-binding.json"),
-                         {slug: entry["binding"] for slug, entry in deployment.agents.items()})
+                         {slug: {"binding_type": entry["binding_type"], "agent_id": entry["agent_id"],
+                         "current_snapshot_id": entry["current_snapshot_id"]}
+                   for slug, entry in deployment.agents.items()})
             if args.report:
                 save_private(args.report, deployment.report())
             env.update(platform_env)

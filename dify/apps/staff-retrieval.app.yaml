@@ -46,7 +46,7 @@ workflow:
     name: SSAP_DIFY_PUBLIC_BASE_URL
     value_type: string
     value: ''
-    description: Dify Service API 地址（容器可达），用于定时任务回调自身 Webhook，如 http://api:5001/v1
+    description: Dify API 容器地址（不带 /v1），定时任务据此回调自身 Webhook，如 http://api:5001
   - id: env-ssap_insights_webhook_path
     name: SSAP_INSIGHTS_WEBHOOK_PATH
     value_type: string
