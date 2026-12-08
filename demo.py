@@ -312,23 +312,30 @@ def _dify_insights_authorized(request, department):
     return department in _dify_scopes(request)
 
 
+STUDENT_RETRIEVAL_CATEGORIES = ("活动", "政策", "办事指引", "就业实习")
+
+
 @app.get("/api/dify/context")
-def dify_context(request: Request, request_context_id: str = "", app: str = "", category: str = ""):
+def dify_context(request: Request, request_context_id: str = "", app: str = ""):
     """Resolve an opaque request_context_id into the scope a Workflow Tool may use.
 
     Called by the retrieval / insights tools with the workspace bearer. Only the
     role, department and position the platform already decided for the signed-in
     account are returned; the handle itself carries nothing. Invalid or expired
     handles return ``valid=false`` so the tool retrieves nothing.
+
+    For ``student_chat`` the approved versions span all four student libraries:
+    the student retrieval tool searches each of them on every call, so no single
+    category is a boundary. A tool that still sends ``category`` gets the same set.
     """
     scopes = _dify_scopes(request)
     if app not in campus_dify_chat.APP_KEYS:
         raise HTTPException(400, "未知的 Dify 应用")
     with connect() as db:
         result = campus_context.resolve(db, context_id=request_context_id, app=app, token_scopes=scopes)
-        if result.get("valid") and app == "student_chat" and category:
-            category_name = {"activity": "活动", "policy": "政策", "service": "办事指引", "career": "就业实习"}.get(category)
-            result["version_ids"] = campus_store.retrieval_version_ids(db, result, category_name) if category_name else []
+        if result.get("valid") and app == "student_chat":
+            result["version_ids"] = [version for name in STUDENT_RETRIEVAL_CATEGORIES
+                                     for version in campus_store.retrieval_version_ids(db, result, name)]
     if result.get("valid") and app == "student_chat":
         result["department"] = ""
     return result

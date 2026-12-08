@@ -193,7 +193,16 @@ def parse_stream(stream):
 
 
 def _agent_status(events):
-    """Summarise the Agent node outcome for audit: status, attempt, tool call count."""
+    """Summarise the Agent node outcome for audit: status, attempt, tool calls.
+
+    The Agent node of Dify 1.20.0 streams no per-call ``agent_log`` events over the Service API
+    (verified against a live stream: only workflow / node / message events arrive). Its
+    ``node_finished`` event carries ``execution_metadata.agent_log`` with the Dify tools the Agent
+    was given and a backend summary. Those names are *configured* tools, not proof of a call, so
+    they are reported as ``configured_tools``; per-call names are still collected when an older
+    Agent strategy streams them. Whether a tool really ran is established by the platform itself,
+    see ``tool_evidence``.
+    """
     completed = {}
     for event in events:
         if event.get("event") != "agent_log":
@@ -208,21 +217,46 @@ def _agent_status(events):
     for event in events:
         data = event.get("data") or {}
         if event.get("event") == "node_finished" and data.get("node_type") == "agent":
-            metadata = data.get("metadata") or {}
-            backend = (metadata.get("agent_backend") or {}) if isinstance(metadata, dict) else {}
+            metadata = data.get("metadata") or data.get("execution_metadata") or {}
+            metadata = metadata if isinstance(metadata, dict) else {}
             agent_log = metadata.get("agent_log") or metadata.get("AGENT_LOG") or {}
+            agent_log = agent_log if isinstance(agent_log, dict) else {}
+            backend = metadata.get("agent_backend") or agent_log.get("agent_backend") or {}
+            tools = agent_log.get("agent_tools") if isinstance(agent_log.get("agent_tools"), dict) else {}
+            configured = tools.get("dify_tool_names")
             tool_calls = 0
-            if isinstance(agent_log, dict):
-                # Count tool-call iterations in the agent log when present.
-                for key in ("iterations", "steps", "tool_calls"):
-                    value = agent_log.get(key)
-                    if isinstance(value, list):
-                        tool_calls = len(value)
-                        break
-            return {"status": data.get("status"), "attempt": metadata.get("attempt") if isinstance(metadata, dict) else None,
-                    "backend_status": backend.get("status"), "tool_calls": max(tool_calls, len(completed)),
-                    "completed_tools": sorted(completed.values()), "error": data.get("error")}
+            # Count tool-call iterations in the agent log when present.
+            for key in ("iterations", "steps", "tool_calls"):
+                value = agent_log.get(key)
+                if isinstance(value, list):
+                    tool_calls = len(value)
+                    break
+            return {"status": data.get("status"), "attempt": metadata.get("attempt", agent_log.get("attempt")),
+                    "backend_status": backend.get("status") if isinstance(backend, dict) else None,
+                    "tool_calls": max(tool_calls, len(completed)), "completed_tools": sorted(completed.values()),
+                    "configured_tools": [name for name in configured if isinstance(name, str)] if isinstance(configured, list) else [],
+                    "error": data.get("error")}
     return None
+
+
+def tool_evidence(agent_status, callbacks):
+    """Add what the platform itself saw of this turn's tool calls to the Agent summary.
+
+    Every workflow tool has to resolve the handle issued for the turn (``GET /api/dify/context``)
+    before it may retrieve, and each resolution is counted. A positive count therefore proves that
+    a tool was invoked with this handle. When the Agent was given exactly one Dify tool, that tool
+    is the one that ran; with several tools the stream does not say which ones were called, so the
+    names stay empty and only ``tool_callbacks`` is reported.
+    """
+    if not agent_status:
+        return agent_status
+    completed = list(agent_status.get("completed_tools") or [])
+    configured = agent_status.get("configured_tools") or []
+    if callbacks and not completed and len(configured) == 1:
+        completed = list(configured)
+    # Every resolved handle belongs to a call of a named tool; without a name the count stays as streamed.
+    calls = max(agent_status.get("tool_calls") or 0, len(completed), callbacks if completed else 0)
+    return dict(agent_status, tool_callbacks=callbacks, completed_tools=completed, tool_calls=calls)
 
 
 def _unavailable(reason):
@@ -256,6 +290,9 @@ def chat(db, request, user, item, dify_conversation_id=""):
                                           dify_conversation_id=dify_conversation_id, alias=alias)
     stream = chat_client.ask(user["role"], item.text, alias, dify_conversation_id, context_id)
     parsed = parse_stream(stream)
+    if parsed["agent_status"] is not None:
+        with connect() as db:
+            parsed["agent_status"] = tool_evidence(parsed["agent_status"], campus_context.uses(db, context_id))
     new_conv = ""
     for event in stream["events"]:
         if event.get("event") == "message_end" and isinstance(event.get("conversation_id"), str):

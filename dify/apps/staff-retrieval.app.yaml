@@ -25,7 +25,6 @@ site:
   icon_type: emoji
   input_placeholder: null
   privacy_policy: null
-  prompt_public: false
   show_workflow_steps: true
   title: 智汇学工-教师资料检索工具
   use_icon_as_answer_icon: false

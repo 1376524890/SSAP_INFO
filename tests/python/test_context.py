@@ -21,7 +21,11 @@ class FakeDB:
         class Cur:
             def fetchone(self):
                 row = db.rows.get(params[0])
-                return None if row is None else tuple(row[c] for c in SELECT_COLS)
+                if row is None:
+                    return None
+                if sql.startswith("SELECT uses FROM request_contexts"):
+                    return (row["uses"],)
+                return tuple(row[c] for c in SELECT_COLS)
 
             def fetchall(self):
                 return []
@@ -54,6 +58,16 @@ class RequestContextTest(unittest.TestCase):
         for _ in range(campus_context.MAX_USES):
             self.assertTrue(campus_context.resolve(db, context_id=handle, app="teacher_chat", token_scopes=None)["valid"])
         self.assertEqual(campus_context.resolve(db, context_id=handle, app="teacher_chat", token_scopes=None)["reason"], "exhausted")
+
+    def test_uses_counts_the_tools_that_resolved_the_handle(self):
+        db = FakeDB()
+        handle = campus_context.issue(db, user={"role": "student"}, app="student_chat")
+        self.assertEqual(campus_context.uses(db, handle), 0)
+        for _ in range(2):
+            campus_context.resolve(db, context_id=handle, app="student_chat", token_scopes=None)
+        self.assertEqual(campus_context.uses(db, handle), 2)
+        # An unknown or already purged handle proves nothing.
+        self.assertEqual(campus_context.uses(db, "f" * 32), 0)
 
     def test_rejects_wrong_app_unknown_and_malformed(self):
         db = FakeDB()

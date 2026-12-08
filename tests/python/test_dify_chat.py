@@ -9,9 +9,19 @@ import json
 import unittest
 from pathlib import Path
 
-from campus_dify_chat import ChatError, DifyChat, FINAL_NODE_TITLE, parse_stream
+from campus_dify_chat import ChatError, DifyChat, FINAL_NODE_TITLE, parse_stream, tool_evidence
 
 ROOT = Path.cwd()
+
+
+def agent_120(*tool_names, backend_status="succeeded"):
+    """The Agent node event Dify 1.20.0 really streams: no per-call events, a summary under
+    ``execution_metadata.agent_log`` (shape recorded from the deployed Chatflow on 2026-12-08)."""
+    return {"status": "succeeded", "execution_metadata": {"agent_log": {
+        "attempt": 0,
+        "agent_tools": {"dify_tool_count": len(tool_names), "dify_tool_names": list(tool_names)},
+        "agent_backend": {"status": backend_status, "stream_event_count": 18, "last_stream_event_kind": "output_tool_result"},
+    }}}
 
 
 def fixture(name):
@@ -78,6 +88,41 @@ class StreamContractTest(unittest.TestCase):
         summary = parse_stream(stream_with(outputs(), outputs()["answer"], agent))["agent_status"]
         self.assertEqual(summary["status"], "succeeded")
         self.assertEqual(summary["attempt"], 0)
+
+    def test_agent_summary_reads_the_shape_dify_1_20_streams(self):
+        agent = agent_120("ssap_student_material_retrieval")
+        summary = parse_stream(stream_with(outputs(), outputs()["answer"], agent))["agent_status"]
+        self.assertEqual((summary["status"], summary["attempt"], summary["backend_status"]), ("succeeded", 0, "succeeded"))
+        self.assertEqual(summary["configured_tools"], ["ssap_student_material_retrieval"])
+        # The stream lists the tools the Agent was given; that alone is not a recorded call.
+        self.assertEqual((summary["completed_tools"], summary["tool_calls"]), ([], 0))
+
+    def test_single_tool_is_recorded_once_the_platform_saw_it_resolve_the_handle(self):
+        summary = parse_stream(stream_with(outputs(), outputs()["answer"], agent_120("ssap_student_material_retrieval")))["agent_status"]
+        proof = tool_evidence(summary, 2)
+        self.assertEqual(proof["completed_tools"], ["ssap_student_material_retrieval"])
+        self.assertEqual((proof["tool_callbacks"], proof["tool_calls"]), (2, 2))
+        self.assertEqual(tool_evidence(summary, 0)["completed_tools"], [])
+
+    def test_several_tools_are_not_attributed_without_per_call_events(self):
+        summary = parse_stream(stream_with(outputs(), outputs()["answer"],
+                                           agent_120("student_material_retrieval", "anonymous_insights_query")))["agent_status"]
+        proof = tool_evidence(summary, 3)
+        self.assertEqual((proof["completed_tools"], proof["tool_callbacks"]), ([], 3))
+
+    def test_streamed_tool_calls_are_kept_over_the_platform_count(self):
+        events = [{"event": "agent_log", "data": {"id": "call-1", "status": "succeeded", "data": {"tool_name": "old_strategy_tool"}}},
+                  {"event": "agent_log", "data": {"id": "call-2", "status": "running", "data": {"tool_name": "still_running"}}},
+                  {"event": "node_finished", "data": {"node_type": "agent", "title": "学生问答 Agent", "status": "succeeded",
+                                                      "execution_metadata": {"agent_log": {}}}},
+                  {"event": "node_finished", "data": {"node_type": "code", "title": FINAL_NODE_TITLE, "status": "succeeded",
+                                                      "outputs": outputs()}},
+                  {"event": "message_end"}]
+        summary = parse_stream({"events": events, "prose": outputs()["answer"], "elapsed": 0.2, "ttft": 0.1})["agent_status"]
+        self.assertEqual(summary["completed_tools"], ["old_strategy_tool"])
+        proof = tool_evidence(summary, 4)
+        self.assertEqual((proof["completed_tools"], proof["tool_calls"], proof["tool_callbacks"]), (["old_strategy_tool"], 4, 4))
+        self.assertIsNone(tool_evidence(None, 2))
 
     def test_chat_requires_a_key_for_the_selected_role(self):
         client = DifyChat("http://127.0.0.1:18090/v1", {"student": "test", "teacher": ""})
@@ -201,6 +246,29 @@ class GraphCodeNodeTest(unittest.TestCase):
         self.assertEqual([item["version_id"] for item in json.loads(result["items"])], ["21"])
         self.assertNotIn("其他院系资料", result["items"])
         self.assertEqual(namespace["main"](candidates, "service", "", "", "[]")["count"], 0)
+
+    def test_student_retrieval_searches_every_student_library_whatever_category_was_guessed(self):
+        # Recorded on 2026-12-08: the Agent filed "宣讲会在哪" under career, the notice lived in 活动,
+        # and a single-category lane turned a two-part question into "partial".
+        graph = self.bg.student_retrieval_graph()
+        route = next(n for n in graph["nodes"] if n["id"] == "route")
+        conditions = [c for case in route["data"]["cases"] for c in case["conditions"]]
+        self.assertEqual([(c["variable_selector"], c["comparison_operator"], c["value"]) for c in conditions],
+                         [(["scope", "role"], "is", "student")])
+        self.assertEqual([(e["sourceHandle"], e["target"]) for e in graph["edges"]
+                          if e["source"] == "route" and e["sourceHandle"] != "false"],
+                         [("student", "kr_student")])
+        # One retrieval node over the four libraries, not four parallel lanes: a Variable Aggregator
+        # forwards only the first branch that has a value (seen live, 2026-12-08: three results lost).
+        retrieval = next(n for n in graph["nodes"] if n["id"] == "kr_student")["data"]
+        self.assertEqual([self.bg.DATASETS[key] for key in ("activity", "policy", "service", "career")], retrieval["dataset_ids"])
+        self.assertEqual([e["source"] for e in graph["edges"] if e["target"] == "agg"], ["kr_student", "empty_to_arr"])
+        # An unresolved handle reaches no library, and the teacher tool still routes one category to one lane.
+        self.assertIn(("false", "empty"), {(e["sourceHandle"], e["target"]) for e in graph["edges"] if e["source"] == "route"})
+        staff = self.bg.staff_retrieval_graph()
+        self.assertEqual(sorted((e["sourceHandle"], e["target"]) for e in staff["edges"]
+                                if e["source"] == "route" and e["sourceHandle"] != "false"),
+                         [("policy", "kr_policy"), ("staff", "kr_staff")])
 
     def test_agent_nodes_declare_outputs_with_bounded_retry_and_fail_branch(self):
         for graph in (self.bg.student_graph(), self.bg.staff_graph()):

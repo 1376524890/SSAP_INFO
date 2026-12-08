@@ -10,7 +10,7 @@ WORKDIR /app
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 COPY demo.py identity.py campus_*.py campus.sql ./
-COPY scripts/knowledge_seed.py scripts/register_fixtures.py scripts/
+COPY scripts/knowledge_seed.py scripts/register_fixtures.py scripts/dify_deploy.py scripts/
 COPY dify/knowledge/fixtures dify/knowledge/fixtures
 COPY dify/apps dify/apps
 COPY --from=client /build/dist static

@@ -25,7 +25,6 @@ site:
   icon_type: emoji
   input_placeholder: null
   privacy_policy: null
-  prompt_public: false
   show_workflow_steps: true
   title: 智汇学工-学生资料检索工具
   use_icon_as_answer_icon: false
@@ -122,9 +121,7 @@ workflow:
         headers: 'Content-Type: application/json'
         params: 'request_context_id:{{#start.request_context_id#}}
 
-          app:student_chat
-
-          category:{{#start.category#}}'
+          app:student_chat'
         body:
           type: none
           data: []
@@ -195,73 +192,15 @@ workflow:
       selected: false
       data:
         type: if-else
-        title: 选择知识类别
+        title: 校验学生权限
         desc: ''
         selected: false
         logical_operator: and
         cases:
-        - case_id: activity
+        - case_id: student
           logical_operator: and
           conditions:
-          - id: c_activity
-            varType: string
-            variable_selector:
-            - start
-            - category
-            comparison_operator: is
-            value: activity
-          - id: auth_activity
-            varType: string
-            variable_selector:
-            - scope
-            - role
-            comparison_operator: is
-            value: student
-        - case_id: policy
-          logical_operator: and
-          conditions:
-          - id: c_policy
-            varType: string
-            variable_selector:
-            - start
-            - category
-            comparison_operator: is
-            value: policy
-          - id: auth_policy
-            varType: string
-            variable_selector:
-            - scope
-            - role
-            comparison_operator: is
-            value: student
-        - case_id: service
-          logical_operator: and
-          conditions:
-          - id: c_service
-            varType: string
-            variable_selector:
-            - start
-            - category
-            comparison_operator: is
-            value: service
-          - id: auth_service
-            varType: string
-            variable_selector:
-            - scope
-            - role
-            comparison_operator: is
-            value: student
-        - case_id: career
-          logical_operator: and
-          conditions:
-          - id: c_career
-            varType: string
-            variable_selector:
-            - start
-            - category
-            comparison_operator: is
-            value: career
-          - id: auth_career
+          - id: auth_student
             varType: string
             variable_selector:
             - scope
@@ -270,7 +209,7 @@ workflow:
             value: student
         isInIteration: false
         isInLoop: false
-    - id: kr_activity
+    - id: kr_student
       type: custom
       width: 244
       height: 92
@@ -285,7 +224,7 @@ workflow:
       selected: false
       data:
         type: knowledge-retrieval
-        title: 检索活动知识库
+        title: 检索学生知识库
         desc: ''
         selected: false
         query_variable_selector:
@@ -293,127 +232,8 @@ workflow:
         - query
         dataset_ids:
         - 6d2453bd-5ced-4969-9824-56655d663986
-        retrieval_mode: multiple
-        multiple_retrieval_config:
-          top_k: 8
-          score_threshold: null
-          reranking_enable: true
-          reranking_mode: reranking_model
-          reranking_model: &id001
-            reranking_provider_name: langgenius/ollama/ollama
-            reranking_model_name: bge-reranker-base
-          weights: null
-        metadata_filtering_mode: manual
-        metadata_model_config: null
-        metadata_filtering_conditions:
-          logical_operator: and
-          conditions: &id002
-          - name: role
-            comparison_operator: is
-            value: '{{#scope.role#}}'
-          - name: publish_status
-            comparison_operator: is
-            value: published
-        vision:
-          enabled: false
-    - id: kr_policy
-      type: custom
-      width: 244
-      height: 92
-      position:
-        x: 1100
-        y: 200
-      positionAbsolute:
-        x: 1100
-        y: 200
-      sourcePosition: right
-      targetPosition: left
-      selected: false
-      data:
-        type: knowledge-retrieval
-        title: 检索政策知识库
-        desc: ''
-        selected: false
-        query_variable_selector:
-        - start
-        - query
-        dataset_ids:
         - ba7c938d-8738-4dd8-99c2-44ef36fe5204
-        retrieval_mode: multiple
-        multiple_retrieval_config:
-          top_k: 8
-          score_threshold: null
-          reranking_enable: true
-          reranking_mode: reranking_model
-          reranking_model: *id001
-          weights: null
-        metadata_filtering_mode: manual
-        metadata_model_config: null
-        metadata_filtering_conditions:
-          logical_operator: and
-          conditions: *id002
-        vision:
-          enabled: false
-    - id: kr_service
-      type: custom
-      width: 244
-      height: 92
-      position:
-        x: 1100
-        y: 360
-      positionAbsolute:
-        x: 1100
-        y: 360
-      sourcePosition: right
-      targetPosition: left
-      selected: false
-      data:
-        type: knowledge-retrieval
-        title: 检索办事知识库
-        desc: ''
-        selected: false
-        query_variable_selector:
-        - start
-        - query
-        dataset_ids:
         - 6f554a17-7e9c-4361-9b98-36c59b3049f1
-        retrieval_mode: multiple
-        multiple_retrieval_config:
-          top_k: 8
-          score_threshold: null
-          reranking_enable: true
-          reranking_mode: reranking_model
-          reranking_model: *id001
-          weights: null
-        metadata_filtering_mode: manual
-        metadata_model_config: null
-        metadata_filtering_conditions:
-          logical_operator: and
-          conditions: *id002
-        vision:
-          enabled: false
-    - id: kr_career
-      type: custom
-      width: 244
-      height: 92
-      position:
-        x: 1100
-        y: 520
-      positionAbsolute:
-        x: 1100
-        y: 520
-      sourcePosition: right
-      targetPosition: left
-      selected: false
-      data:
-        type: knowledge-retrieval
-        title: 检索就业知识库
-        desc: ''
-        selected: false
-        query_variable_selector:
-        - start
-        - query
-        dataset_ids:
         - 81b4a1ed-2066-495c-92cc-e562e26c8d40
         retrieval_mode: multiple
         multiple_retrieval_config:
@@ -421,13 +241,21 @@ workflow:
           score_threshold: null
           reranking_enable: true
           reranking_mode: reranking_model
-          reranking_model: *id001
+          reranking_model:
+            reranking_provider_name: langgenius/ollama/ollama
+            reranking_model_name: bge-reranker-base
           weights: null
         metadata_filtering_mode: manual
         metadata_model_config: null
         metadata_filtering_conditions:
           logical_operator: and
-          conditions: *id002
+          conditions:
+          - name: role
+            comparison_operator: is
+            value: '{{#scope.role#}}'
+          - name: publish_status
+            comparison_operator: is
+            value: published
         vision:
           enabled: false
     - id: empty
@@ -498,13 +326,7 @@ workflow:
         selected: false
         output_type: array[object]
         variables:
-        - - kr_activity
-          - result
-        - - kr_policy
-          - result
-        - - kr_service
-          - result
-        - - kr_career
+        - - kr_student
           - result
         - - empty_to_arr
           - arr
@@ -629,46 +451,10 @@ workflow:
         isInLoop: false
         sourceType: code
         targetType: if-else
-    - id: route-activity-kr_activity
+    - id: route-student-kr_student
       source: route
-      sourceHandle: activity
-      target: kr_activity
-      targetHandle: target
-      type: custom
-      zIndex: 0
-      data:
-        isInIteration: false
-        isInLoop: false
-        sourceType: if-else
-        targetType: knowledge-retrieval
-    - id: route-policy-kr_policy
-      source: route
-      sourceHandle: policy
-      target: kr_policy
-      targetHandle: target
-      type: custom
-      zIndex: 0
-      data:
-        isInIteration: false
-        isInLoop: false
-        sourceType: if-else
-        targetType: knowledge-retrieval
-    - id: route-service-kr_service
-      source: route
-      sourceHandle: service
-      target: kr_service
-      targetHandle: target
-      type: custom
-      zIndex: 0
-      data:
-        isInIteration: false
-        isInLoop: false
-        sourceType: if-else
-        targetType: knowledge-retrieval
-    - id: route-career-kr_career
-      source: route
-      sourceHandle: career
-      target: kr_career
+      sourceHandle: student
+      target: kr_student
       targetHandle: target
       type: custom
       zIndex: 0
@@ -701,44 +487,8 @@ workflow:
         isInLoop: false
         sourceType: template-transform
         targetType: code
-    - id: kr_activity-source-agg
-      source: kr_activity
-      sourceHandle: source
-      target: agg
-      targetHandle: target
-      type: custom
-      zIndex: 0
-      data:
-        isInIteration: false
-        isInLoop: false
-        sourceType: knowledge-retrieval
-        targetType: variable-aggregator
-    - id: kr_policy-source-agg
-      source: kr_policy
-      sourceHandle: source
-      target: agg
-      targetHandle: target
-      type: custom
-      zIndex: 0
-      data:
-        isInIteration: false
-        isInLoop: false
-        sourceType: knowledge-retrieval
-        targetType: variable-aggregator
-    - id: kr_service-source-agg
-      source: kr_service
-      sourceHandle: source
-      target: agg
-      targetHandle: target
-      type: custom
-      zIndex: 0
-      data:
-        isInIteration: false
-        isInLoop: false
-        sourceType: knowledge-retrieval
-        targetType: variable-aggregator
-    - id: kr_career-source-agg
-      source: kr_career
+    - id: kr_student-source-agg
+      source: kr_student
       sourceHandle: source
       target: agg
       targetHandle: target

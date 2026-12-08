@@ -96,10 +96,12 @@ def edge(src, dst, *, handle="source", target_handle="target", stype, dtype):
     }
 
 
-def kr_node(nid, x, y, title, dataset_key, query_selector, *, metadata_conditions=None):
+def kr_node(nid, x, y, title, dataset_keys, query_selector, *, metadata_conditions=None):
+    """One Knowledge Retrieval node. With several ``dataset_keys`` it searches all of them and
+    reranks the union, which is how the student tool covers its four libraries in a single node."""
     conditions = metadata_conditions
     return node(nid, "knowledge-retrieval", x, y, title=title, height=92,
-                query_variable_selector=query_selector, dataset_ids=[DATASETS[dataset_key]],
+                query_variable_selector=query_selector, dataset_ids=[DATASETS[key] for key in dataset_keys],
                 retrieval_mode="multiple",
                 multiple_retrieval_config={
                     "top_k": 8, "score_threshold": None, "reranking_enable": True,
@@ -429,12 +431,19 @@ def main(body: str, status_code: int) -> dict:
 
 
 def retrieval_tool_graph(*, title, description, categories, datasets, tool_role, app_label):
-    """Shared Workflow-Tool graph: Start → resolve context (HTTP) → If-Else category → KR → normalise → End.
+    """Shared Workflow-Tool graph: Start → resolve context (HTTP) → If-Else → KR → normalise → End.
 
     ``categories`` is an ordered mapping ``category -> dataset key``; only the
     listed datasets are reachable. The tool receives an opaque
     ``request_context_id`` and asks the platform which department / position /
     role it may retrieve for; the Agent never sees identity fields.
+
+    The teacher tool routes ``category`` to one lane. The student tool has one
+    retrieval node over all four libraries behind a single role check: the
+    category the Agent passes is a guess, and a notice about a job fair may be
+    filed under 活动 or 就业实习, so retrieval must not hinge on it. The
+    platform's scope for a student handle covers all four libraries
+    (``/api/dify/context``).
     """
     nodes, edges = [], []
     nodes.append(node("start", "start", 30, 300, title="开始", height=180, variables=[
@@ -452,8 +461,7 @@ def retrieval_tool_graph(*, title, description, categories, datasets, tool_role,
                       url="{{#env.SSAP_API_BASE_URL#}}/api/dify/context",
                       authorization={"type": "api-key", "config": {"type": "bearer", "api_key": "{{#env.SSAP_DIFY_TOKEN#}}"}},
                       headers="Content-Type: application/json",
-                      params="request_context_id:{{#start.request_context_id#}}\napp:" + app_label
-                      + ("\ncategory:{{#start.category#}}" if tool_role == "student" else ""),
+                      params="request_context_id:{{#start.request_context_id#}}\napp:" + app_label,
                       body={"type": "none", "data": []},
                       timeout={"max_connect_timeout": 5, "max_read_timeout": 10, "max_write_timeout": 5},
                       retry_config={"max_retries": 1, "retry_enabled": True, "retry_interval": 500,
@@ -467,16 +475,29 @@ def retrieval_tool_graph(*, title, description, categories, datasets, tool_role,
                                "version_scope": {"type": "string"}}))
     edges.append(edge("resolve", "scope", stype="http-request", dtype="code"))
 
-    cases = []
-    for key in categories:
-        cases.append({"case_id": key, "logical_operator": "and", "conditions": [
-            {"id": f"c_{key}", "varType": "string", "variable_selector": ["start", "category"], "comparison_operator": "is", "value": key},
-            {"id": f"auth_{key}", "varType": "string", "variable_selector": ["scope", "role"], "comparison_operator": "is", "value": tool_role},
+    names = {"activity": "活动", "policy": "政策", "service": "办事", "career": "就业", "staff": "教师工作资料"}
+    # One retrieval node per If-Else case: (node id, title, dataset keys, case).
+    cases, lanes, route_title = [], [], "选择知识类别"
+    if tool_role == "student":
+        # Every student library is searched by one node on each call. The Agent's ``category`` is a
+        # guess (a job-fair notice may be filed under 活动 or 就业实习), so retrieval must not hinge
+        # on it. One node, not four parallel ones: a Variable Aggregator keeps only the first branch
+        # that has a value, so parallel lanes would silently drop three of the four results.
+        cases.append({"case_id": "student", "logical_operator": "and", "conditions": [
+            {"id": "auth_student", "varType": "string", "variable_selector": ["scope", "role"], "comparison_operator": "is", "value": "student"},
         ]})
-    nodes.append(node("route", "if-else", 820, 300, title="选择知识类别", height=200,
+        lanes.append(("kr_student", "检索学生知识库", list(categories), "student"))
+        route_title = "校验学生权限"
+    else:
+        for key in categories:
+            cases.append({"case_id": key, "logical_operator": "and", "conditions": [
+                {"id": f"c_{key}", "varType": "string", "variable_selector": ["start", "category"], "comparison_operator": "is", "value": key},
+                {"id": f"auth_{key}", "varType": "string", "variable_selector": ["scope", "role"], "comparison_operator": "is", "value": tool_role},
+            ]})
+            lanes.append((f"kr_{key}", f"检索{names.get(key, key)}知识库", [key], key))
+    nodes.append(node("route", "if-else", 820, 300, title=route_title, height=200,
                       logical_operator="and", cases=cases, isInIteration=False, isInLoop=False))
     edges.append(edge("scope", "route", stype="code", dtype="if-else"))
-    names = {"activity": "活动", "policy": "政策", "service": "办事", "career": "就业", "staff": "教师工作资料"}
     # Match scope before passing retrieved content to an Agent.
     filters = [
         {"name": "role", "comparison_operator": "is", "value": "{{#scope.role#}}"},
@@ -487,17 +508,14 @@ def retrieval_tool_graph(*, title, description, categories, datasets, tool_role,
             {"name": "department", "comparison_operator": "is", "value": "{{#scope.department#}}"},
             {"name": "position", "comparison_operator": "is", "value": "{{#scope.position#}}"},
         ])
-    for i, key in enumerate(categories):
-        nid = f"kr_{key}"
+    for i, (nid, title, keys, case_id) in enumerate(lanes):
         # Retrieval-time authorization: only documents published for the
         # resolved role reach the model. ``role`` is taken from the platform's
         # answer (never from the model), so the staff library is unreachable
         # unless the platform itself says role=teacher.
-        lanes = kr_node(nid, 1100, 40 + i * 160, f"检索{names.get(key, key)}知识库",
-                        categories[key], ["start", "query"],
-                        metadata_conditions={"logical_operator": "and", "conditions": filters})
-        nodes.append(lanes)
-        edges.append(edge("route", nid, handle=key, stype="if-else", dtype="knowledge-retrieval"))
+        nodes.append(kr_node(nid, 1100, 40 + i * 160, title, keys, ["start", "query"],
+                             metadata_conditions={"logical_operator": "and", "conditions": filters}))
+        edges.append(edge("route", nid, handle=case_id, stype="if-else", dtype="knowledge-retrieval"))
     # The Else branch must still terminate: reuse the activity lane's empty result via an empty template lane.
     nodes.append(node("empty", "template-transform", 1100, 700, title="未知类别", height=54, template="[]", variables=[]))
     edges.append(edge("route", "empty", handle="false", stype="if-else", dtype="template-transform"))
@@ -505,11 +523,12 @@ def retrieval_tool_graph(*, title, description, categories, datasets, tool_role,
                       code='def main(s: str) -> dict:\n    return {"arr": []}\n',
                       variables=[{"variable": "s", "value_selector": ["empty", "output"]}], outputs={"arr": {"type": "array[object]"}}))
     edges.append(edge("empty", "empty_to_arr", stype="template-transform", dtype="code"))
+    # Exactly one of the lanes ran, so the aggregator only has to forward it.
     nodes.append(node("agg", "variable-aggregator", 1440, 300, title="合并检索", height=200, output_type="array[object]",
-                      variables=[[f"kr_{k}", "result"] for k in categories] + [["empty_to_arr", "arr"]],
+                      variables=[[nid, "result"] for nid, _, _, _ in lanes] + [["empty_to_arr", "arr"]],
                       advanced_settings={"group_enabled": False, "groups": []}))
-    for k in categories:
-        edges.append(edge(f"kr_{k}", "agg", stype="knowledge-retrieval", dtype="variable-aggregator"))
+    for nid, _, _, _ in lanes:
+        edges.append(edge(nid, "agg", stype="knowledge-retrieval", dtype="variable-aggregator"))
     edges.append(edge("empty_to_arr", "agg", stype="code", dtype="variable-aggregator"))
     nodes.append(node("normalise", "code", 1740, 300, title="规范化资料", height=140, code_language="python3", code=RETRIEVAL_NORMALISE,
                       variables=[{"variable": "results", "value_selector": ["agg", "output"]},

@@ -65,7 +65,7 @@ def render(key, bindings=None):
             "chat_color_theme": None, "chat_color_theme_inverted": False, "copyright": None,
             "custom_disclaimer": "", "default_language": "zh-Hans", "description": None,
             "icon": meta["icon"], "icon_background": meta["icon_background"], "icon_type": "emoji",
-            "input_placeholder": None, "privacy_policy": None, "prompt_public": False,
+            "input_placeholder": None, "privacy_policy": None,
             "show_workflow_steps": True, "title": meta["name"], "use_icon_as_answer_icon": False,
         },
         "version": "0.7.0",

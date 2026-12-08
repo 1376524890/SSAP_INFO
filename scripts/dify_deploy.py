@@ -26,9 +26,11 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "dify" / "apps"))
-from build_graphs import STUDENT_AGENT_PROMPT, agent_soul  # noqa: E402
+from build_graphs import DATASETS, STUDENT_AGENT_PROMPT, agent_soul  # noqa: E402
 
 MANIFEST = ROOT / "dify/deploy/manifest.yml"
+# The DSLs name the QA workspace's libraries; a deployment swaps them for its own, per dataset key.
+QA_DATASET_KEYS = {identifier: key for key, identifier in DATASETS.items()}
 OWNER = "ssap-managed:student"
 SKILLS = "/workspaces/current/skills"
 TOOLS = "/workspaces/current/tool-provider/workflow"
@@ -71,6 +73,35 @@ def skill_matches(files, markdown):
         return False
     content = files[0].get("content")
     return isinstance(content, str) and skill_content(content) == skill_content(markdown)
+
+
+# What the Studio writes back when a workflow is merely opened: node sizes and positions, and
+# empty defaults. They change the draft hash without anybody editing the workflow.
+LAYOUT_KEYS = frozenset({"position", "positionAbsolute", "width", "height", "zIndex", "selected"})
+
+
+def workflow_content(workflow):
+    """The graph, features and variable definitions of a workflow, without layout or stored values."""
+    def strip(value):
+        if isinstance(value, dict):
+            return {key: strip(item) for key, item in value.items()
+                    if key not in LAYOUT_KEYS and item not in (None, "", [], {})}
+        if isinstance(value, list):
+            return [strip(item) for item in value]
+        return value
+    content = {name: workflow.get(name) for name in ("graph", "features")}
+    content["variables"] = sorted((item.get("id"), item.get("name"), item.get("value_type"))
+                                  for item in workflow.get("environment_variables") or [])
+    return strip(content)
+
+
+def managed_datasets(identifiers, dataset_ids):
+    """This deployment's dataset ids for one retrieval node, in the node's order.
+
+    A node names one library or several (the student tool searches all four), so the lookup goes
+    through the dataset key rather than the node id.
+    """
+    return [dataset_ids[QA_DATASET_KEYS[identifier]] for identifier in identifiers]
 
 
 def private_json(path):
@@ -336,6 +367,18 @@ class Deployment:
             latest = self.request("POST", path + "/publish", {"publish_note": f"{OWNER}:{expected}"})
         return {"id": record["id"], "version": latest["id"]}
 
+    def draft_edited(self, record, draft, published):
+        """True when the draft differs from the version this deployment last wrote in more than layout.
+
+        Opening a workflow in the Studio saves node sizes and positions back into the draft, so an
+        unequal hash alone is not an edit. A draft still equal to the version this deployment
+        published (bar layout and environment values, which every start sets again) is untouched.
+        """
+        if not record.get("draft_hash") or record["draft_hash"] == draft.get("hash"):
+            return False
+        own = published and str(published.get("marked_comment") or "").startswith(OWNER + ":")
+        return not (own and workflow_content(draft) == workflow_content(published))
+
     def application(self, kind, dataset_ids, binding=None, env=None):
         spec = self.spec["applications"][kind]
         dsl = yaml.safe_load((ROOT / "dify/apps" / spec["file"]).read_text(encoding="utf-8"))
@@ -347,7 +390,7 @@ class Deployment:
         for node in workflow["graph"]["nodes"]:
             data = node["data"]
             if data["type"] == "knowledge-retrieval":
-                data["dataset_ids"] = [dataset_ids[node["id"].removeprefix("kr_")]]
+                data["dataset_ids"] = managed_datasets(data["dataset_ids"], dataset_ids)
             elif data["type"] == "agent":
                 data["agent_binding"] = binding
         env = env or {}
@@ -368,11 +411,12 @@ class Deployment:
         draft = self.request("GET", path + "/draft")
         published = self.request("GET", path + "/publish")
         if published and published.get("marked_comment") == publish_note:
-            # Reconcile state after a crash following a successful publish.
-            if record.get("draft_hash") and record["draft_hash"] != draft.get("hash"):
+            if self.draft_edited(record, draft, published):
                 raise DeploymentError(f"{kind} 草稿在部署后被修改，请核查 Studio 中的修改")
+            # Follow layout-only rewrites so the record keeps matching the draft.
+            record["draft_hash"] = draft["hash"]
         else:
-            if record.get("draft_hash") and record["draft_hash"] != draft.get("hash"):
+            if self.draft_edited(record, draft, published):
                 raise DeploymentError(f"{kind} 草稿存在外部修改，暂停覆盖")
             values = [{"id": item["id"], "name": item["name"], "value_type": item["value_type"],
                        "value": env[item["name"]], "description": item["description"]}
@@ -389,7 +433,6 @@ class Deployment:
             published = self.request("GET", path + "/publish")
             if not published or published.get("marked_comment") != publish_note:
                 raise DeploymentError(f"{kind} 发布版本验证失败")
-        record["draft_hash"] = draft["hash"] if "draft_hash" not in record else record["draft_hash"]
         self.save()
         return record["id"]
 

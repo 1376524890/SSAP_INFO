@@ -100,5 +100,11 @@ def resolve(db, *, context_id, app, token_scopes):
             "conversation_id": str(conversation_id) if conversation_id else ""}
 
 
+def uses(db, context_id):
+    """How many workflow tools have resolved ``context_id`` so far (0 once the handle is purged)."""
+    row = db.execute("SELECT uses FROM request_contexts WHERE id=%s", (_hash(context_id),)).fetchone()
+    return row[0] if row else 0
+
+
 def purge(db):
     db.execute("DELETE FROM request_contexts WHERE expires_at < now() - interval '1 day'")
