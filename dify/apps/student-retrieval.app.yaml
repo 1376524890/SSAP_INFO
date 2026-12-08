@@ -122,7 +122,9 @@ workflow:
         headers: 'Content-Type: application/json'
         params: 'request_context_id:{{#start.request_context_id#}}
 
-          app:student_chat'
+          app:student_chat
+
+          category:{{#start.category#}}'
         body:
           type: none
           data: []
@@ -157,7 +159,7 @@ workflow:
         desc: ''
         selected: false
         code_language: python3
-        code: "import json\n\ndef main(body: str, status_code: int) -> dict:\n    data = {}\n    try:\n        data = json.loads(body) if body and body.strip().startswith(\"{\") else {}\n    except Exception:\n        data = {}\n    if not isinstance(data, dict) or int(status_code or 0) != 200:\n        data = {}\n    role = data.get(\"role\")\n    department = str(data.get(\"department\") or \"\")\n    ok = int(status_code or 0) == 200 and data.get(\"valid\") is True and (\n        role == \"student\" or (role == \"teacher\" and bool(department))\n    )\n    return {\"department\": department if ok else \"\",\n            \"position\": str(data.get(\"position\") or \"\") if ok else \"\",\n            \"role\": role if ok else \"\", \"context_valid\": ok}\n"
+        code: "import json\n\ndef main(body: str, status_code: int) -> dict:\n    data = {}\n    try:\n        data = json.loads(body) if body and body.strip().startswith(\"{\") else {}\n    except Exception:\n        data = {}\n    if not isinstance(data, dict) or int(status_code or 0) != 200:\n        data = {}\n    role = data.get(\"role\")\n    department = str(data.get(\"department\") or \"\")\n    ok = int(status_code or 0) == 200 and data.get(\"valid\") is True and (\n        role == \"student\" or (role == \"teacher\" and bool(department))\n    )\n    return {\"department\": department if ok else \"\",\n            \"position\": str(data.get(\"position\") or \"\") if ok else \"\",\n            \"role\": role if ok else \"\", \"context_valid\": ok,\n            \"version_scope\": json.dumps([str(x) for x in data.get(\"version_ids\", [])]) if role == \"student\" else \"*\"}\n"
         variables:
         - variable: body
           value_selector:
@@ -176,6 +178,8 @@ workflow:
             type: string
           context_valid:
             type: boolean
+          version_scope:
+            type: string
     - id: route
       type: custom
       width: 244
@@ -526,8 +530,8 @@ workflow:
         desc: ''
         selected: false
         code_language: python3
-        code: "import json\n\ndef main(results: list, category: str, department: str, position: str) -> dict:\n    items = []\n    for r in results or []:\n        if not isinstance(r, dict):\n            continue\n        content = r.get(\"content\") or \"\"\n        if not content.strip():\n            continue\n        # Dify 1.20.0 KR result shape: {content, title, metadata: {doc_metadata, score, document_name, ...}}.\n        # Older/other shapes keep doc_metadata at the top level; accept both.\n        top = r.get(\"metadata\") if isinstance(r.get(\"metadata\"), dict) else {}\n        meta = top.get(\"doc_metadata\") or r.get(\"doc_metadata\") or {}\n        meta = meta if isinstance(meta, dict) else {}\n        items.append({\n            # Platform campus_versions.id written by campus_indexing (ssap_version_id);\n            # the marker (ssap_version) is opaque and must not be shown as a version.\n            \"version_id\": str(meta.get(\"ssap_version_id\") or meta.get(\"version_id\"\
-          ) or \"\"),\n            \"document_id\": str(meta.get(\"document_id\") or top.get(\"document_id\") or r.get(\"document_id\") or \"\"),\n            \"title\": top.get(\"document_name\") or r.get(\"document_name\") or r.get(\"title\") or \"\",\n            \"category\": category,\n            \"department\": str(meta.get(\"department\") or department or \"\"),\n            \"role\": str(meta.get(\"role\") or \"student\"),\n            \"content\": content[:1500],\n            \"score\": top.get(\"score\") if top.get(\"score\") is not None else r.get(\"score\"),\n        })\n    return {\"items\": json.dumps(items, ensure_ascii=False), \"count\": len(items)}\n"
+        code: "import json\n\ndef main(results: list, category: str, department: str, position: str, scope: str = \"*\") -> dict:\n    allowed = None if scope == \"*\" else set(json.loads(scope or \"[]\"))\n    items = []\n    for r in results or []:\n        if not isinstance(r, dict):\n            continue\n        content = r.get(\"content\") or \"\"\n        if not content.strip():\n            continue\n        # Dify 1.20.0 KR result shape: {content, title, metadata: {doc_metadata, score, document_name, ...}}.\n        # Older/other shapes keep doc_metadata at the top level; accept both.\n        top = r.get(\"metadata\") if isinstance(r.get(\"metadata\"), dict) else {}\n        meta = top.get(\"doc_metadata\") or r.get(\"doc_metadata\") or {}\n        meta = meta if isinstance(meta, dict) else {}\n        version_id = str(meta.get(\"ssap_version_id\") or meta.get(\"version_id\") or \"\")\n        if allowed is not None and version_id not in allowed:\n            continue\n       \
+          \ items.append({\n            # Platform campus_versions.id written by campus_indexing (ssap_version_id);\n            # the marker (ssap_version) is opaque and must not be shown as a version.\n            \"version_id\": version_id,\n            \"document_id\": str(meta.get(\"document_id\") or top.get(\"document_id\") or r.get(\"document_id\") or \"\"),\n            \"title\": top.get(\"document_name\") or r.get(\"document_name\") or r.get(\"title\") or \"\",\n            \"category\": category,\n            \"department\": str(meta.get(\"department\") or department or \"\"),\n            \"role\": str(meta.get(\"role\") or \"student\"),\n            \"content\": content[:1500],\n            \"score\": top.get(\"score\") if top.get(\"score\") is not None else r.get(\"score\"),\n        })\n    return {\"items\": json.dumps(items, ensure_ascii=False), \"count\": len(items)}\n"
         variables:
         - variable: results
           value_selector:
@@ -545,6 +549,10 @@ workflow:
           value_selector:
           - scope
           - position
+        - variable: scope
+          value_selector:
+          - scope
+          - version_scope
         outputs:
           items:
             type: string

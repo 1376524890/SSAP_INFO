@@ -33,21 +33,9 @@ sudo docker network connect ssap_qa_dify_default ssap_info-app-1
 - **不要**对 Dify Compose 用错项目名（`docker compose -f docker-compose.yaml` 不带 `-p ssap_qa_dify` 会创建 `deploy-*` 容器并把原 ssrf_proxy 停掉）。
 - 宿主机 `127.0.0.1:8080` 只有本机能访问；**浏览器（远程桌面）访问不到 8080**，只能访问 18090。
 
-## 2. Dify Console API：命令行通道（首选）
+## 2. Dify 学生端自动部署
 
-**不要**用浏览器标签页传 JSON。用 `scripts/dify_deploy.py`（复用 `dify_admin.py` 的登录）：
-
-```bash
-python3 scripts/dify_deploy.py graphs student staff student-retrieval   # sync + publish
-python3 scripts/dify_deploy.py tool cdf30c8d-8ceb-4869-aa90-283fcf2b4f3a   # 重新同步工具提供者
-python3 scripts/dify_deploy.py env <app_id>                              # 写 SSAP_* 环境变量
-python3 scripts/dify_deploy.py soul student                              # 写 Agent Soul + 发布
-python3 scripts/dify_deploy.py agents / status <app_id> / publish <app_id>
-```
-
-- 登录凭据在 `/home/marktom/ssap-qa-dify/.dify-admin.env`（0600），cookie 在 `.dify-cookies.txt`。
-- Console API 需要 `X-CSRF-Token` 头（从 cookie `csrf_token` 读）；会话约 30 分钟过期，`ensure_login()` 自动续。
-- 应用 ID、Agent ID 见 `dify/ARCHITECTURE.md` 和 `dify/apps/agent-binding.json`。
+配置见 [Dify 使用说明](dify/README.md)。`./start.sh` 按 `DIFY_DEPLOY_CONFIG` 调用 `scripts/dify_deploy.py`，并使用目标工作区的项目资源 ID。此前 QA 主机私有脚本支持的人工命令，记录在提交 `e3914fe`。
 
 ## 3. Dify 1.20.0 已验证的行为（源码级证据）
 
@@ -57,7 +45,7 @@ python3 scripts/dify_deploy.py agents / status <app_id> / publish <app_id>
 | Agent Node v2 **不对空正文重试** | `graphon/nodes/base/node.py:277` `retry` 恒 False；`agent_v2/agent_node.py` 只在 declared outputs 类型校验失败时重试 | 空正文只能靠 declared outputs（`required: true`）让 backend 的 `final_output` 工具兜底；pydantic-ai 默认 `max_output_retries=1` |
 | Agent 节点 `retry_config` 不能为 `null` | sync 校验报 `Input should be a valid RetryConfig` | 传 `{"max_retries":0,"retry_enabled":False,...}`（虽然不生效） |
 | Workflow Tool 提供者**固定绑定创建时的 workflow 版本** | `tool_workflow_providers.version` 列 | 重新发布 workflow 后**必须**再调 `workflow/update`，否则工具仍跑旧图 |
-| Secret 环境变量存空串 | 旧 DSL `value: ''` → 三个应用的 `SSAP_DIFY_TOKEN` 实际解密为 `''` | 用 `dify_deploy.py env` 写真实值；`Workflow.environment_variables` 属性解密后 `len` 应 > 0 |
+| Secret 环境变量存空串 | 旧 DSL `value: ''` → 三个应用的 `SSAP_DIFY_TOKEN` 实际解密为 `''` | 由自动部署程序写入工作流的秘密环境变量；`Workflow.environment_variables` 属性解密后 `len` 应 > 0 |
 | `environment_variable_patch` 可随 draft sync 一起发 | `SyncDraftWorkflowPayload` 字段 | 不需要单独的 env 接口 |
 | KR 节点元数据在 `metadata.doc_metadata` 下 | 实测 | Code 节点兼容顶层和嵌套两种 |
 | `metadata_filtering_mode: manual` 的 `value` 可引用 `{{#scope.role#}}` | 实测（检索工具） | 检索时过滤，不是事后过滤 |

@@ -353,7 +353,7 @@ STUDENT_AGENT_TASK = (
     "学生当前问题：{{#sys.query#}}\n"
     "平台请求上下文标识（原样传给检索工具的 request_context_id 参数，不要解析或改写）：{{#start.request_context_id#}}\n\n"
     "按照你的工作方法处理这个问题：先理解学生在问什么，判断属于 activity / policy / service / career 哪类，"
-    "需要检索时调用「学生资料检索工具」（query=问题或子问题，category=类别，role=student，"
+    "需要检索时调用「学生资料检索工具」（query=问题或子问题，category=类别，"
     "request_context_id=上面给出的标识）。同时问多个独立事项时最多拆 3 个子问题，每个子问题最多检索一次。\n"
     "只使用工具实际返回的资料作答；evidence_refs 只能填工具返回的 version_id 与 title，不得自行生成编号或政策内容。\n"
     "最后通过 final_output 返回结构化结果。status 取值：answered（有依据）、partial（部分有依据，pending_fields 列出待核实要点）、"
@@ -370,7 +370,8 @@ STUDENT_AGENT_TASK = (
 
 RETRIEVAL_NORMALISE = r'''import json
 
-def main(results: list, category: str, department: str, position: str) -> dict:
+def main(results: list, category: str, department: str, position: str, scope: str = "*") -> dict:
+    allowed = None if scope == "*" else set(json.loads(scope or "[]"))
     items = []
     for r in results or []:
         if not isinstance(r, dict):
@@ -383,10 +384,13 @@ def main(results: list, category: str, department: str, position: str) -> dict:
         top = r.get("metadata") if isinstance(r.get("metadata"), dict) else {}
         meta = top.get("doc_metadata") or r.get("doc_metadata") or {}
         meta = meta if isinstance(meta, dict) else {}
+        version_id = str(meta.get("ssap_version_id") or meta.get("version_id") or "")
+        if allowed is not None and version_id not in allowed:
+            continue
         items.append({
             # Platform campus_versions.id written by campus_indexing (ssap_version_id);
             # the marker (ssap_version) is opaque and must not be shown as a version.
-            "version_id": str(meta.get("ssap_version_id") or meta.get("version_id") or ""),
+            "version_id": version_id,
             "document_id": str(meta.get("document_id") or top.get("document_id") or r.get("document_id") or ""),
             "title": top.get("document_name") or r.get("document_name") or r.get("title") or "",
             "category": category,
@@ -419,7 +423,8 @@ def main(body: str, status_code: int) -> dict:
     )
     return {"department": department if ok else "",
             "position": str(data.get("position") or "") if ok else "",
-            "role": role if ok else "", "context_valid": ok}
+            "role": role if ok else "", "context_valid": ok,
+            "version_scope": json.dumps([str(x) for x in data.get("version_ids", [])]) if role == "student" else "*"}
 '''
 
 
@@ -447,7 +452,8 @@ def retrieval_tool_graph(*, title, description, categories, datasets, tool_role,
                       url="{{#env.SSAP_API_BASE_URL#}}/api/dify/context",
                       authorization={"type": "api-key", "config": {"type": "bearer", "api_key": "{{#env.SSAP_DIFY_TOKEN#}}"}},
                       headers="Content-Type: application/json",
-                      params="request_context_id:{{#start.request_context_id#}}\napp:" + app_label,
+                      params="request_context_id:{{#start.request_context_id#}}\napp:" + app_label
+                      + ("\ncategory:{{#start.category#}}" if tool_role == "student" else ""),
                       body={"type": "none", "data": []},
                       timeout={"max_connect_timeout": 5, "max_read_timeout": 10, "max_write_timeout": 5},
                       retry_config={"max_retries": 1, "retry_enabled": True, "retry_interval": 500,
@@ -457,7 +463,8 @@ def retrieval_tool_graph(*, title, description, categories, datasets, tool_role,
                       variables=[{"variable": "body", "value_selector": ["resolve", "body"]},
                                  {"variable": "status_code", "value_selector": ["resolve", "status_code"]}],
                       outputs={"department": {"type": "string"}, "position": {"type": "string"},
-                               "role": {"type": "string"}, "context_valid": {"type": "boolean"}}))
+                               "role": {"type": "string"}, "context_valid": {"type": "boolean"},
+                               "version_scope": {"type": "string"}}))
     edges.append(edge("resolve", "scope", stype="http-request", dtype="code"))
 
     cases = []
@@ -508,7 +515,8 @@ def retrieval_tool_graph(*, title, description, categories, datasets, tool_role,
                       variables=[{"variable": "results", "value_selector": ["agg", "output"]},
                                  {"variable": "category", "value_selector": ["start", "category"]},
                                  {"variable": "department", "value_selector": ["scope", "department"]},
-                                 {"variable": "position", "value_selector": ["scope", "position"]}],
+                                 {"variable": "position", "value_selector": ["scope", "position"]},
+                                 {"variable": "scope", "value_selector": ["scope", "version_scope"]}],
                       outputs={"items": {"type": "string"}, "count": {"type": "number"}}))
     edges.append(edge("agg", "normalise", stype="variable-aggregator", dtype="code"))
     nodes.append(node("end", "end", 2040, 300, title="输出资料", height=120, outputs=[
@@ -550,7 +558,7 @@ STUDENT_AGENT_PROMPT = (
     "你是智汇学工学生问答助手，负责理解并回答学生关于校园政策、活动、办事和就业实习的全部问题。"
     "工作方法：1) 结合当前问题与对话上下文，判断学生真正在问什么；同时询问多个独立事项或跨领域组合问题时，最多拆 3 个独立子问题；"
     "2) 为整个问题或每个子问题选择 activity/policy/service/career 之一；"
-    "3) 调用「学生资料检索工具」检索，query 为问题或子问题本身，category 为所选类别，role 固定 student，"
+    "3) 调用「学生资料检索工具」检索，query 为问题或子问题本身，category 为所选类别，"
     "request_context_id 原样使用任务中给出的标识；每个子问题最多调用一次，总共最多三次，不重复检索，不调用其他工具；"
     "4) 只依据工具实际返回的资料作答，evidence_refs 只能填工具返回的 version_id 与 title，不得自行生成资料编号、版本编号或政策内容；"
     "5) 现行资料未说明的要点写入 pending_fields；"

@@ -130,7 +130,7 @@ workflow:
           平台请求上下文标识（原样传给检索工具的 request_context_id 参数，不要解析或改写）：{{#start.request_context_id#}}
 
 
-          按照你的工作方法处理这个问题：先理解学生在问什么，判断属于 activity / policy / service / career 哪类，需要检索时调用「学生资料检索工具」（query=问题或子问题，category=类别，role=student，request_context_id=上面给出的标识）。同时问多个独立事项时最多拆 3 个子问题，每个子问题最多检索一次。
+          按照你的工作方法处理这个问题：先理解学生在问什么，判断属于 activity / policy / service / career 哪类，需要检索时调用「学生资料检索工具」（query=问题或子问题，category=类别，request_context_id=上面给出的标识）。同时问多个独立事项时最多拆 3 个子问题，每个子问题最多检索一次。
 
           只使用工具实际返回的资料作答；evidence_refs 只能填工具返回的 version_id 与 title，不得自行生成编号或政策内容。
 

@@ -187,6 +187,21 @@ class GraphCodeNodeTest(unittest.TestCase):
         self.assertEqual(out["role"], "")
         self.assertFalse(out["context_valid"])
 
+    def test_student_retrieval_keeps_only_versions_approved_by_platform(self):
+        graph = self.bg.student_retrieval_graph()
+        code = next(node["data"]["code"] for node in graph["nodes"] if node["id"] == "normalise")
+        namespace = {}
+        exec(compile(code, "student-retrieval", "exec"), namespace)
+        # A real Code node must remove all knowledge excerpts outside its authorization scope.
+        candidates = [
+            {"content": "可访问资料", "metadata": {"doc_metadata": {"ssap_version_id": "21"}}},
+            {"content": "其他院系资料", "metadata": {"doc_metadata": {"ssap_version_id": "22"}}},
+        ]
+        result = namespace["main"](candidates, "service", "", "", '["21"]')
+        self.assertEqual([item["version_id"] for item in json.loads(result["items"])], ["21"])
+        self.assertNotIn("其他院系资料", result["items"])
+        self.assertEqual(namespace["main"](candidates, "service", "", "", "[]")["count"], 0)
+
     def test_agent_nodes_declare_outputs_with_bounded_retry_and_fail_branch(self):
         for graph in (self.bg.student_graph(), self.bg.staff_graph()):
             agent = next(n for n in graph["nodes"] if n["data"]["type"] == "agent")

@@ -1,0 +1,33 @@
+dify_version: 1.20.0
+dsl_version: 0.7.0
+models:
+  llm: {name: deepseek-flash, provider: langgenius/openai_api_compatible/openai_api_compatible}
+  text-embedding: {name: bge-m3, provider: langgenius/ollama/ollama}
+  rerank: {name: bge-reranker-base, provider: langgenius/ollama/ollama}
+datasets:
+  activity: {name: SSAP 学生活动, category: 活动}
+  policy: {name: SSAP 学生政策, category: 政策}
+  service: {name: SSAP 学生办事, category: 办事指引}
+  career: {name: SSAP 学生就业, category: 就业实习}
+skills:
+  - policy-interpretation
+  - activity-info-extraction
+  - service-guide-organization
+  - career-info-organization
+applications:
+  retrieval: {name: 智汇学工-学生资料检索工具（自动部署）, file: student-retrieval.app.yaml, mode: workflow}
+  chat: {name: 智汇学工-学生统一问答（自动部署）, file: student-qa.app.yaml, mode: advanced-chat}
+tool:
+  name: ssap_student_material_retrieval
+  label: 学生资料检索工具
+  parameters:
+    query: 学生问题或子问题
+    category: activity、policy、service 或 career
+    request_context_id: 平台签发的请求上下文标识
+agent:
+  name: 智汇学工-学生问答 Agent（自动部署）
+  uses: [retrieval]
+smoke:
+  question: 实习证明怎么开，秋季校园宣讲会里周五的演示科技专场在哪？
+  fixtures: [service-internship-certificate, activity-jobfair]
+  expected_text: [实习证明申请表, 信息楼 101]

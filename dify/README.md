@@ -21,7 +21,36 @@
 
 工作流环境变量留空供部署填写。 `SSAP_API_BASE_URL` 是 Dify 容器可达的 FastAPI 地址；`SSAP_DIFY_TOKEN` 填平台接受的 token 部分；`SSAP_DEPARTMENT` 填定期研判使用的授权院系。教师检索按角色、发布状态、院系和岗位进行精确匹配，使用真实资料前需检查元数据和权限规则。
 
-`./start.sh` 启动平台与 PostgreSQL。Dify 工作室、模型实例、Agent、工具发布与密钥配置仍由目标 Dify 环境提供。现有 `scripts/dify_deploy.py` 依赖 QA 主机上的 `dify_admin.py`，当前仓库无法独立完成自动配置和联调。
+## 学生端自动部署与验收
+
+测试服务器使用专用 Dify 1.20.0 工作区，提前启用 Agent Backend 和 Sandbox，配置 `deepseek-flash`、`bge-m3`、`bge-reranker-base`。准备该工作区的 Owner 或 Admin 登录凭据。工作区登录凭据由部署脚本使用，生成的应用和知识库 Key 由平台容器使用。
+
+在仓库外创建权限为 `0600` 的私有 JSON 文件：
+
+```json
+{
+  "console_url": "https://dify-test.example.org",
+  "workspace_id": "<目标工作区 UUID>",
+  "email": "<部署账号>",
+  "password": "<部署账号密码>",
+  "service_url": "http://dify-api:5001",
+  "platform_url": "http://ssap-app:8080",
+  "platform_test_url": "http://localhost:8080",
+  "network": {"name": "ssap_qa_dify_default", "ipv4_address": "172.31.250.17"}
+}
+```
+
+`console_url` 从运行 `start.sh` 的服务器可达。 `service_url` 从平台容器可达，可省略以使用 `console_url`。 `platform_url` 从 Dify Workflow 的 HTTP 节点可达。如 Dify 与平台属于独立 Compose 项目，可用可选的 `network` 把应用容器接入现有 Dify 网络。网络已互通时省略此项。Dify 的 HTTP 节点还需允许访问所填的 FastAPI 地址。验收需要平台的 `student01` 演示账号及其默认信息学院权限；启用 HTTPS Cookie 时，`platform_test_url` 使用测试平台的 HTTPS 地址。
+
+在项目私有 `.env` 中加入 `DIFY_DEPLOY_CONFIG=/绝对路径/ssap-dify-deploy.json` 后，使用原有启动命令：
+
+```bash
+git pull && ./start.sh
+```
+
+部署脚本先确认工作区、版本与模型，再准备四个学生知识库和四个 Skill，发布检索工具和学生 Agent，绑定并发布学生 Chatflow。应用、Agent、知识库、Skill 及 Key 的部署记录保存在私有 JSON 旁边的 `*.state.json`。升级保留这份记录；重复启动复用远端对象和 Key。检测到同名资源冲突或工作室草稿外部修改时暂停并报告。启动流程不删除旧对象。
+
+平台启动后自动发布两份合成资料并等待索引，再验证学生端实际工具调用、两项答复和引用附件。脚本遇到任何阶段失败时返回非零状态。教师、入库与定期研判的 DSL 仍可按上述方式导入；自动部署的验收范围为学生端。未设置 `DIFY_DEPLOY_CONFIG` 时沿用现有平台启动配置。
 
 ## 生成和核对 DSL
 

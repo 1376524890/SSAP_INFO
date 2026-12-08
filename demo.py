@@ -313,7 +313,7 @@ def _dify_insights_authorized(request, department):
 
 
 @app.get("/api/dify/context")
-def dify_context(request: Request, request_context_id: str = "", app: str = ""):
+def dify_context(request: Request, request_context_id: str = "", app: str = "", category: str = ""):
     """Resolve an opaque request_context_id into the scope a Workflow Tool may use.
 
     Called by the retrieval / insights tools with the workspace bearer. Only the
@@ -326,8 +326,9 @@ def dify_context(request: Request, request_context_id: str = "", app: str = ""):
         raise HTTPException(400, "未知的 Dify 应用")
     with connect() as db:
         result = campus_context.resolve(db, context_id=request_context_id, app=app, token_scopes=scopes)
-    # The caller's department is only exposed to teacher-scoped tools; student tools
-    # need only the role for retrieval-time filtering.
+        if result.get("valid") and app == "student_chat" and category:
+            category_name = {"activity": "活动", "policy": "政策", "service": "办事指引", "career": "就业实习"}.get(category)
+            result["version_ids"] = campus_store.retrieval_version_ids(db, result, category_name) if category_name else []
     if result.get("valid") and app == "student_chat":
         result["department"] = ""
     return result

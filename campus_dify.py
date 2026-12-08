@@ -39,6 +39,11 @@ class Knowledge:
     # category; ``dataset`` is the default used when a category is unmapped.
     datasets: dict = field(default_factory=dict, compare=False, hash=False)  # mapping is looked up, never hashed
 
+    def manages(self, category):
+        return category in INDEXABLE and (
+            os.getenv("SSAP_STUDENT_DEPLOYMENT") != "1" or category in self.datasets
+        )
+
     def dataset_for(self, category):
         """Dataset that holds ``category`` (falls back to the default dataset)."""
         value = self.datasets.get(category)
@@ -105,18 +110,18 @@ class Knowledge:
             raise KnowledgeError(f"Dify 的 {name} 元数据字段必须为文本")
         return field
 
-    def set_marker(self, document, marker, *, dataset=None, version_id=None):
+    def set_marker(self, document, marker, *, dataset=None, version_id=None, metadata=None):
         """Tag a Dify document with the platform version marker and (optionally) the platform version id.
 
         ``ssap_version`` is the opaque marker used for permission-scoped retrieval;
         ``ssap_version_id`` is the platform ``campus_versions.id`` the retrieval
         tools return as ``version_id`` so the Agent never has to map markers.
         """
-        field = self._metadata_field(dataset, METADATA)
-        entries = [{"id": field["id"], "name": METADATA, "value": str(marker)}]
+        values = dict(metadata or {}, **{METADATA: str(marker)})
         if version_id is not None:
-            id_field = self._metadata_field(dataset, VERSION_ID_METADATA)
-            entries.append({"id": id_field["id"], "name": VERSION_ID_METADATA, "value": str(version_id)})
+            values[VERSION_ID_METADATA] = str(version_id)
+        entries = [{"id": self._metadata_field(dataset, name)["id"], "name": name, "value": value}
+                   for name, value in values.items()]
         self.request("POST", "/documents/metadata", dataset=dataset, payload={"operation_data": [{
             "document_id": str(document), "metadata_list": entries,
         }]})

@@ -202,7 +202,7 @@ def publish(db, document, version, operator):
     version_id, _, _, _, category = row
     knowledge = campus_dify.configuration()
     cancel_publication(db, document)
-    if knowledge and category in campus_dify.INDEXABLE:
+    if knowledge and knowledge.manages(category):
         db.execute("""
             INSERT INTO campus_dify_index(dataset_id, version_id, requested_by)
             VALUES (%s, %s, %s)

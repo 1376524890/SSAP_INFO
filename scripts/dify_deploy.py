@@ -1,301 +1,513 @@
-#!/usr/bin/env python3
-"""Deploy the rendered Dify graphs and Agent Souls from the command line.
-
-Reuses the QA stack's console login (``dify_admin.py``: session cookies + CSRF,
-credentials in a private 0600 file). No browser needed.
-
-usage: dify_deploy.py <command> [args]
-  graphs [key ...]          sync + publish the listed graphs (default: all)
-  tool <app_id>             re-sync the Workflow Tool provider bound to app_id to the latest published version
-  env <app_id>              write SSAP_API_BASE_URL / SSAP_DIFY_TOKEN / SSAP_DEPARTMENT on app_id and publish
-  soul student|staff|info|insights   write the Agent Soul (prompt, temperature 0) and publish
-  agents                    list roster agents with their published snapshot
-  create-agent <key>        create the roster agent for key (staff / insights)
-  tools                     list workflow tool providers
-  publish <app_id>          publish the draft of app_id
-  service-key <app_id> <name>   create a Service API key and store it privately under <name>
-  status <app_id>           draft vs published version of app_id
-
-Keys read from the SSAP project .env: DIFY_INSIGHTS_TOKENS (platform token for the HTTP nodes).
-Secrets are written only to private files; this script prints ids and statuses only.
-"""
+"""Provision the student deployment through the Dify 1.20 Console and Service APIs."""
+import argparse
+from base64 import b64encode
+from contextlib import contextmanager
+from hashlib import sha256
+from http.cookiejar import CookieJar
+from ipaddress import IPv4Address
 import json
 import os
-import sys
 from pathlib import Path
+import re
+import secrets
+import stat
+import subprocess
+import sys
+from tempfile import NamedTemporaryFile
+import time
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode, urlsplit
+from urllib.request import HTTPCookieProcessor, HTTPRedirectHandler, Request, build_opener
+from uuid import UUID
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT))
-sys.path.insert(0, "/home/marktom/ssap-qa-dify/scripts")
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "dify" / "apps"))
+from build_graphs import STUDENT_AGENT_PROMPT, agent_soul  # noqa: E402
 
-import dify_admin  # noqa: E402
-from build_graphs import (FEATURES, STAFF_ENV_VARS, ingest_review_graph, insights_report_graph,  # noqa: E402
-                          staff_graph, staff_insights_graph, staff_retrieval_graph, student_graph,
-                          student_retrieval_graph, topic_analysis_graph, student_agent_soul, agent_soul,
-                          STUDENT_AGENT_PROMPT, STAFF_AGENT_PROMPT, INFO_AGENT_PROMPT, INSIGHTS_AGENT_PROMPT)
-
-STATE = Path(os.environ.get("DIFY_STATE_DIR", "/home/marktom/ssap-qa-dify"))
-BINDING_FILE = ROOT / "dify" / "apps" / "agent-binding.json"
-
-APPS = {
-    "student": "7fd21722-0c59-4523-ae47-f45584edf9f4",
-    "student-retrieval": "cdf30c8d-8ceb-4869-aa90-283fcf2b4f3a",
-    "staff": "6c0acf4e-d20c-4ba4-a2a4-da87fbee0ce7",
-    "insights": "df1653ab-d93e-40c7-8ea7-aa14e59501e0",
-    "ingest": "6f31a960-f012-4d69-a7b0-73fbdf275bf2",
-}
-AGENTS = {
-    "student": "01a2500b-add2-7320-9bfe-58d35dd69973",
-    "info": "01a24fc3-7fb5-7179-b8bc-92bb3e175fd0",
-}
-GRAPHS = {
-    "student": lambda b: student_graph(b), "staff": lambda b: staff_graph(b),
-    "student-retrieval": lambda b: student_retrieval_graph(), "staff-retrieval": lambda b: staff_retrieval_graph(),
-    "staff-insights": lambda b: staff_insights_graph(), "topic-analysis": lambda b: topic_analysis_graph(b),
-    "insights": lambda b: insights_report_graph(b), "ingest": lambda b: ingest_review_graph(b),
-}
-TOOL_APPS = {"student-retrieval": "cdf30c8d-8ceb-4869-aa90-283fcf2b4f3a"}
-SOUL_PROMPTS = {"student": STUDENT_AGENT_PROMPT, "staff": STAFF_AGENT_PROMPT, "info": INFO_AGENT_PROMPT,
-                "insights": INSIGHTS_AGENT_PROMPT}
+MANIFEST = ROOT / "dify/deploy/manifest.yml"
+OWNER = "ssap-managed:student"
+SKILLS = "/workspaces/current/skills"
+TOOLS = "/workspaces/current/tool-provider/workflow"
+MAX_RESPONSE = 12 * 1024 * 1024
 
 
-def console(method, path, body=None):
-    dify_admin.ensure_login()
-    status, payload = dify_admin.console(method, path, body)
-    if status >= 400:
-        raise SystemExit(f"{method} {path}: HTTP {status} {json.dumps(payload, ensure_ascii=False)[:300]}")
-    return payload
+class DeploymentError(RuntimeError):
+    pass
 
 
-def env(name, default=""):
-    for line in (ROOT / ".env").read_text(encoding="utf-8").splitlines():
-        if line.startswith(name + "="):
-            return line.split("=", 1)[1].strip()
-    return default
+def digest(value):
+    return sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
-def load_bindings():
-    if BINDING_FILE.exists():
-        return json.loads(BINDING_FILE.read_text(encoding="utf-8"))
-    return {}
+def private_json(path):
+    if path.is_symlink() or not path.is_file():
+        raise DeploymentError(f"缺少私有配置文件 {path}")
+    if os.name == "posix" and stat.S_IMODE(path.stat().st_mode) & 0o077:
+        raise DeploymentError(f"请将私有文件权限设置为 0600：{path}")
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
-def binding_for(key):
-    data = load_bindings()
-    entry = data.get(key) or {}
-    if not entry.get("agent_id"):
-        raise SystemExit(f"agent-binding.json 缺少 {key}；先运行 create-agent {key}")
-    snapshot = entry.get("current_snapshot_id") or active_snapshot(entry["agent_id"])
-    return {"binding_type": "roster_agent", "agent_id": entry["agent_id"], "current_snapshot_id": snapshot}
-
-
-def active_snapshot(agent_id):
-    composer = console("GET", f"/agent/{agent_id}/composer")
-    return (composer.get("active_config_snapshot") or {}).get("id", "")
-
-
-def save_binding(key, agent_id, snapshot=""):
-    data = load_bindings()
-    data[key] = {"binding_type": "roster_agent", "agent_id": agent_id, "current_snapshot_id": snapshot}
-    BINDING_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-
-
-def cmd_graphs(keys):
-    for key in keys:
-        app_id = APPS.get(key)
-        if not app_id:
-            created = find_app_by_name({"staff-retrieval": "智汇学工-教师资料检索工具", "staff-insights": "智汇学工-匿名统计查询工具",
-                                        "topic-analysis": "智汇学工-专题研判工具"}.get(key, ""))
-            if not created:
-                created = create_app({"staff-retrieval": "智汇学工-教师资料检索工具", "staff-insights": "智汇学工-匿名统计查询工具",
-                                       "topic-analysis": "智汇学工-专题研判工具"}[key], "workflow")
-            app_id = APPS[key] = created
-        binding = binding_for(key) if key in ("student", "staff", "ingest", "insights", "topic-analysis") else None
-        graph = GRAPHS[key](binding)
-        env_vars = [dict(v, value=env("DIFY_" + v["name"]) if v["name"] != "SSAP_API_BASE_URL" else platform_url())
-                    for v in STAFF_ENV_VARS] if key not in ("student", "staff") else []
-        result = deploy_graph(app_id, graph, env_vars, note=f"agent dispatch refactor: {key}")
-        print(f"{key}: {result}")
-
-
-def platform_url():
-    # The FastAPI container's address on the Dify network (set in .env as SSAP_PLATFORM_URL).
-    return env("SSAP_PLATFORM_URL", "http://172.31.250.17:8080")
-
-
-def deploy_graph(app_id, graph, env_vars, note=""):
-    draft = console("GET", f"/apps/{app_id}/workflows/draft")
-    existing = {n["id"]: n for n in (draft.get("graph") or {}).get("nodes", [])}
-    for node in graph["nodes"]:
-        old = existing.get(node["id"])
-        if old and node["data"].get("type") == "agent" and node["data"].get("agent_binding") and old["data"].get("agent_binding"):
-            node["data"]["agent_binding"]["current_snapshot_id"] = old["data"]["agent_binding"].get("current_snapshot_id") or node["data"]["agent_binding"].get("current_snapshot_id")
-    body = {"graph": graph, "features": FEATURES, "hash": draft.get("hash")}
-    if env_vars:
-        existing_env = {e["name"]: e for e in draft.get("environment_variables", [])}
-        body["environment_variable_patch"] = {"environment_variables": [
-            {"id": existing_env.get(v["name"], {}).get("id") or "env-" + v["name"].lower(), "name": v["name"],
-             "value_type": v["value_type"], "value": v["value"], "description": v.get("description", "")} for v in env_vars],
-            "deleted_environment_variable_ids": []}
-    console("POST", f"/apps/{app_id}/workflows/draft", body)
-    pub = console("POST", f"/apps/{app_id}/workflows/publish", {"marked_name": "", "marked_comment": note})
-    return pub.get("version", "published")
-
-
-def create_app(name, mode):
-    created = console("POST", "/apps", {"name": name, "mode": mode, "icon_type": "emoji", "icon": "🧩", "icon_background": "#FFE4E6"})
-    print(f"created app {name}: {created['id']}")
-    return created["id"]
-
-
-def find_app_by_name(name):
-    if not name:
-        return None
-    page = 1
-    while True:
-        listing = console("GET", f"/apps?page={page}&limit=100")
-        for item in listing.get("data", []):
-            if item["name"] == name:
-                return item["id"]
-        if not listing.get("has_more"):
-            return None
-        page += 1
-
-
-def cmd_tool(app_id):
-    current = console("GET", f"/workspaces/current/tool-provider/workflow/get?workflow_app_id={app_id}")
-    if not current or not current.get("workflow_tool_id"):
-        created = console("POST", "/workspaces/current/tool-provider/workflow/create", {
-            "workflow_app_id": app_id, "name": TOOL_NAMES[app_id], "label": TOOL_LABELS[app_id],
-            "icon": {"background": "#ECFDF5", "content": "🔎"}, "description": TOOL_DESC[app_id],
-            "parameters": [{"name": p, "description": d, "form": "llm"} for p, d in TOOL_PARAMS[app_id]], "privacy_policy": ""})
-        print(f"created tool {TOOL_NAMES[app_id]}: {created.get('result')}")
-        current = console("GET", f"/workspaces/current/tool-provider/workflow/get?workflow_app_id={app_id}")
-    console("POST", "/workspaces/current/tool-provider/workflow/update", {
-        "workflow_tool_id": current["workflow_tool_id"], "name": current["name"], "label": current["label"],
-        "description": current["description"], "icon": current["icon"],
-        "parameters": [{"name": p, "description": d, "form": "llm"} for p, d in TOOL_PARAMS[app_id]],
-        "privacy_policy": current.get("privacy_policy") or "", "labels": []})
-    after = console("GET", f"/workspaces/current/tool-provider/workflow/get?workflow_app_id={app_id}")
-    print(f"tool {after['name']}: version={after.get('version')} synced={after.get('synced')}")
-
-
-TOOL_NAMES = {"cdf30c8d-8ceb-4869-aa90-283fcf2b4f3a": "student_material_retrieval"}
-TOOL_LABELS = {"cdf30c8d-8ceb-4869-aa90-283fcf2b4f3a": "学生资料检索工具"}
-TOOL_DESC = {"cdf30c8d-8ceb-4869-aa90-283fcf2b4f3a": "按类别检索四类学生资料（活动/政策/办事/就业）。只能引用返回的 version_id。"}
-TOOL_PARAMS = {"cdf30c8d-8ceb-4869-aa90-283fcf2b4f3a": [
-    ("query", "需要检索的问题或子问题原文"), ("category", "知识类别：activity、policy、service、career 之一"),
-    ("request_context_id", "平台签发的请求上下文标识，从任务说明中原样复制传入")]}
-
-
-def cmd_env(app_id):
-    vars_ = [{"name": "SSAP_API_BASE_URL", "value_type": "string", "value": platform_url(), "description": "平台 API（Dify 容器可达）"},
-             {"name": "SSAP_DIFY_TOKEN", "value_type": "secret", "value": env("DIFY_INSIGHTS_TOKENS").partition(":")[0], "description": "平台只读统计 token"},
-             {"name": "SSAP_DEPARTMENT", "value_type": "string", "value": env("DIFY_INSIGHTS_TOKENS").partition(":")[2], "description": "凭据对应院系"}]
-    draft = console("GET", f"/apps/{app_id}/workflows/draft")
-    existing = {e["name"]: e for e in draft.get("environment_variables", [])}
-    console("POST", f"/apps/{app_id}/workflows/draft", {
-        "graph": draft["graph"], "features": draft["features"], "hash": draft["hash"],
-        "environment_variable_patch": {"environment_variables": [
-            {"id": existing.get(v["name"], {}).get("id") or "env-" + v["name"].lower(), **v} for v in vars_],
-            "deleted_environment_variable_ids": []}})
-    pub = console("POST", f"/apps/{app_id}/workflows/publish", {"marked_name": "", "marked_comment": "env: platform URL + token"})
-    print(f"env {app_id}: published {pub.get('version')}")
-
-
-def cmd_soul(key):
-    agent_id = load_bindings().get(key, {}).get("agent_id") or AGENTS.get(key)
-    if not agent_id:
-        raise SystemExit(f"unknown agent {key}; run create-agent first")
-    composer = console("GET", f"/agent/{agent_id}/composer")
-    soul = composer["agent_soul"]
-    soul["prompt"]["system_prompt"] = SOUL_PROMPTS[key]
-    soul["model"]["model_settings"] = dict(soul["model"].get("model_settings") or {}, temperature=0.0, max_tokens=4096)
-    console("PUT", f"/agent/{agent_id}/composer", {"variant": "agent_app", "agent_soul": soul,
-                                                    "save_strategy": "save_to_current_version", "version_note": f"{key} Agent: prompt + temperature 0"})
-    pub = console("POST", f"/agent/{agent_id}/publish", {"version_note": f"{key} Agent: prompt + temperature 0"})
-    snapshot = pub.get("active_config_snapshot_id", "")
-    save_binding(key, agent_id, snapshot)
-    print(f"soul {key}: published snapshot {snapshot}")
-
-
-def cmd_agents():
-    for item in console("GET", "/agent?page=1&limit=50").get("data", []):
-        snap = active_snapshot(item["id"])
-        print(f"{item['name']}: id={item['id']} active_snapshot={snap}")
-
-
-def cmd_create_agent(key):
-    names = {"staff": ("智汇学工-教师问答 Agent", "教师政策解读、工作资料检索、匿名统计与专题研判（仅由教师 Chatflow 内部调用）", "🧑‍🏫"),
-             "insights": ("智汇学工-态势研判 Agent", "根据授权范围内匿名统计生成周期研判报告（由定期研判 Workflow 与专题研判工具调用）", "📈")}
-    name, role, icon = names[key]
-    created = console("POST", "/agent", {"name": name, "description": role, "role": role, "icon_type": "emoji", "icon": icon,
-                                          "icon_background": "#FEF3C7", "agent_soul": agent_soul(SOUL_PROMPTS[key], workflow_tools=[], skills=[])})
-    agent_id = created["id"]
-    console("PUT", f"/agent/{agent_id}/composer", {"variant": "agent_app", "agent_soul": agent_soul(SOUL_PROMPTS[key], workflow_tools=[], skills=[]),
-                                                    "save_strategy": "save_to_current_version", "version_note": "initial soul"})
-    pub = console("POST", f"/agent/{agent_id}/publish", {"version_note": "initial"})
-    save_binding(key, agent_id, pub.get("active_config_snapshot_id", ""))
-    # Publish flips enable_api / enable_site on; keep the roster Agent internal.
-    console("POST", f"/agent/{agent_id}/api-enable", {"enable_api": False})
-    print(f"created {name}: id={agent_id} snapshot={pub.get('active_config_snapshot_id')}")
-
-
-def cmd_tools():
-    listing = console("GET", "/workspaces/current/tool-provider/workflow/tools") if False else None
-    for app_id, name in TOOL_NAMES.items():
+def save_private(path, data):
+    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as file:
+        temporary = Path(file.name)
         try:
-            current = console("GET", f"/workspaces/current/tool-provider/workflow/get?workflow_app_id={app_id}")
-            print(f"{current['name']}: id={current.get('workflow_tool_id')} version={current.get('version')} synced={current.get('synced')}")
-        except SystemExit as error:
-            print(f"{name}: {error}")
+            json.dump(data, file, ensure_ascii=False, indent=2)
+            file.flush()
+            os.fsync(file.fileno())
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
-def cmd_publish(app_id):
-    pub = console("POST", f"/apps/{app_id}/workflows/publish", {"marked_name": "", "marked_comment": "manual publish"})
-    print(f"published {app_id}: {pub.get('version')}")
+@contextmanager
+def locked_state(path):
+    directory = path.parent
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    lock = directory / (path.name + ".lock")
+    try:
+        lock.mkdir(mode=0o700)
+    except FileExistsError:
+        raise DeploymentError(f"部署锁已存在：{lock}。确认部署进程已结束后可删除空锁目录。") from None
+    try:
+        yield private_json(path) if path.exists() else {}
+    finally:
+        lock.rmdir()
 
 
-def cmd_service_key(app_id, name):
-    created = console("POST", f"/apps/{app_id}/api-keys", {})
-    target = STATE / f".dify-svc-{name}.key"
-    dify_admin.write_private(target, created["token"])
-    print(f"service key {name}: id={created['id']} (token stored privately)")
+def origin(value, *, allow_private_http=False):
+    parsed = urlsplit(value)
+    if not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.path.rstrip("/"):
+        raise DeploymentError("部署地址必须是独立的 HTTP(S) origin")
+    if parsed.scheme != "https" and not (parsed.scheme == "http" and (
+            allow_private_http or parsed.hostname in {"localhost", "127.0.0.1", "::1"})):
+        raise DeploymentError("Dify Console 必须使用 HTTPS 或本机 HTTP")
+    return value.rstrip("/")
 
 
-def cmd_status(app_id):
-    draft = console("GET", f"/apps/{app_id}/workflows/draft")
-    pub = console("GET", f"/apps/{app_id}/workflows/publish")
-    nodes = [n["data"]["title"] for n in (pub.get("graph") or {}).get("nodes", [])]
-    print(f"{app_id}: draft={draft.get('updated_at')} published={pub.get('version')} nodes={len(nodes)}")
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+class Http:
+    def __init__(self, base):
+        self.base = base
+        self.cookies = CookieJar()
+        self.opener = build_opener(NoRedirect(), HTTPCookieProcessor(self.cookies))
+
+    def request(self, method, path, payload=None, *, multipart=None, headers=None, timeout=60, raw=False):
+        request_headers = {"Accept": "application/json", **(headers or {})}
+        csrf = next((cookie.value for cookie in self.cookies
+                     if cookie.name in ("csrf_token", "__Host-csrf_token")), None)
+        if csrf:
+            request_headers["X-CSRF-Token"] = csrf
+        data = None
+        if multipart:
+            name, content = multipart
+            boundary = secrets.token_hex(16)
+            request_headers["Content-Type"] = f"multipart/form-data; boundary={boundary}"
+            data = (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\n'
+                    "Content-Type: application/zip\r\n\r\n").encode() + content + f"\r\n--{boundary}--\r\n".encode()
+        elif payload is not None:
+            request_headers["Content-Type"] = "application/json"
+            data = json.dumps(payload).encode()
+        request = Request(self.base + path, data=data, headers=request_headers, method=method)
+        try:
+            response = self.opener.open(request, timeout=timeout)
+        except HTTPError as error:
+            error.close()
+            raise DeploymentError(f"{method} {path.partition('?')[0]} 返回 HTTP {error.code}") from None
+        except (URLError, TimeoutError, OSError):
+            raise DeploymentError(f"{method} {path.partition('?')[0]} 连接失败或超时") from None
+        with response:
+            body = response.read(MAX_RESPONSE + 1)
+            if len(body) > MAX_RESPONSE:
+                raise DeploymentError(f"{method} {path.partition('?')[0]} 响应超过大小限制")
+            if raw:
+                return response.status, response.headers, body
+            try:
+                value = json.loads(body) if body else None
+            except ValueError:
+                raise DeploymentError(f"{method} {path.partition('?')[0]} 未返回 JSON") from None
+            return response.status, response.headers, value
+
+
+class Deployment:
+    def __init__(self, config, manifest, state, state_path):
+        self.config = config
+        self.spec = manifest
+        self.console = Http(origin(config["console_url"]))
+        self.state = state
+        self.state_path = state_path
+        self.platform_url = origin(config["platform_url"], allow_private_http=True)
+        self.service_url = origin(config.get("service_url", self.console.base), allow_private_http=True)
+        origin(config.get("platform_test_url", "http://localhost:8080"))
+        if not config["email"] or not config["password"]:
+            raise DeploymentError("Dify 测试工作区账号和密码不能为空")
+        owner = [self.console.base, str(UUID(config["workspace_id"]))]
+        if state and state.get("target") != owner:
+            raise DeploymentError("本地部署状态属于其他 Dify 工作区或地址")
+        self.state["target"] = owner
+        self.resources = self.state.setdefault("resources", {})
+        self.keys = self.state.setdefault("keys", {})
+
+    def save(self):
+        save_private(self.state_path, self.state)
+
+    def request(self, method, path, payload=None, **options):
+        return self.console.request(method, "/console/api" + path, payload, **options)[2]
+
+    def find(self, endpoint, name):
+        matches = []
+        for page in range(1, 101):
+            query = urlencode({"page": page, "limit": 50})
+            listing = self.request("GET", endpoint + "?" + query)
+            matches.extend(item for item in listing["data"] if item["name"] == name)
+            if not listing.get("has_more") and len(listing["data"]) < 50:
+                break
+        else:
+            raise DeploymentError(f"{endpoint} 列表分页没有结束")
+        if len(matches) > 1:
+            raise DeploymentError(f"{name} 在 Dify 工作区中重名")
+        return matches[0] if matches else None
+
+    def owned(self, logical, endpoint, name, create, *, marker=False):
+        record = self.resources.get(logical)
+        item = self.find(endpoint, name)
+        if item and record and record.get("id") not in (None, item["id"]):
+            raise DeploymentError(f"{logical} 的远端 ID 与部署记录不一致")
+        if item and not record and (not marker or OWNER not in (item.get("description") or "")):
+            raise DeploymentError(f"{name} 已存在，且缺少本项目的管理记录")
+        if not item and record and record.get("id"):
+            raise DeploymentError(f"{logical} 在远端缺失，请核查原资源后处理部署记录")
+        if not item:
+            self.resources[logical] = {}
+            self.save()
+            item = create()
+        record = self.resources.setdefault(logical, {})
+        record["id"] = str(UUID(item["id"]))
+        self.save()
+        return record, item
+
+    def preflight(self):
+        _, headers, payload = self.console.request("POST", "/console/api/login", {
+            "email": self.config["email"], "password": b64encode(self.config["password"].encode()).decode(),
+            "remember_me": False, "language": "en-US",
+        })
+        if payload.get("result") != "success":
+            raise DeploymentError("Dify 工作区登录失败")
+        if headers.get("X-Version") != self.spec["dify_version"]:
+            raise DeploymentError(f"Dify Console 未报告要求的版本 {self.spec['dify_version']}，检查版本或代理响应头")
+        workspace = self.request("GET", "/workspaces/current/summary")
+        if workspace["id"] != self.state["target"][1]:
+            raise DeploymentError("Dify 当前工作区与部署配置不符")
+        if workspace["role"] not in {"owner", "admin"}:
+            raise DeploymentError("部署账号需要目标工作区的 Owner 或 Admin 权限")
+        live_dsl = self.request("GET", "/app-dsl-version")
+        if live_dsl["app_dsl_version"] != self.spec["dsl_version"]:
+            raise DeploymentError("Dify DSL 版本不匹配")
+        for kind, model in self.spec["models"].items():
+            groups = self.request("GET", "/workspaces/current/models/model-types/" + kind)["data"]
+            if not any(group.get("provider") == model["provider"] and configured.get("model") == model["name"]
+                       and configured.get("status") == "active"
+                       for group in groups for configured in group.get("models", [])):
+                raise DeploymentError(f"Dify 工作区缺少可用模型：{model['provider']} / {model['name']}")
+        self.save()
+
+    def dataset(self, slug, spec):
+        name = spec["name"]
+        record, _ = self.owned(f"dataset/{slug}", "/datasets", name, lambda: self.request("POST", "/datasets", {
+            "name": name, "description": OWNER, "permission": "only_me", "provider": "vendor",
+        }), marker=True)
+        dataset_id = record["id"]
+        embedding, rerank = (self.spec["models"][kind] for kind in ("text-embedding", "rerank"))
+        desired = {"indexing_technique": "high_quality", "embedding_model": embedding["name"],
+                   "embedding_model_provider": embedding["provider"],
+                   "retrieval_model": {"search_method": "hybrid_search", "reranking_enable": True,
+                                       "reranking_mode": "reranking_model", "top_k": 8,
+                                       "score_threshold_enabled": False,
+                                       "reranking_model": {"reranking_provider_name": rerank["provider"],
+                                                           "reranking_model_name": rerank["name"]}}}
+        path = f"/datasets/{dataset_id}"
+        if record.get("hash") != digest(desired):
+            self.request("PATCH", path, desired)
+            record["hash"] = digest(desired)
+            self.save()
+        current = self.request("GET", path)
+        if current.get("embedding_model") != embedding["name"]:
+            raise DeploymentError(f"{name} 嵌入模型验证失败")
+        return dataset_id
+
+    def api_key(self, logical, endpoint, create_options, *, revision):
+        existing = self.request("GET", endpoint)["data"]
+        saved = self.keys.get(logical)
+        if saved:
+            if saved["revision"] != revision or saved["id"] not in {item["id"] for item in existing}:
+                raise DeploymentError(f"{logical} 的 Key 与部署记录不一致")
+            return saved["token"]
+        if existing:
+            raise DeploymentError(f"{logical} 已有 Key，但缺少本地对应凭据。请核查部署状态，避免重复发 Key。")
+        result = self.request("POST", endpoint, create_options)
+        self.keys[logical] = {"id": result["id"], "token": result["token"], "revision": revision}
+        self.save()
+        return result["token"]
+
+    def skill(self, name):
+        source = ROOT / "dify/skills" / name / "SKILL.md"
+        package = ROOT / "dify/skills" / f"{name}.skill"
+        content = source.read_text(encoding="utf-8")
+        expected = digest(content)
+        record, _ = self.owned(f"skill/{name}", SKILLS, name, lambda: self.request(
+            "POST", SKILLS + "/import", multipart=(f"{name}.zip", package.read_bytes())))
+        path = f"{SKILLS}/{record['id']}"
+        versions = self.request("GET", path + "/versions")["data"]
+        latest = next((version for version in versions if version.get("is_latest")), None)
+        if not latest or latest.get("publish_note") != f"{OWNER}:{expected}":
+            current = self.request("GET", path)
+            members = [entry["path"] for entry in current.get("files", [])]
+            if any(member != "SKILL.md" for member in members):
+                raise DeploymentError(f"{name} 存在额外文件，需要核对 Skill 源文件")
+            self.request("PUT", path + "/files", {
+                "files": [{"path": "SKILL.md", "content": content}], "expected_updated_at": current["updated_at"],
+            })
+            latest = self.request("POST", path + "/publish", {"publish_note": f"{OWNER}:{expected}"})
+        return {"id": record["id"], "version": latest["id"]}
+
+    def application(self, kind, dataset_ids, binding=None, env=None):
+        spec = self.spec["applications"][kind]
+        dsl = yaml.safe_load((ROOT / "dify/apps" / spec["file"]).read_text(encoding="utf-8"))
+        # Preflight has verified the already-installed providers and their active models.
+        dsl["dependencies"] = []
+        dsl["app"].update(name=spec["name"], description=OWNER)
+        dsl["site"]["title"] = spec["name"]
+        workflow = dsl["workflow"]
+        for node in workflow["graph"]["nodes"]:
+            data = node["data"]
+            if data["type"] == "knowledge-retrieval":
+                data["dataset_ids"] = [dataset_ids[node["id"].removeprefix("kr_")]]
+            elif data["type"] == "agent":
+                data["agent_binding"] = binding
+        env = env or {}
+        desired = digest([workflow, env])
+        publish_note = f"{OWNER}:{desired}"
+        def create():
+            result = self.request("POST", "/apps/imports", {
+                "mode": "yaml-content", "yaml_content": yaml.safe_dump(dsl, allow_unicode=True, sort_keys=False),
+            })
+            if result.get("status") not in {"completed", "completed-with-warnings"} or not result.get("app_id"):
+                raise DeploymentError(f"{kind} 导入未完成，请核对 Dify DSL 兼容性")
+            return {"id": result["app_id"]}
+        record, _ = self.owned(f"app/{kind}", "/apps", spec["name"], create, marker=True)
+        path = f"/apps/{record['id']}/workflows"
+        dependencies = self.request("GET", f"/apps/imports/{record['id']}/check-dependencies")
+        if dependencies.get("leaked_dependencies"):
+            raise DeploymentError(f"{kind} 缺少 Dify 插件依赖")
+        draft = self.request("GET", path + "/draft")
+        published = self.request("GET", path + "/publish")
+        if published and published.get("marked_comment") == publish_note:
+            # Reconcile state after a crash following a successful publish.
+            if record.get("draft_hash") and record["draft_hash"] != draft.get("hash"):
+                raise DeploymentError(f"{kind} 草稿在部署后被修改，请核查 Studio 中的修改")
+        else:
+            if record.get("draft_hash") and record["draft_hash"] != draft.get("hash"):
+                raise DeploymentError(f"{kind} 草稿存在外部修改，暂停覆盖")
+            values = [{"id": item["id"], "name": item["name"], "value_type": item["value_type"],
+                       "value": env[item["name"]], "description": item["description"]}
+                      for item in workflow["environment_variables"] if item["name"] in env]
+            body = {"graph": workflow["graph"], "features": workflow["features"], "hash": draft["hash"]}
+            if values:
+                body["environment_variable_patch"] = {"environment_variables": values,
+                                                       "deleted_environment_variable_ids": []}
+            self.request("POST", path + "/draft", body)
+            record["draft_hash"] = self.request("GET", path + "/draft")["hash"]
+            self.save()
+            self.request("POST", path + "/publish", {"marked_comment": publish_note})
+            record["draft_hash"] = self.request("GET", path + "/draft")["hash"]
+            published = self.request("GET", path + "/publish")
+            if not published or published.get("marked_comment") != publish_note:
+                raise DeploymentError(f"{kind} 发布版本验证失败")
+        record["draft_hash"] = draft["hash"] if "draft_hash" not in record else record["draft_hash"]
+        self.save()
+        return record["id"]
+
+    def tool(self, app_id):
+        tool = self.spec["tool"]
+        tools = self.request("GET", "/workspaces/current/tools/workflow")
+        if any(item.get("name") == tool["name"] and item.get("workflow_app_id") != app_id for item in tools):
+            raise DeploymentError("学生资料检索工具名已被其他应用使用")
+        query = TOOLS + "/get?" + urlencode({"workflow_app_id": app_id})
+        current = self.request("GET", query) if any(item.get("workflow_app_id") == app_id for item in tools) else {}
+        provider_id = current.get("workflow_tool_id")
+        values = {"name": tool["name"], "label": tool["label"], "description": "查询有权访问的学生资料",
+                  "icon": {"background": "#ECFDF5", "content": "🔎"},
+                  "parameters": [{"name": name, "description": description, "form": "llm"}
+                                 for name, description in tool["parameters"].items()]}
+        if not provider_id:
+            self.request("POST", TOOLS + "/create", dict(values, workflow_app_id=app_id))
+        elif not current.get("synced") or current.get("name") != tool["name"]:
+            self.request("POST", TOOLS + "/update", dict(values, workflow_tool_id=provider_id))
+        current = self.request("GET", query)
+        if not current.get("synced") or current["name"] != tool["name"]:
+            raise DeploymentError("学生资料检索工具发布验证失败")
+        return {"provider_type": "workflow", "provider_id": current["workflow_tool_id"],
+                "tool_name": tool["name"], "credential_type": "unauthorized"}
+
+    def agent(self, tool, skills):
+        name = self.spec["agent"]["name"]
+        record, _ = self.owned("agent/student", "/agent", name, lambda: self.request("POST", "/agent", {
+            "name": name, "description": OWNER, "role": "学生事务问答", "icon_type": "emoji", "icon": "🎓",
+        }), marker=True)
+        agent_id = record["id"]
+        path = f"/agent/{agent_id}"
+        skill_path = f"/workspaces/current/agents/{agent_id}/skills"
+        skill_ids = [skill["id"] for skill in skills]
+        bound = self.request("GET", skill_path)
+        composer = self.request("GET", path + "/composer")
+        active = (composer.get("active_config_snapshot") or {}).get("id")
+        prompt = STUDENT_AGENT_PROMPT.replace("，role 固定 student", "")
+        soul = agent_soul(prompt, workflow_tools=[tool], skills=[])
+        expected = digest([soul, skills])
+        if active != record.get("snapshot") and record.get("snapshot"):
+            raise DeploymentError("学生 Agent 发布版本存在外部修改")
+        if record.get("hash") != expected or not active or bound.get("skill_ids") != skill_ids:
+            if bound.get("skill_ids") != skill_ids:
+                self.request("PUT", skill_path, {"skill_ids": skill_ids})
+            self.request("PUT", path + "/composer", {
+                "variant": "agent_app", "agent_soul": soul, "save_strategy": "save_to_current_version",
+                "version_note": OWNER,
+            })
+            self.request("POST", path + "/publish", {"version_note": f"{OWNER}:{expected}"})
+            active = (self.request("GET", path + "/composer")["active_config_snapshot"])["id"]
+            record.update(hash=expected, snapshot=active)
+            self.save()
+        app = self.request("GET", path)
+        if app.get("enable_api"):
+            self.request("POST", path + "/api-enable", {"enable_api": False})
+        if app.get("enable_site"):
+            self.request("POST", f"/apps/{app['backing_app_id']}/site-enable", {"enable_site": False})
+        return {"binding_type": "roster_agent", "agent_id": agent_id, "current_snapshot_id": active}
+
+    def provision(self):
+        self.preflight()
+        print("Dify 工作区、版本和模型检查通过", flush=True)
+        dataset_ids = {slug: self.dataset(slug, spec) for slug, spec in self.spec["datasets"].items()}
+        runtime_base = self.service_url + "/v1"
+        knowledge_key = self.api_key("knowledge", "/datasets/api-keys",
+                                     {"dataset_ids": sorted(dataset_ids.values())}, revision=digest(dataset_ids))
+        knowledge = Http(self.console.base)
+        auth = {"Authorization": f"Bearer {knowledge_key}"}
+        for ident in dataset_ids.values():
+            path = f"/v1/datasets/{ident}/metadata"
+            _, _, fields = knowledge.request("GET", path, headers=auth)
+            field_types = {field["name"]: field["type"] for field in fields["doc_metadata"]}
+            for name in ("role", "publish_status", "department", "position", "ssap_version", "ssap_version_id"):
+                if name not in field_types:
+                    knowledge.request("POST", path, {"name": name, "type": "string"}, headers=auth)
+                elif field_types[name] != "string":
+                    raise DeploymentError(f"知识库元数据 {name} 必须是文本")
+        skills = [self.skill(name) for name in self.spec["skills"]]
+        token = self.state.setdefault("platform_token", secrets.token_urlsafe(32))
+        self.save()
+        department = "信息学院"
+        retrieve_app = self.application("retrieval", dataset_ids, env={
+            "SSAP_API_BASE_URL": self.platform_url,
+            "SSAP_DIFY_TOKEN": token, "SSAP_DEPARTMENT": department,
+        })
+        binding = self.agent(self.tool(retrieve_app), skills)
+        chat_app = self.application("chat", dataset_ids, binding)
+        if not self.request("GET", f"/apps/{chat_app}").get("enable_api"):
+            self.request("POST", f"/apps/{chat_app}/api-enable", {"enable_api": True})
+        chat_key = self.api_key("student-chat", f"/apps/{chat_app}/api-keys", {}, revision=chat_app)
+        return {
+            "DIFY_CHAT_BASE_URL": runtime_base, "DIFY_STUDENT_CHAT_KEY": chat_key,
+            "DIFY_STUDENT_CHAT_APP_ID": chat_app, "DIFY_KNOWLEDGE_BASE_URL": runtime_base,
+            "DIFY_KNOWLEDGE_KEY": knowledge_key, "DIFY_DATASET_ID": dataset_ids["policy"],
+            "DIFY_DATASETS": ",".join(f"{spec['category']}={dataset_ids[slug]}"
+                                      for slug, spec in self.spec["datasets"].items()),
+            "DIFY_RERANK_PROVIDER": self.spec["models"]["rerank"]["provider"],
+            "DIFY_RERANK_MODEL": self.spec["models"]["rerank"]["name"],
+            "SSAP_STUDENT_DEPLOYMENT": "1", "SSAP_SMOKE_DEPARTMENT": department,
+        }, f"{token}:{department}"
+
+
+def compose(command, *args, env, capture=False):
+    result = subprocess.run([*command, *args], cwd=ROOT, env=env, check=False, text=True,
+                            stdout=subprocess.PIPE if capture else None)
+    if result.returncode:
+        raise DeploymentError(f"Docker Compose {args[0]} 执行失败（退出码 {result.returncode}）")
+    return result.stdout
+
+
+def smoke(command, env, spec, *, password):
+    start_audit = compose(command, "exec", "-T", "app", "python", "scripts/register_fixtures.py",
+                          "--student-smoke", env=env, capture=True).strip().splitlines()[-1]
+    platform = Http(origin(spec.get("platform_test_url", "http://localhost:8080")))
+    platform.request("POST", "/api/login", {"login": "student01", "password": password})
+    _, _, answer = platform.request("POST", "/api/questions", {"text": spec["question"]}, timeout=150)
+    if answer.get("status") != "answered":
+        raise DeploymentError("学生验收问答未完成两项回答")
+    normalized = re.sub(r"\s+", "", answer["answer"])
+    if not all(text.replace(" ", "") in normalized for text in spec["expected_text"]):
+        raise DeploymentError("学生验收问答缺少实习办理材料或宣讲会地点")
+    sources = {item["document"]: item["citation_url"] for item in answer.get("sources", [])}
+    for fixture in spec["fixtures"]:
+        link = sources.get("fixture-" + fixture, "")
+        if not re.fullmatch(r"/api/citations/[1-9][0-9]*", link):
+            raise DeploymentError(f"学生验收缺少资料引用：{fixture}")
+        _, _, body = platform.request("GET", link, raw=True)
+        if not body:
+            raise DeploymentError(f"学生验收资料附件为空：{fixture}")
+    compose(command, "exec", "-T", "app", "python", "scripts/register_fixtures.py",
+            "--verify-student-audit", start_audit, env=env)
+    print("Dify 学生端验收通过：实际工具调用、两项答复及两条资料引用", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("--docker", required=True)
+    args = parser.parse_args()
+    try:
+        config_path = args.config.resolve()
+        config = private_json(config_path)
+        spec = yaml.safe_load(MANIFEST.read_text(encoding="utf-8"))
+        state_path = config_path.with_name(config_path.name + ".state.json")
+        command = [args.docker, "compose", "--env-file", str(ROOT / ".env")]
+        with locked_state(state_path) as state:
+            env = os.environ.copy()
+            existing = compose(command, "config", "--environment", env=env, capture=True)
+            variables = dict(line.split("=", 1) for line in existing.splitlines() if "=" in line)
+            if variables.get("DEMO_ACCOUNTS_ENABLED", "true").lower() != "true" or not variables.get("STUDENT_DEMO_PASSWORD"):
+                raise DeploymentError("学生合成资料验收要求启用 student01 测试账号并设置密码")
+            if network := config.get("network"):
+                name = network["name"]
+                if not re.fullmatch(r"[a-zA-Z0-9_.-]+", name):
+                    raise DeploymentError("Dify Docker 网络名称无效")
+                address = str(IPv4Address(network["ipv4_address"])) if network.get("ipv4_address") else None
+                override = state_path.with_name(state_path.name + ".compose.json")
+                save_private(override, {
+                    "services": {"app": {"networks": {
+                        "default": {}, "ssap_dify": {"ipv4_address": address} if address else {},
+                    }}},
+                    "networks": {"ssap_dify": {"external": True, "name": name}},
+                })
+                command.extend(["-f", str(ROOT / "compose.yaml"), "-f", str(override)])
+            deployment, platform_token = Deployment(config, spec, state, state_path).provision()
+            env.update(deployment)
+            env["DIFY_INSIGHTS_TOKENS"] = ",".join(filter(None, [
+                variables.get("DIFY_INSIGHTS_TOKENS", ""), platform_token,
+            ]))
+            compose(command, "up", "--build", "--wait", env=env)
+            smoke_config = dict(spec["smoke"], platform_test_url=config.get("platform_test_url", "http://localhost:8080"))
+            smoke(command, env, smoke_config, password=variables["STUDENT_DEMO_PASSWORD"])
+    except (DeploymentError, KeyError, ValueError, OSError) as error:
+        # Only print explicitly crafted errors. Other exceptions can contain remote data or secrets.
+        message = str(error) if isinstance(error, DeploymentError) else f"部署配置或响应结构错误（{type(error).__name__}）"
+        print(f"Dify 初始化失败：{message}", file=sys.stderr)
+        raise SystemExit(1) from None
 
 
 if __name__ == "__main__":
-    args = sys.argv[1:]
-    if not args:
-        print(__doc__)
-        raise SystemExit(0)
-    command, rest = args[0], args[1:]
-    if command == "graphs":
-        cmd_graphs(rest or list(GRAPHS))
-    elif command == "tool":
-        cmd_tool(rest[0])
-    elif command == "env":
-        cmd_env(rest[0])
-    elif command == "soul":
-        cmd_soul(rest[0])
-    elif command == "agents":
-        cmd_agents()
-    elif command == "create-agent":
-        cmd_create_agent(rest[0])
-    elif command == "tools":
-        cmd_tools()
-    elif command == "publish":
-        cmd_publish(rest[0])
-    elif command == "service-key":
-        cmd_service_key(rest[0], rest[1])
-    elif command == "status":
-        cmd_status(rest[0])
-    else:
-        print(__doc__)
+    main()

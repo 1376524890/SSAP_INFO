@@ -61,6 +61,14 @@ def allowed_ids(db, scope, ids, *, lock=False):
     return {r[0] for r in db.execute(query, dict(scope, today=today(), ids=list(ids))).fetchall()}
 
 
+def retrieval_version_ids(db, scope, category):
+    query = "SELECT v.id " + VISIBLE_VERSION_SQL + " AND v.category = %(category)s ORDER BY v.id LIMIT 5001"
+    rows = db.execute(query, dict(scope, today=today(), category=category)).fetchall()
+    if len(rows) > 5000:
+        raise HTTPException(503, "学生资料授权范围过大，检索暂不可用")
+    return [row[0] for row in rows]
+
+
 def materials(db, scope, *, category="", document="", search="", version_id=0, version_ids=None):
     rows = db.execute("""
         SELECT v.id, v.document, v.title, v.category, v.keywords, v.publisher, v.audience,

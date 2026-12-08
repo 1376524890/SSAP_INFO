@@ -107,7 +107,7 @@ class DifyChat:
                         answer_text.append(event["answer"])
                     elif kind == "node_finished":
                         events.append(event)
-                    elif kind in ("error", "workflow_finished", "message_end"):
+                    elif kind in ("error", "workflow_finished", "message_end", "agent_log"):
                         events.append(event)
                     if kind == "error":
                         raise ChatError("Dify chat-messages: 流式返回错误事件")
@@ -194,6 +194,17 @@ def parse_stream(stream):
 
 def _agent_status(events):
     """Summarise the Agent node outcome for audit: status, attempt, tool call count."""
+    completed = {}
+    for event in events:
+        if event.get("event") != "agent_log":
+            continue
+        activity = event.get("data") if isinstance(event.get("data"), dict) else {}
+        log = activity if "status" in activity else event
+        details = log.get("data") if isinstance(log.get("data"), dict) else {}
+        call_id = log.get("id") or log.get("message_id") or details.get("tool_call_id")
+        name = details.get("tool_name")
+        if log.get("status") == "succeeded" and isinstance(call_id, str) and isinstance(name, str):
+            completed[call_id] = name
     for event in events:
         data = event.get("data") or {}
         if event.get("event") == "node_finished" and data.get("node_type") == "agent":
@@ -209,8 +220,8 @@ def _agent_status(events):
                         tool_calls = len(value)
                         break
             return {"status": data.get("status"), "attempt": metadata.get("attempt") if isinstance(metadata, dict) else None,
-                    "backend_status": backend.get("status"), "tool_calls": tool_calls,
-                    "error": data.get("error")}
+                    "backend_status": backend.get("status"), "tool_calls": max(tool_calls, len(completed)),
+                    "completed_tools": sorted(completed.values()), "error": data.get("error")}
     return None
 
 
@@ -231,14 +242,18 @@ def _platform_version_id(value):
 
 def chat(db, request, user, item, dify_conversation_id=""):
     """One Dify turn. Returns (result, dify_conversation_id). Caller enforces permissions."""
+    from identity import connect
     from campus_history import provider_user  # psycopg-dependent; keep module importable without it
 
     chat_client = request.app.state.dify_chat
     app = "student_chat" if user["role"] == "student" else "teacher_chat"
     alias = provider_user(db, user, app)
     # Short-lived handle bound to this account / app / conversation; tools resolve it on the platform.
-    context_id = campus_context.issue(db, user=user, app=app, conversation_id=item.conversation_id or "",
-                                      dify_conversation_id=dify_conversation_id, alias=alias)
+    # The workflow callback uses another database connection while this chat
+    # transaction is open. Commit the handle before sending it to Dify.
+    with connect() as context_db:
+        context_id = campus_context.issue(context_db, user=user, app=app, conversation_id=item.conversation_id or "",
+                                          dify_conversation_id=dify_conversation_id, alias=alias)
     stream = chat_client.ask(user["role"], item.text, alias, dify_conversation_id, context_id)
     parsed = parse_stream(stream)
     new_conv = ""

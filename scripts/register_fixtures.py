@@ -12,6 +12,8 @@ Usage (inside the app container or with DATABASE_URL set)::
     python scripts/register_fixtures.py --status   # list versions and index state
 """
 import argparse
+import os
+import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -112,13 +114,83 @@ def backfill_version_metadata():
         print(f"version {version_id} ({category}) -> ssap_version_id={version_id}")
 
 
+SMOKE_FIXTURES = ("service-internship-certificate", "activity-jobfair")
+
+
+def prepare_student_smoke():
+    """Stage and index reproducible attachments for the managed test deployment."""
+    if os.getenv("SSAP_STUDENT_DEPLOYMENT") != "1":
+        raise SystemExit("请在自动部署的测试环境运行合成资料验收。")
+    from hashlib import sha256
+
+    versions = []
+    with connect() as db:
+        ensure_source(db)
+        for stem in SMOKE_FIXTURES:
+            path = FIXTURES / (stem + ".md")
+            body = path.read_bytes()
+            material = material_for(path)
+            department = os.environ["SSAP_SMOKE_DEPARTMENT"]
+            version = "smoke-" + sha256(body + department.encode()).hexdigest()[:16]
+            material = material.model_copy(update={
+                "version": version, "original_url": None, "department": department,
+                "effective_on": date(2025, 1, 1),
+                "activity_at": (datetime(2025, 11, 14, 19, tzinfo=ZoneInfo("Asia/Shanghai"))
+                                if stem.startswith("activity-") else None),
+            })
+            stage(db, material)
+            version_id, state = db.execute("SELECT id, state FROM campus_versions WHERE document=%s AND version=%s",
+                                           (material.document, version)).fetchone()
+            db.execute("""
+                INSERT INTO campus_attachments(version_id, filename, content) VALUES (%s,%s,%s)
+                ON CONFLICT (version_id) DO NOTHING
+            """, (version_id, path.name, body))
+            if state == "pending" and not db.execute("""
+                SELECT 1 FROM campus_dify_index WHERE version_id=%s AND requested_by IS NOT NULL
+            """, (version_id,)).fetchone():
+                publish(db, material.document, version, "student-deployment")
+            versions.append(version_id)
+    deadline = time.monotonic() + 300
+    while time.monotonic() < deadline:
+        with connect() as db:
+            indexed = db.execute("""
+                SELECT count(DISTINCT v.id) FROM campus_versions v
+                JOIN campus_dify_index i ON i.version_id=v.id
+                WHERE v.id=ANY(%s) AND v.state='published' AND i.ready
+            """, (versions,)).fetchone()[0]
+            if indexed == len(versions):
+                print(db.execute("SELECT COALESCE(max(id), 0) FROM campus_audit").fetchone()[0])
+                return
+        time.sleep(3)
+    raise SystemExit("学生合成资料未在 300 秒内完成索引与发布。请检查 embedding、rerank 和索引日志。")
+
+
+def verify_student_audit(after):
+    with connect() as db:
+        rows = db.execute("""
+            SELECT a.target::jsonb FROM campus_audit a JOIN accounts u ON a.operator=u.id::text
+            WHERE a.id > %s AND a.action='dify_turn' AND u.login='student01' ORDER BY a.id
+        """, (after,)).fetchall()
+    if len(rows) != 1:
+        raise SystemExit("无法唯一确认学生验收问答的审计记录。")
+    record = rows[0][0]
+    if not record["agent"] or not any(name.endswith("ssap_student_material_retrieval") for name in record["agent"].get("completed_tools", [])):
+        raise SystemExit("学生验收没有取得实际 Agent 工具调用的审计证据。")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--status", action="store_true")
+    parser.add_argument("--student-smoke", action="store_true")
+    parser.add_argument("--verify-student-audit", type=int)
     parser.add_argument("--no-publish", action="store_true")
     parser.add_argument("--backfill-metadata", action="store_true")
     args = parser.parse_args()
-    if args.backfill_metadata:
+    if args.student_smoke:
+        prepare_student_smoke()
+    elif args.verify_student_audit is not None:
+        verify_student_audit(args.verify_student_audit)
+    elif args.backfill_metadata:
         backfill_version_metadata()
     else:
         status() if args.status else run(publish_it=not args.no_publish)

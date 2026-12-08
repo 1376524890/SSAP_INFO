@@ -1,6 +1,7 @@
 """Publish and retire indexed versions without making Dify a source of authorization."""
 import asyncio
 import logging
+import os
 
 from psycopg import OperationalError
 from psycopg.rows import dict_row
@@ -22,8 +23,9 @@ def wanted(job):
 
 def next_job(db, knowledge):
     """Register every published, currently valid version in its category's dataset, then take one due job."""
-    datasets = sorted({knowledge.dataset_for(category) for category in INDEXABLE})
-    for category in INDEXABLE:
+    categories = [category for category in INDEXABLE if knowledge.manages(category)]
+    datasets = sorted({knowledge.dataset_for(category) for category in categories})
+    for category in categories:
         dataset = knowledge.dataset_for(category)
         db.execute("""
             INSERT INTO campus_dify_index(dataset_id, version_id)
@@ -35,7 +37,7 @@ def next_job(db, knowledge):
         """, (dataset, category, today(), today()))
     with db.cursor(row_factory=dict_row) as cursor:
         return cursor.execute("""
-            SELECT i.*, v.document, v.version, v.category, v.state, v.title, v.body, s.active,
+            SELECT i.*, v.document, v.version, v.category, v.state, v.title, v.body, v.audience_roles, v.department, v.position, s.active,
                    v.effective_on <= %(day)s AND (v.expires_on IS NULL OR v.expires_on >= %(day)s) AS valid
             FROM campus_dify_index i JOIN campus_versions v ON v.id = i.version_id
             JOIN campus_documents d ON d.key = v.document JOIN campus_sources s ON s.key = d.source
@@ -106,7 +108,12 @@ def synchronize(db, knowledge, job):
         return
 
     if not job["ready"]:
-        knowledge.set_marker(document_id, marker, dataset=dataset, version_id=job["version_id"])
+        metadata = None
+        if os.getenv("SSAP_STUDENT_DEPLOYMENT") == "1":
+            metadata = {"role": "student" if "student" in job["audience_roles"] else "teacher",
+                        "publish_status": "published", "department": job["department"] or "public",
+                        "position": job["position"] or "public"}
+        knowledge.set_marker(document_id, marker, dataset=dataset, version_id=job["version_id"], metadata=metadata)
         records = knowledge.retrieve(job["title"], [marker], dataset=dataset)
         if not list(matched_segments(records, {str(document_id): (job["version_id"], str(marker))})):
             raise KnowledgeError("Dify 已生成索引，但未通过带权限条件的混合检索验证")
