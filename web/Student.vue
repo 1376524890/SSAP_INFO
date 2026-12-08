@@ -58,6 +58,18 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', dismissAccount
   --surface: #f3f7fc; --tint: #e8f1fb;
   width: 100%; max-width: none; background: #f0f5fb; box-shadow: none;
 }
+/* Keep the texture behind the desktop gutters; the conversation itself stays white. */
+@media (min-width: 1080px) {
+  .student-shell {
+    background-color: #eef4fa;
+    background-image:
+      repeating-radial-gradient(ellipse at -9% 67%, transparent 0 40px, #628fb326 41px 42px, transparent 43px 65px),
+      repeating-radial-gradient(ellipse at 108% 32%, transparent 0 39px, #628fb322 40px 41px, transparent 42px 65px),
+      radial-gradient(circle, #7598b93b .8px, transparent 1.15px),
+      linear-gradient(118deg, #e6eff8, #f2f6fb 48%, #e6eff8);
+    background-size: 100% 100%, 100% 100%, 20px 20px, 100% 100%;
+  }
+}
 .student-top {
   flex: none; min-height: 64px; padding-inline: clamp(16px, 3.2vw, 48px);
   gap: 12px; background: #12243b; color: #f2f7ff; border-color: #294662;
