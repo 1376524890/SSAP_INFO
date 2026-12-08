@@ -4,6 +4,7 @@ from base64 import b64encode
 from contextlib import contextmanager
 from hashlib import sha256
 from http.cookiejar import CookieJar
+from io import BytesIO
 from ipaddress import IPv4Address
 import json
 import os
@@ -19,6 +20,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPCookieProcessor, HTTPRedirectHandler, Request, build_opener
 from uuid import UUID
+from zipfile import ZIP_DEFLATED, ZipFile
 
 import yaml
 
@@ -39,6 +41,36 @@ class DeploymentError(RuntimeError):
 
 def digest(value):
     return sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def keys_for_scope(items, create_options):
+    requested = set(create_options.get("dataset_ids", []))
+    if not requested:
+        return items  # The app endpoint already lists keys for one app.
+    return [item for item in items if set(item["dataset_ids"]) == requested
+            and not item["knowledge_space_ids"]]
+
+
+def skill_content(markdown):
+    """Compare the YAML metadata and Markdown body, ignoring file serialization."""
+    start, separator, content = markdown.lstrip("\ufeff").replace("\r\n", "\n").partition("\n")
+    metadata, end, body = content.partition("\n---\n")
+    if start != "---" or not separator or not end:
+        raise DeploymentError("Skill 的 SKILL.md 缺少 YAML 元数据")
+    return yaml.safe_load(metadata), body.rstrip("\n")
+
+
+def renamed_skill(markdown, name):
+    metadata, body = skill_content(markdown)
+    metadata["name"] = name
+    return "---\n" + yaml.safe_dump(metadata, allow_unicode=True, sort_keys=False) + "---\n" + body + "\n"
+
+
+def skill_matches(files, markdown):
+    if len(files) != 1 or files[0]["path"] != "SKILL.md":
+        return False
+    content = files[0].get("content")
+    return isinstance(content, str) and skill_content(content) == skill_content(markdown)
 
 
 def private_json(path):
@@ -183,7 +215,7 @@ class Deployment:
         if not item and record and record.get("id"):
             raise DeploymentError(f"{logical} 在远端缺失，请核查原资源后处理部署记录")
         if not item:
-            self.resources[logical] = {}
+            self.resources[logical] = {"name": name}
             self.save()
             item = create()
         record = self.resources.setdefault(logical, {})
@@ -241,37 +273,66 @@ class Deployment:
         return dataset_id
 
     def api_key(self, logical, endpoint, create_options, *, revision):
-        existing = self.request("GET", endpoint)["data"]
+        existing = keys_for_scope(self.request("GET", endpoint)["data"], create_options)
         saved = self.keys.get(logical)
         if saved:
             if saved["revision"] != revision or saved["id"] not in {item["id"] for item in existing}:
-                raise DeploymentError(f"{logical} 的 Key 与部署记录不一致")
+                raise DeploymentError(f"{logical} 的 Key 或授权范围与部署记录不一致")
             return saved["token"]
         if existing:
-            raise DeploymentError(f"{logical} 已有 Key，但缺少本地对应凭据。请核查部署状态，避免重复发 Key。")
+            scope = "绑定到这四个知识库" if create_options.get("dataset_ids") else "属于此应用"
+            raise DeploymentError(f"{logical} 已有{scope}的 Key，但缺少本地凭据。请恢复对应部署记录。")
         result = self.request("POST", endpoint, create_options)
+        if not keys_for_scope([result], create_options):
+            raise DeploymentError(f"{logical} 的新 Key 授权范围与请求不一致")
         self.keys[logical] = {"id": result["id"], "token": result["token"], "revision": revision}
         self.save()
         return result["token"]
 
     def skill(self, name):
         source = ROOT / "dify/skills" / name / "SKILL.md"
-        package = ROOT / "dify/skills" / f"{name}.skill"
         content = source.read_text(encoding="utf-8")
-        expected = digest(content)
-        record, _ = self.owned(f"skill/{name}", SKILLS, name, lambda: self.request(
-            "POST", SKILLS + "/import", multipart=(f"{name}.zip", package.read_bytes())))
+        logical = f"skill/{name}"
+        record = self.resources.get(logical, {})
+        deployed_name = record.get("name", name)
+
+        if not record:
+            shared = self.find(SKILLS, name)
+            if shared:
+                version = shared.get("latest_published_version_id")
+                if version:
+                    files = self.request("GET", f"{SKILLS}/{shared['id']}/versions/{version}")["files"]
+                    if skill_matches(files, content):
+                        print(f"复用已发布的 Skill：{name}", flush=True)
+                        return {"id": shared["id"], "version": version}
+                deployed_name = f"ssap-student-{name}"
+                print(f"为学生部署准备独立 Skill：{deployed_name}", flush=True)
+
+        if deployed_name != name:
+            content = renamed_skill(content, deployed_name)
+        expected = digest(skill_content(content))
+
+        def create():
+            archive = BytesIO()
+            with ZipFile(archive, "w", compression=ZIP_DEFLATED) as bundle:
+                bundle.writestr("SKILL.md", content)
+            return self.request("POST", SKILLS + "/import", multipart=(f"{deployed_name}.zip", archive.getvalue()))
+
+        record, _ = self.owned(logical, SKILLS, deployed_name, create)
+        record["name"] = deployed_name
+        self.save()
         path = f"{SKILLS}/{record['id']}"
         versions = self.request("GET", path + "/versions")["data"]
         latest = next((version for version in versions if version.get("is_latest")), None)
         if not latest or latest.get("publish_note") != f"{OWNER}:{expected}":
             current = self.request("GET", path)
-            members = [entry["path"] for entry in current.get("files", [])]
-            if any(member != "SKILL.md" for member in members):
-                raise DeploymentError(f"{name} 存在额外文件，需要核对 Skill 源文件")
-            self.request("PUT", path + "/files", {
-                "files": [{"path": "SKILL.md", "content": content}], "expected_updated_at": current["updated_at"],
-            })
+            files = current.get("files", [])
+            if any(entry["path"] != "SKILL.md" for entry in files):
+                raise DeploymentError(f"{deployed_name} 存在额外文件，需要核对 Skill 源文件")
+            if not skill_matches(files, content):
+                self.request("PUT", path + "/files", {
+                    "files": [{"path": "SKILL.md", "content": content}], "expected_updated_at": current["updated_at"],
+                })
             latest = self.request("POST", path + "/publish", {"publish_note": f"{OWNER}:{expected}"})
         return {"id": record["id"], "version": latest["id"]}
 
