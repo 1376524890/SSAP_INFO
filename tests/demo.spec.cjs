@@ -102,7 +102,8 @@ test('未登录跳转，业务接口拒绝匿名请求，错误密码给出提�
   await expect(page.getByRole('alert')).toContainText('账号或密码错误')
 })
 
-test.skip(!liveDify, '学生手机登录直达问答，查看引用与官方入口，旧入口回到同一页面', async ({page}) => {
+test('学生手机登录直达问答，查看引用与官方入口，旧入口回到同一页面', async ({page}) => {
+  test.skip(!liveDify, '需要真实 Dify 问答服务')
   await page.setViewportSize({width: 390, height: 844})
   await login(page, 'student01')
   await expect(page.getByRole('heading', {name: '今天想办什么？'})).toBeVisible()
@@ -185,6 +186,7 @@ test('桌面双端占满窗口，学生手机直接打开输入框', async ({pag
 })
 
 test('学生问答等待回复时保留下一问草稿，失败时可重试', async ({page}) => {
+  test.skip(!liveDify, '需要真实 Dify 问答服务')
   await page.setViewportSize({width: 360, height: 760})
   await login(page, 'student01')
   await page.goto(base + '/ask')
@@ -228,7 +230,8 @@ test('学生问答等待回复时保留下一问草稿，失败时可重试', as
   await expect(composer).toHaveValue('')
 })
 
-test.skip(!liveDify, '真实问答事件按同意入库、去重，教师在看板和 Agent 查看同一统计', async ({page, browser}) => {
+test('真实问答事件按同意入库、去重，教师在看板和 Agent 查看同一统计', async ({page, browser}) => {
+  test.skip(!liveDify, '需要真实 Dify 问答服务')
   await login(page, 'student01')
   const request = page.request
   const submit = event_id => request.post(base + '/api/questions', {data: {text: '校外实习证明在哪里办？', event_id}})
@@ -267,7 +270,8 @@ test.skip(!liveDify, '真实问答事件按同意入库、去重，教师在看�
   await teacher.close()
 })
 
-test.skip(!liveDify, '教师岗位资料能带入问答，资料撤回后旧引用失效', async ({page, request}) => {
+test('教师岗位资料能带入问答，资料撤回后旧引用失效', async ({page, request}) => {
+  test.skip(!liveDify, '需要真实 Dify 问答服务')
   await login(page, 'teacher01')
   expect((await page.request.get(base + '/api/student/services')).status()).toBe(403)
   await page.getByRole('link', {name: '工作资料库', exact: true}).click()
@@ -300,7 +304,8 @@ test('调到其他学院后，旧会话失效，资料和统计按新范围返�
   }
 })
 
-test.skip(!liveDify, '实习证明：查流程、按事项追问、官方兜底与换版撤回', async ({page}) => {
+test('实习证明：查流程、按事项追问、官方兜底与换版撤回', async ({page}) => {
+  test.skip(!liveDify, '需要真实 Dify 问答服务')
   const title = '演示｜实习证明办理指引'
   const document = 'internship-service-pilot'
   const official = 'https://example.invalid/pilot/internship'
@@ -390,6 +395,7 @@ test.skip(!liveDify, '实习证明：查流程、按事项追问、官方兜底�
 })
 
 test('本人跨设备看历史，其他账号的读写删除被拒，撤回的旧答复隐藏', async ({page, browser}) => {
+  test.skip(!liveDify, '需要真实 Dify 问答服务')
   const document = 'private-history-fixture'
   operations('stage', [], {
     source: 'project-ci', document, version: 'v1', title: '演示历史权限验证',
@@ -469,9 +475,9 @@ test('同一账号切换身份不串历史、旧会话撤销、Dify 匿名标识
     const values = JSON.parse(command('-c', [
       'import json,os,identity,campus_history; db=identity.connect(); ' +
       'a,b=[{"account_id":r[0]} for r in db.execute("SELECT id FROM accounts WHERE login IN (\'student01\',\'teacher01\') ORDER BY login")]; ' +
-      'f=campus_history.provider_user; first=f(db,a,"route"); os.environ["DIFY_ROUTER_WORKFLOW_KEY"]="rotated-test-key"; ' +
-      'again=f(db,a,"route"); answer=f(db,a,"answer"); other=f(db,b,"route"); ' +
-      'os.environ["DIFY_ROUTER_APP_ID"]="second-test-app"; print(json.dumps([first,again,answer,other,f(db,a,"route")])); db.commit()',
+      'f=campus_history.provider_user; first=f(db,a,"student_chat"); os.environ["DIFY_STUDENT_CHAT_KEY"]="rotated-test-key"; ' +
+      'again=f(db,a,"student_chat"); answer=f(db,a,"teacher_chat"); other=f(db,b,"student_chat"); ' +
+      'os.environ["DIFY_STUDENT_CHAT_APP_ID"]="second-test-app"; print(json.dumps([first,again,answer,other,f(db,a,"student_chat")])); db.commit()',
     ]))
     expect(values[0]).toBe(values[1])
     expect(new Set(values).size).toBe(4)

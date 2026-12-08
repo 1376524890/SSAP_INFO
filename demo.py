@@ -226,22 +226,20 @@ def ask_via_dify(item, request, user, question):
     re-check against the platform's authorized versions, history and audit.
     """
     dify_chat = request.app.state.dify_chat
-    if dify_chat is None or not dify_chat.keys.get(user["role"]):
-        logger.warning("Dify Chatflow 未配置，返回 unavailable（role=%s）", user["role"])
-        return {"mode": "unavailable", "status": "unavailable",
-                "answer": "问答服务暂不可用，请使用官方办事入口。", "sources": []}
+    unavailable = {"mode": "unavailable", "status": "unavailable", "answer": campus_dify_chat.UNAVAILABLE_ANSWER}
     with connect() as db:
         locked_session(db, request, user)
-        scope = campus_store.profile(db, user)
         if item.conversation_id is not None:
             campus_history.require(db, user, item.conversation_id)
         remote_conv = campus_history.dify_conversation(db, user, item.conversation_id) if item.conversation_id else ""
-        try:
-            result = campus_dify_chat.chat(db, request, user, item, remote_conv)
-        except campus_dify_chat.ChatError as error:
-            logger.warning("Dify chat 失败：%s", error)
-            result = {"mode": "unavailable", "status": "unavailable",
-                      "answer": "问答服务暂不可用，请使用官方办事入口。"}
+        if dify_chat is None or not dify_chat.keys.get(user["role"]):
+            result = unavailable
+        else:
+            try:
+                result = campus_dify_chat.chat(db, request, user, item, remote_conv)
+            except campus_dify_chat.ChatError as error:
+                logger.warning("Dify chat 失败：%s", error)
+                result = unavailable
         remote_conv = result.pop("dify_conversation_id", "")
         result.pop("dify_message_id", None)
         dependencies = set(result.pop("version_ids", []))
