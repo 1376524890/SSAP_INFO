@@ -261,7 +261,7 @@ onMounted(async () => {
 .metrics .metric-card .ui-icon { color: #315f8d; width: 24px; height: 24px; padding: 3px; background: #edf4fc; border-radius: 5px; }
 .staff-content .dashboard-grid { align-items: start; }
 .staff-content .dashboard-feed :deep(.trend) { min-width: 0; overflow: hidden; }
-.empty-trend { position: relative; display: grid; place-items: center; min-height: 202px; isolation: isolate; margin-top: 8px; padding: 16px; }
+.empty-trend { position: relative; display: grid; place-items: center; min-height: 154px; isolation: isolate; margin-top: 8px; padding: 16px; }
 .empty-trend-plot {
   position: absolute; inset: 8px 8px 10px; z-index: -1; border-left: 1px solid #dae4ef; border-bottom: 1px solid #dae4ef;
   background-image: linear-gradient(to bottom, #e9eff6 1px, transparent 1px);
@@ -269,7 +269,7 @@ onMounted(async () => {
 }
 .empty-trend-label { text-align: center; padding: 9px 13px; border: 1px solid #e0e9f3; border-radius: 8px; background: #f9fbfe; }
 .empty-trend-label .ui-icon { color: #557b9d; margin-bottom: 3px; }
-.empty-trend-label .empty { color: #4d657d; }
+.empty-trend-label .empty { padding: 0; margin: 0; color: #4d657d; }
 @media (min-width: 851px) {
   .staff-content .dashboard-grid { block-size: max(340px, calc(100dvh - 465px)); align-items: stretch; }
   .dashboard-feed { min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-gutter: stable; padding: 1px 5px 1px 1px; }
