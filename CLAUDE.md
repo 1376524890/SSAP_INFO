@@ -67,6 +67,9 @@ python3 scripts/dify_deploy.py agents / status <app_id> / publish <app_id>
 
 ## 4. FastAPI 侧要点
 
+- **`campus.sql` 的顺序陷阱**：`campus_versions` 的 CHECK 迁移（`DO $$ ... ALTER TABLE`）必须放在 `CREATE TABLE campus_versions` **之后**。放在前面 → 干净 DB（CI）上表不存在直接崩（`exited (3)`），本地已有表的库却测不出来。**任何 schema 改动都要用干净库验一次**：`sudo docker compose down -v && sudo docker compose up -d`。
+- 改了 `build_graphs.py` 之后**必须重新渲染 DSL**：`cd dify/apps && python3 render_dsl.py`，否则 `.app.yaml` 和图脱节。
+
 - `.env` 由 `compose.yaml` 的 `${VAR:-}` 读取；**改 `.env` 后必须 `docker compose up -d app`**（重建容器）才生效，热重启不够。
 - `DIFY_CHAT_BASE_URL` 有值但 `DIFY_*_CHAT_KEY` 为空 → 启动直接报错（设计如此）。CI 故意不配置。
 - `DEMO_ACCOUNTS_ENABLED=true` 是 CI/本机专用开关；`/api/dev/*` 端点只在它为 true 时存在。
@@ -103,9 +106,8 @@ with identity.connect() as db:
 - FastAPI 侧结果日志：`logger.info("dify_turn role=... route=... status=... agent=... elapsed=...")` + `campus_audit` 表 `dify_turn` 行。**不含问题文本**。
 - Agent 节点失败走 `fail-branch` → Code 节点输出 `unavailable`，不会整轮崩。
 
-## 7. 已知未完成（快照 `a15db3f`，PR #12 Draft）
+## 7. 已知未完成（PR #12 Draft）
 
-- CI `browser` 任务在 `start.sh` 阶段失败（app 容器 `exited (3)`）。**本地复现时先用 ≥12 位密码**，否则触发的是 `identity.py` 的另一个错。
 - 教师问答 Agent、信息 Agent、态势研判 Agent 及其工具：图在 `build_graphs.py`，**未在 Dify 上创建**。
 - 30 次真实 DeepSeek 请求、四条业务链路端到端、DSL 导出、文档刷新。
 - 公网 502。
