@@ -1,10 +1,23 @@
 <script setup lang="ts">
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import Ask from './Ask.vue'
 import Icon from './Icon.vue'
 import type { Profile } from './api'
 
 defineProps<{profile: Profile}>()
 defineEmits<{logout: []}>()
+const consent = ref(false)
+const account = ref<HTMLDetailsElement>()
+function closeAccount(restoreFocus = false) {
+  if (!account.value?.open) return
+  account.value.open = false
+  if (restoreFocus) account.value.querySelector('summary')?.focus()
+}
+function dismissAccount(event: PointerEvent) {
+  if (event.target instanceof Node && !account.value?.contains(event.target)) closeAccount()
+}
+onMounted(() => document.addEventListener('pointerdown', dismissAccount))
+onBeforeUnmount(() => document.removeEventListener('pointerdown', dismissAccount))
 </script>
 
 <template>
@@ -13,8 +26,20 @@ defineEmits<{logout: []}>()
       <span class="brand-mark" aria-hidden="true"><Icon name="topics" /></span>
       <strong>智汇学工</strong>
       <span class="student-top-label">学生服务</span>
-      <span v-if="profile.department" class="chip compact">{{ profile.department }}</span>
-      <button type="button" class="link-button" @click="$emit('logout')">退出登录</button>
+      <details ref="account" class="student-account" @keydown.esc.stop="closeAccount(true)">
+        <summary aria-label="账号设置" :title="profile.login">
+          <span class="account-avatar" aria-hidden="true">{{ profile.login.slice(0, 1).toUpperCase() }}</span>
+          <span class="account-name">{{ profile.login }}</span><span aria-hidden="true" class="account-chevron">⌄</span>
+        </summary>
+        <section class="account-panel" aria-label="账号信息">
+          <strong>账号信息</strong>
+          <dl><dt>用户名</dt><dd>{{ profile.login }}</dd><dt>身份</dt><dd>学生</dd><dt>院系</dt><dd>{{ profile.department || '未设置' }}</dd></dl>
+          <h2>账号设置</h2>
+          <label><input v-model="consent" type="checkbox"> 本页匿名主题统计</label>
+          <p>自愿开启，仅记录提问主题及是否得到回答。</p>
+        </section>
+      </details>
+      <button type="button" class="link-button account-logout" @click="$emit('logout')">退出登录</button>
     </header>
     <main class="student-content">
       <div class="student-hero compact-hero">
@@ -22,7 +47,7 @@ defineEmits<{logout: []}>()
         <h1>学工问答</h1>
         <p>问政策、办事流程、实习就业和学院活动</p>
       </div>
-      <Ask student />
+      <Ask student :collect-statistics="consent" />
     </main>
   </div>
 </template>
@@ -51,17 +76,17 @@ defineEmits<{logout: []}>()
 .student-content > * + * { margin-top: 13px; }
 .student-hero {
   isolation: isolate; border: 1px solid #ccdff0; border-radius: 16px; color: #132841;
-  padding: clamp(18px, 2.65vw, 34px); background: linear-gradient(103deg, #fff 23%, #e5f0fb);
+  padding: 10px 17px; background: linear-gradient(103deg, #fff 23%, #e5f0fb);
 }
 .student-hero::before {
   z-index: -1; inset: 0 0 0 32%; opacity: .75;
   background: repeating-radial-gradient(ellipse at 100% 125%, transparent 0 26px, #6498c748 27px 28px, transparent 29px 48px);
   mask-image: linear-gradient(90deg, transparent, #000);
 }
-.student-hero .eyebrow { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; color: #375b80; }
+.student-hero .eyebrow { display: flex; align-items: center; gap: 8px; margin: 0 0 2px; font-size: .65rem; color: #375b80; }
 .student-hero .eyebrow span { width: 16px; height: 2px; background: #4782b8; }
-.student-hero h1 { font-size: clamp(1.55rem, 3.3vw, 2.8rem); letter-spacing: .015em; }
-.student-hero p:last-child { color: #475f7b; font-size: .87rem; }
+.student-hero h1 { font-size: clamp(1.12rem, 2.4vw, 1.6rem); letter-spacing: .015em; }
+.student-hero p:last-child { color: #475f7b; margin-top: 2px; font-size: .78rem; }
 .student-content :deep(.ask-mobile) {
   gap: 11px; padding: clamp(8px, 1.4vw, 16px);
   border: 1px solid #d7e4f1; border-radius: 16px; background: #fff; overflow-x: hidden;
@@ -113,7 +138,7 @@ defineEmits<{logout: []}>()
   .student-content :deep(.ask-welcome .chip) { min-height: 39px; }
 }
 @media (max-height: 650px) {
-  .student-hero { padding: 11px 15px; }
+  .student-hero { padding: 8px 12px; }
   .student-hero .eyebrow { margin-bottom: 3px; font-size: .66rem; }
   .student-content { padding-top: 10px; }
   .student-content :deep(.ask-welcome) { padding: 11px 12px; gap: 6px; }
@@ -124,4 +149,24 @@ defineEmits<{logout: []}>()
   .student-content { display: flex; flex-direction: column; }
   .student-content :deep(.ask-mobile) { flex: 1; }
 }
+
+.student-account { margin-left: auto; position: relative; z-index: 3; }
+.student-account summary { display: flex; align-items: center; gap: 7px; border-radius: 8px; min-height: 39px; padding: 4px 7px; color: #eaf4ff; cursor: pointer; list-style: none; }
+.student-account summary::-webkit-details-marker { display: none; }
+.student-account[open] summary, .student-account summary:hover { background: #254363; }
+.account-name { max-width: 12ch; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: .84rem; }
+.account-avatar { display: grid; place-items: center; width: 29px; height: 29px; border-radius: 50%; background: #cfe4fa; color: #1c3b5d; font-weight: 750; font-size: .78rem; flex: none; }
+.account-panel { position: absolute; top: calc(100% + 7px); right: 0; width: min(263px, calc(100vw - 24px)); padding: 14px 16px; color: #18334f; background: #fff; border: 1px solid #d4e3f1; border-radius: 12px; box-shadow: 0 10px 35px #10243e30; }
+.account-panel dl { grid-template-columns: 4em minmax(0,1fr); font-size: .8rem; overflow-wrap: anywhere; margin: 12px 0; }
+.account-panel h2 { padding-top: 10px; border-top: 1px solid #e1eaf3; margin-bottom: 8px; font-size: .9rem; }
+.account-panel label { display: flex; align-items: center; gap: 6px; font-size: .8rem; }
+.account-panel p { margin-top: 5px; color: #50677e; font-size: .73rem; }
+@media (max-width: 420px) {
+  .student-top { padding-inline: 10px; gap: 6px; }
+  .student-top .account-name { max-width: 7ch; }
+  .student-top .account-chevron { display: none; }
+  .student-account summary { padding-inline: 4px; }
+  .student-account .account-panel { right: -55px; }
+}
+@media (max-width: 359px) { .student-top .account-avatar { display: none; } }
 </style>

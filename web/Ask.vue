@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { nextTick, ref } from 'vue'
+import { nextTick, onBeforeUnmount, ref } from 'vue'
 import Icon from './Icon.vue'
+import StudentAnswerText from './StudentAnswerText.vue'
 import { api, dateTime, params, type Answer, type Citation } from './api'
 
-const props = defineProps<{ student: boolean }>()
+const props = defineProps<{ student: boolean; collectStatistics?: boolean }>()
 const draft = ref((params.get('q') ?? '').slice(0, 600))
 const context = ref<{document: string; title: string}>()
 const composer = ref<HTMLInputElement>()
@@ -24,7 +25,45 @@ function clearContext() {
   error.value = ''
   composer.value?.focus()
 }
-const consent = ref(false)
+const pendingQuestion = ref('')
+const attemptedQuestion = ref('')
+const filePicker = ref<HTMLInputElement>()
+type SelectedFile = { file: File; preview: string }
+const selectedFiles = ref<SelectedFile[]>([])
+const attachmentIssue = ref('')
+const fileTypes = /\.(png|jpe?g|webp|pdf|docx|xlsx|pptx|txt|md|csv)$/i
+const previewTypes = /^(image\/(png|jpeg|webp))$/
+function chooseFiles(event: Event) {
+  const input = event.target as HTMLInputElement
+  attachmentIssue.value = ''
+  const rejected = []
+  for (const file of Array.from(input.files ?? [])) {
+    if (!fileTypes.test(file.name) || file.size === 0 || file.size > 10 * 1024 * 1024 || selectedFiles.value.length >= 3) {
+      rejected.push(file.name)
+      continue
+    }
+    if (selectedFiles.value.some(item => item.file.name === file.name && item.file.size === file.size && item.file.lastModified === file.lastModified)) continue
+    selectedFiles.value.push({file,preview:previewTypes.test(file.type) ? URL.createObjectURL(file) : ''})
+  }
+  if (rejected.length) attachmentIssue.value = '部分文件未添加：最多 3 个，每个不超过 10 MB，仅支持所列格式。'
+  input.value = ''
+}
+function removeFile(index: number) {
+  const item = selectedFiles.value[index]
+  if (item?.preview) URL.revokeObjectURL(item.preview)
+  selectedFiles.value.splice(index, 1)
+}
+onBeforeUnmount(() => selectedFiles.value.forEach(item => { if (item.preview) URL.revokeObjectURL(item.preview) }))
+function studentState(answer: Answer) {
+  const status = (answer as Answer & {status?: string}).status
+  if (status === 'clarify') return '需要补充'
+  if (status === 'partial') return '部分已确认'
+  if (status === 'conflict') return '口径待核'
+  if (status === 'no_evidence' || answer.mode === 'unanswered') return '暂无适用依据'
+  if (status === 'unavailable' || answer.mode === 'unavailable') return '服务暂不可用'
+  if (answer.mode === 'evidence') return '已审核依据'
+  return answer.sources.length ? '问答结果' : '答复'
+}
 const busy = ref(false)
 const error = ref('')
 const history = ref<HTMLElement>()
@@ -34,6 +73,9 @@ async function send() {
   const submittedDraft = draft.value
   const text = submittedDraft.trim()
   if (busy.value || text.length < 2) return
+  if (props.student && selectedFiles.value.length) return
+  attemptedQuestion.value = text
+  pendingQuestion.value = text
   busy.value = true
   draft.value = ''
   error.value = ''
@@ -43,7 +85,7 @@ async function send() {
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({
         text, document: props.student ? context.value?.document : params.get('document') ?? '',
-        event_id: props.student && consent.value ? crypto.randomUUID() : undefined,
+        event_id: props.student && props.collectStatistics ? crypto.randomUUID() : undefined,
       }),
     })
     turns.value.push({question: text, answer})
@@ -58,6 +100,7 @@ async function send() {
     if (!draft.value) draft.value = submittedDraft
     error.value = (failure as Error).message
   } finally {
+    pendingQuestion.value = ''
     busy.value = false
   }
 }
@@ -79,8 +122,8 @@ async function send() {
       <article v-for="(turn, index) in turns" :key="index" class="turn">
         <p class="question">{{ turn.question }}</p>
         <div class="card answer-card" :class="{ notice: ['unanswered', 'unavailable'].includes(turn.answer.mode) }">
-          <h2>{{ turn.answer.mode === 'evidence' ? '已审核依据' : '问答结果' }}</h2>
-          <p class="preserve">{{ turn.answer.answer }}</p>
+          <h2 :class="{ 'answer-status': student }">{{ student ? studentState(turn.answer) : (turn.answer.mode === 'evidence' ? '已审核依据' : '问答结果') }}</h2>
+          <StudentAnswerText v-if="student" :text="turn.answer.answer" /><p v-else class="preserve">{{ turn.answer.answer }}</p>
           <p v-if="turn.answer.sources.length" class="source-heading">依据与出处 <span>{{ turn.answer.sources.length }} 项</span></p>
           <ol v-if="turn.answer.sources.length" class="citations">
             <li v-for="source in turn.answer.sources" :key="source.title + source.version">
@@ -115,18 +158,54 @@ async function send() {
         </div>
       </article>
     </div>
+    <div v-if="student && busy" class="pending-message" role="status">
+      <strong>正在查找可用依据</strong><span v-if="pendingQuestion">{{ pendingQuestion }}</span>
+    </div>
     <form @submit.prevent="send" class="ask-form">
       <p v-if="error" role="alert" class="notice ask-error">{{ error }}</p>
+      <button v-if="student && error && !busy && draft.trim() === attemptedQuestion" type="button" class="source-link follow-link" @click="send">重试上一问</button>
       <div v-if="context" class="ask-guide-context">
         <span>正在追问：{{ context.title }}</span>
         <button type="button" class="link-button" :disabled="busy" @click="clearContext">换个问题</button>
       </div>
+      <div v-if="student && selectedFiles.length" class="attachment-tray">
+        <ul aria-label="本地附件预览">
+          <li v-for="(item, index) in selectedFiles" :key="item.file.name + item.file.lastModified">
+            <img v-if="item.preview" :src="item.preview" alt=""><Icon v-else name="guide" />
+            <span :title="item.file.name">{{ item.file.name }}</span>
+            <button type="button" :aria-label="'移除 ' + item.file.name" @click="removeFile(index)">×</button>
+          </li>
+        </ul>
+        <p role="status">当前只能预览。问答服务暂不接收附件，移除后可发送文字。</p>
+      </div>
+      <p v-if="student && attachmentIssue" role="alert" class="attachment-issue">{{ attachmentIssue }}</p>
       <label class="sr-only" for="question">输入问题</label>
       <div class="input-row">
+        <template v-if="student">
+          <input type="file" ref="filePicker" hidden multiple accept=".png,.jpg,.jpeg,.webp,.pdf,.docx,.xlsx,.pptx,.txt,.md,.csv" @change="chooseFiles">
+          <button type="button" class="attach-button" aria-label="选择图片或文件" title="选择图片或文件" :disabled="busy" @click="filePicker?.click()">+</button>
+        </template>
         <input id="question" ref="composer" v-model="draft" maxlength="600" minlength="2" placeholder="输入问题" required>
-        <button class="button" :disabled="busy">{{ busy ? '查询中' : '发送' }}</button>
+        <button class="button" :disabled="busy || (student && selectedFiles.length > 0)">{{ busy ? '查询中' : '发送' }}</button>
       </div>
-      <label v-if="student" class="consent"><input v-model="consent" type="checkbox">自愿纳入匿名主题统计，仅记录主题及是否有答复</label>
     </form>
   </div>
 </template>
+
+<style scoped>
+.answer-status { color: #274d74; font-size: .83rem; display: inline-flex; align-items: center; gap: 6px; background: #edf4fc; padding: 4px 8px; border-radius: 6px; }
+.answer-status::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.notice .answer-status { color: #70491a; background: #f9ebd4; }
+.pending-message { flex: none; border: 1px solid #d7e6f5; background: #f4f9ff; border-radius: 9px; padding: 9px 12px; display: grid; gap: 3px; color: #2b537a; font-size: .82rem; }
+.pending-message span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.attach-button { flex: 0 0 43px; border: 1px solid #c5d8ec; border-radius: 9px; background: #edf4fc; color: #205380; font-size: 1.45rem; line-height: 1; }
+.attach-button:hover:not(:disabled) { background: #daeafa; }
+.attachment-tray { padding-bottom: 8px; }
+.attachment-tray ul { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 5px; padding: 0; list-style: none; }
+.attachment-tray li { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; padding: 4px 6px; border: 1px solid #dce6f2; border-radius: 7px; font-size: .78rem; }
+.attachment-tray li span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.attachment-tray img { width: 25px; height: 25px; object-fit: cover; border-radius: 3px; }
+.attachment-tray li button { border: 0; background: transparent; color: #2e5277; font-size: 1.15rem; padding-inline: 5px; }
+.attachment-tray p, .attachment-issue { color: #475f78; font-size: .74rem; }
+.attachment-issue { padding: 5px; color: #8b392c; }
+</style>
