@@ -17,8 +17,24 @@ function closeAccount(restoreFocus = false) {
 function dismissAccount(event: PointerEvent) {
   if (event.target instanceof Node && !account.value?.contains(event.target)) closeAccount()
 }
-onMounted(() => document.addEventListener('pointerdown', dismissAccount))
-onBeforeUnmount(() => document.removeEventListener('pointerdown', dismissAccount))
+const wallClock = ref(new Date())
+const clockZone = {timeZone: 'Asia/Shanghai'}
+const beijingTime = new Intl.DateTimeFormat('zh-CN', {...clockZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23'})
+const beijingDate = new Intl.DateTimeFormat('zh-CN', {...clockZone, month: 'long', day: 'numeric', weekday: 'long'})
+let clockTimer: number | undefined
+function updateClock() {
+  const now = Date.now()
+  wallClock.value = new Date(now)
+  clockTimer = window.setTimeout(updateClock, 60000 - now % 60000)
+}
+onMounted(() => {
+  document.addEventListener('pointerdown', dismissAccount)
+  updateClock()
+})
+onBeforeUnmount(() => {
+  document.removeEventListener('pointerdown', dismissAccount)
+  window.clearTimeout(clockTimer)
+})
 
 const path = location.pathname
 const menu = [
@@ -103,7 +119,10 @@ onMounted(async () => {
         <a v-for="item in menu" :key="item.path" :href="item.path"
           :aria-current="path === item.path || path === '/staff/topic' && item.path === '/staff/' ? 'page' : undefined"><Icon :name="item.icon" />{{ item.title }}</a>
       </nav>
-      <div class="scope-box"><strong>{{ profile.position || '教师' }}</strong><p>{{ profile.department || '部门待授权' }}</p><p>{{ profile.insights ? '可查看本院聚合数据' : '研判数据待授权' }}</p></div>
+      <div class="workspace-clock">
+        <div class="clock-heading"><Icon name="calendar" /><span>北京时间</span></div>
+        <time :datetime="wallClock.toISOString()"><strong>{{ beijingTime.format(wallClock) }}</strong><span>{{ beijingDate.format(wallClock) }}</span></time>
+      </div>
     </aside>
     <main class="staff-content" :class="{'staff-page-fill': desktopWorkspace}">
       <div class="page-heading dashboard-heading"><p class="eyebrow">教师工作台 / 工作空间</p>
@@ -280,7 +299,13 @@ onMounted(async () => {
 .staff-sidebar nav a[aria-current="page"]::before {
   content: ""; position: absolute; inset: 10px auto 10px 0; width: 3px; border-radius: 4px; background: #305d8d;
 }
-.scope-box { margin: auto 4px 0; padding: 13px 11px; border-radius: 10px; background: #f5f8fc; }
+.workspace-clock { margin: auto 4px 0; padding: 12px 11px; border-top: 1px solid var(--border); color: #425b74; }
+.clock-heading { display: flex; gap: 5px; align-items: center; font-size: .73rem; }
+.clock-heading .ui-icon { width: 14px; height: 14px; }
+.workspace-clock time { display: grid; gap: 2px; margin-top: 5px; }
+.workspace-clock time strong { color: #193651; font-size: 1.3rem; letter-spacing: .035em; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.workspace-clock time span { font-size: .75rem; }
+@media (max-width: 850px) { .workspace-clock { display: none; } }
 .staff-content { padding: clamp(18px, 2.6vw, 42px); color: var(--navy); }
 .staff-content > * + *, .staff-content section > * + * { margin-top: 18px; }
 .page-heading {
