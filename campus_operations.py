@@ -34,7 +34,7 @@ class Material(BaseModel):
     source: str
     version: str = Field(min_length=1, max_length=60)
     title: str = Field(min_length=1, max_length=180)
-    category: Literal["政策", "办事指引", "活动", "工作资料", "官方入口"]
+    category: Literal["政策", "办事指引", "活动", "就业实习", "工作资料", "官方入口"]
     keywords: list[str] = Field(min_length=1, max_length=20)
     publisher: str = Field(min_length=1)
     audience: str = Field(min_length=1)
@@ -208,7 +208,7 @@ def publish(db, document, version, operator):
             VALUES (%s, %s, %s)
             ON CONFLICT (dataset_id, version_id) DO UPDATE
             SET requested_by = EXCLUDED.requested_by, next_attempt = now(), last_error = NULL
-        """, (knowledge.dataset, version_id, operator))
+        """, (knowledge.dataset_for(category), version_id, operator))
         audit(db, "publish-request", f"{document}:{version}", operator)
         return False
     activate_version(db, document, version_id)

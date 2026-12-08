@@ -1,1 +1,12 @@
-{"binding_type": "roster_agent", "agent_id": "01a2500b-add2-7320-9bfe-58d35dd69973"}
+{
+  "student": {
+    "binding_type": "roster_agent",
+    "agent_id": "01a2500b-add2-7320-9bfe-58d35dd69973",
+    "current_snapshot_id": "01a2542a-cc14-7345-a8ce-2c6d47133e6c"
+  },
+  "info": {
+    "binding_type": "roster_agent",
+    "agent_id": "01a24fc3-7fb5-7179-b8bc-92bb3e175fd0",
+    "current_snapshot_id": "01a253be-ceeb-7979-9a7a-9ba4d7b3a8f3"
+  }
+}

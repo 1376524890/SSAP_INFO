@@ -1,10 +1,15 @@
-"""Check the platform contract and the student Chatflow's generated Code node."""
+"""Check the platform contract for the streaming Chatflow and the generated Code nodes.
+
+Transport is streaming: the platform reads the ``最终答复`` Code node's
+structured outputs from ``node_finished`` and the Chinese prose from the
+``message`` events. The recorded blocking fixtures stay as a guard that the
+blocking response cannot supply the contract (``data: null``).
+"""
 import json
 import unittest
 from pathlib import Path
 
-from campus_dify_chat import ChatError, DifyChat, parse_outputs
-
+from campus_dify_chat import ChatError, DifyChat, FINAL_NODE_TITLE, parse_stream
 
 ROOT = Path.cwd()
 
@@ -14,73 +19,185 @@ def fixture(name):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-class BlockingResponseTest(unittest.TestCase):
-    def test_recorded_response_cannot_use_unregistered_demo_version(self):
-        payload = fixture("dify-blocking-envelope.json")
-        self.assertEqual(parse_outputs(payload)["status"], "unavailable")
+def stream_with(outputs, prose=None, agent=None):
+    prose = outputs["answer"] if prose is None else prose
+    """Build the event list Dify 1.20.0 streams for the Chatflow."""
+    events = [{"event": "message", "answer": prose, "message_id": "m1", "conversation_id": "c1"},
+              {"event": "node_finished", "data": {"node_type": "code", "title": FINAL_NODE_TITLE, "status": "succeeded",
+                                                  "outputs": outputs}}]
+    if agent:
+        events.append({"event": "node_finished", "data": {"node_type": "agent", "title": "学生问答 Agent", **agent}})
+    events.append({"event": "message_end", "conversation_id": "c1", "metadata": {"usage": {"total_tokens": 100}}})
+    return {"events": events, "prose": prose, "elapsed": 1.5, "ttft": 0.4}
 
-    def test_recorded_plain_reply_has_no_citation_contract(self):
-        payload = fixture("dify-blocking-plain.json")
-        self.assertEqual(parse_outputs(payload)["status"], "unavailable")
+
+def outputs(answer="请携带学生证。", status="answered", **extra):
+    base = {"answer": answer, "status": status, "route": "service", "pending_fields": [], "evidence": [],
+            "sub_questions": [], "metrics_used": [], "citations": [], "envelope": "{}"}
+    base.update(extra)
+    return base
+
+
+class StreamContractTest(unittest.TestCase):
+    def test_reads_structured_fields_from_the_final_code_node(self):
+        parsed = parse_stream(stream_with(outputs(evidence=[{"version_id": "42", "title": "实习证明办理指引"}],
+                                                pending_fields=["办理时限"], sub_questions=["需要哪些材料？"])))
+        self.assertEqual(parsed["status"], "answered")
+        self.assertEqual(parsed["answer"], "请携带学生证。")
+        self.assertEqual(parsed["version_ids"], [42])
+        self.assertEqual(parsed["pending_fields"], ["办理时限"])
+        self.assertEqual(parsed["sub_questions"], ["需要哪些材料？"])
+        self.assertEqual(parsed["elapsed"], 1.5)
+        self.assertEqual(parsed["ttft"], 0.4)
+
+    def test_prose_must_match_the_node_answer(self):
+        # A user never sees the JSON envelope: the prose is what the Answer node rendered.
+        self.assertEqual(parse_stream(stream_with(outputs(), '{"answer":"x"}'))["status"], "unavailable")
+        self.assertEqual(parse_stream(stream_with(outputs(), ""))["status"], "unavailable")
+        self.assertEqual(parse_stream(stream_with(outputs(answer='{"status":"answered"}'), '{"status":"answered"}'))["status"], "unavailable")
+
+    def test_missing_final_node_or_unknown_status_is_unavailable(self):
+        no_node = {"events": [{"event": "message_end"}], "prose": "正文", "elapsed": 0.1, "ttft": None}
+        self.assertEqual(parse_stream(no_node)["reason"], "final_node_missing")
+        for status in ("done", [], "unavailable", None):
+            self.assertEqual(parse_stream(stream_with(outputs(status=status), "正文"))["status"], "unavailable")
+
+    def test_preserves_all_claimed_citations_or_rejects_the_whole_contract(self):
+        good = outputs(evidence=[{"version_id": 42}, {"version_id": "43"}, {"version_id": "42"}])
+        self.assertEqual(parse_stream(stream_with(good, good["answer"]))["version_ids"], [42, 43])
+        for invalid in (True, "1_00", "0", str(2**63), {}, "", "demo-v1-service-inte"):
+            bad = outputs(evidence=[{"version_id": invalid}])
+            self.assertEqual(parse_stream(stream_with(bad, bad["answer"]))["status"], "unavailable")
+
+    def test_sub_questions_are_capped_at_three_and_typed(self):
+        self.assertEqual(parse_stream(stream_with(outputs(sub_questions=["a"] * 4), "x"))["status"], "unavailable")
+        self.assertEqual(parse_stream(stream_with(outputs(sub_questions=[1]), "x"))["status"], "unavailable")
+
+    def test_agent_node_summary_is_recorded_for_audit(self):
+        agent = {"status": "succeeded", "metadata": {"attempt": 0, "agent_backend": {"status": "succeeded"}}}
+        summary = parse_stream(stream_with(outputs(), outputs()["answer"], agent))["agent_status"]
+        self.assertEqual(summary["status"], "succeeded")
+        self.assertEqual(summary["attempt"], 0)
 
     def test_chat_requires_a_key_for_the_selected_role(self):
         client = DifyChat("http://127.0.0.1:18090/v1", {"student": "test", "teacher": ""})
         with self.assertRaises(ChatError):
             client.key("teacher")
 
-    def test_rejects_text_envelope_with_invalid_status_and_empty_answer(self):
-        for fields in ({"status": []}, {"answer": " "}, {"answer": '{"answer":"嵌套正文"}'}):
-            body = {"answer": "请补充办理事项。", "status": "clarify", **fields}
-            parsed = parse_outputs({"answer": json.dumps(body, ensure_ascii=False)})
-            self.assertEqual(parsed["status"], "unavailable")
 
-    def test_preserves_all_claimed_citations_or_rejects_the_whole_contract(self):
-        body = {"answer": "请携带学生证。", "status": "answered", "evidence": [
-            {"version_id": 42}, {"version_id": "43"}, {"version_id": "42"},
-        ]}
-        self.assertEqual(parse_outputs({"answer": json.dumps(body)})["version_ids"], [42, 43])
-        for invalid in (True, "1_00", "0", str(2**63), {}, ""):
-            body["evidence"].append({"version_id": invalid})
-            parsed = parse_outputs({"answer": json.dumps(body)})
-            self.assertEqual(parsed["status"], "unavailable")
-            self.assertEqual(parsed["version_ids"], [])
-            body["evidence"].pop()
+class BlockingFixtureGuardTest(unittest.TestCase):
+    def test_recorded_blocking_responses_cannot_supply_the_contract(self):
+        # Verified on Dify 1.20.0: blocking chat-messages returns data=null; the
+        # envelope in ``answer`` is the only structured channel and is no longer
+        # what the platform parses (the Answer node now renders prose only).
+        for name in ("dify-blocking-envelope.json", "dify-blocking-plain.json"):
+            payload = fixture(name)
+            self.assertIsNone(payload.get("data"))
+            self.assertIsInstance(payload.get("answer"), str)
 
 
-class StudentGraphOutputTest(unittest.TestCase):
+class GraphCodeNodeTest(unittest.TestCase):
+    """Execute the generated Code nodes the way the Dify sandbox would."""
+
     @classmethod
     def setUpClass(cls):
-        from dify.apps.build_graphs import student_graph
-
-        nodes = {node["id"]: node["data"] for node in student_graph()["nodes"]}
+        from dify.apps import build_graphs as bg
+        cls.bg = bg
         cls.code = {}
-        for node_id in ("agent_parse", "final"):
-            namespace = {}
-            exec(compile(nodes[node_id]["code"], node_id, "exec"), namespace)
-            cls.code[node_id] = namespace["main"]
+        for graph in (bg.student_graph(), bg.staff_graph(), bg.student_retrieval_graph(), bg.staff_retrieval_graph(),
+                      bg.staff_insights_graph(), bg.ingest_review_graph(), bg.insights_report_graph(), bg.topic_analysis_graph()):
+            for node in graph["nodes"]:
+                if node["data"]["type"] == "code" and node["id"] not in cls.code:
+                    namespace = {}
+                    exec(compile(node["data"]["code"], node["id"], "exec"), namespace)
+                    cls.code[node["id"]] = namespace["main"]
 
-    def parse(self, raw_text):
-        node_output = self.code["agent_parse"](raw_text)
-        final = self.code["final"](node_output["payload"])
-        return parse_outputs({"answer": final["envelope"]})
+    def run_node(self, node_id, **kwargs):
+        return self.code[node_id](**kwargs)
 
-    def test_agent_json_propagates_chinese_text_and_fields(self):
-        raw = json.dumps({
-            "answer": "办理实习证明应提交申请表，请向教学办公室确认办理时限。",
-            "status": "partial", "pending_fields": ["办理时限"],
-            "evidence_refs": [{"version_id": "42", "title": "实习证明办理指引"}],
-            "sub_questions": ["需要哪些材料？", "多久可以办完？"],
-        }, ensure_ascii=False)
-        parsed = self.parse(raw)
-        self.assertEqual(parsed["status"], "partial")
-        self.assertTrue(parsed["answer"].startswith("办理实习证明"))
-        self.assertEqual(parsed["pending_fields"], ["办理时限"])
-        self.assertEqual(parsed["version_ids"], [42])
-        self.assertEqual(parsed["sub_questions"], ["需要哪些材料？", "多久可以办完？"])
+    def test_check_node_keeps_valid_answer_with_evidence(self):
+        out = self.run_node("check", status="answered", answer="请携带学生证。", route="service", pending_fields=[],
+                            sub_questions=[], evidence_refs=[{"version_id": "42", "title": "指引"}], metrics_used=[])
+        self.assertEqual(out["status"], "answered")
+        self.assertEqual(out["evidence"], [{"version_id": "42", "title": "指引"}])
+        self.assertEqual(json.loads(out["envelope"])["answer"], "请携带学生证。")
 
-    def test_empty_or_invalid_agent_output_is_unavailable(self):
-        for raw in ("", "  ", "模型返回了正文", '{"status": "answered"}'):
-            self.assertEqual(self.parse(raw)["status"], "unavailable")
+    def test_check_node_downgrades_answered_without_platform_version(self):
+        # Synthetic corpus markers (demo-v1-…) have no platform row: never show them as evidence.
+        out = self.run_node("check", status="answered", answer="有依据", route="policy", pending_fields=[],
+                            sub_questions=[], evidence_refs=[{"version_id": "demo-v1-service-inte", "title": "x"}], metrics_used=[])
+        self.assertEqual(out["status"], "no_evidence")
+        self.assertEqual(out["evidence"], [])
+
+    def test_check_node_rejects_empty_json_or_unknown_status(self):
+        for answer, status in (("", "answered"), ('{"a":1}', "answered"), ("正文", "done"), ("```json", "answered"), ("正文", "unavailable")):
+            out = self.run_node("check", status=status, answer=answer, route="", pending_fields=[], sub_questions=[],
+                                evidence_refs=[], metrics_used=[])
+            self.assertEqual(out["status"], "unavailable", (answer, status))
+
+    def test_check_node_requires_evidence_for_positive_statuses(self):
+        for status in ("answered", "partial", "conflict"):
+            out = self.run_node("check", status=status, answer="正文", route="service", pending_fields=[], sub_questions=[],
+                                evidence_refs=[], metrics_used=[])
+            self.assertEqual(out["status"], "no_evidence", status)
+
+    def test_fail_node_is_always_unavailable(self):
+        out = self.run_node("failed", error_message="agent backend failed")
+        self.assertEqual(out["status"], "unavailable")
+        self.assertEqual(json.loads(out["envelope"])["status"], "unavailable")
+
+    def test_final_prose_node_exposes_only_prose(self):
+        payload = json.dumps({"answer": "中文正文", "status": "answered", "route": "service", "pending_fields": [],
+                              "evidence": [{"version_id": "42"}], "sub_questions": []}, ensure_ascii=False)
+        out = self.run_node("final", payload=payload)
+        self.assertEqual(out["answer"], "中文正文")
+        self.assertEqual(out["status"], "answered")
+        self.assertEqual(out["evidence"], [{"version_id": "42"}])
+
+    def test_insights_verify_flags_numbers_not_in_statistics(self):
+        out = self.run_node("verify", report_md="实习证明 37 件，上周 12 件。", numbers=["37", "12", "5"],
+                            trends=[], hot_topics=[], to_verify=[], suggestions=[], metrics_used=[])
+        self.assertTrue(out["numbers_verified"])
+        out = self.run_node("verify", report_md="实习证明 99 件。", numbers=["37"], trends=[], hot_topics=[],
+                            to_verify=[], suggestions=[], metrics_used=[])
+        self.assertFalse(out["numbers_verified"])
+        self.assertEqual(out["unverified_numbers"], ["99"])
+
+    def test_ingest_validate_requires_extraction_and_fields(self):
+        ok = self.run_node("validate", category="办事指引", title="实习证明办理指引", department="信息学院", effective_on="2026-01-01",
+                           summary="这是一段足够长的摘要用于测试字段校验节点。", quality_flags=[], extraction_ok=True, is_duplicate=False)
+        self.assertTrue(ok["valid"])
+        bad = self.run_node("validate", category="办事指引", title="", department="", effective_on="2026/01/01",
+                            summary="短", quality_flags=["含学生姓名：张三"], extraction_ok=False, is_duplicate=True)
+        self.assertFalse(bad["valid"])
+        self.assertTrue(any("正文未能提取" in p for p in bad["problems"]))
+        self.assertTrue(any("个人信息" in p or "姓名" in p for p in bad["problems"]))
+        self.assertTrue(any("重复" in p for p in bad["problems"]))
+        self.assertEqual(bad["decision_hint"], "duplicate")
+
+    def test_context_resolve_tolerates_bad_platform_response(self):
+        out = self.run_node("scope", body='{"valid":true,"role":"teacher","department":"信息学院"}', status_code=200, fallback_department="")
+        self.assertEqual(out["role"], "teacher")
+        self.assertTrue(out["context_valid"])
+        out = self.run_node("scope", body="<html>", status_code=403, fallback_department="信息学院")
+        self.assertEqual(out["role"], "student")
+        self.assertFalse(out["context_valid"])
+
+    def test_agent_nodes_declare_outputs_with_bounded_retry_and_fail_branch(self):
+        for graph in (self.bg.student_graph(), self.bg.staff_graph()):
+            agent = next(n for n in graph["nodes"] if n["data"]["type"] == "agent")
+            self.assertEqual(agent["data"]["error_strategy"], "fail-branch")
+            names = {o["name"] for o in agent["data"]["agent_declared_outputs"]}
+            self.assertTrue({"status", "answer", "evidence_refs"} <= names)
+            for o in agent["data"]["agent_declared_outputs"]:
+                self.assertLessEqual(o["failure_strategy"]["retry"]["max_retries"], 10)
+            handles = {e["sourceHandle"] for e in graph["edges"] if e["source"] == "agent"}
+            self.assertEqual(handles, {"source", "fail-branch"})
+            # Only Start → Agent → Code → Answer: no classifier, retrieval or LLM nodes remain.
+            types = [n["data"]["type"] for n in graph["nodes"]]
+            for removed in ("question-classifier", "knowledge-retrieval", "llm", "parameter-extractor"):
+                self.assertNotIn(removed, types)
+            self.assertEqual(types.count("answer"), 1)
 
 
 if __name__ == "__main__":

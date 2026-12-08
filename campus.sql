@@ -22,12 +22,20 @@ CREATE TABLE IF NOT EXISTS campus_documents (
     key text PRIMARY KEY,
     source text NOT NULL REFERENCES campus_sources(key)
 );
+-- 就业实习 was added with the Dify career knowledge base; widen the CHECK on existing databases.
+DO $$ BEGIN
+    IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'campus_versions_category_check') THEN
+        ALTER TABLE campus_versions DROP CONSTRAINT campus_versions_category_check;
+    END IF;
+EXCEPTION WHEN undefined_object THEN NULL; END $$;
+ALTER TABLE campus_versions ADD CONSTRAINT campus_versions_category_check CHECK (category IN ('政策','办事指引','活动','就业实习','工作资料','官方入口'));
+
 CREATE TABLE IF NOT EXISTS campus_versions (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     document text NOT NULL REFERENCES campus_documents(key),
     version text NOT NULL,
     title text NOT NULL,
-    category text NOT NULL CHECK (category IN ('政策','办事指引','活动','工作资料','官方入口')),
+    category text NOT NULL CHECK (category IN ('政策','办事指引','活动','就业实习','工作资料','官方入口')),
     keywords text[] NOT NULL,
     publisher text NOT NULL,
     audience text NOT NULL,
@@ -115,3 +123,44 @@ CREATE TABLE IF NOT EXISTS dify_end_users (
     alias uuid NOT NULL UNIQUE,
     PRIMARY KEY(account_id,app)
 );
+CREATE TABLE IF NOT EXISTS insight_reports (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    department text NOT NULL,
+    period text NOT NULL,
+    period_kind text NOT NULL CHECK (period_kind IN ('weekly','monthly')),
+    report_md text NOT NULL,
+    to_verify text[] NOT NULL DEFAULT '{}',
+    suggestions text[] NOT NULL DEFAULT '{}',
+    metrics_used text[] NOT NULL DEFAULT '{}',
+    numbers_verified boolean NOT NULL DEFAULT true,
+    unverified_numbers text[] NOT NULL DEFAULT '{}',
+    run_id text NOT NULL DEFAULT '',
+    reviewed_by bigint NOT NULL REFERENCES accounts(id),
+    reviewed_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS insight_reports_dept ON insight_reports(department, reviewed_at DESC);
+CREATE TABLE IF NOT EXISTS ingest_reviews (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    source_id text NOT NULL,
+    dify_run_id text NOT NULL DEFAULT '',
+    decision text NOT NULL CHECK (decision IN ('approved','needs_edit','rejected','validation_failed')),
+    reviewer_note text NOT NULL DEFAULT '',
+    problems text[] NOT NULL DEFAULT '{}',
+    quality_flags text[] NOT NULL DEFAULT '{}',
+    source_verification text NOT NULL DEFAULT '',
+    extraction_notes text NOT NULL DEFAULT '',
+    category text NOT NULL DEFAULT '',
+    title text NOT NULL DEFAULT '',
+    summary text NOT NULL DEFAULT '',
+    keywords text[] NOT NULL DEFAULT '{}',
+    department text NOT NULL DEFAULT '',
+    audience text NOT NULL DEFAULT '',
+    effective_on text NOT NULL DEFAULT '',
+    expires_on text NOT NULL DEFAULT '',
+    is_synthetic boolean NOT NULL DEFAULT false,
+    is_duplicate boolean NOT NULL DEFAULT false,
+    has_version_change boolean NOT NULL DEFAULT false,
+    reviewed_by bigint NOT NULL REFERENCES accounts(id),
+    recorded_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS ingest_reviews_source ON ingest_reviews(source_id, recorded_at DESC);

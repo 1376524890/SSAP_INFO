@@ -1,18 +1,28 @@
-"""Dify Chatflow proxy: classification, retrieval and generation live in Dify.
+"""Dify Chatflow proxy: understanding, routing, retrieval and generation live in Dify.
 
-FastAPI keeps what Dify must never own: session ownership, permission re-check
-on returned citations, conversation mapping and audit. Dify's `user` is the
-per-account, per-app random alias from campus_history.provider_user — never a
-student number, name or login.
+FastAPI keeps what Dify must never own: the short-lived request context,
+session ownership, permission re-check on returned citations, conversation
+mapping and audit. Dify's ``user`` is the per-account, per-app random alias
+from campus_history.provider_user — never a student number, name or login.
+
+Transport is **streaming** (verified on Dify 1.20.0): the blocking response
+returns ``data: null`` and never exposes Answer-node variables, whereas each
+``node_finished`` event carries the node's structured ``outputs``. The
+platform reads ``status / pending_fields / evidence / sub_questions`` from the
+Code node titled ``最终答复`` and the Chinese prose from the ``message`` events.
+The Answer node only renders prose, so the user never sees the JSON envelope.
 """
 import json
 import os
 import re
+import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request
 
 from urllib.request import HTTPRedirectHandler, build_opener
+
+import campus_context
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -26,7 +36,10 @@ opener = build_opener(NoRedirect())
 STATUSES = frozenset(("answered", "clarify", "partial", "conflict", "no_evidence", "unavailable"))
 UNAVAILABLE_ANSWER = "问答服务暂不可用，请前往官方办事入口。"
 MAX_REPLY = 2 * 1024 * 1024
-TIMEOUT = 60
+TIMEOUT = 90
+# The Code node whose structured outputs the platform trusts (see build_graphs.py).
+FINAL_NODE_TITLE = "最终答复"
+APP_KEYS = {"student_chat": "student", "teacher_chat": "teacher"}
 
 
 class ChatError(RuntimeError):
@@ -44,39 +57,71 @@ class DifyChat:
             raise ChatError(f"Dify {role} chat key is not configured")
         return key
 
-    def ask(self, role, question, alias, dify_conversation_id=""):
+    def ask(self, role, question, alias, dify_conversation_id="", request_context_id=""):
+        """One streaming Dify turn. Returns a dict with the merged events and timings."""
         request = Request(
             self.url + "/chat-messages",
             data=json.dumps({
-                "inputs": {},
+                "inputs": {"request_context_id": request_context_id} if request_context_id else {},
                 "query": question,
-                "response_mode": "blocking",
+                "response_mode": "streaming",
                 "conversation_id": dify_conversation_id or "",
                 "user": alias,
                 "auto_generate_name": False,
             }, ensure_ascii=False).encode(),
             headers={"Authorization": f"Bearer {self.key(role)}", "Content-Type": "application/json",
-                     "Accept": "application/json"},
+                     "Accept": "text/event-stream"},
             method="POST",
         )
+        started = time.monotonic()
         try:
-            with opener.open(request, timeout=TIMEOUT) as response:
-                body = response.read(MAX_REPLY + 1)
+            response = opener.open(request, timeout=TIMEOUT)
         except HTTPError as error:
             code = error.code
             error.close()
             raise ChatError(f"Dify chat-messages: HTTP {code}") from None
         except (URLError, TimeoutError, OSError):
             raise ChatError("Dify chat-messages: 连接失败") from None
-        if len(body) > MAX_REPLY:
-            raise ChatError("Dify 回复超过大小限制")
+        events, answer_text, total = [], [], 0
+        first_token_at = None
         try:
-            data = json.loads(body)
-        except (ValueError, RecursionError):
-            raise ChatError("Dify 返回无效 JSON") from None
-        if not isinstance(data, dict) or not isinstance(data.get("answer"), str):
-            raise ChatError("Dify 返回的数据格式有误")
-        return data
+            with response:
+                for raw in response:
+                    total += len(raw)
+                    if total > MAX_REPLY:
+                        raise ChatError("Dify 回复超过大小限制")
+                    line = raw.decode("utf-8", errors="replace").strip()
+                    if not line.startswith("data:"):
+                        continue
+                    payload = line[5:].strip()
+                    if not payload:
+                        continue
+                    try:
+                        event = json.loads(payload)
+                    except (ValueError, RecursionError):
+                        continue
+                    kind = event.get("event")
+                    if kind == "message" and isinstance(event.get("answer"), str):
+                        if first_token_at is None and event["answer"]:
+                            first_token_at = time.monotonic()
+                        answer_text.append(event["answer"])
+                    elif kind == "node_finished":
+                        events.append(event)
+                    elif kind in ("error", "workflow_finished", "message_end"):
+                        events.append(event)
+                    if kind == "error":
+                        raise ChatError("Dify chat-messages: 流式返回错误事件")
+        except ChatError:
+            raise
+        except (URLError, TimeoutError, OSError, ValueError):
+            raise ChatError("Dify chat-messages: 流式读取失败") from None
+        elapsed = time.monotonic() - started
+        return {
+            "events": events,
+            "prose": "".join(answer_text),
+            "elapsed": elapsed,
+            "ttft": (first_token_at - started) if first_token_at is not None else None,
+        }
 
 
 def configuration():
@@ -95,52 +140,86 @@ def configuration():
     return DifyChat(url, {"student": student, "teacher": teacher})
 
 
-def parse_outputs(payload):
-    """Read the envelope carried by Dify 1.20.0 blocking chat-messages."""
-    envelope = _envelope(payload["answer"])
-    if envelope is None:
-        return _unavailable()
-    answer = envelope.get("answer")
-    status = envelope.get("status")
-    route = envelope.get("route", "")
-    pending = envelope.get("pending_fields", [])
-    questions = envelope.get("sub_questions", [])
-    evidence = envelope.get("evidence", [])
-    if (not isinstance(answer, str) or not answer.strip()
+def _node_outputs(events, title):
+    for event in events:
+        data = event.get("data") or {}
+        if event.get("event") == "node_finished" and data.get("title") == title and isinstance(data.get("outputs"), dict):
+            return data["outputs"], data
+    return None, None
+
+
+def parse_stream(stream):
+    """Read the structured envelope from the streaming events.
+
+    Source of truth is the ``最终答复`` Code node's outputs. The prose from the
+    ``message`` events must match the node's ``answer`` (the Answer node renders
+    exactly that); any drift, empty prose, JSON-looking prose or an unknown
+    status yields ``unavailable``.
+    """
+    outputs, node = _node_outputs(stream["events"], FINAL_NODE_TITLE)
+    if outputs is None:
+        return _unavailable("final_node_missing")
+    status = outputs.get("status")
+    route = outputs.get("route", "")
+    pending = outputs.get("pending_fields", [])
+    questions = outputs.get("sub_questions", [])
+    evidence = outputs.get("evidence", [])
+    metrics = outputs.get("metrics_used", [])
+    prose = (stream.get("prose") or "").strip()
+    answer = outputs.get("answer")
+    if (not isinstance(answer, str) or not answer.strip() or not prose or prose != answer.strip()
             or answer.strip().startswith(("{", "[", "```"))
             or not isinstance(status, str) or status not in STATUSES or status == "unavailable"
             or not isinstance(route, str) or not isinstance(evidence, list)
             or not isinstance(pending, list) or not isinstance(questions, list)
             or len(questions) > 3 or not all(isinstance(value, str) for value in pending + questions)):
-        return _unavailable()
-
+        return _unavailable("contract_violation")
     versions = set()
     for item in evidence:
         version = _platform_version_id(item.get("version_id")) if isinstance(item, dict) else None
         if version is None:
-            return _unavailable()
+            return _unavailable("bad_version_id")
         versions.add(version)
     return {
         "status": status, "answer": answer.strip(), "route": route,
         "pending_fields": [value[:120] for value in pending[:10]],
         "sub_questions": [value[:600] for value in questions],
+        "metrics_used": [value[:120] for value in metrics[:20]] if isinstance(metrics, list) else [],
         "version_ids": sorted(versions),
+        "elapsed": round(stream.get("elapsed", 0.0), 3),
+        "ttft": round(stream["ttft"], 3) if stream.get("ttft") is not None else None,
+        "agent_status": _agent_status(stream["events"]),
     }
 
 
-def _unavailable():
+def _agent_status(events):
+    """Summarise the Agent node outcome for audit: status, attempt, tool call count."""
+    for event in events:
+        data = event.get("data") or {}
+        if event.get("event") == "node_finished" and data.get("node_type") == "agent":
+            metadata = data.get("metadata") or {}
+            backend = (metadata.get("agent_backend") or {}) if isinstance(metadata, dict) else {}
+            agent_log = metadata.get("agent_log") or metadata.get("AGENT_LOG") or {}
+            tool_calls = 0
+            if isinstance(agent_log, dict):
+                # Count tool-call iterations in the agent log when present.
+                for key in ("iterations", "steps", "tool_calls"):
+                    value = agent_log.get(key)
+                    if isinstance(value, list):
+                        tool_calls = len(value)
+                        break
+            return {"status": data.get("status"), "attempt": metadata.get("attempt") if isinstance(metadata, dict) else None,
+                    "backend_status": backend.get("status"), "tool_calls": tool_calls,
+                    "error": data.get("error")}
+    return None
+
+
+def _unavailable(reason):
     return {
         "status": "unavailable", "answer": UNAVAILABLE_ANSWER, "route": "",
-        "pending_fields": [], "sub_questions": [], "version_ids": [],
+        "pending_fields": [], "sub_questions": [], "metrics_used": [], "version_ids": [],
+        "elapsed": 0.0, "ttft": None, "agent_status": None, "reason": reason,
     }
-
-
-def _envelope(text):
-    try:
-        value = json.loads(text)
-    except (ValueError, TypeError, RecursionError):
-        return None
-    return value if isinstance(value, dict) else None
 
 
 def _platform_version_id(value):
@@ -155,10 +234,23 @@ def chat(db, request, user, item, dify_conversation_id=""):
     from campus_history import provider_user  # psycopg-dependent; keep module importable without it
 
     chat_client = request.app.state.dify_chat
-    alias = provider_user(db, user, "student_chat" if user["role"] == "student" else "teacher_chat")
-    payload = chat_client.ask(user["role"], item.text, alias, dify_conversation_id)
-    parsed = parse_outputs(payload)
-    new_conv = payload.get("conversation_id") if isinstance(payload.get("conversation_id"), str) else ""
+    app = "student_chat" if user["role"] == "student" else "teacher_chat"
+    alias = provider_user(db, user, app)
+    # Short-lived handle bound to this account / app / conversation; tools resolve it on the platform.
+    context_id = campus_context.issue(db, user=user, app=app, conversation_id=item.conversation_id or "",
+                                      dify_conversation_id=dify_conversation_id, alias=alias)
+    stream = chat_client.ask(user["role"], item.text, alias, dify_conversation_id, context_id)
+    parsed = parse_stream(stream)
+    new_conv = ""
+    for event in stream["events"]:
+        if event.get("event") == "message_end" and isinstance(event.get("conversation_id"), str):
+            new_conv = event["conversation_id"]
+            break
+    message_id = ""
+    for event in stream["events"]:
+        if isinstance(event.get("message_id"), str) and event.get("event") == "message":
+            message_id = event["message_id"]
+            break
     result = {
         "mode": "generated" if parsed["status"] in ("answered", "partial", "conflict") else
                 ("unanswered" if parsed["status"] in ("clarify", "no_evidence") else "unavailable"),
@@ -167,8 +259,13 @@ def chat(db, request, user, item, dify_conversation_id=""):
         "route": parsed["route"],
         "pending_fields": parsed["pending_fields"],
         "sub_questions": parsed["sub_questions"],
+        "metrics_used": parsed["metrics_used"],
         "version_ids": parsed["version_ids"],
         "dify_conversation_id": new_conv,
-        "dify_message_id": payload.get("message_id") if isinstance(payload.get("message_id"), str) else "",
+        "dify_message_id": message_id,
+        "elapsed": parsed["elapsed"],
+        "ttft": parsed["ttft"],
+        "agent_status": parsed["agent_status"],
+        "reason": parsed.get("reason", ""),
     }
     return result
