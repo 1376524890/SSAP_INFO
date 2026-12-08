@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import Ask from './Ask.vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import TeacherAsk from './TeacherAsk.vue'
 import Trend from './Trend.vue'
 import Icon from './Icon.vue'
 import { api, params, route, type Insights, type Material, type Profile, type Topic } from './api'
@@ -26,9 +26,11 @@ const menu = [
   {path: '/staff/ask', title: '教师 Agent 问答', icon: 'ask', detail: '查询本院聚合数据、现行政策与岗位授权资料。'},
   {path: '/staff/materials', title: '工作资料库', icon: 'guide', detail: '按标题、发布部门或主题查找当前岗位可见资料。'},
   {path: '/staff/reports', title: '周报与趋势', icon: 'trend', detail: '在同一口径下比较近期变化，并回看各周简报。'},
-  {path: '/staff/definitions', title: '数据口径与来源', icon: 'info', detail: '核对统计单位、来源覆盖与当前账号的访问范围。'},
 ]
 const page = menu.find(item => item.path === path)
+const methodLink = '/staff/reports?view=method#statistical-method'
+const askPage = path === '/staff/ask'
+const desktopWorkspace = askPage || path === '/staff/materials' || path === '/staff/reports'
 const insights = ref<Insights>()
 const library = ref<Material[]>()
 const error = ref('')
@@ -45,6 +47,8 @@ const preview = computed(() => topicFilter.value
 const categories = ['政策', '办事指引', '工作资料', '活动', '官方入口']
 const matches = computed(() => (library.value ?? []).filter(item => (!category.value || category.value === item.category)
   && [item.title, item.publisher, ...item.keywords].some(value => value.toLowerCase().includes(filter.value.trim().toLowerCase()))))
+const reader = ref<HTMLElement>()
+watch(selectedDocument, () => { if (reader.value) reader.value.scrollTop = 0 })
 const selected = computed(() => matches.value.find(item => item.document === selectedDocument.value) ?? matches.value[0])
 const timeRange = (report: {start: string; end: string}) => report.start + ' 至 ' + report.end
 const formatChange = (topic: Topic) => topic.change === null ? '暂无可比数据' : topic.change > 0 ? '+' + topic.change : String(topic.change)
@@ -62,6 +66,10 @@ onMounted(async () => {
     if (path === '/staff/materials') library.value = await api<Material[]>('/api/staff/materials')
     if (props.profile.insights && !['/staff/materials', '/staff/ask'].includes(path)) {
       insights.value = await api<Insights>('/api/staff/insights')
+      if (path === '/staff/reports' && params.get('view') === 'method') {
+        await nextTick()
+        document.getElementById('statistical-method')?.scrollIntoView({block: 'nearest'})
+      }
     }
   } catch (failure) {
     error.value = (failure as Error).message
@@ -83,12 +91,12 @@ onMounted(async () => {
         <dl><dt>用户名</dt><dd>{{ profile.login }}</dd><dt>身份</dt><dd>教师</dd><dt>院系</dt><dd>{{ profile.department || '未设置' }}</dd><dt>岗位</dt><dd>{{ profile.position || '未设置' }}</dd></dl>
         <h2>访问权限</h2>
         <p>{{ profile.insights ? '可查看本院聚合数据' : '研判数据待授权' }}</p>
-        <a v-if="profile.insights" href="/staff/definitions">查看数据口径与授权范围</a>
+        <a v-if="profile.insights" :href="methodLink">查看数据口径与授权范围</a>
       </section>
     </details>
     <button type="button" class="button secondary" @click="$emit('logout')">退出登录</button>
   </header>
-  <div class="staff-shell">
+  <div class="staff-shell" :class="{'staff-viewport': desktopWorkspace}">
     <aside class="staff-sidebar">
       <div class="side-title"><strong>教师工作台</strong><p>{{ profile.department || '部门待授权' }}</p></div>
       <nav aria-label="教师工作台导航">
@@ -97,19 +105,13 @@ onMounted(async () => {
       </nav>
       <div class="scope-box"><strong>{{ profile.position || '教师' }}</strong><p>{{ profile.department || '部门待授权' }}</p><p>{{ profile.insights ? '可查看本院聚合数据' : '研判数据待授权' }}</p></div>
     </aside>
-    <main class="staff-content">
+    <main class="staff-content" :class="{'staff-page-fill': desktopWorkspace}">
       <div class="page-heading dashboard-heading"><p class="eyebrow">教师工作台 / 工作空间</p>
         <h1>{{ path === '/staff/topic' ? '专题研判详情' : page?.title }}</h1>
         <p>{{ page?.detail || '查看议题证据、统计范围与工作参考。' }}</p>
       </div>
       <p v-if="error" role="alert" class="notice">{{ error }}</p>
-      <section v-if="path === '/staff/ask'" class="ask-workspace card" aria-label="教师工作助手">
-        <details class="ask-scope">
-          <summary>当前可查范围</summary>
-          <p>{{ profile.insights ? profile.department + '聚合数据与数据口径' : '研判数据待授权' }}。另可查当前岗位可见的有效政策、工作材料和公开通知。</p>
-        </details>
-        <Ask :student="false" />
-      </section>
+      <TeacherAsk v-if="askPage" :profile="profile" />
       <section v-else-if="path === '/staff/materials'" class="document-workspace">
         <div class="document-grid">
           <section class="card document-index" aria-labelledby="document-index-title">
@@ -131,7 +133,7 @@ onMounted(async () => {
             <p v-else-if="library" role="status">暂无符合条件的已发布资料。</p>
             <p v-else-if="!error" role="status">正在加载工作资料</p>
           </section>
-          <article v-if="selected" class="card document-reader">
+          <article v-if="selected" :key="selected.document" ref="reader" class="card document-reader">
             <header>
               <p class="eyebrow">{{ selected.category }} · {{ selected.version }}</p>
               <h2>{{ selected.title }}</h2>
@@ -197,7 +199,7 @@ onMounted(async () => {
               </template>
               <div class="focus-actions">
                 <a v-if="preview" class="focus-action" :href="detailUrl(preview.topic)">查看议题简报 <Icon name="arrow" /></a>
-                <a v-else class="focus-action" href="/staff/definitions">查看统计口径 <Icon name="arrow" /></a>
+                <a v-else class="focus-action" :href="methodLink">查看统计口径 <Icon name="arrow" /></a>
                 <a class="focus-action" :href="askUrl(preview ? '本院' + preview.topic + '议题有哪些数据和工作参考？' : topicFilter ? '本院' + topicFilter + '议题的数据覆盖和统计口径是什么？' : '本院本期可查看哪些议题？')">问教师 Agent <Icon name="arrow" /></a>
               </div>
             </aside>
@@ -209,7 +211,7 @@ onMounted(async () => {
             <div class="two-columns wide-left">
               <div class="card"><h2>本周观察</h2><p>共 {{ selectedTopic.count }} 个事件。较上周变化：{{ formatChange(selectedTopic) }}。</p></div>
               <div class="card"><h2>统计范围</h2><p>{{ profile.department }} ／ 按事件计数</p><p>分母：本期纳入展示的 {{ activeReport.total }} 个事件。</p><p>未答量：{{ selectedTopic.unanswered ?? '依小样本规则隐藏' }}</p></div>
-              <div class="card"><h2>来源及证据</h2><table v-if="selectedTopic.sources.length"><thead><tr><th>来源</th><th>事件数</th></tr></thead><tbody><tr v-for="source in selectedTopic.sources" :key="source.name"><td>{{ source.name }}</td><td>{{ source.count }}</td></tr></tbody></table><p v-else>来源明细依小样本规则隐藏。</p><a href="/staff/definitions">查看统计口径</a></div>
+              <div class="card"><h2>来源及证据</h2><table v-if="selectedTopic.sources.length"><thead><tr><th>来源</th><th>事件数</th></tr></thead><tbody><tr v-for="source in selectedTopic.sources" :key="source.name"><td>{{ source.name }}</td><td>{{ source.count }}</td></tr></tbody></table><p v-else>来源明细依小样本规则隐藏。</p><a :href="methodLink">查看统计口径</a></div>
               <div class="card"><h2>工作参考</h2><p>{{ selectedTopic.work }}</p><a href="/staff/materials">查阅有效资料</a></div>
             </div>
             <div class="actions"><a class="button secondary" href="/staff/">返回议题看板</a><a class="button" :href="askUrl(selectedTopic.topic + '的统计口径是什么？')">用教师 Agent 查数据</a></div>
@@ -239,23 +241,13 @@ onMounted(async () => {
                 <ul v-if="activeReport.topics.length"><li v-for="topic in activeReport.topics" :key="topic.topic"><h3>{{ topic.topic }}</h3><p>{{ topic.work }}</p></li></ul>
                 <p v-else>该统计窗口暂无达到展示门槛的议题。</p>
               </article>
+              <details id="statistical-method" class="card report-method" :open="params.get('view') === 'method'">
+                <summary>统计口径与来源</summary>
+                <p>按来源去重，按事件计数（不等于人数）。至少 {{ insights.threshold }} 个合格事件才单独展示。对照周采用相同星期范围，来源覆盖变化时不显示环比。</p>
+                <div class="table-wrap"><table><thead><tr><th scope="col">来源类型</th><th scope="col">数据用途</th><th scope="col">计数方式</th></tr></thead><tbody><tr v-for="row in insights.definitions" :key="row[0]"><th scope="row">{{ row[0] }}</th><td v-for="(cell, i) in row.slice(1)" :key="i">{{ cell }}</td></tr></tbody></table></div>
+              </details>
             </div>
           </div>
-        </section>
-        <section v-else-if="path === '/staff/definitions'" class="method-workspace">
-          <section class="card method-sources" id="method-sources" aria-labelledby="method-title">
-            <div class="work-section-header"><h2 id="method-title">来源清单与使用范围</h2><span>{{ insights.definitions.length }} 类来源</span></div>
-            <table><thead><tr><th scope="col">来源类型</th><th scope="col">数据用途</th><th scope="col">计数方式</th></tr></thead><tbody><tr v-for="row in insights.definitions" :key="row[0]"><th scope="row">{{ row[0] }}</th><td v-for="(cell, i) in row.slice(1)" :key="i">{{ cell }}</td></tr></tbody></table>
-          </section>
-          <aside class="card method-rules" aria-label="统计规则与访问范围">
-            <h2>如何读统计数据</h2>
-            <ol><li><strong>按事件计数</strong><p>分来源去重，事件数不等于人数。</p></li>
-              <li><strong>达到门槛后单独展示</strong><p>至少 {{ insights.threshold }} 个合格事件才单独展示。</p></li>
-              <li><strong>同口径才比较</strong><p>按同一星期范围对比，来源覆盖变化时不显示环比。</p></li>
-            </ol>
-            <h2>当前会话访问范围</h2><p>{{ profile.department }} ／ {{ profile.position || '教师' }}</p>
-            <p>来源和授权由归口部门登记。</p>
-          </aside>
         </section>
       </template>
     </main>
@@ -393,25 +385,26 @@ onMounted(async () => {
   .staff-banner .button + .button { margin-left: 0; }
 }
 
-/* Each route has one primary surface; the sidebar only navigates. */
-.staff-content .ask-workspace {
-  max-width: 920px; min-height: min(570px, calc(100dvh - 230px)); margin-inline: auto;
-  display: flex; flex-direction: column; gap: 10px; padding: clamp(14px, 2vw, 28px);
+/* Fill the workspace, not each individual content card. */
+.document-grid, .report-grid { display: grid; gap: 14px; align-items: stretch; grid-template-columns: minmax(215px, .95fr) minmax(0, 2.25fr); }
+.document-grid > *, .report-grid > * { min-width: 0; min-height: 0; }
+.report-method { font-size: .83rem; }
+.report-method summary { cursor: pointer; color: #204b73; font-weight: 700; min-height: 25px; }
+.report-method p { margin-block: 9px; }
+.report-method .table-wrap { overflow: auto; }
+.report-method table { min-width: 440px; }
+@media (min-width: 851px) and (min-height: 620px) {
+  .staff-viewport { height: calc(100dvh - 68px); }
+  .staff-page-fill { display: flex; flex-direction: column; gap: 0; min-height: 0; padding-block: 23px; }
+  .staff-page-fill > .page-heading, .staff-page-fill > .notice { flex: none; }
+  .staff-page-fill > .teacher-chat, .staff-page-fill > .document-workspace, .staff-page-fill > .archive-workspace { flex: 1; min-height: 0; }
+  .document-workspace, .archive-workspace { display: flex; flex-direction: column; }
+  .document-grid, .report-grid { flex: 1; min-height: 0; }
+  .document-index, .report-index { display: flex; flex-direction: column; }
+  .document-index .document-list, .report-index ol { overflow: auto; overscroll-behavior-y: contain; }
+  .staff-content .document-reader { min-height: 0; overflow: auto; overscroll-behavior-y: contain; }
+  .report-main { min-height: 0; overflow-y: auto; overscroll-behavior-y: contain; align-content: start; }
 }
-.ask-scope { align-self: end; max-width: 100%; padding: 5px 9px; border-radius: 7px; background: #edf4fc; color: #2b5075; font-size: .78rem; }
-.ask-scope > summary { cursor: pointer; min-height: 29px; padding-top: 4px; }
-.ask-scope p { max-width: 38ch; padding: 4px 3px; }
-.ask-workspace :deep(.ask-card) { flex: 1; background: transparent; }
-.ask-workspace :deep(.ask-welcome) { border: 0; max-width: 590px; margin: auto; padding: 20px 4px; }
-.ask-workspace :deep(.ask-welcome h2) { font-size: 1.2rem; }
-.ask-workspace :deep(.ask-welcome .chip) { border: 1px solid #d8e6f7; background: #f0f6fd; }
-.ask-workspace :deep(.ask-form) { margin-top: auto; border-color: #b9cfe4; background: #f8fbff; }
-.ask-workspace :deep(.answer-card) { box-shadow: none; }
-
-.document-grid, .report-grid, .method-workspace { display: grid; gap: 14px; align-items: start; }
-.document-grid, .report-grid { grid-template-columns: minmax(215px, .95fr) minmax(0, 2.25fr); }
-.method-workspace { grid-template-columns: minmax(0, 2.15fr) minmax(245px, 1fr); }
-.document-grid > *, .report-grid > *, .method-workspace > * { min-width: 0; }
 .work-section-header { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 .work-section-header span { flex: none; color: var(--muted); font-size: .76rem; }
 .document-filters { display: grid; grid-template-columns: minmax(0,1fr); gap: 6px; margin-top: 12px; }
@@ -452,20 +445,9 @@ onMounted(async () => {
 .report-chart :deep(.trend) { width: 100%; min-width: 0; overflow: hidden; height: clamp(190px, 29dvh, 290px); }
 .report-brief ul li { padding: 10px 0; border-top: 1px solid #dce7f1; }
 .report-brief ul li p { margin-top: 4px; color: #3c5873; }
-.method-workspace { align-items: stretch; }
-.staff-content .method-sources { border-top: 3px solid #336a9f; }
-.method-sources tbody th { background: transparent; color: #284a6b; font-size: .84rem; text-align: left; }
-.method-sources tbody td { color: #3d556e; font-size: .85rem; }
-.method-rules { background: #f8fbff; }
-.method-rules ol { margin: 12px 0; padding-inline-start: 20px; }
-.method-rules li { padding-left: 3px; font-size: .84rem; }
-.method-rules li + li { margin-top: 9px; }
-.method-rules p { color: #4f6881; font-size: .8rem; }
-.method-rules h2:not(:first-child) { padding-top: 12px; border-top: 1px solid #e0eaf4; font-size: .91rem; }
 @media (max-width: 850px) {
-  .document-grid, .report-grid, .method-workspace { grid-template-columns: minmax(0,1fr); }
-  .document-list, .report-index ol { max-height: 220px; overflow-y: auto; }
-  .staff-content .ask-workspace { min-height: 365px; }
+  .document-grid, .report-grid { grid-template-columns: minmax(0,1fr); }
+  .document-list, .report-index ol { max-height: 250px; overflow-y: auto; }
 }
 .teacher-account { position: relative; z-index: 3; margin-left: auto; }
 .teacher-account summary { display: flex; align-items: center; gap: 7px; border-radius: 8px; min-height: 39px; padding: 4px 7px; color: #eaf4ff; cursor: pointer; list-style: none; }

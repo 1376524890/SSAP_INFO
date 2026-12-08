@@ -2,10 +2,11 @@ import asyncio
 import logging
 from contextlib import asynccontextmanager
 from uuid import UUID
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 import campus_ai
 import campus_dify
+import campus_files
 import campus_indexing
 import campus_insights
 import campus_store
@@ -14,6 +15,7 @@ from fastapi.responses import FileResponse, RedirectResponse
 import identity
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 
 connect = identity.connect
 logger = logging.getLogger(__name__)
@@ -110,6 +112,40 @@ def staff_materials(search: str = "", category: str = "", user=Depends(teacher))
                 for row in campus_store.materials(db, scope, category=category, search=search)]
 
 
+STAFF_ATTACHMENT_LIMIT = 2 * 1024 * 1024
+STAFF_ATTACHMENT_TYPES = {".txt", ".md", ".csv", ".json", ".docx"}
+
+
+@app.post("/api/staff/attachments/read")
+async def read_staff_attachment(request: Request, user=Depends(teacher)):
+    """Read one conversation attachment without storing or indexing it."""
+    from pathlib import PurePath
+
+    filename = unquote(request.headers.get("x-attachment-name", ""))
+    if (not filename or len(filename) > 180 or "/" in filename or "\\" in filename
+            or any(ord(char) < 32 for char in filename)
+            or PurePath(filename).suffix.lower() not in STAFF_ATTACHMENT_TYPES):
+        raise HTTPException(415, "支持 TXT、Markdown、CSV、JSON 和 DOCX。")
+    if request.headers.get("content-type") != "application/octet-stream":
+        raise HTTPException(415, "附件须以二进制上传。")
+    length = request.headers.get("content-length")
+    if length and (not length.isdecimal() or len(length) > 9 or int(length) > STAFF_ATTACHMENT_LIMIT):
+        raise HTTPException(413, "单份附件最大 2 MiB。")
+    content = bytearray()
+    async for chunk in request.stream():
+        if len(content) + len(chunk) > STAFF_ATTACHMENT_LIMIT:
+            raise HTTPException(413, "单份附件最大 2 MiB。")
+        content.extend(chunk)
+    try:
+        result = await run_in_threadpool(campus_files.extract, filename, bytes(content))
+    except Exception:
+        # Parser errors can contain file data or local metadata. Never return or log them.
+        raise HTTPException(422, "无法提取附件正文，请确认文件可打开、含有文字且未加密。") from None
+    if await run_in_threadpool(identity.current, request) != user:
+        raise HTTPException(401, "会话已变化，请重新登录")
+    return {"text": result}
+
+
 @app.get("/api/staff/insights")
 def staff_insights(user=Depends(teacher)):
     with connect() as db:
@@ -174,7 +210,7 @@ def statistics_response(report, topic):
     ]
     return {"mode": "statistics", "answer": "\n".join(details), "sources": [{
         "title": "本院议题统计", "publisher": "智汇学工", "audience": "按本院研判授权",
-        "version": f"{report['start']} 至 {report['end']}", "original_url": "/staff/definitions",
+        "version": f"{report['start']} 至 {report['end']}", "original_url": "/staff/reports?view=method#statistical-method",
     }]}
 
 
@@ -211,7 +247,7 @@ def ask(item: Question, request: Request, user=Depends(signed_in)):
                     f"单独展示门槛为 {campus_insights.MIN_EVENTS} 个事件。"
                 ), "sources": [{"title": "数据口径与来源", "publisher": "智汇学工",
                                 "audience": "按本院研判授权", "version": str(report["end"]),
-                                "original_url": "/staff/definitions"}]}
+                                "original_url": "/staff/reports?view=method#statistical-method"}]}
             else:
                 if not any(word in question for words in campus_store.TOPICS.values() for word in words
                            if word not in ("就业", "政策", "活动")):
@@ -295,7 +331,9 @@ def page(path: str, user=Depends(identity.current)):
         return RedirectResponse("/login", status_code=303)
     home = user["home"]
     student_paths = {"", "ask"}
-    staff_paths = {"staff/", "staff/topic", "staff/ask", "staff/materials", "staff/reports", "staff/definitions"}
+    if path == "staff/definitions" and user["role"] == "teacher":
+        return RedirectResponse("/staff/reports?view=method#statistical-method", status_code=303)
+    staff_paths = {"staff/", "staff/topic", "staff/ask", "staff/materials", "staff/reports"}
     allowed = student_paths if user["role"] == "student" else staff_paths
     if path not in allowed:
         return RedirectResponse(home, status_code=303)
