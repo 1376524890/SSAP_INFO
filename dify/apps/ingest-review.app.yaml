@@ -42,11 +42,16 @@ workflow:
     value_type: secret
     value: ''
     description: 平台签发的只读统计 token（token:院系）
-  - id: env-ssap_department
-    name: SSAP_DEPARTMENT
+  - id: env-ssap_dify_public_base_url
+    name: SSAP_DIFY_PUBLIC_BASE_URL
     value_type: string
     value: ''
-    description: 该凭据对应的院系，用于统计范围
+    description: Dify Service API 地址（容器可达），用于定时任务回调自身 Webhook，如 http://api:5001/v1
+  - id: env-ssap_insights_webhook_path
+    name: SSAP_INSIGHTS_WEBHOOK_PATH
+    value_type: string
+    value: ''
+    description: 定期态势研判应用的 Webhook 路径，如 /workflows/triggers/…（部署时写入）
   features: {}
   graph:
     nodes:
@@ -351,15 +356,83 @@ workflow:
             on_failure: fail_branch
             default_value: null
         - id: null
+          name: search_summary
+          type: string
+          description: 检索摘要，中文 80–160 字，说明资料主要内容、适用对象、关键事项和能回答的问题；每句都要有正文依据
+          required: false
+          file: null
+          array_item: null
+          children: []
+          check: null
+          failure_strategy:
+            retry:
+              enabled: true
+              max_retries: 2
+              retry_interval_ms: 500
+            on_failure: fail_branch
+            default_value: null
+        - id: null
           name: keywords
           type: array
-          description: 检索关键词，3–8 个
+          description: 检索关键词 5–12 个，含正式名称、常见简称、业务同义词和重要实体
           required: false
           file: null
           array_item:
             type: string
             description: null
             children: []
+          children: []
+          check: null
+          failure_strategy:
+            retry:
+              enabled: true
+              max_retries: 2
+              retry_interval_ms: 500
+            on_failure: fail_branch
+            default_value: null
+        - id: null
+          name: aliases
+          type: array
+          description: 资料或事项的别名、常见叫法
+          required: false
+          file: null
+          array_item:
+            type: string
+            description: null
+            children: []
+          children: []
+          check: null
+          failure_strategy:
+            retry:
+              enabled: true
+              max_retries: 2
+              retry_interval_ms: 500
+            on_failure: fail_branch
+            default_value: null
+        - id: null
+          name: entities
+          type: array
+          description: 重要实体：部门、地点、活动、企业、材料
+          required: false
+          file: null
+          array_item:
+            type: object
+            description: null
+            children:
+            - name: type
+              type: string
+              description: null
+              required: true
+              file: null
+              array_item: null
+              children: []
+            - name: value
+              type: string
+              description: null
+              required: true
+              file: null
+              array_item: null
+              children: []
           children: []
           check: null
           failure_strategy:
@@ -436,13 +509,25 @@ workflow:
               retry_interval_ms: 500
             on_failure: fail_branch
             default_value: null
+        - id: null
+          name: extraction_confidence
+          type: string
+          description: 提取置信度：high | medium | low；正文缺关键章节时不得为 high
+          required: false
+          file: null
+          array_item: null
+          children: []
+          check: null
+          failure_strategy:
+            retry:
+              enabled: true
+              max_retries: 2
+              retry_interval_ms: 500
+            on_failure: fail_branch
+            default_value: null
         agent_output_routes:
           enabled: false
           routes: []
-        agent_binding:
-          binding_type: roster_agent
-          agent_id: 01a24fc3-7fb5-7179-b8bc-92bb3e175fd0
-          current_snapshot_id: 01a253be-ceeb-7979-9a7a-9ba4d7b3a8f3
         error_strategy: fail-branch
         retry_config:
           max_retries: 0
@@ -471,7 +556,7 @@ workflow:
         desc: ''
         selected: false
         code_language: python3
-        code: "def main(error_message: str) -> dict:\n    msg = (error_message or \"\")[:200]\n    return {\"extraction_ok\": False, \"title\": \"\", \"category\": \"\", \"department\": \"\", \"audience\": \"\",\n            \"effective_on\": \"\", \"expires_on\": \"\", \"summary\": \"\", \"keywords\": [],\n            \"quality_flags\": [\"信息 Agent 处理失败：\" + msg],\n            \"source_verification\": \"unverified：信息 Agent 处理失败\",\n            \"extraction_notes\": \"信息 Agent 未能处理该资料，需人工核验来源范围与正文\",\n            \"is_synthetic\": False}\n"
+        code: "def main(error_message: str) -> dict:\n    msg = (error_message or \"\")[:200]\n    return {\"extraction_ok\": False, \"title\": \"\", \"category\": \"\", \"department\": \"\", \"audience\": \"\",\n            \"effective_on\": \"\", \"expires_on\": \"\", \"summary\": \"\", \"search_summary\": \"\", \"keywords\": [],\n            \"aliases\": [], \"entities\": [],\n            \"quality_flags\": [\"信息 Agent 处理失败：\" + msg],\n            \"source_verification\": \"unverified：信息 Agent 处理失败\",\n            \"extraction_notes\": \"信息 Agent 未能处理该资料，需人工核验来源范围与正文\",\n            \"is_synthetic\": False, \"extraction_confidence\": \"low\"}\n"
         variables:
         - variable: error_message
           value_selector:
@@ -494,7 +579,13 @@ workflow:
             type: string
           summary:
             type: string
+          search_summary:
+            type: string
           keywords:
+            type: array[string]
+          aliases:
+            type: array[string]
+          entities:
             type: array[string]
           quality_flags:
             type: array[string]
@@ -504,6 +595,8 @@ workflow:
             type: string
           is_synthetic:
             type: boolean
+          extraction_confidence:
+            type: string
     - id: agg_extraction_ok
       type: custom
       width: 244
@@ -720,6 +813,33 @@ workflow:
         advanced_settings:
           group_enabled: false
           groups: []
+    - id: agg_search_summary
+      type: custom
+      width: 244
+      height: 54
+      position:
+        x: 1180
+        y: 300
+      positionAbsolute:
+        x: 1180
+        y: 300
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: variable-aggregator
+        title: 合并 search_summary
+        desc: ''
+        selected: false
+        output_type: string
+        variables:
+        - - agent
+          - search_summary
+        - - failed
+          - search_summary
+        advanced_settings:
+          group_enabled: false
+          groups: []
     - id: agg_keywords
       type: custom
       width: 244
@@ -744,6 +864,60 @@ workflow:
           - keywords
         - - failed
           - keywords
+        advanced_settings:
+          group_enabled: false
+          groups: []
+    - id: agg_aliases
+      type: custom
+      width: 244
+      height: 54
+      position:
+        x: 1180
+        y: 300
+      positionAbsolute:
+        x: 1180
+        y: 300
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: variable-aggregator
+        title: 合并 aliases
+        desc: ''
+        selected: false
+        output_type: array[string]
+        variables:
+        - - agent
+          - aliases
+        - - failed
+          - aliases
+        advanced_settings:
+          group_enabled: false
+          groups: []
+    - id: agg_entities
+      type: custom
+      width: 244
+      height: 54
+      position:
+        x: 1180
+        y: 300
+      positionAbsolute:
+        x: 1180
+        y: 300
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: variable-aggregator
+        title: 合并 entities
+        desc: ''
+        selected: false
+        output_type: array[string]
+        variables:
+        - - agent
+          - entities
+        - - failed
+          - entities
         advanced_settings:
           group_enabled: false
           groups: []
@@ -855,6 +1029,33 @@ workflow:
         advanced_settings:
           group_enabled: false
           groups: []
+    - id: agg_extraction_confidence
+      type: custom
+      width: 244
+      height: 54
+      position:
+        x: 1180
+        y: 300
+      positionAbsolute:
+        x: 1180
+        y: 300
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: variable-aggregator
+        title: 合并 extraction_confidence
+        desc: ''
+        selected: false
+        output_type: string
+        variables:
+        - - agent
+          - extraction_confidence
+        - - failed
+          - extraction_confidence
+        advanced_settings:
+          group_enabled: false
+          groups: []
     - id: validate
       type: custom
       width: 244
@@ -874,8 +1075,8 @@ workflow:
         desc: ''
         selected: false
         code_language: python3
-        code: "import re\n\ndef main(category: str, title: str, department: str, effective_on: str, summary: str, quality_flags: list,\n         extraction_ok: bool, is_duplicate: bool) -> dict:\n    problems = []\n    if not extraction_ok:\n        problems.append(\"正文未能提取：需人工补录或确认来源范围\")\n    if not (title or \"\").strip():\n        problems.append(\"缺少标题\")\n    if not (department or \"\").strip():\n        problems.append(\"缺少发布院系\")\n    if effective_on and not re.fullmatch(r\"\\d{4}-\\d{2}-\\d{2}\", effective_on or \"\"):\n        problems.append(\"effective_on 须为 YYYY-MM-DD 或留空\")\n    if len(summary or \"\") < 20:\n        problems.append(\"摘要过短\")\n    for flag in quality_flags or []:\n        if any(k in flag for k in (\"个人信息\", \"学号\", \"姓名\", \"身份证\", \"手机\")):\n            problems.append(\"疑似含个人敏感信息：\" + flag[:60])\n    if is_duplicate:\n        problems.append(\"平台查重：疑似与已有资料重复\")\n    hint = \"ok\"\n    if is_duplicate:\n        hint = \"duplicate\"\n    elif not extraction_ok:\n\
-          \        hint = \"extraction_failed\"\n    return {\"valid\": len(problems) == 0, \"problems\": problems, \"problem_count\": len(problems), \"decision_hint\": hint}\n"
+        code: "import re\n\ndef main(category: str, title: str, department: str, effective_on: str, summary: str, quality_flags: list,\n         extraction_ok: bool, is_duplicate: bool, search_summary: str, keywords: list, extraction_confidence: str) -> dict:\n    problems = []\n    if not extraction_ok:\n        problems.append(\"正文未能提取：需人工补录或确认来源范围\")\n    if not (title or \"\").strip():\n        problems.append(\"缺少标题\")\n    if not (department or \"\").strip():\n        problems.append(\"缺少发布院系\")\n    if effective_on and not re.fullmatch(r\"\\d{4}-\\d{2}-\\d{2}\", effective_on or \"\"):\n        problems.append(\"effective_on 须为 YYYY-MM-DD 或留空\")\n    if len(summary or \"\") < 20:\n        problems.append(\"摘要过短\")\n    if extraction_ok and not 60 <= len(search_summary or \"\") <= 240:\n        problems.append(\"检索摘要须为 80–160 字左右（60–240 字符），且只在取得正文时要求\")\n    if extraction_ok and not 5 <= len(keywords or []) <= 12:\n        problems.append(\"检索关键词须为 5–12 个\")\n    for flag in quality_flags\
+          \ or []:\n        if any(k in flag for k in (\"个人信息\", \"学号\", \"姓名\", \"身份证\", \"手机\")):\n            problems.append(\"疑似含个人敏感信息：\" + flag[:60])\n    if is_duplicate:\n        problems.append(\"平台查重：疑似与已有资料重复\")\n    hint = \"ok\"\n    if is_duplicate:\n        hint = \"duplicate\"\n    elif not extraction_ok:\n        hint = \"extraction_failed\"\n    return {\"valid\": len(problems) == 0, \"problems\": problems, \"problem_count\": len(problems), \"decision_hint\": hint}\n"
         variables:
         - variable: category
           value_selector:
@@ -984,7 +1185,11 @@ workflow:
 
           **摘要**：{{#agg_summary.output#}}
 
+          **检索摘要**：{{#agg_search_summary.output#}}
+
           **关键词**：{{#agg_keywords.output#}}
+
+          **提取置信度**：{{#agg_extraction_confidence.output#}}
 
 
           ### 平台查重与版本
@@ -1448,6 +1653,30 @@ workflow:
         isInLoop: false
         sourceType: code
         targetType: variable-aggregator
+    - id: agent-source-agg_search_summary
+      source: agent
+      sourceHandle: source
+      target: agg_search_summary
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: agent
+        targetType: variable-aggregator
+    - id: failed-source-agg_search_summary
+      source: failed
+      sourceHandle: source
+      target: agg_search_summary
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: code
+        targetType: variable-aggregator
     - id: agent-source-agg_keywords
       source: agent
       sourceHandle: source
@@ -1464,6 +1693,54 @@ workflow:
       source: failed
       sourceHandle: source
       target: agg_keywords
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: code
+        targetType: variable-aggregator
+    - id: agent-source-agg_aliases
+      source: agent
+      sourceHandle: source
+      target: agg_aliases
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: agent
+        targetType: variable-aggregator
+    - id: failed-source-agg_aliases
+      source: failed
+      sourceHandle: source
+      target: agg_aliases
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: code
+        targetType: variable-aggregator
+    - id: agent-source-agg_entities
+      source: agent
+      sourceHandle: source
+      target: agg_entities
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: agent
+        targetType: variable-aggregator
+    - id: failed-source-agg_entities
+      source: failed
+      sourceHandle: source
+      target: agg_entities
       targetHandle: target
       type: custom
       zIndex: 0
@@ -1560,6 +1837,30 @@ workflow:
       source: failed
       sourceHandle: source
       target: agg_is_synthetic
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: code
+        targetType: variable-aggregator
+    - id: agent-source-agg_extraction_confidence
+      source: agent
+      sourceHandle: source
+      target: agg_extraction_confidence
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: agent
+        targetType: variable-aggregator
+    - id: failed-source-agg_extraction_confidence
+      source: failed
+      sourceHandle: source
+      target: agg_extraction_confidence
       targetHandle: target
       type: custom
       zIndex: 0

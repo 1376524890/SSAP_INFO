@@ -7,6 +7,7 @@ from typing import Literal, Self
 from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, Field, HttpUrl, model_validator
+from psycopg.types.json import Jsonb
 
 import campus_dify
 from campus_insights import reports
@@ -49,6 +50,12 @@ class Material(BaseModel):
     activity_at: AwareDatetime | None = None
     activity_end_at: AwareDatetime | None = None
     location: str | None = None
+    # Retrieval enrichment proposed by the information Agent and approved by the
+    # reviewer. Empty on legacy rows; indexed text and search recall use it.
+    search_summary: str = Field(default="", max_length=400)
+    aliases: list[str] = Field(default_factory=list, max_length=20)
+    entities: list[dict] = Field(default_factory=list, max_length=40)
+    extraction_confidence: str = Field(default="", pattern=r"^(high|medium|low)?$")
 
     @model_validator(mode="after")
     def check_scope(self) -> Self:
@@ -59,6 +66,7 @@ class Material(BaseModel):
         if not all(2 <= len(word.strip()) <= 80 for word in self.keywords):
             raise ValueError("检索关键词需要 2 至 80 个字符")
         self.keywords = sorted({word.strip() for word in self.keywords})
+        self.aliases = sorted({word.strip() for word in self.aliases if 2 <= len(word.strip()) <= 80})
         return self
 
 
@@ -102,14 +110,17 @@ def stage(db, data):
     values = data.model_dump()
     values["original_url"] = str(data.original_url) if data.original_url else ""
     values["official_url"] = str(data.official_url) if data.official_url else None
+    values["entities"] = Jsonb(values["entities"])
     existing = db.execute("""
         SELECT title, category, keywords, publisher, audience, department, audience_roles, position,
-               original_url, official_url, body, effective_on, expires_on, activity_at, activity_end_at, location
+               original_url, official_url, body, effective_on, expires_on, activity_at, activity_end_at, location,
+               search_summary, aliases, entities, extraction_confidence
         FROM campus_versions WHERE document = %s AND version = %s
     """, (data.document, data.version)).fetchone()
     fields = ("title", "category", "keywords", "publisher", "audience", "department", "audience_roles",
               "position", "original_url", "official_url", "body", "effective_on", "expires_on",
-              "activity_at", "activity_end_at", "location")
+              "activity_at", "activity_end_at", "location", "search_summary", "aliases", "entities",
+              "extraction_confidence")
     if existing:
         if existing != tuple(values[field] for field in fields):
             raise SystemExit("同一版本的内容已变化，请使用新版本编号。")
@@ -117,10 +128,12 @@ def stage(db, data):
     db.execute("""
         INSERT INTO campus_versions(document, version, title, category, keywords, publisher, audience,
             department, audience_roles, position, original_url, official_url, body, effective_on,
-            expires_on, activity_at, activity_end_at, location)
+            expires_on, activity_at, activity_end_at, location, search_summary, aliases, entities,
+            extraction_confidence)
         VALUES (%(document)s, %(version)s, %(title)s, %(category)s, %(keywords)s, %(publisher)s, %(audience)s,
             %(department)s, %(audience_roles)s, %(position)s, %(original_url)s, %(official_url)s,
-            %(body)s, %(effective_on)s, %(expires_on)s, %(activity_at)s, %(activity_end_at)s, %(location)s)
+            %(body)s, %(effective_on)s, %(expires_on)s, %(activity_at)s, %(activity_end_at)s, %(location)s,
+            %(search_summary)s, %(aliases)s, %(entities)s, %(extraction_confidence)s)
     """, values)
     return True
 

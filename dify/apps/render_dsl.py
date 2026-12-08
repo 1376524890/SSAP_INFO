@@ -92,8 +92,13 @@ if __name__ == "__main__":
         parser.error("未知应用：" + "、".join(sorted(unknown)))
 
     out_dir = Path(__file__).resolve().parent
+    # Agent ids are workspace-private: the deployer writes agent-binding.json (gitignored)
+    # before rendering into a target workspace. The committed DSLs carry no binding.
     binding_file = out_dir / "agent-binding.json"
-    bindings = json.loads(binding_file.read_text(encoding="utf-8"))
+    try:
+        bindings = json.loads(binding_file.read_text(encoding="utf-8")) if binding_file.exists() else {}
+    except ValueError:
+        bindings = {}
     for key in (args.keys or APPS):
         doc, _ = render(key, bindings)
         text = yaml.safe_dump(doc, allow_unicode=True, sort_keys=False, width=1000)

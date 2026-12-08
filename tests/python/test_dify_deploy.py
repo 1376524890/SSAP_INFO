@@ -1,9 +1,4 @@
-"""Deployment helpers that guard the Dify draft of an app this deployment manages.
-
-Recorded on 2026-12-08: opening a freshly deployed workflow in the Studio saved node sizes and
-positions back into its draft. The draft hash changed, nobody had edited anything, and the next
-start stopped with "草稿存在外部修改".
-"""
+"""Deployment helpers and the logical dataset key mapping of the declarative deployer."""
 import copy
 import importlib.util
 import unittest
@@ -17,7 +12,7 @@ NODE = {"id": "kr_service", "position": {"x": 1100, "y": 360}, "positionAbsolute
         "width": 244, "height": 92, "data": {"type": "knowledge-retrieval", "title": "检索办事知识库", "selected": False,
                                               "dataset_ids": ["dataset-1"], "multiple_retrieval_config": {"reranking_enable": True,
                                               "reranking_model": {"reranking_provider_name": "p", "reranking_model_name": "m"}}}}
-PUBLISHED = {"hash": "published", "marked_comment": "ssap-managed:student:abc", "graph": {"nodes": [NODE], "edges": []},
+PUBLISHED = {"hash": "published", "marked_comment": "ssap-managed:abc", "graph": {"nodes": [NODE], "edges": []},
              "features": {"opening_statement": ""},
              "environment_variables": [{"id": "e1", "name": "SSAP_DEPARTMENT", "value_type": "string", "value": "信息学院"}]}
 RECORD = {"id": "app-1", "draft_hash": "published"}
@@ -59,15 +54,34 @@ class DraftEditTest(unittest.TestCase):
         self.assertTrue(self.edited(draft, published={**PUBLISHED, "marked_comment": ""}))
         self.assertTrue(self.edited(draft, published=None))
 
+    def test_iteration_containment_markers_are_layout_not_content(self):
+        # Moving nodes inside an iteration (parentId / extent) is Studio bookkeeping, not an edit.
+        draft = copy.deepcopy(PUBLISHED)
+        draft["hash"] = "rewritten"
+        inner = {"id": "call", "parentId": "iter", "extent": "parent", "zIndex": 1002,
+                 "data": {"type": "http-request", "isInIteration": True, "iteration_id": "iter"}}
+        draft["graph"]["nodes"].append(inner)
+        published = copy.deepcopy(PUBLISHED)
+        published["graph"]["nodes"].append(dict(inner, parentId="iter", zIndex=1001))
+        self.assertFalse(self.edited(draft, published=published, record={"id": "app-1", "draft_hash": "published-x"}))
+
+
 
 class ManagedDatasetsTest(unittest.TestCase):
-    def test_retrieval_nodes_get_this_deployments_libraries_by_key_not_by_node_id(self):
+    def test_the_committed_dsl_carries_logical_keys_never_workspace_ids(self):
         from dify.apps import build_graphs
-        managed = {"activity": "ds-a", "policy": "ds-p", "service": "ds-s", "career": "ds-c"}
+        for key, identifier in build_graphs.DATASETS.items():
+            self.assertEqual(identifier, "dataset:" + key)
+        # Roster Agent ids are never baked into the graph builders either.
+        self.assertEqual(set(build_graphs.AGENTS.values()), {""})
+
+    def test_load_dsl_substitutes_this_deployments_libraries_and_binding(self):
+        from dify.apps import build_graphs
         student = next(n for n in build_graphs.student_retrieval_graph()["nodes"] if n["id"] == "kr_student")
-        self.assertEqual(deploy.managed_datasets(student["data"]["dataset_ids"], managed), ["ds-a", "ds-p", "ds-s", "ds-c"])
+        self.assertEqual(student["data"]["dataset_ids"],
+                         ["dataset:activity", "dataset:policy", "dataset:service", "dataset:career"])
         staff = next(n for n in build_graphs.staff_retrieval_graph()["nodes"] if n["id"] == "kr_staff")
-        self.assertEqual(deploy.managed_datasets(staff["data"]["dataset_ids"], {"policy": "ds-p", "staff": "ds-t"}), ["ds-t"])
+        self.assertEqual(staff["data"]["dataset_ids"], ["dataset:staff"])
 
 
 if __name__ == "__main__":

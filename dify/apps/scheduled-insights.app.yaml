@@ -42,11 +42,16 @@ workflow:
     value_type: secret
     value: ''
     description: 平台签发的只读统计 token（token:院系）
-  - id: env-ssap_department
-    name: SSAP_DEPARTMENT
+  - id: env-ssap_dify_public_base_url
+    name: SSAP_DIFY_PUBLIC_BASE_URL
     value_type: string
     value: ''
-    description: 该凭据对应的院系，用于统计范围
+    description: Dify Service API 地址（容器可达），用于定时任务回调自身 Webhook，如 http://api:5001/v1
+  - id: env-ssap_insights_webhook_path
+    name: SSAP_INSIGHTS_WEBHOOK_PATH
+    value_type: string
+    value: ''
+    description: 定期态势研判应用的 Webhook 路径，如 /workflows/triggers/…（部署时写入）
   features: {}
   graph:
     nodes:
@@ -56,10 +61,10 @@ workflow:
       height: 120
       position:
         x: 30
-        y: 200
+        y: 160
       positionAbsolute:
         x: 30
-        y: 200
+        y: 160
       sourcePosition: right
       targetPosition: left
       selected: false
@@ -84,26 +89,29 @@ workflow:
     - id: trigger_webhook
       type: custom
       width: 244
-      height: 120
+      height: 160
       position:
         x: 30
-        y: 420
+        y: 620
       positionAbsolute:
         x: 30
-        y: 420
+        y: 620
       sourcePosition: right
       targetPosition: left
       selected: false
       data:
         type: trigger-webhook
-        title: Webhook 触发
+        title: 按院系触发
         desc: ''
         selected: false
         method: post
         content_type: application/json
         headers: []
-        params: []
-        body:
+        params:
+        - name: department
+          type: string
+          required: true
+          description: 院系名称（须在凭据授权范围内）
         - name: period
           type: string
           required: false
@@ -112,20 +120,336 @@ workflow:
           type: string
           required: false
           description: weekly | monthly
+        body: []
         async_mode: true
         status_code: 200
         response_body: ''
         timeout: 30
+    - id: sched_kind
+      type: custom
+      width: 244
+      height: 80
+      position:
+        x: 330
+        y: 160
+      positionAbsolute:
+        x: 330
+        y: 160
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: code
+        title: 定时周期
+        desc: ''
+        selected: false
+        code_language: python3
+        code: "def main(period: str) -> dict:\n    return {\"period_kind\": \"weekly\", \"period\": (period or \"\")[:32]}\n"
+        variables:
+        - variable: period
+          value_selector:
+          - trigger_schedule
+          - period
+        outputs:
+          period_kind:
+            type: string
+          period:
+            type: string
+    - id: sched_departments_http
+      type: custom
+      width: 244
+      height: 140
+      position:
+        x: 580
+        y: 160
+      positionAbsolute:
+        x: 580
+        y: 160
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: http-request
+        title: 查询授权院系
+        desc: ''
+        selected: false
+        method: get
+        url: '{{#env.SSAP_API_BASE_URL#}}/api/dify/insights/departments'
+        authorization:
+          type: api-key
+          config:
+            type: bearer
+            api_key: '{{#env.SSAP_DIFY_TOKEN#}}'
+        headers: 'Content-Type: application/json'
+        body:
+          type: none
+          data: []
+        timeout:
+          max_connect_timeout: 10
+          max_read_timeout: 30
+          max_write_timeout: 10
+        retry_config:
+          max_retries: 1
+          retry_enabled: true
+          retry_interval: 1000
+          exponential_backoff:
+            enabled: false
+            max_interval: 3000
+            multiplier: 2
+    - id: sched_departments
+      type: custom
+      width: 244
+      height: 100
+      position:
+        x: 830
+        y: 160
+      positionAbsolute:
+        x: 830
+        y: 160
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: code
+        title: 解析院系列表
+        desc: ''
+        selected: false
+        code_language: python3
+        code: "import json\n\ndef main(body: str, status_code: int, period_kind: str, period: str) -> dict:\n    try:\n        data = json.loads(body) if body and body.strip().startswith(\"{\") else {}\n    except Exception:\n        data = {}\n    names = data.get(\"departments\") if int(status_code or 0) == 200 and isinstance(data, dict) else None\n    names = [str(x)[:120] for x in (names or []) if x][:20]\n    return {\"departments\": json.dumps(names, ensure_ascii=False), \"count\": len(names),\n            \"period_kind\": period_kind or \"weekly\", \"period\": (period or \"\")[:32]}\n"
+        variables:
+        - variable: body
+          value_selector:
+          - sched_departments_http
+          - body
+        - variable: status_code
+          value_selector:
+          - sched_departments_http
+          - status_code
+        - variable: period_kind
+          value_selector:
+          - sched_kind
+          - period_kind
+        - variable: period
+          value_selector:
+          - sched_kind
+          - period
+        outputs:
+          departments:
+            type: string
+          count:
+            type: number
+          period_kind:
+            type: string
+          period:
+            type: string
+    - id: sched_fanout
+      type: custom
+      width: 244
+      height: 100
+      position:
+        x: 1080
+        y: 160
+      positionAbsolute:
+        x: 1080
+        y: 160
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: code
+        title: 按院系拆分
+        desc: ''
+        selected: false
+        code_language: python3
+        code: "import json\nfrom urllib.parse import urlencode\n\ndef main(departments: str, period_kind: str, period: str, base_url: str, webhook_path: str) -> dict:\n    try:\n        names = json.loads(departments or \"[]\")\n    except Exception:\n        names = []\n    base = (base_url or \"\").rstrip(\"/\") + webhook_path\n    urls = [base + \"?\" + urlencode({\"department\": name, \"period\": period, \"period_kind\": period_kind})\n            for name in names]\n    return {\"urls\": json.dumps(urls, ensure_ascii=False), \"count\": len(urls)}\n"
+        variables:
+        - variable: departments
+          value_selector:
+          - sched_departments
+          - departments
+        - variable: period_kind
+          value_selector:
+          - sched_departments
+          - period_kind
+        - variable: period
+          value_selector:
+          - sched_departments
+          - period
+        - variable: base_url
+          value_selector:
+          - env
+          - SSAP_DIFY_PUBLIC_BASE_URL
+        - variable: webhook_path
+          value_selector:
+          - env
+          - SSAP_INSIGHTS_WEBHOOK_PATH
+        outputs:
+          urls:
+            type: string
+          count:
+            type: number
+    - id: sched_urls
+      type: custom
+      width: 244
+      height: 80
+      position:
+        x: 1330
+        y: 160
+      positionAbsolute:
+        x: 1330
+        y: 160
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: code
+        title: 院系 URL 列表
+        desc: ''
+        selected: false
+        code_language: python3
+        code: "import json\n\ndef main(urls: str) -> dict:\n    try:\n        items = json.loads(urls or \"[]\")\n    except Exception:\n        items = []\n    return {\"list\": [str(u) for u in items if u]}\n"
+        variables:
+        - variable: urls
+          value_selector:
+          - sched_fanout
+          - urls
+        outputs:
+          list:
+            type: array[string]
+    - id: sched_iterate
+      type: custom
+      width: 600
+      height: 260
+      position:
+        x: 1580
+        y: 100
+      positionAbsolute:
+        x: 1580
+        y: 100
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      zIndex: 1
+      data:
+        type: iteration
+        title: 逐院系触发
+        desc: ''
+        selected: false
+        start_node_id: sched_iter_start
+        iterator_selector:
+        - sched_urls
+        - list
+        output_selector:
+        - sched_call
+        - status_code
+        is_parallel: true
+        parallel_nums: 3
+        error_handle_mode: continue_on_error
+        flatten_output: true
+    - id: sched_iter_start
+      type: custom-iteration-start
+      width: 44
+      height: 48
+      parentId: sched_iterate
+      extent: parent
+      draggable: false
+      selectable: false
+      zIndex: 1002
+      position:
+        x: 60
+        y: 116
+      positionAbsolute:
+        x: 1640
+        y: 216
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: iteration-start
+        title: ''
+        desc: ''
+        selected: false
+        isInIteration: true
+        iteration_id: sched_iterate
+    - id: sched_call
+      type: custom
+      width: 244
+      height: 140
+      parentId: sched_iterate
+      extent: parent
+      zIndex: 1002
+      position:
+        x: 150
+        y: 72
+      positionAbsolute:
+        x: 1730
+        y: 172
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: http-request
+        title: 触发该院系研判
+        desc: ''
+        selected: false
+        isInIteration: true
+        iteration_id: sched_iterate
+        method: post
+        url: '{{#sched_iterate.item#}}'
+        authorization:
+          type: no-auth
+          config: null
+        headers: 'Content-Type: application/json'
+        params: ''
+        body:
+          type: none
+          data: []
+        timeout:
+          max_connect_timeout: 5
+          max_read_timeout: 30
+          max_write_timeout: 5
+        retry_config:
+          max_retries: 0
+          retry_enabled: false
+          retry_interval: 0
+          exponential_backoff:
+            enabled: false
+            max_interval: 1000
+            multiplier: 2
+    - id: sched_end
+      type: custom
+      width: 244
+      height: 120
+      position:
+        x: 2220
+        y: 160
+      positionAbsolute:
+        x: 2220
+        y: 160
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: end
+        title: 定时触发完成
+        desc: ''
+        selected: false
+        outputs:
+        - variable: count
+          value_selector:
+          - sched_fanout
+          - count
+          value_type: number
     - id: trigger_scope
       type: custom
       width: 244
       height: 100
       position:
         x: 330
-        y: 300
+        y: 620
       positionAbsolute:
         x: 330
-        y: 300
+        y: 620
       sourcePosition: right
       targetPosition: left
       selected: false
@@ -135,8 +459,12 @@ workflow:
         desc: ''
         selected: false
         code_language: python3
-        code: "def main(period: str, period_kind: str) -> dict:\n    kind = (period_kind or \"\").strip().lower()\n    return {\"period\": (period or \"\").strip()[:32], \"period_kind\": kind if kind in (\"weekly\", \"monthly\") else \"weekly\"}\n"
+        code: "def main(department: str, period: str, period_kind: str) -> dict:\n    kind = (period_kind or \"\").strip().lower()\n    return {\"department\": (department or \"\").strip()[:120], \"period\": (period or \"\").strip()[:32], \"period_kind\": kind if kind in (\"weekly\", \"monthly\") else \"weekly\"}\n"
         variables:
+        - variable: department
+          value_selector:
+          - trigger_webhook
+          - department
         - variable: period
           value_selector:
           - trigger_webhook
@@ -146,6 +474,8 @@ workflow:
           - trigger_webhook
           - period_kind
         outputs:
+          department:
+            type: string
           period:
             type: string
           period_kind:
@@ -156,16 +486,16 @@ workflow:
       height: 140
       position:
         x: 600
-        y: 300
+        y: 620
       positionAbsolute:
         x: 600
-        y: 300
+        y: 620
       sourcePosition: right
       targetPosition: left
       selected: false
       data:
         type: http-request
-        title: 调用平台统计接口
+        title: 调用该院系统计
         desc: ''
         selected: false
         method: get
@@ -176,7 +506,7 @@ workflow:
             type: bearer
             api_key: '{{#env.SSAP_DIFY_TOKEN#}}'
         headers: 'Content-Type: application/json'
-        params: 'department:{{#env.SSAP_DEPARTMENT#}}
+        params: 'department:{{#trigger_scope.department#}}
 
           period:{{#trigger_scope.period_kind#}}'
         body:
@@ -200,10 +530,10 @@ workflow:
       height: 140
       position:
         x: 860
-        y: 300
+        y: 620
       positionAbsolute:
         x: 860
-        y: 300
+        y: 620
       sourcePosition: right
       targetPosition: left
       selected: false
@@ -251,10 +581,10 @@ workflow:
       height: 160
       position:
         x: 1120
-        y: 300
+        y: 620
       positionAbsolute:
         x: 1120
-        y: 300
+        y: 620
       sourcePosition: right
       targetPosition: left
       selected: false
@@ -283,10 +613,10 @@ workflow:
       height: 220
       position:
         x: 1400
-        y: 240
+        y: 560
       positionAbsolute:
         x: 1400
-        y: 240
+        y: 560
       sourcePosition: right
       targetPosition: left
       selected: false
@@ -297,7 +627,9 @@ workflow:
         selected: false
         version: '2'
         agent_node_kind: dify_agent
-        agent_task: '统计周期：{{#parse_insights.summary#}}
+        agent_task: '统计院系：{{#trigger_scope.department#}}
+
+          统计周期：{{#trigger_scope.period#}}（{{#trigger_scope.period_kind#}}）
 
 
           平台匿名统计摘要（数字只能来自这里，threshold 以下不单列）：
@@ -436,10 +768,10 @@ workflow:
       height: 80
       position:
         x: 1400
-        y: 520
+        y: 840
       positionAbsolute:
         x: 1400
-        y: 520
+        y: 840
       sourcePosition: right
       targetPosition: left
       selected: false
@@ -480,10 +812,10 @@ workflow:
       height: 160
       position:
         x: 1700
-        y: 240
+        y: 560
       positionAbsolute:
         x: 1700
-        y: 240
+        y: 560
       sourcePosition: right
       targetPosition: left
       selected: false
@@ -547,10 +879,10 @@ workflow:
       height: 54
       position:
         x: 1400
-        y: 700
+        y: 1020
       positionAbsolute:
         x: 1400
-        y: 700
+        y: 1020
       sourcePosition: right
       targetPosition: left
       selected: false
@@ -567,10 +899,10 @@ workflow:
       height: 140
       position:
         x: 2000
-        y: 300
+        y: 620
       positionAbsolute:
         x: 2000
-        y: 300
+        y: 620
       sourcePosition: right
       targetPosition: left
       selected: false
@@ -590,16 +922,124 @@ workflow:
         advanced_settings:
           group_enabled: false
           groups: []
+    - id: draft_body
+      type: custom
+      width: 244
+      height: 140
+      position:
+        x: 2280
+        y: 620
+      positionAbsolute:
+        x: 2280
+        y: 620
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: code
+        title: 组装研判草稿
+        desc: ''
+        selected: false
+        code_language: python3
+        code: "import json\n\ndef main(department: str, period: str, period_kind: str, report_md: str, numbers_verified: bool,\n         to_verify: list, suggestions: list, metrics_used: list, unverified_numbers: list, run_id: str) -> str:\n    # An unverified number is still saved as a draft, flagged, so a teacher sees it and corrects it.\n    return json.dumps({\"department\": department, \"period\": period, \"period_kind\": period_kind or \"weekly\",\n                       \"report_md\": report_md, \"to_verify\": to_verify or [], \"suggestions\": suggestions or [],\n                       \"metrics_used\": metrics_used or [], \"numbers_verified\": bool(numbers_verified),\n                       \"unverified_numbers\": unverified_numbers or [], \"run_id\": run_id or \"\"}, ensure_ascii=False)\n"
+        variables:
+        - variable: department
+          value_selector:
+          - trigger_scope
+          - department
+        - variable: period
+          value_selector:
+          - trigger_scope
+          - period
+        - variable: period_kind
+          value_selector:
+          - trigger_scope
+          - period_kind
+        - variable: report_md
+          value_selector:
+          - agg_report
+          - output
+        - variable: numbers_verified
+          value_selector:
+          - verify
+          - numbers_verified
+        - variable: to_verify
+          value_selector:
+          - verify
+          - to_verify
+        - variable: suggestions
+          value_selector:
+          - verify
+          - suggestions
+        - variable: metrics_used
+          value_selector:
+          - verify
+          - metrics_used
+        - variable: unverified_numbers
+          value_selector:
+          - verify
+          - unverified_numbers
+        - variable: run_id
+          value_selector:
+          - sys
+          - workflow_run_id
+        outputs:
+          body:
+            type: string
+    - id: save_draft
+      type: custom
+      width: 244
+      height: 140
+      position:
+        x: 2560
+        y: 620
+      positionAbsolute:
+        x: 2560
+        y: 620
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: http-request
+        title: 保存研判草稿
+        desc: ''
+        selected: false
+        method: post
+        url: '{{#env.SSAP_API_BASE_URL#}}/api/dify/insights/drafts'
+        authorization:
+          type: api-key
+          config:
+            type: bearer
+            api_key: '{{#env.SSAP_DIFY_TOKEN#}}'
+        headers: 'Content-Type: application/json'
+        body:
+          type: json
+          data:
+          - key: ''
+            type: text
+            value: '{{#draft_body.body#}}'
+        timeout:
+          max_connect_timeout: 10
+          max_read_timeout: 30
+          max_write_timeout: 10
+        retry_config:
+          max_retries: 1
+          retry_enabled: true
+          retry_interval: 1000
+          exponential_backoff:
+            enabled: false
+            max_interval: 3000
+            multiplier: 2
     - id: end
       type: custom
       width: 244
       height: 220
       position:
-        x: 2300
-        y: 300
+        x: 2840
+        y: 620
       positionAbsolute:
-        x: 2300
-        y: 300
+        x: 2840
+        y: 620
       sourcePosition: right
       targetPosition: left
       selected: false
@@ -609,6 +1049,11 @@ workflow:
         desc: ''
         selected: false
         outputs:
+        - variable: department
+          value_selector:
+          - trigger_scope
+          - department
+          value_type: string
         - variable: report_md
           value_selector:
           - agg_report
@@ -664,11 +1109,16 @@ workflow:
           - verify
           - unverified_numbers
           value_type: array[string]
+        - variable: draft_saved
+          value_selector:
+          - save_draft
+          - status_code
+          value_type: number
     edges:
-    - id: trigger_schedule-source-trigger_scope
+    - id: trigger_schedule-source-sched_kind
       source: trigger_schedule
       sourceHandle: source
-      target: trigger_scope
+      target: sched_kind
       targetHandle: target
       type: custom
       zIndex: 0
@@ -677,6 +1127,90 @@ workflow:
         isInLoop: false
         sourceType: trigger-schedule
         targetType: code
+    - id: sched_kind-source-sched_departments_http
+      source: sched_kind
+      sourceHandle: source
+      target: sched_departments_http
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: code
+        targetType: http-request
+    - id: sched_departments_http-source-sched_departments
+      source: sched_departments_http
+      sourceHandle: source
+      target: sched_departments
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: http-request
+        targetType: code
+    - id: sched_departments-source-sched_fanout
+      source: sched_departments
+      sourceHandle: source
+      target: sched_fanout
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: code
+        targetType: code
+    - id: sched_fanout-source-sched_urls
+      source: sched_fanout
+      sourceHandle: source
+      target: sched_urls
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: code
+        targetType: code
+    - id: sched_urls-source-sched_iterate
+      source: sched_urls
+      sourceHandle: source
+      target: sched_iterate
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: code
+        targetType: iteration
+    - id: sched_iter_start-source-sched_call
+      source: sched_iter_start
+      sourceHandle: source
+      target: sched_call
+      targetHandle: target
+      type: custom
+      zIndex: 1002
+      data:
+        isInIteration: true
+        iteration_id: sched_iterate
+        sourceType: iteration-start
+        targetType: http-request
+    - id: sched_iterate-source-sched_end
+      source: sched_iterate
+      sourceHandle: source
+      target: sched_end
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: iteration
+        targetType: end
     - id: trigger_webhook-source-trigger_scope
       source: trigger_webhook
       sourceHandle: source
@@ -809,8 +1343,32 @@ workflow:
         isInLoop: false
         sourceType: template-transform
         targetType: variable-aggregator
-    - id: agg_report-source-end
+    - id: agg_report-source-draft_body
       source: agg_report
+      sourceHandle: source
+      target: draft_body
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: variable-aggregator
+        targetType: code
+    - id: draft_body-source-save_draft
+      source: draft_body
+      sourceHandle: source
+      target: save_draft
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: code
+        targetType: http-request
+    - id: save_draft-source-end
+      source: save_draft
       sourceHandle: source
       target: end
       targetHandle: target
@@ -819,7 +1377,7 @@ workflow:
       data:
         isInIteration: false
         isInLoop: false
-        sourceType: variable-aggregator
+        sourceType: http-request
         targetType: end
     viewport:
       x: 0

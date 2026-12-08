@@ -97,18 +97,37 @@ class StreamContractTest(unittest.TestCase):
         # The stream lists the tools the Agent was given; that alone is not a recorded call.
         self.assertEqual((summary["completed_tools"], summary["tool_calls"]), ([], 0))
 
-    def test_single_tool_is_recorded_once_the_platform_saw_it_resolve_the_handle(self):
+    def test_only_a_recorded_authorization_counts_as_a_completed_tool(self):
+        # The platform audit, not the Agent log, proves a call: one started row per callback,
+        # one succeeded row per call that actually returned authorized material.
         summary = parse_stream(stream_with(outputs(), outputs()["answer"], agent_120("ssap_student_material_retrieval")))["agent_status"]
-        proof = tool_evidence(summary, 2)
-        self.assertEqual(proof["completed_tools"], ["ssap_student_material_retrieval"])
-        self.assertEqual((proof["tool_callbacks"], proof["tool_calls"]), (2, 2))
-        self.assertEqual(tool_evidence(summary, 0)["completed_tools"], [])
+        audit = {"started": 2, "succeeded": 2, "invocations": [
+            {"tool_name": "ssap_student_material_retrieval", "status": "succeeded", "result_count": 2,
+             "result_version_ids": [21, 31], "elapsed_ms": 900, "tool_workflow_run_id": "run-1"},
+            {"tool_name": "ssap_student_material_retrieval", "status": "succeeded", "result_count": 1,
+             "result_version_ids": [21], "elapsed_ms": 700, "tool_workflow_run_id": "run-2"}]}
+        proof = tool_evidence(summary, 2, audit)
+        self.assertEqual((proof["tools_started"], proof["tools_succeeded"], proof["tool_calls"]), (2, 2, 2))
+        self.assertEqual(proof["completed_tools"], ["ssap_student_material_retrieval"] * 2)
+        self.assertEqual([t["tool_workflow_run_id"] for t in proof["tools"]], ["run-1", "run-2"])
+        # A started row that never completed is not a completed tool.
+        stuck = {"started": 1, "succeeded": 0, "invocations": [{"tool_name": "ssap_student_material_retrieval", "status": "started"}]}
+        self.assertEqual(tool_evidence(summary, 1, stuck)["completed_tools"], [])
+        # Handle resolutions alone prove nothing about completion.
+        self.assertEqual(tool_evidence(summary, 2, None)["completed_tools"], [])
 
-    def test_several_tools_are_not_attributed_without_per_call_events(self):
+    def test_several_tools_are_attributed_by_the_platform_audit_not_the_agent_log(self):
         summary = parse_stream(stream_with(outputs(), outputs()["answer"],
                                            agent_120("student_material_retrieval", "anonymous_insights_query")))["agent_status"]
-        proof = tool_evidence(summary, 3)
-        self.assertEqual((proof["completed_tools"], proof["tool_callbacks"]), ([], 3))
+        audit = {"started": 3, "succeeded": 2, "invocations": [
+            {"tool_name": "ssap_student_material_retrieval", "status": "succeeded", "result_count": 1},
+            {"tool_name": "ssap_anonymous_insights_query", "status": "succeeded", "result_count": 1},
+            {"tool_name": "ssap_topic_analysis", "status": "started"}]}
+        proof = tool_evidence(summary, 3, audit)
+        self.assertEqual((proof["tools_started"], proof["tools_succeeded"]), (3, 2))
+        self.assertEqual(sorted({t["tool_name"] for t in proof["tools"] if t["status"] == "succeeded"}),
+                         ["ssap_anonymous_insights_query", "ssap_student_material_retrieval"])
+        self.assertEqual(proof["completed_tools"], [])  # several configured tools → names stay empty
 
     def test_streamed_tool_calls_are_kept_over_the_platform_count(self):
         events = [{"event": "agent_log", "data": {"id": "call-1", "status": "succeeded", "data": {"tool_name": "old_strategy_tool"}}},
@@ -208,16 +227,29 @@ class GraphCodeNodeTest(unittest.TestCase):
         self.assertFalse(out["numbers_verified"])
         self.assertEqual(out["unverified_numbers"], ["99"])
 
-    def test_ingest_validate_requires_extraction_and_fields(self):
+    def test_ingest_validate_requires_extraction_summary_keywords_and_fields(self):
+        good_summary = "本指引说明在校学生开具实习证明的适用对象、所需材料、办理步骤、办理地点与办理时限，可回答实习证明怎么开、要交什么材料、去哪里领取。"
         ok = self.run_node("validate", category="办事指引", title="实习证明办理指引", department="信息学院", effective_on="2026-01-01",
-                           summary="这是一段足够长的摘要用于测试字段校验节点。", quality_flags=[], extraction_ok=True, is_duplicate=False)
-        self.assertTrue(ok["valid"])
+                           summary="这是一段足够长的摘要用于测试字段校验节点。", quality_flags=[], extraction_ok=True, is_duplicate=False,
+                           search_summary=good_summary, keywords=["实习证明", "申请表", "确认单", "学院办公室", "办理时限"],
+                           extraction_confidence="high")
+        self.assertTrue(ok["valid"], ok["problems"])
+        # An extracted document with a short search summary or too few keywords is flagged.
+        thin = self.run_node("validate", category="办事指引", title="实习证明办理指引", department="信息学院", effective_on="2026-01-01",
+                             summary="这是一段足够长的摘要用于测试字段校验节点。", quality_flags=[], extraction_ok=True, is_duplicate=False,
+                             search_summary="太短", keywords=["实习证明"], extraction_confidence="low")
+        self.assertFalse(thin["valid"])
+        self.assertTrue(any("检索摘要" in p for p in thin["problems"]))
+        self.assertTrue(any("关键词" in p for p in thin["problems"]))
         bad = self.run_node("validate", category="办事指引", title="", department="", effective_on="2026/01/01",
-                            summary="短", quality_flags=["含学生姓名：张三"], extraction_ok=False, is_duplicate=True)
+                            summary="短", quality_flags=["含学生姓名：张三"], extraction_ok=False, is_duplicate=True,
+                            search_summary="", keywords=[], extraction_confidence="")
         self.assertFalse(bad["valid"])
         self.assertTrue(any("正文未能提取" in p for p in bad["problems"]))
         self.assertTrue(any("个人信息" in p or "姓名" in p for p in bad["problems"]))
         self.assertTrue(any("重复" in p for p in bad["problems"]))
+        # Without an extracted body the search summary is not required.
+        self.assertFalse(any("检索摘要" in p for p in bad["problems"]))
         self.assertEqual(bad["decision_hint"], "duplicate")
 
     def test_context_resolve_tolerates_bad_platform_response(self):
@@ -232,20 +264,47 @@ class GraphCodeNodeTest(unittest.TestCase):
         self.assertEqual(out["role"], "")
         self.assertFalse(out["context_valid"])
 
-    def test_student_retrieval_keeps_only_versions_approved_by_platform(self):
+    def test_student_retrieval_hands_candidates_to_the_platform_and_returns_only_authorized_bodies(self):
         graph = self.bg.student_retrieval_graph()
-        code = next(node["data"]["code"] for node in graph["nodes"] if node["id"] == "normalise")
-        namespace = {}
-        exec(compile(code, "student-retrieval", "exec"), namespace)
-        # A real Code node must remove all knowledge excerpts outside its authorization scope.
-        candidates = [
-            {"content": "可访问资料", "metadata": {"doc_metadata": {"ssap_version_id": "21"}}},
-            {"content": "其他院系资料", "metadata": {"doc_metadata": {"ssap_version_id": "22"}}},
+        code = {node["id"]: node["data"]["code"] for node in graph["nodes"] if node["data"]["type"] == "code"}
+        ns = {}
+        for node_id, source in code.items():
+            exec(compile(source, node_id, "exec"), {})  # every Code node must at least compile
+        exec(compile(code["candidates"], "candidates", "exec"), ns)
+        # Candidates come from the index metadata; legacy documents without a platform id are skipped.
+        results = [
+            {"content": "x", "metadata": {"doc_metadata": {"ssap_version_id": "21", "document_name": "实习证明办理指引"}, "score": 0.9}},
+            {"content": "y", "metadata": {"doc_metadata": {"ssap_version_id": "31"}, "score": 0.8}},
+            {"content": "legacy", "metadata": {"doc_metadata": {}}},
+            {"content": "dup", "metadata": {"doc_metadata": {"ssap_version_id": "21"}}},
         ]
-        result = namespace["main"](candidates, "service", "", "", '["21"]')
-        self.assertEqual([item["version_id"] for item in json.loads(result["items"])], ["21"])
-        self.assertNotIn("其他院系资料", result["items"])
-        self.assertEqual(namespace["main"](candidates, "service", "", "", "[]")["count"], 0)
+        picked = ns["main"](results)
+        self.assertEqual([item["version_id"] for item in json.loads(picked["candidates"])], ["21", "31"])
+        self.assertEqual(picked["count"], 2)
+        # The authorise body carries the handle, the logical tool name and whatever sys.* exists.
+        ns2 = {}
+        exec(compile(code["authorize_body"], "authorize_body", "exec"), ns2)
+        body = json.loads(ns2["main"](picked["candidates"], "ctx-123", "run-9", "app-1", "wf-1"))
+        self.assertEqual(body["request_context_id"], "ctx-123")
+        self.assertEqual(body["tool_name"], "ssap_student_material_retrieval")
+        self.assertEqual(body["candidate_version_ids"], ["21", "31"])
+        self.assertEqual(body["sys"], {"workflow_run_id": "run-9", "app_id": "app-1", "workflow_id": "wf-1"})
+        # The tool output is exactly what the platform authorized; rejected ids are listed, not shown.
+        ns3 = {}
+        exec(compile(code["normalise"], "normalise", "exec"), ns3)
+        authorized = {"authorized": [{"version_id": 31, "title": "实习证明办理指引", "category": "办事指引",
+                                       "department": "信息学院", "publisher": "学生处", "audience": "在校学生",
+                                       "version": "v1", "effective_on": "2026-01-01", "expires_on": None,
+                                       "search_summary": "检索摘要", "body": "正文" * 2000}],
+                      "rejected": [21]}
+        out = json.loads(ns3["main"](json.dumps(authorized), 200)["items"])
+        self.assertEqual([item["version_id"] for item in out["items"]], ["31"])
+        self.assertEqual(out["items"][0]["category"], "办事指引")  # the platform's real category
+        self.assertLessEqual(len(out["items"][0]["content"]), 1500)
+        self.assertEqual(out["rejected"], ["21"])
+        # A failed authorization returns no items; the Agent never sees unauthorised text.
+        failed = json.loads(ns3["main"]("{}", 403)["items"])
+        self.assertEqual((failed["items"], failed["count"], failed["access"]), ([], 0, "error"))
 
     def test_student_retrieval_searches_every_student_library_whatever_category_was_guessed(self):
         # Recorded on 2026-12-08: the Agent filed "宣讲会在哪" under career, the notice lived in 活动,
@@ -263,6 +322,10 @@ class GraphCodeNodeTest(unittest.TestCase):
         retrieval = next(n for n in graph["nodes"] if n["id"] == "kr_student")["data"]
         self.assertEqual([self.bg.DATASETS[key] for key in ("activity", "policy", "service", "career")], retrieval["dataset_ids"])
         self.assertEqual([e["source"] for e in graph["edges"] if e["target"] == "agg"], ["kr_student", "empty_to_arr"])
+        # Candidates are authorized by the platform after retrieval; nothing enumerates versions up front.
+        self.assertEqual([n["id"] for n in graph["nodes"] if n["data"]["type"] == "http-request"], ["resolve", "authorize"])
+        self.assertTrue(all("version_ids" not in (n["data"].get("params") or "") for n in graph["nodes"]
+                            if n["data"]["type"] == "http-request"))
         # An unresolved handle reaches no library, and the teacher tool still routes one category to one lane.
         self.assertIn(("false", "empty"), {(e["sourceHandle"], e["target"]) for e in graph["edges"] if e["source"] == "route"})
         staff = self.bg.staff_retrieval_graph()

@@ -65,6 +65,14 @@ END $$;
 CREATE UNIQUE INDEX IF NOT EXISTS campus_one_published_version ON campus_versions(document)
 WHERE state = 'published';
 
+-- Retrieval-enrichment text written by the information Agent and approved by a human
+-- reviewer. Empty on legacy rows; it participates in Hybrid Search, the body stays the
+-- source of truth. Add idempotently so an existing database migrates on next start.
+ALTER TABLE campus_versions ADD COLUMN IF NOT EXISTS search_summary text NOT NULL DEFAULT '';
+ALTER TABLE campus_versions ADD COLUMN IF NOT EXISTS aliases text[] NOT NULL DEFAULT '{}';
+ALTER TABLE campus_versions ADD COLUMN IF NOT EXISTS entities jsonb NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE campus_versions ADD COLUMN IF NOT EXISTS extraction_confidence text NOT NULL DEFAULT '';
+
 CREATE TABLE IF NOT EXISTS campus_audit (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     action text NOT NULL,
@@ -170,3 +178,49 @@ CREATE TABLE IF NOT EXISTS ingest_reviews (
     recorded_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS ingest_reviews_source ON ingest_reviews(source_id, recorded_at DESC);
+
+-- Unattended scheduled-insights reports wait here until a teacher of the department
+-- reviews and saves them through /api/staff/insights/reports. Only a draft: never
+-- shown on the dashboard until a teacher signs off.
+CREATE TABLE IF NOT EXISTS insight_drafts (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    department text NOT NULL,
+    period text NOT NULL,
+    period_kind text NOT NULL CHECK (period_kind IN ('weekly','monthly')),
+    report_md text NOT NULL,
+    to_verify text[] NOT NULL DEFAULT '{}',
+    suggestions text[] NOT NULL DEFAULT '{}',
+    metrics_used text[] NOT NULL DEFAULT '{}',
+    numbers_verified boolean NOT NULL DEFAULT true,
+    unverified_numbers text[] NOT NULL DEFAULT '{}',
+    run_id text NOT NULL DEFAULT '',
+    status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','saved','dismissed')),
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS insight_drafts_dept ON insight_drafts(department, created_at DESC);
+
+-- One row per real Workflow Tool invocation (see campus_audit.py). Records which tool
+-- ran for which turn, what it returned and whether the platform authorized it; it never
+-- stores credentials or student question text.
+CREATE TABLE IF NOT EXISTS dify_tool_invocations (
+    invocation_id text PRIMARY KEY,
+    request_context_hash text NOT NULL,
+    account_id bigint NOT NULL,
+    app text NOT NULL,
+    parent_workflow_run_id text NOT NULL DEFAULT '',
+    tool_workflow_run_id text NOT NULL DEFAULT '',
+    tool_name text NOT NULL DEFAULT '',
+    app_id text NOT NULL DEFAULT '',
+    workflow_id text NOT NULL DEFAULT '',
+    status text NOT NULL CHECK (status IN ('started','succeeded','failed')),
+    invoked_at timestamptz NOT NULL DEFAULT now(),
+    completed_at timestamptz,
+    result_count integer NOT NULL DEFAULT 0,
+    result_version_ids bigint[] NOT NULL DEFAULT '{}',
+    elapsed_ms integer,
+    error_code text NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS dify_tool_invocations_context
+    ON dify_tool_invocations(request_context_hash, invoked_at);
+CREATE INDEX IF NOT EXISTS dify_tool_invocations_run
+    ON dify_tool_invocations(parent_workflow_run_id);

@@ -93,9 +93,21 @@ class Knowledge:
                 return matches
             page += 1
 
-    def add_document(self, name, title, body, *, dataset=None):
+    def add_document(self, name, title, body, *, dataset=None, search_summary="", keywords=()):
+        """Create one indexed document.
+
+        The indexed text is ``title + category + search_summary + keywords + body``:
+        the summary and keywords (approved by a human reviewer, produced by the
+        information Agent at ingest time) widen Hybrid Search recall, while the
+        body remains the final source of truth for every answer.
+        """
+        head = [title]
+        if search_summary:
+            head.append(search_summary)
+        if keywords:
+            head.append(" ".join(keywords))
         result = self.request("POST", "/document/create-by-text", dataset=dataset, payload={
-            "name": name, "text": f"{title}\n\n{body}",
+            "name": name, "text": "\n\n".join(head) + "\n\n" + body,
             "indexing_technique": "high_quality", "doc_form": "text_model",
             "process_rule": {"mode": "automatic"},
         })
@@ -116,6 +128,7 @@ class Knowledge:
         ``ssap_version`` is the opaque marker used for permission-scoped retrieval;
         ``ssap_version_id`` is the platform ``campus_versions.id`` the retrieval
         tools return as ``version_id`` so the Agent never has to map markers.
+        ``metadata`` carries the document properties the retrieval filters on.
         """
         values = dict(metadata or {}, **{METADATA: str(marker)})
         if version_id is not None:

@@ -2,12 +2,14 @@ import asyncio
 import json
 import logging
 import os
+import time
 from contextlib import asynccontextmanager
 from secrets import compare_digest
 from uuid import UUID
 from urllib.parse import quote, unquote
 
 import campus_dify
+import campus_audit
 import campus_context
 import campus_dify_chat
 import campus_files
@@ -37,6 +39,7 @@ async def lifespan(app):
         identity.initialize(db)
         campus_store.initialize(db)
         campus_context.initialize(db)
+        campus_audit.initialize(db)
     # Classification, retrieval and generation live in Dify Chatflow; there is no local AI path.
     dify_chat = campus_dify_chat.configuration()
     if dify_chat is None:
@@ -282,29 +285,47 @@ def ask_via_dify(item, request, user, question):
         remote_conv = result.pop("dify_conversation_id", "")
         result.pop("dify_message_id", None)
         agent_status = result.pop("agent_status", None)
+        context_hash = result.pop("context_hash", "")
+        run = result.pop("run", None) or {}
         elapsed = result.pop("elapsed", 0.0)
         ttft = result.pop("ttft", None)
         reason = result.pop("reason", "")
         dependencies = set(result.pop("version_ids", []))
         locked_session(db, request, user)
         scope = campus_store.profile(db, user)
+        # Three separate checks: (1) the cited version must still be visible to this
+        # account under the platform's authorization rule, (2) it must have come back
+        # from a retrieval tool *this* turn and been authorized by the platform, and
+        # (3) a positive status needs at least one such citation. A version that merely
+        # exists in the database is not a valid citation for this turn.
+        audit = campus_audit.summarize(db, context_hash) if context_hash else {}
+        authorized = set(audit.get("authorized_version_ids") or [])
         allowed = campus_store.allowed_ids(db, scope, dependencies, lock=True)
-        if dependencies != allowed or (not dependencies and result["status"] in ("answered", "partial", "conflict")):
+        dependencies &= allowed & authorized
+        if (audit.get("succeeded", 0) == 0 and user["role"] == "student") or (
+                not dependencies and result["status"] in ("answered", "partial", "conflict")):
             dependencies.clear()
             result = {"mode": "unanswered", "status": "no_evidence",
                       "answer": "暂未找到适用的已审核依据，请通过官方办事入口向负责部门确认。"}
+        elif dependencies:
+            campus_audit.mark_used(db, context_hash=context_hash, version_ids=dependencies)
         result["sources"] = [
             campus_store.source_metadata(row) for row in
             (campus_store.materials(db, scope, version_ids=sorted(dependencies)) if dependencies else [])
         ]
         # Result log per turn: inputs (role, route) + outcome (status, agent node, latency). No question text.
-        logger.info("dify_turn role=%s route=%s status=%s mode=%s agent=%s reason=%s elapsed=%.3f ttft=%s versions=%d",
+        logger.info("dify_turn role=%s route=%s status=%s mode=%s agent=%s reason=%s elapsed=%.3f ttft=%s versions=%d tools=%s",
                     user["role"], result.get("route", ""), result["status"], result["mode"],
                     json.dumps(agent_status, ensure_ascii=False) if agent_status else None, reason, elapsed,
-                    f"{ttft:.3f}" if ttft is not None else None, len(dependencies))
+                    f"{ttft:.3f}" if ttft is not None else None, len(dependencies),
+                    f"{audit.get('started', 0)}/{audit.get('succeeded', 0)}")
         db.execute("INSERT INTO campus_audit(action, target, operator) VALUES ('dify_turn', %s, %s)",
                    (json.dumps({"role": user["role"], "route": result.get("route", ""), "status": result["status"],
-                                "reason": reason, "elapsed": round(elapsed, 3),
+                                "reason": reason, "elapsed": round(elapsed, 3), "tools": audit.get("started"),
+                                "tools_completed": audit.get("succeeded"),
+                                "workflow_run_id": run.get("workflow_run_id"), "workflow_status": run.get("status"),
+                                "nodes": {key: {"status": value.get("status"), "elapsed_time": value.get("elapsed_time")}
+                                          for key, value in (run.get("nodes") or {}).items()},
                                 "agent": agent_status}, ensure_ascii=False), str(user["account_id"])))
         if item.save_history or item.conversation_id:
             result["conversation_id"] = campus_history.append(
@@ -331,7 +352,14 @@ def configured_insights_tokens():
 
 
 def _dify_scopes(request):
-    """Departments the calling Dify workspace credential may read; 401 if unknown."""
+    """Departments the calling Dify workspace credential may read; 401 if unknown.
+
+    ``DIFY_INSIGHTS_TOKENS="token:院系,..."`` binds a token to named departments.
+    The deployment's own workspace token is configured as ``token:*``: it may read
+    every department the platform actually has (``identity_spaces`` plus the
+    demo access table), never a department nobody is assigned to. Authorization
+    for a specific teacher still comes from that teacher's own profile.
+    """
     scheme, _, value = request.headers.get("Authorization", "").partition(" ")
     if scheme.lower() != "bearer" or not value:
         raise HTTPException(401, "无效的统计访问凭据")
@@ -341,6 +369,12 @@ def _dify_scopes(request):
     }
     if not scopes:
         raise HTTPException(401, "无效的统计访问凭据")
+    if "*" in scopes:
+        with connect() as db:
+            known = {row[0] for row in db.execute(
+                "SELECT DISTINCT department FROM identity_spaces WHERE department <> '' "
+                "UNION SELECT DISTINCT department FROM campus_access WHERE department <> ''").fetchall()}
+        scopes = known
     return scopes
 
 
@@ -349,6 +383,17 @@ def _dify_insights_authorized(request, department):
 
 
 STUDENT_RETRIEVAL_CATEGORIES = ("活动", "政策", "办事指引", "就业实习")
+# Maximum candidate versions one tool call may submit for authorization.
+MAX_CANDIDATES = 20
+# Maximum characters of body text returned per authorized candidate.
+MAX_EXCERPT = 1500
+
+
+class AuthorizeRequest(BaseModel):
+    request_context_id: str = Field(min_length=16, max_length=64)
+    tool_name: str = Field(min_length=1, max_length=120)
+    candidate_version_ids: list[str] = Field(default_factory=list, max_length=MAX_CANDIDATES)
+    sys: dict = Field(default_factory=dict)
 
 
 @app.get("/api/dify/context")
@@ -360,21 +405,64 @@ def dify_context(request: Request, request_context_id: str = "", app: str = ""):
     account are returned; the handle itself carries nothing. Invalid or expired
     handles return ``valid=false`` so the tool retrieves nothing.
 
-    For ``student_chat`` the approved versions span all four student libraries:
-    the student retrieval tool searches each of them on every call, so no single
-    category is a boundary. A tool that still sends ``category`` gets the same set.
+    No version list is returned. The tool searches its knowledge bases, hands a
+    bounded candidate list to ``POST /api/dify/retrieval/authorize``, and only
+    then receives authorized bodies. Enumerating every approved version per
+    request would grow with the corpus and is deliberately not done.
     """
     scopes = _dify_scopes(request)
     if app not in campus_dify_chat.APP_KEYS:
         raise HTTPException(400, "未知的 Dify 应用")
     with connect() as db:
         result = campus_context.resolve(db, context_id=request_context_id, app=app, token_scopes=scopes)
-        if result.get("valid") and app == "student_chat":
-            result["version_ids"] = [version for name in STUDENT_RETRIEVAL_CATEGORIES
-                                     for version in campus_store.retrieval_version_ids(db, result, name)]
     if result.get("valid") and app == "student_chat":
         result["department"] = ""
     return result
+
+
+@app.post("/api/dify/retrieval/authorize")
+def dify_retrieval_authorize(item: AuthorizeRequest, request: Request):
+    """Authorize the candidate versions a retrieval tool actually found.
+
+    The tool sends the opaque handle, its own logical name, the platform version
+    ids it found in the knowledge-base metadata and whatever ``sys.*`` run
+    identifiers its workflow could read. The platform re-checks each candidate
+    against the same visibility rule used for citations (published, in effect,
+    source active, audience, department, position), records the invocation as
+    started → succeeded, and returns only the authorized bodies.
+
+    A version that exists in the database but was not returned by this tool call
+    never reaches this endpoint, so it cannot become a citation for this turn.
+    """
+    scopes = _dify_scopes(request)
+    context_hash = campus_context.hash_of(item.request_context_id)
+    with connect() as db:
+        scope = campus_context.resolve(db, context_id=item.request_context_id, app="student_chat", token_scopes=scopes)
+        if not scope.get("valid"):
+            raise HTTPException(403, "请求上下文无效或无权访问")
+        campus_audit.record_start(db, context_hash=context_hash, account_id=scope["account_id"],
+                                  app="student_chat", tool_name=item.tool_name, sys=item.sys)
+        candidates = _candidate_ids(item.candidate_version_ids)
+        rows = campus_store.authorized_candidates(db, scope, candidates)
+        campus_audit.record_completion(db, context_hash=context_hash, tool_name=item.tool_name,
+                                       result_count=len(rows), version_ids=[row["id"] for row in rows], sys=item.sys)
+        return {"authorized": [{
+            "version_id": row["id"], "title": row["title"], "category": row["category"],
+            "department": row["department"] if "department" in row else scope["department"],
+            "keywords": row["keywords"], "search_summary": row["search_summary"],
+            "publisher": row["publisher"], "audience": row["audience"], "version": row["version"],
+            "effective_on": row["effective_on"], "expires_on": row["expires_on"],
+            "body": row["body"][:MAX_EXCERPT],
+        } for row in rows], "rejected": sorted(set(candidates) - {row["id"] for row in rows})}
+
+
+def _candidate_ids(values):
+    ids = []
+    for value in values:
+        text = str(value).strip()
+        if text.isdigit() and 0 < int(text) <= 2**63 - 1 and int(text) not in ids:
+            ids.append(int(text))
+    return ids[:MAX_CANDIDATES]
 
 
 @app.get("/api/dify/insights")
@@ -452,6 +540,166 @@ def dify_ingest_check(request: Request, source_id: str = "", request_context_id:
         }
 
 
+class IngestReviewRecord(BaseModel):
+    """Review outcome the ingest Workflow posts back after Human Input.
+
+    The decision is final only because a reviewer pressed a button in Dify; the
+    platform still re-validates the recorded fields, writes the audit row and
+    only an ``approved`` decision stages a version for publication.
+    """
+    source_id: str = Field(min_length=1, max_length=64)
+    dify_run_id: str = Field(default="", max_length=64)
+    decision: str = Field(pattern=r"^(approved|needs_edit|rejected)$")
+    reviewer_note: str = Field(default="", max_length=2000)
+    problems: list[str] = Field(default_factory=list, max_length=40)
+    quality_flags: list[str] = Field(default_factory=list, max_length=40)
+    source_verification: str = Field(default="", max_length=400)
+    extraction_notes: str = Field(default="", max_length=1000)
+    category: str = Field(default="", max_length=32)
+    title: str = Field(default="", max_length=180)
+    summary: str = Field(default="", max_length=400)
+    search_summary: str = Field(default="", max_length=400)
+    keywords: list[str] = Field(default_factory=list, max_length=20)
+    aliases: list[str] = Field(default_factory=list, max_length=20)
+    entities: list[dict] = Field(default_factory=list, max_length=40)
+    extraction_confidence: str = Field(default="", pattern=r"^(high|medium|low)?$")
+    department: str = Field(default="", max_length=120)
+    audience: str = Field(default="", max_length=32)
+    effective_on: str = Field(default="", max_length=10)
+    expires_on: str = Field(default="", max_length=10)
+    is_synthetic: bool = False
+    is_duplicate: bool = False
+    has_version_change: bool = False
+    document_text: str = Field(default="", max_length=50000)
+
+
+@app.post("/api/dify/ingest/review")
+def dify_ingest_review(item: IngestReviewRecord, request: Request, user=Depends(teacher)):
+    """Save the human review decision of an ingest run and stage approved material.
+
+    Called by the teacher account through the platform (session cookie), never by
+    Dify itself: the Dify Human Input node records the reviewer's Dify identity,
+    and the platform identity system re-checks that a teacher is signed in here.
+    An ``approved`` decision stages the version with the Agent-proposed
+    ``search_summary`` / keywords; rejected material never reaches the knowledge
+    base. Publication itself still goes through ``campus_operations.publish`` so
+    indexing and version retirement stay consistent.
+    """
+    with connect() as db:
+        locked_session(db, request, user)
+        campus_store.profile(db, user, insights=False)
+        source = db.execute("SELECT active, department FROM campus_sources WHERE key=%s", (item.source_id,)).fetchone()
+        if not source or not source[0]:
+            raise HTTPException(404, "来源未登记或已停用")
+        if item.decision == "approved" and (item.is_duplicate or not item.title or not item.category):
+            raise HTTPException(422, "资料重复或缺少标题、类别，不能批准入库")
+        db.execute("""
+            INSERT INTO ingest_reviews(source_id, dify_run_id, decision, reviewer_note, problems, quality_flags,
+                source_verification, extraction_notes, category, title, summary, keywords, department, audience,
+                effective_on, expires_on, is_synthetic, is_duplicate, has_version_change, reviewed_by)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id
+        """, (item.source_id, item.dify_run_id, item.decision, item.reviewer_note, item.problems, item.quality_flags,
+              item.source_verification, item.extraction_notes, item.category, item.title, item.summary, item.keywords,
+              item.department, item.audience, item.effective_on, item.expires_on, item.is_synthetic, item.is_duplicate,
+              item.has_version_change, user["account_id"]))
+        review_id = db.fetchone()[0]
+        db.execute("INSERT INTO campus_audit(action, target, operator) VALUES ('ingest_review', %s, %s)",
+                   (json.dumps({"source_id": item.source_id, "decision": item.decision, "review": review_id,
+                                "run_id": item.dify_run_id}, ensure_ascii=False), str(user["account_id"])))
+        if item.decision != "approved" or not item.document_text.strip():
+            return {"review_id": review_id, "staged": False, "decision": item.decision}
+        import campus_operations
+        category = item.category if item.category in ("政策", "办事指引", "活动", "就业实习", "工作资料", "官方入口") else ""
+        if not category:
+            raise HTTPException(422, "类别不在平台枚举内")
+        material = campus_operations.Material(
+            document="ingest-" + review_id.__str__(), source=item.source_id,
+            version=time.strftime("v%Y%m%d%H%M%S"), title=item.title[:180], category=category,
+            keywords=item.keywords or [item.title[:40]], publisher=item.department or source[1] or "平台登记",
+            audience=item.audience or "在校师生", department=item.department or source[1] or "",
+            audience_roles=["teacher"] if category == "工作资料" else ["student", "teacher"],
+            body=item.document_text, effective_on=item.effective_on or campus_store.today().isoformat(),
+            expires_on=item.expires_on or None, search_summary=item.search_summary, aliases=item.aliases,
+            entities=item.entities, extraction_confidence=item.extraction_confidence,
+        )
+        campus_operations.stage(db, material)
+        return {"review_id": review_id, "staged": True, "document": material.document, "version": material.version,
+                "decision": item.decision}
+
+
+class InsightDraft(BaseModel):
+    """Draft the scheduled-insights Workflow hands to the platform for teacher review."""
+    department: str = Field(min_length=1, max_length=120)
+    period: str = Field(min_length=1, max_length=64)
+    period_kind: str = Field(default="weekly", pattern=r"^(weekly|monthly)$")
+    report_md: str = Field(min_length=1, max_length=8000)
+    to_verify: list[str] = Field(default_factory=list, max_length=40)
+    suggestions: list[str] = Field(default_factory=list, max_length=40)
+    metrics_used: list[str] = Field(default_factory=list, max_length=40)
+    numbers_verified: bool = True
+    unverified_numbers: list[str] = Field(default_factory=list, max_length=40)
+    run_id: str = Field(default="", max_length=64)
+
+
+@app.get("/api/dify/insights/departments")
+def dify_insight_departments(request: Request):
+    """Departments the calling Dify credential may run scheduled analysis for.
+
+    The scheduled-insights Workflow asks this first and runs one independent
+    analysis per department, so no fixed environment variable can pin every
+    run to a single department. Each department is still authorized separately
+    when its statistics are fetched and when its draft is saved.
+    """
+    scopes = sorted(_dify_scopes(request))
+    with connect() as db:
+        known = {row[0] for row in db.execute(
+            "SELECT DISTINCT department FROM identity_spaces WHERE department <> ''").fetchall()}
+    return {"departments": [name for name in scopes if name in known], "scope": scopes}
+
+
+@app.post("/api/dify/insights/drafts")
+def save_insight_draft(item: InsightDraft, request: Request):
+    """Store a scheduled-insights report as a pending draft (bearer-authenticated).
+
+    The Workflow runs unattended; its report is not published here. It is kept
+    as a draft for a teacher of that department to review and save through
+    ``POST /api/staff/insights/reports`` with their own session.
+    """
+    scopes = _dify_scopes(request)
+    if item.department not in scopes:
+        raise HTTPException(403, "该凭据无权保存该院系研判草稿")
+    with connect() as db:
+        row = db.execute("SELECT 1 FROM identity_spaces WHERE department=%s LIMIT 1", (item.department,)).fetchone()
+        if not row:
+            raise HTTPException(404, "院系不存在")
+        db.execute("""
+            INSERT INTO insight_drafts(department, period, period_kind, report_md, to_verify, suggestions,
+                                       metrics_used, numbers_verified, unverified_numbers, run_id)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id
+        """, (item.department, item.period, item.period_kind, item.report_md, item.to_verify, item.suggestions,
+              item.metrics_used, item.numbers_verified, item.unverified_numbers, item.run_id))
+        draft_id = db.fetchone()[0]
+        db.execute("INSERT INTO campus_audit(action, target, operator) VALUES ('insight_draft', %s, %s)",
+                   (json.dumps({"department": item.department, "period": item.period, "run_id": item.run_id,
+                                "draft": draft_id}, ensure_ascii=False), "dify-schedule"))
+        return {"draft_id": draft_id}
+
+
+@app.get("/api/staff/insights/drafts")
+def list_insight_drafts(user=Depends(teacher)):
+    """Pending scheduled-insights drafts for the teacher's own department."""
+    with connect() as db:
+        scope = campus_store.profile(db, user, insights=True)
+        rows = db.execute("""
+            SELECT id, period, period_kind, report_md, to_verify, suggestions, metrics_used,
+                   numbers_verified, unverified_numbers, run_id, created_at
+            FROM insight_drafts WHERE department=%s AND status='pending' ORDER BY created_at DESC LIMIT 20
+        """, (scope["department"],)).fetchall()
+        return [{"id": r[0], "period": r[1], "period_kind": r[2], "report_md": r[3], "to_verify": r[4],
+                 "suggestions": r[5], "metrics_used": r[6], "numbers_verified": r[7], "unverified_numbers": r[8],
+                 "run_id": r[9], "created_at": r[10]} for r in rows]
+
+
 class InsightReport(BaseModel):
     report_md: str = Field(min_length=1, max_length=8000)
     period: str = Field(default="", max_length=64)
@@ -462,6 +710,7 @@ class InsightReport(BaseModel):
     numbers_verified: bool = True
     unverified_numbers: list[str] = Field(default_factory=list, max_length=40)
     run_id: str = Field(default="", max_length=64)
+    draft_id: int | None = None
 
 
 @app.post("/api/staff/insights/reports")
@@ -470,6 +719,8 @@ def save_insight_report(item: InsightReport, request: Request, user=Depends(teac
 
     The Workflow output is only saved after a teacher confirms it; numbers that
     the Workflow could not verify are recorded so the dashboard can flag them.
+    When ``draft_id`` names a scheduled-insights draft of this department, the
+    draft is marked saved so it leaves the pending list.
     """
     with connect() as db:
         locked_session(db, request, user)
@@ -483,6 +734,12 @@ def save_insight_report(item: InsightReport, request: Request, user=Depends(teac
         """, (scope["department"], item.period, item.period_kind, item.report_md, item.to_verify, item.suggestions,
               item.metrics_used, item.numbers_verified, item.unverified_numbers, item.run_id, user["account_id"]))
         row = db.fetchone()
+        if item.draft_id is not None:
+            changed = db.execute("""
+                UPDATE insight_drafts SET status='saved' WHERE id=%s AND department=%s AND status='pending'
+            """, (item.draft_id, scope["department"])).rowcount
+            if not changed:
+                raise HTTPException(404, "研判草稿不存在或不属于本院系")
         db.execute("INSERT INTO campus_audit(action, target, operator) VALUES ('insight_report.saved', %s, %s)",
                    (f"insight_report:{row[0]}", str(user["account_id"])))
         return {"id": row[0]}
@@ -547,7 +804,6 @@ def dev_dify_graph(which: str):
               "topic-analysis": bg.topic_analysis_graph, "insights": bg.insights_report_graph, "ingest": bg.ingest_review_graph}
     if which not in graphs:
         raise HTTPException(404)
-    binding = {"binding_type": "roster_agent", "agent_id": "01a2500b-add2-7320-9bfe-58d35dd69973",
-               "current_snapshot_id": "01a2542a-cc14-7345-a8ce-2c6d47133e6c"} if which == "student" else None
-    graph = graphs[which](binding) if which in ("student", "staff") else graphs[which]()
+    # Agent bindings come from the deployment record, never from a baked-in workspace id.
+    graph = graphs[which]()
     return {"graph": graph, "features": bg.FEATURES, "env_vars": bg.STAFF_ENV_VARS}

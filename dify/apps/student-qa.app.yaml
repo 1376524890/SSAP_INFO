@@ -280,10 +280,6 @@ workflow:
         agent_output_routes:
           enabled: false
           routes: []
-        agent_binding:
-          binding_type: roster_agent
-          agent_id: 01a2500b-add2-7320-9bfe-58d35dd69973
-          current_snapshot_id: 01a2542a-cc14-7345-a8ce-2c6d47133e6c
         error_strategy: fail-branch
         retry_config:
           max_retries: 0

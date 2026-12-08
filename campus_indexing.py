@@ -1,7 +1,6 @@
 """Publish and retire indexed versions without making Dify a source of authorization."""
 import asyncio
 import logging
-import os
 
 from psycopg import OperationalError
 from psycopg.rows import dict_row
@@ -37,7 +36,8 @@ def next_job(db, knowledge):
         """, (dataset, category, today(), today()))
     with db.cursor(row_factory=dict_row) as cursor:
         return cursor.execute("""
-            SELECT i.*, v.document, v.version, v.category, v.state, v.title, v.body, v.audience_roles, v.department, v.position, s.active,
+            SELECT i.*, v.document, v.version, v.category, v.state, v.title, v.body, v.audience_roles, v.department, v.position,
+                   v.keywords, v.search_summary, v.effective_on, v.expires_on, s.active,
                    v.effective_on <= %(day)s AND (v.expires_on IS NULL OR v.expires_on >= %(day)s) AS valid
             FROM campus_dify_index i JOIN campus_versions v ON v.id = i.version_id
             JOIN campus_documents d ON d.key = v.document JOIN campus_sources s ON s.key = d.source
@@ -85,7 +85,8 @@ def synchronize(db, knowledge, job):
             for duplicate in duplicates:
                 knowledge.remove_document(duplicate, dataset=dataset)
         else:
-            document_id = knowledge.add_document(name, job["title"], job["body"], dataset=dataset)
+            document_id = knowledge.add_document(name, job["title"], job["body"], dataset=dataset,
+                                                search_summary=job["search_summary"], keywords=job["keywords"])
         update_index(db, job, document_id, False, 2)
         return
 
@@ -108,11 +109,19 @@ def synchronize(db, knowledge, job):
         return
 
     if not job["ready"]:
-        metadata = None
-        if os.getenv("SSAP_STUDENT_DEPLOYMENT") == "1":
-            metadata = {"role": "student" if "student" in job["audience_roles"] else "teacher",
-                        "publish_status": "published", "department": job["department"] or "public",
-                        "position": job["position"] or "public"}
+        # Metadata the retrieval tool filters on. ``role`` and the scope fields come
+        # from the platform row, never from a model; dates are strings because every
+        # Dify document metadata field here is created as text.
+        audience = job["audience_roles"] or []
+        metadata = {
+            "role": "teacher" if "teacher" in audience and "student" not in audience else "student",
+            "publish_status": "published",
+            "department": job["department"] or "public",
+            "position": job["position"] or "public",
+            "category": job["category"],
+            "effective_on": job["effective_on"].isoformat() if job["effective_on"] else "",
+            "expires_on": job["expires_on"].isoformat() if job["expires_on"] else "",
+        }
         knowledge.set_marker(document_id, marker, dataset=dataset, version_id=job["version_id"], metadata=metadata)
         records = knowledge.retrieve(job["title"], [marker], dataset=dataset)
         if not list(matched_segments(records, {str(document_id): (job["version_id"], str(marker))})):

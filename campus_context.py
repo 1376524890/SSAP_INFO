@@ -18,7 +18,7 @@ from campus_store import CAMPUS_TIME
 
 logger = logging.getLogger(__name__)
 TTL_SECONDS = 600
-MAX_USES = 6  # enough for the three teacher tools plus retrieval retries
+MAX_USES = 12  # enough for the three teacher tools plus retrieval retries
 
 
 def initialize(db):
@@ -45,10 +45,14 @@ def _hash(value):
     return hashlib.sha256(value.encode()).hexdigest()
 
 
+def hash_of(context_id):
+    """Stable hash of a handle for audit rows; never stores the handle itself."""
+    return _hash(context_id) if isinstance(context_id, str) else ""
+
+
 def issue(db, *, user, app, conversation_id="", dify_conversation_id="", alias=""):
     """Mint one handle for ``user`` on ``app``. Returns the opaque request_context_id."""
     from datetime import datetime, timedelta
-    from uuid import uuid4
     scope = _profile(db, user)
     handle = secrets.token_urlsafe(24)  # 128 bits, URL-safe, no padding
     now = datetime.now(CAMPUS_TIME)

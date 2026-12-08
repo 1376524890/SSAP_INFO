@@ -41,6 +41,75 @@ KEYWORDS = {
     "activity": ["活动", "宣讲会", "报名", "志愿者", "讲座"], "career": ["就业", "实习", "协议", "签约", "宣讲"],
     "staff": ["辅导员", "应急", "报表", "工作规范", "工作资料"],
 }
+# Retrieval enrichment for the synthetic corpus, mirroring what the information Agent
+# proposes and a reviewer approves for a real document. Every statement is supported by
+# the fixture body; nothing is invented beyond it.
+ENRICHMENT = {
+    "policy-leave": {
+        "search_summary": "本办法说明演示大学学生请假的适用情形、请假天数、审批层级和所需材料，面向在校本科生，"
+                          "可回答什么情况可以请假、请几天、找谁审批、要交什么证明。",
+        "aliases": ["请假规定", "请假审批"], "entities": [{"type": "department", "value": "辅导员"}],
+    },
+    "policy-leave-supplement-conflict": {
+        "search_summary": "本补充规定对本科生请假三天以上的审批部门作出与主办法不同的口径说明，适用于口径冲突测试，"
+                          "可回答请假超过三天由哪个部门审批。",
+        "aliases": ["请假补充规定"], "entities": [{"type": "department", "value": "学生工作办公室"}],
+    },
+    "policy-scholarship": {
+        "search_summary": "本办法说明演示大学奖学金的评定对象、评定条件、评定流程和公示时限，面向在校本科生，"
+                          "可回答奖学金怎么评、需要什么条件、什么时候公示。",
+        "aliases": ["奖学金政策"], "entities": [{"type": "material", "value": "评定申请表"}],
+    },
+    "service-internship-certificate": {
+        "search_summary": "本指引说明在校学生开具实习证明的适用对象、所需材料、办理步骤、办理地点与办理时限，"
+                          "面向参加校外实习的学生，可回答实习证明怎么开、要交什么材料、去哪里领取、多久办好。",
+        "aliases": ["实习证明", "开实习证明", "实习盖章"],
+        "entities": [{"type": "material", "value": "实习证明申请表"}, {"type": "material", "value": "实习单位确认单"},
+                     {"type": "location", "value": "学院办公室"}],
+    },
+    "service-student-id": {
+        "search_summary": "本指引说明学生证遗失后的补办条件、所需材料、办理步骤和领取时限，面向在校学生，"
+                          "可回答学生证丢了怎么补办、要带什么、多久能取。",
+        "aliases": ["学生证挂失", "补办学生证"], "entities": [{"type": "material", "value": "一寸照片"}],
+    },
+    "activity-jobfair": {
+        "search_summary": "本通知公布演示大学秋季校园宣讲会的场次、时间、地点、面向对象和报名方式，"
+                          "可回答周五宣讲会在哪、什么时候开、是否需要报名、哪些年级可以参加。",
+        "aliases": ["校园宣讲会", "招聘宣讲会", "秋季宣讲"],
+        "entities": [{"type": "location", "value": "信息楼 101"}, {"type": "location", "value": "图书馆 B1"},
+                     {"type": "company", "value": "演示科技"}],
+    },
+    "activity-volunteer": {
+        "search_summary": "本通知说明迎新志愿者招募的名额、报名方式、服务时间和面向对象，"
+                          "可回答迎新志愿者怎么报名、还能不能报、要做什么。",
+        "aliases": ["迎新志愿者", "志愿者报名"], "entities": [{"type": "activity", "value": "迎新"}],
+    },
+    "career-agreement": {
+        "search_summary": "本流程说明就业协议的签订步骤、解约条件和所需材料，面向应届毕业生，"
+                          "可回答三方协议怎么签、签了怎么解约、解约要什么材料。",
+        "aliases": ["三方协议", "就业协议", "解约流程"], "entities": [{"type": "material", "value": "解约函"}],
+    },
+    "career-summer-internship": {
+        "search_summary": "本通知说明暑期实习项目的申请条件、申请时间、所需材料和选拔方式，面向在校本科生，"
+                          "可回答暑期实习怎么申请、什么时候截止、有什么条件。",
+        "aliases": ["暑期实习", "暑期实习补贴"], "entities": [{"type": "activity", "value": "暑期实习项目"}],
+    },
+    "staff-counselor-talk": {
+        "search_summary": "本规范说明辅导员谈心谈话的工作要求、记录方式、录入时限和保密注意事项，面向辅导员，"
+                          "可回答谈心谈话记录怎么写、多久录入、哪些内容不能记录。",
+        "aliases": ["谈心谈话规范"], "entities": [{"type": "department", "value": "辅导员"}],
+    },
+    "staff-emergency-handbook": {
+        "search_summary": "本手册说明学生突发事件的处理流程、上报时限、联络顺序和善后要求，面向学工教师，"
+                          "可回答突发事件怎么处理、多久上报、先联系谁。",
+        "aliases": ["应急手册", "突发事件处理"], "entities": [{"type": "department", "value": "学工办公室"}],
+    },
+    "staff-funding-report": {
+        "search_summary": "本模板说明资助工作月报的填报口径、统计范围、报送时间和审核要求，面向辅导员，"
+                          "可回答资助月报怎么填、按什么口径统计、什么时候报送。",
+        "aliases": ["资助月报", "月报表"], "entities": [{"type": "material", "value": "月报表模板"}],
+    },
+}
 
 
 def material_for(path):
@@ -52,15 +121,19 @@ def material_for(path):
     teacher = category_key == "staff"
     # A fixed recent effective date keeps every version valid for both weekly and monthly windows.
     effective = date.today() - timedelta(days=30)
+    extra = ENRICHMENT.get(stem, {})
+    keywords = sorted(set(KEYWORDS[category_key]) | set(extra.get("aliases", [])))
     return Material(
         document="fixture-" + stem.replace("_", "-"), source=SOURCE_KEY, version="v1", title=title, category=category,
-        keywords=KEYWORDS[category_key], publisher="虚构信息学院（测试）", audience="仅测试环境",
+        keywords=keywords, publisher="虚构信息学院（测试）", audience="仅测试环境",
         department="信息学院", audience_roles=["teacher"] if teacher else ["student"],
         position="辅导员" if teacher else "",
         original_url="https://example.invalid/ssap/fixtures/" + path.name,
         body=body, effective_on=effective,
         activity_at=datetime(effective.year, effective.month, effective.day, 9, 0, tzinfo=ZoneInfo("Asia/Shanghai")) if category == "活动" else None,
         location="演示大学活动中心" if category == "活动" else None,
+        search_summary=extra.get("search_summary", ""), aliases=extra.get("aliases", []),
+        entities=extra.get("entities", []), extraction_confidence="high" if extra else "",
     )
 
 

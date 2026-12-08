@@ -61,12 +61,24 @@ def allowed_ids(db, scope, ids, *, lock=False):
     return {r[0] for r in db.execute(query, dict(scope, today=today(), ids=list(ids))).fetchall()}
 
 
-def retrieval_version_ids(db, scope, category):
-    query = "SELECT v.id " + VISIBLE_VERSION_SQL + " AND v.category = %(category)s ORDER BY v.id LIMIT 5001"
-    rows = db.execute(query, dict(scope, today=today(), category=category)).fetchall()
-    if len(rows) > 5000:
-        raise HTTPException(503, "学生资料授权范围过大，检索暂不可用")
-    return [row[0] for row in rows]
+def authorized_candidates(db, scope, ids):
+    """Candidate versions the caller may read, with the body the Agent needs.
+
+    Called for a bounded candidate list returned by the Dify retrieval tool. The
+    platform applies the same visibility rule as every citation check
+    (``VISIBLE_VERSION_SQL``): published, in effect, source active, audience,
+    department and position. Returns at most ``MAX_CANDIDATES`` rows.
+    """
+    ids = sorted({int(i) for i in ids if isinstance(i, int) or isinstance(i, str) and i.isdigit()})[:MAX_CANDIDATES]
+    if not ids:
+        return []
+    query = """
+        SELECT v.id, v.title, v.category, v.keywords, v.search_summary, v.publisher, v.audience,
+               v.version, v.effective_on, v.expires_on, v.body
+    """ + VISIBLE_VERSION_SQL + " AND v.id = ANY(%(ids)s) ORDER BY v.id"
+    rows = db.execute(query, dict(scope, today=today(), ids=ids)).fetchall()
+    columns = [column.name for column in rows.description]
+    return [dict(zip(columns, row)) for row in rows]
 
 
 def materials(db, scope, *, category="", document="", search="", version_id=0, version_ids=None):
@@ -120,3 +132,7 @@ def service_fields(row):
 def classify(question):
     return next((topic for topic, keywords in TOPICS.items()
                  if any(word in question for word in keywords)), "其他议题")
+
+
+# Upper bound on the candidate list a retrieval tool may hand back for authorization.
+MAX_CANDIDATES = 20
