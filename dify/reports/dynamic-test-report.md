@@ -1,5 +1,18 @@
 # Dify 全功能调度动态测试报告
 
+## 2026-12-08 学生问答复现和仓库检查
+
+| 检查 | 实际结果 |
+| --- | --- |
+| Dify 工作室应用和 Agent | 已登录的 QA 工作室有五个工作室应用和两个已发布 Agent。学生复杂问题 Agent 的配置页显示 `deepseek-flash`、四个内嵌 Skill、一个学生检索工具，无知识库直连 |
+| 学生草稿预览 | 提问「下周的宣讲会在哪里报名，另外实习证明要交什么材料？」。运行成功，显示两次 `student_material_retrieval` 调用，最终状态 `partial`，复现答复字段中的嵌套 JSON |
+| 线上平台 | 对 `https://ssap.cyberpioneer.club/` 和 `/ready` 各执行 GET，均返回 HTTP 502 |
+| 仓库检查 | 七项 Python 测试通过，覆盖 Agent 正文和子问题解析、空正文、格式校验及版本编号。文档链接检查、Python 编译和差异格式检查通过 |
+| 线上验收 | 本次预览运行的是 QA 工作室现有草稿。仓库修复、四个 Agent 的业务配置、30 次空响应复验、真实 Service API、权限隔离和定时任务尚无验收结果 |
+
+下方记录对应当时的应用、模型和版本。
+
+
 记录日期：2026-12-07（第二轮，学生端 Chatflow 与 Agent 深度整合）。环境：Dify 1.20.0 Community，glm-5.4 / bge-m3 / bge-reranker-base（Ollama CPU）。
 所有结果来自真实 Dify Console API 调用、draft-run SSE 与 **真实 Service API（`/v1/chat-messages`）**，无模拟接口。学生 Chatflow 详情见 `student-chatflow-run-log.md`，Service API 契约见 `service-api-contract.md`。
 

@@ -196,12 +196,7 @@ def student_graph(agent_binding=None):
     edges.append(edge("pe_mixed", "agent", stype="parameter-extractor", dtype="agent"))
 
     nodes.append(node("agent_parse", "code", 1340, 660, title="归一 Agent 输出", height=120, code_language="python3", code=AGENT_PARSE,
-                      variables=[{"variable": "sub_questions", "value_selector": ["agent", "sub_questions"]},
-                                 {"variable": "answer", "value_selector": ["agent", "text"]},
-                                 {"variable": "status", "value_selector": ["agent", "status"]},
-                                 {"variable": "pending", "value_selector": ["agent", "pending_fields"]},
-                                 {"variable": "evidence", "value_selector": ["agent", "evidence_refs"]},
-                                 {"variable": "raw_text", "value_selector": ["agent", "text"]}],
+                      variables=[{"variable": "raw_text", "value_selector": ["agent", "text"]}],
                       outputs={"payload": {"type": "string"}}))
     edges.append(edge("agent", "agent_parse", stype="agent", dtype="code"))
 
@@ -347,74 +342,58 @@ STUDENT_AGENT_TASK = (
 # node still declares no custom outputs.
 STUDENT_AGENT_DECLARED_OUTPUTS = []
 
-AGENT_PARSE = r'''import json, re
+AGENT_PARSE = r'''import json
 
-def _load_list(value):
-    if value is None:
-        return []
-    if isinstance(value, str):
-        try:
-            value = json.loads(value)
-        except Exception:
-            return []
-    return value if isinstance(value, list) else []
+def main(raw_text: str) -> dict:
+    valid = ("answered", "partial", "conflict", "no_evidence", "clarify", "unavailable")
+    unavailable = {
+        "answer": "问答服务暂不可用，请前往官方办事入口。",
+        "status": "unavailable", "route": "MIXED",
+        "pending_fields": [], "evidence": [], "sub_questions": [],
+    }
 
-def _from_text(raw):
-    # Extract the Agent's JSON object from free-form text; code fences and prose are tolerated.
-    text = (raw or "").strip()
-    if text.startswith("```"):
-        text = re.sub(r"^```(?:json)?\s*", "", text)
-        text = re.sub(r"\s*```$", "", text)
-    s, e = text.find("{"), text.rfind("}")
-    if not (0 <= s < e):
-        return None
+    text = raw_text.strip() if isinstance(raw_text, str) else ""
+    lines = text.splitlines()
+    if len(lines) > 2 and lines[0].lower() in ("```json", "```") and lines[-1] == "```":
+        text = "\n".join(lines[1:-1])
     try:
-        d = json.loads(text[s:e + 1])
-    except Exception:
-        return None
-    return d if isinstance(d, dict) else None
+        data = json.loads(text)
+    except (ValueError, RecursionError):
+        data = None
+    if not isinstance(data, dict) or data.get("status") not in valid:
+        return {"payload": json.dumps(unavailable, ensure_ascii=False)}
 
-def main(sub_questions, answer, status, pending, evidence, raw_text: str) -> dict:
-    valid = {"answered", "partial", "conflict", "no_evidence", "clarify", "unavailable"}
-    # Declared outputs win when the schema layer produced them; otherwise parse the free text.
-    st = status if status in valid else None
-    ans = (answer or "").strip()
-    pend = [str(x) for x in _load_list(pending)][:10]
-    refs_raw = _load_list(evidence)
-    subs = [str(x) for x in _load_list(sub_questions)][:3]
-    if st is None or not ans or not refs_raw:
-        d = _from_text(raw_text) or {}
-        st = st or (d.get("status") if d.get("status") in valid else None)
-        ans = ans or (str(d.get("answer") or "").strip())
-        pend = pend or [str(x) for x in _load_list(d.get("pending_fields"))][:10]
-        refs_raw = refs_raw or _load_list(d.get("evidence_refs"))
-        subs = subs or [str(x) for x in _load_list(d.get("sub_questions"))][:3]
+    answer = data.get("answer")
+    pending = data.get("pending_fields")
+    evidence = data.get("evidence_refs")
+    questions = data.get("sub_questions")
+    if (not isinstance(answer, str) or not answer.strip()
+            or answer.strip().startswith(("{", "[", "```"))
+            or not all(isinstance(value, list) for value in (pending, evidence, questions))
+            or not all(isinstance(value, str) for value in pending + questions)
+            or len(questions) > 3):
+        return {"payload": json.dumps(unavailable, ensure_ascii=False)}
+
+    status = data["status"]
+    if status == "unavailable":
+        return {"payload": json.dumps(unavailable, ensure_ascii=False)}
     refs = []
-    for r in refs_raw:
-        item = None
-        if isinstance(r, dict):
-            item = r
-        elif isinstance(r, str):
-            try:
-                dd = json.loads(r)
-                item = dd if isinstance(dd, dict) else None
-            except Exception:
-                item = None
-        if item and item.get("version_id"):
-            refs.append({"version_id": str(item["version_id"]), "title": item.get("title") or "",
-                         "department": item.get("department") or "", "role": item.get("role") or "student",
-                         "content": item.get("content") or "", "score": item.get("score")})
-    if not ans or st is None:
-        st = "unavailable"
-        ans = "复杂问题处理服务暂不可用，请前往官方办事入口。"
-        refs = []
-    if st in ("answered", "partial", "conflict") and not refs:
-        st = "no_evidence"
-        ans = "未找到支持该问题的已审核资料，请通过官方办事入口向负责部门确认。"
-    if st == "unavailable":
-        refs = []
-    return {"payload": json.dumps({"answer": ans, "status": st, "route": "MIXED",
-                                   "pending_fields": pend, "evidence": refs, "sub_questions": subs}, ensure_ascii=False)}
+    for item in evidence:
+        if not isinstance(item, dict) or type(item.get("version_id")) not in (str, int):
+            return {"payload": json.dumps(unavailable, ensure_ascii=False)}
+        version = str(item["version_id"]).strip()
+        if not version:
+            return {"payload": json.dumps(unavailable, ensure_ascii=False)}
+        refs.append({"version_id": version})
+    if status in ("answered", "partial", "conflict") and not refs:
+        return {"payload": json.dumps({
+            **unavailable, "status": "no_evidence",
+            "answer": "未找到支持该问题的已审核资料，请通过官方办事入口向负责部门确认。",
+        }, ensure_ascii=False)}
+    return {"payload": json.dumps({
+        "answer": answer.strip(), "status": status, "route": "MIXED",
+        "pending_fields": pending[:10], "evidence": refs, "sub_questions": questions,
+    }, ensure_ascii=False)}
 '''
 
 FINAL_PARSE = r'''import json
@@ -431,11 +410,13 @@ def main(payload: str) -> dict:
     route = d.get("route") or ""
     pending = [str(x) for x in (d.get("pending_fields") or [])][:10]
     evidence = d.get("evidence") or []
+    sub_questions = d.get("sub_questions") or []
     # Machine-readable envelope: the Chatflow blocking Service API returns neither
     # Answer-node variables nor retriever_resources for this graph, so the platform
     # parses the answer text itself. Evidence is capped to keep the reply bounded.
     envelope = json.dumps({"answer": answer, "status": status, "route": route,
-                           "pending_fields": pending, "evidence": evidence[:12]}, ensure_ascii=False)
+                           "pending_fields": pending, "evidence": evidence,
+                           "sub_questions": sub_questions}, ensure_ascii=False)
     return {"answer": answer, "status": status, "route": route, "pending_fields": pending,
             "evidence": evidence, "envelope": envelope}
 '''

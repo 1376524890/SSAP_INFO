@@ -57,7 +57,7 @@ Vue → POST /api/questions
 {"answer":"…","status":"answered","route":"service","pending_fields":[],"evidence":[{"version_id":"…","title":"…","department":"…","role":"student","content":"…"}]}
 ```
 
-`parse_outputs()` 只解析 `answer`，**不读 `data.outputs`**。纯文本 `answer`（旧图或模型未按契约输出）按 `answered` 处理且不带引用；`status=unavailable` 时强制清空引用并替换为平台文案。
+`parse_outputs()` 只解析 `answer`，**不读 `data.outputs`**。空正文、缺少结构化字段、正文仍是 JSON、未知状态或无效版本编号时返回 `unavailable`，前端显示平台文案。
 
 ### 学生 Chatflow 内部（已发布 `c06df99f`）
 
@@ -87,6 +87,7 @@ start → Question Classifier（唯一分类，8 类）
 | `answer` | Dify `answer` | 纯文本 |
 | `route` | Dify Answer 节点 | 分支标签，用于审计 |
 | `pending_fields` | Dify Answer 节点 | 待核实要点 |
+| `sub_questions` | Agent 输出 | 最多三个独立子问题 |
 | `sources[]` | **平台复核后** | 只含当前账号有权查看的版本；`citation_url` 指向 `/api/citations/{version_id}` |
 | `conversation_id` | 平台 | 本地会话 UUID |
 
@@ -94,9 +95,9 @@ start → Question Classifier（唯一分类，8 类）
 
 Answer 节点的 `answer` 必须是 `final.envelope`（上面的 JSON），这是平台读取 `status / route / pending_fields / evidence` 的**唯一依据**。`variables` 里保留的同名字段只用于 Studio 运行检查。
 
-`evidence[]` 每项须含 `version_id`、`title`、`department`、`role`、`content`；平台按 `version_id` 对照当前授权复核，无 `version_id` 的条目在 `parse_outputs()` 直接丢弃。
+`evidence[]` 每项须含 `version_id`。该编号对应平台的 `campus_versions.id`，格式为 PostgreSQL 正 bigint 整数或其十进制字符串。每个编号都必须同时满足当前账号、身份、院系、岗位和发布状态的访问规则。任一引用不可访问时，平台拒绝展示整段答复。
 
-**`version_id` 的类型是平台的 `campus_versions.id`（bigint）**，由索引器写入 Dify 文档元数据；`verified_sources()` 只接受正整数，其他形态（合成资料的 `demo-v1-…` 标记、UUID、空串）一律视为无平台记录而丢弃。因此当前实例里只用合成语料跑出的答复，在真实 FastAPI 流程中会被降为 `no_evidence`——这是预期行为：没有平台登记与审核记录的资料不应展示。正式资料接入时须由 `campus_indexing` 写入真实 `version_id`。
+引用标题、发布部门、适用对象、版本和原文入口从平台记录读取。历史会话读取时再次核查授权。当前 Dify 调试库中的 `demo-v1-…` 未登记为平台版本，仅用于 Dify 工作室复现。
 
 ### 学生资料检索工具（Workflow Tool）
 

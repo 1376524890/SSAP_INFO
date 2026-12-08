@@ -20,10 +20,8 @@ jobs:
       - run: ./start.sh
       - run: npm install --no-save @playwright/test@1.56.1
       - run: google-chrome --version
-      - name: Test Dify Chatflow proxy contract
-        run: docker compose exec -T app python - < tests/python/test_dify_chat.py
-      - name: Test student answer outcomes
-        run: docker compose exec -T app python - < tests/python/test_student_answer.py
+      - name: Check generated Dify Code nodes
+        run: python -m unittest discover -s tests/python
       - name: Run campus browser tests
         run: |
           set -a

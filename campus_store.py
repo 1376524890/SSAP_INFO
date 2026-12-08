@@ -2,7 +2,6 @@
 from datetime import datetime
 from pathlib import Path
 import re
-import unicodedata
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
@@ -62,7 +61,7 @@ def allowed_ids(db, scope, ids, *, lock=False):
     return {r[0] for r in db.execute(query, dict(scope, today=today(), ids=list(ids))).fetchall()}
 
 
-def materials(db, scope, *, category="", document="", search="", version_id=0):
+def materials(db, scope, *, category="", document="", search="", version_id=0, version_ids=None):
     rows = db.execute("""
         SELECT v.id, v.document, v.title, v.category, v.keywords, v.publisher, v.audience,
                v.version, v.effective_on, v.expires_on,
@@ -72,10 +71,11 @@ def materials(db, scope, *, category="", document="", search="", version_id=0):
           AND (%(category)s = '' OR v.category = %(category)s)
           AND (%(document)s = '' OR v.document = %(document)s)
           AND (%(version_id)s = 0 OR v.id = %(version_id)s)
+          AND (%(ids)s::bigint[] IS NULL OR v.id = ANY(%(ids)s::bigint[]))
           AND (%(search)s = '' OR strpos(lower(concat_ws(' ', v.title, v.publisher,
                array_to_string(v.keywords, ' '))), lower(%(search)s)) > 0)
         ORDER BY v.effective_on DESC, v.id DESC
-    """, dict(scope, today=today(), category=category, document=document, search=search, version_id=version_id))
+    """, dict(scope, today=today(), category=category, document=document, search=search, version_id=version_id, ids=version_ids))
     columns = [column.name for column in rows.description]
     return [dict(zip(columns, row)) for row in rows]
 
@@ -112,66 +112,3 @@ def service_fields(row):
 def classify(question):
     return next((topic for topic, keywords in TOPICS.items()
                  if any(word in question for word in keywords)), "其他议题")
-
-
-def student_route(question, document):
-    """Conservative first-pass routing; uncertain requests still use campus knowledge."""
-    if document:
-        return "service_followup"
-    text = normalized(question)
-    if re.fullmatch(r"(?:请问)?(?:你好|在吗|帮帮我|帮我查一下|我想咨询|怎么办|要什么材料|要交什么|要带什么|多久办完)[吧呀吗？?！!。\s]*", text):
-        return "clarify"
-    activity = any(word in text for word in ("学院活动", "活动报名", "分享会", "宣讲会", "讲座", "报告会"))
-    policy = any(word in text for word in ("政策原文", "政策条文", "政策文件", "管理规定", "实施办法"))
-    if activity and policy:
-        return "mixed"
-    if activity:
-        return "activity"
-    if policy:
-        return "policy"
-    return "knowledge"
-
-
-def normalized(value):
-    return unicodedata.normalize("NFKC", value).casefold()
-
-
-def terms(question):
-    value = normalized(question)
-    words = set(re.findall(r"[a-z0-9]{3,}", value))
-    for word in re.findall(r"[\u4e00-\u9fff]+", value):
-        words.update(word[i:i + 2] for i in range(len(word) - 1))
-        words.update(word[i:i + 3] for i in range(len(word) - 2))
-    return words - {"怎么", "如何", "什么", "在哪", "可以", "请问", "需要", "哪些", "多少"}
-
-
-def extract_windows(body):
-    # Keep passages around terms even when the answer occurs late in a document.
-    return [body[start:start + 1200] for start in range(0, len(body), 1000)]
-
-
-def evidence(rows, question):
-    ranked = []
-    query = normalized(question)
-    tokens = terms(question)
-    for row in rows:
-        if row["category"] == "官方入口":
-            continue
-        metadata = [normalized(t) for t in {row["title"], *row["keywords"]}]
-        exact = sum(min(len(term), 48) for term in metadata if term in query)
-        passages = []
-        for index, passage in enumerate(extract_windows(row["body"])):
-            text = normalized(passage)
-            matched = [term for term in tokens if term in text]
-            # A single generic bigram (e.g. a phrase in another document) isn't evidence.
-            if matched and (len(matched) >= 2 or any(len(term) >= 3 for term in matched)):
-                passages.append((sum(len(term) ** 2 for term in matched), index, passage))
-        passages.sort(key=lambda item: (-item[0], item[1]))
-        if not exact and not passages:
-            continue
-        selected = sorted(passages[:2], key=lambda item: item[1])
-        excerpt = "\n…\n".join(item[2] for item in selected) or row["body"][:2400]
-        ranked.append((exact * 50 + (passages[0][0] if passages else 0),
-                       dict(row, excerpt=excerpt)))
-    ranked.sort(key=lambda entry: entry[0], reverse=True)
-    return [row for _, row in ranked[:4]]

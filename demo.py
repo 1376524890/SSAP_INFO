@@ -2,6 +2,7 @@ import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
+from secrets import compare_digest
 from uuid import UUID
 from urllib.parse import quote
 
@@ -11,7 +12,6 @@ import campus_indexing
 import campus_history
 import campus_insights
 import campus_store
-import campus_student_answer
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, RedirectResponse
 import identity
@@ -24,6 +24,7 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app):
+    app.state.dify_insights_tokens = configured_insights_tokens()
     knowledge = campus_dify.configuration()
     app.state.knowledge = knowledge
     if knowledge and not (knowledge.provider and knowledge.model):
@@ -143,12 +144,6 @@ def delete_history(conversation_id: UUID, request: Request, user=Depends(signed_
     return {"deleted": True}
 
 
-def provider_alias(request, user, app):
-    with connect() as db:
-        locked_session(db, request, user)
-        return campus_history.provider_user(db, user, app)
-
-
 @app.get("/api/student/services")
 def student_services(document: str = "", user=Depends(student)):
     with connect() as db:
@@ -246,25 +241,21 @@ def ask_via_dify(item, request, user, question):
         except campus_dify_chat.ChatError as error:
             logger.warning("Dify chat 失败：%s", error)
             result = {"mode": "unavailable", "status": "unavailable",
-                      "answer": "问答服务暂不可用，请使用官方办事入口。", "raw_citations": []}
-        # Re-check every cited version against what this account may read right now.
-        # version_id is campus_versions.id; non-numeric markers have no platform record.
-        cited = {campus_dify_chat._platform_version_id(c["version_id"])
-                 for c in result.get("raw_citations", []) if c.get("version_id")}
-        cited.discard(None)
-        allowed = {str(v) for v in campus_store.allowed_ids(db, scope, [int(v) for v in cited])} if cited else set()
-        result["sources"] = campus_dify_chat.verified_sources(db, user, result.pop("raw_citations", []), allowed)
-        if result["status"] in ("answered", "partial", "conflict") and not result["sources"]:
-            # Dify claimed an answer but nothing it cited is authorized here: do not show it.
-            result = {"mode": "unanswered", "status": "no_evidence",
-                      "answer": "暂未找到适用的已审核依据，请通过官方办事入口向负责部门确认。", "sources": []}
-        dependencies = {int(s["version_id"]) for s in result["sources"]}
-        locked_session(db, request, user)
-        if dependencies and not dependencies <= campus_store.allowed_ids(db, scope, dependencies, lock=True):
-            dependencies.clear()
-            result = {"mode": "unanswered", "status": "no_evidence", "answer": "资料已更新，请重新查询。", "sources": []}
+                      "answer": "问答服务暂不可用，请使用官方办事入口。"}
         remote_conv = result.pop("dify_conversation_id", "")
         result.pop("dify_message_id", None)
+        dependencies = set(result.pop("version_ids", []))
+        locked_session(db, request, user)
+        scope = campus_store.profile(db, user)
+        allowed = campus_store.allowed_ids(db, scope, dependencies, lock=True)
+        if dependencies != allowed or (not dependencies and result["status"] in ("answered", "partial", "conflict")):
+            dependencies.clear()
+            result = {"mode": "unanswered", "status": "no_evidence",
+                      "answer": "暂未找到适用的已审核依据，请通过官方办事入口向负责部门确认。"}
+        result["sources"] = [
+            campus_store.source_metadata(row) for row in
+            (campus_store.materials(db, scope, version_ids=sorted(dependencies)) if dependencies else [])
+        ]
         if item.save_history or item.conversation_id:
             result["conversation_id"] = campus_history.append(
                 db, user, item.conversation_id, question, result, dependencies, "", dify_conversation_id=remote_conv)
@@ -277,21 +268,32 @@ def ask_via_dify(item, request, user, question):
     return result
 
 
-DIFY_INSIGHTS_TOKENS = frozenset(t.strip() for t in os.getenv("DIFY_INSIGHTS_TOKENS", "").split(",") if t.strip())
+def configured_insights_tokens():
+    entries = (entry.strip() for entry in os.getenv("DIFY_INSIGHTS_TOKENS", "").split(","))
+    tokens = []
+    for entry in filter(None, entries):
+        token, separator, department = entry.partition(":")
+        if not separator or not token or not department:
+            raise ValueError("DIFY_INSIGHTS_TOKENS 须按 token:院系 配置")
+        tokens.append((token.encode(), department))
+    return tuple(tokens)
 
 
 def _dify_insights_authorized(request, department):
-    header = request.headers.get("Authorization", "")
-    token = header[7:].strip() if header.lower().startswith("bearer ") else ""
-    if not token or token not in DIFY_INSIGHTS_TOKENS:
+    scheme, _, value = request.headers.get("Authorization", "").partition(" ")
+    if scheme.lower() != "bearer" or not value:
         raise HTTPException(401, "无效的统计访问凭据")
-    # Token scope is a single department: the Dify env var SSAP_DEPARTMENT must match.
-    scope = {t.split(":", 1)[1] for t in DIFY_INSIGHTS_TOKENS if t.startswith(token + ":")}
-    return not scope or department in scope
+    scopes = {
+        scope for token, scope in request.app.state.dify_insights_tokens
+        if compare_digest(token, value.encode())
+    }
+    if not scopes:
+        raise HTTPException(401, "无效的统计访问凭据")
+    return department in scopes
 
 
 @app.get("/api/dify/insights")
-def dify_insights(department: str = "", request: Request = None):
+def dify_insights(request: Request, department: str = ""):
     """Read-only anonymous aggregates for Dify workflows (teacher chatflow, scheduled report).
 
     Bearer tokens are configured as ``DIFY_INSIGHTS_TOKENS="token:department,..."``.

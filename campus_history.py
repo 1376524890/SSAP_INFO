@@ -19,7 +19,8 @@ def provider_user(db, user, app):
     }
     if app not in env_names:
         raise ValueError("unknown Dify app: " + app)
-    logical_app = os.getenv(env_names[app], "").strip() or "default"
+    env_name = env_names[app]
+    logical_app = os.getenv(env_name, "").strip() or "default"
     if len(logical_app) > 128:
         raise ValueError(env_name + " must be at most 128 characters")
     key = (user["account_id"], app + ":" + logical_app)
@@ -77,15 +78,6 @@ def dify_conversation(db, user, conversation_id):
     row = db.execute("SELECT dify_conversation_id FROM conversations WHERE id=%s AND account_id=%s AND role=%s",
                      owner(user, conversation_id)).fetchone()
     return (row[0] or "") if row else ""
-
-
-def latest_clarification(db, user, conversation_id):
-    row = db.execute("""
-        SELECT t.question, t.answer->>'status' FROM conversation_turns t
-        JOIN conversations c ON c.id=t.conversation_id
-        WHERE c.id=%s AND c.account_id=%s AND c.role=%s ORDER BY t.id DESC LIMIT 1
-    """, owner(user, conversation_id)).fetchone()
-    return row[0] if row and row[1] == "clarify" else None
 
 
 def delete(db, user, conversation_id):

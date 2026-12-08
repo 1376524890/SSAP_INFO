@@ -37,8 +37,8 @@
 | N4 | 合成语料 `version_id = demo-v1-…` 无 `campus_versions` 行 | 真实 FastAPI 流程中合成资料答复会降为 `no_evidence` | `test_real_synthetic_fixture_never_passes_authorization` | 预期行为；正式资料接入时由 `campus_indexing` 写入真实 id |
 | N5 | 教师图 `INSIGHTS_FMT` 同样读顶层 `doc_metadata` | 教师 Chatflow 的 evidence `version_id` 为空（与 C4 同根因） | `build_graphs.py` `INSIGHTS_FMT` | 教师端本轮不改动；下一轮同样修正 |
 | N6 | Dify 导入 Skill 时规范化 SKILL.md（去 `metadata.display-name`、改标题、精简描述） | 仓库 `.skill` 与导出 zip 的 sha256 不同 | 4 个 skill zip 字节数一致、hash 不同 | `dify/skills/exported/` 保存规范化版本；对应关系见 `student-complex-agent.md` |
-| N7 | mixed 分支 envelope 的 `answer` 是 Agent 输出的整段 JSON 字符串（嵌套 JSON） | 平台或前端若按纯文本展示，学生会看到 JSON 原文；N1 解决后才会出现 | `llm-switch-deepseek.md` 第 6 节：外层 `status=partial`，`answer` 里又含 `answer` / `status` / `evidence_refs` / `sub_questions` | `build_graphs.py` 的 `AGENT_PARSE` 把 `answer` 变量接在 `["agent", "text"]` 上，应改为取解析后的 `d["answer"]`；改后重新渲染并发布学生问答 |
-| N8 | DeepSeek 端点偶发 HTTP 200 空响应 | Dify 视为成功且正文为空 | 切换当天约 60 次直接调用中 13 次，成批出现，之后约 30 次未复现 | 正式接入前观察；必要时在节点上配置重试 |
+| N7 | mixed 分支 envelope 的 `answer` 是 Agent 输出的整段 JSON 字符串（嵌套 JSON） | 平台或前端若按纯文本展示，学生会看到 JSON 原文；N1 解决后才会出现 | `llm-switch-deepseek.md` 第 6 节：外层 `status=partial`，`answer` 里又含 `answer` / `status` / `evidence_refs` / `sub_questions` | 2026-12-08 已在工作室复现，Agent 实际调用两次检索工具。仓库中的 `AGENT_PARSE` 已解析正文及结构化字段，学生 DSL 已重新生成，等待发布与 Service API 联调 |
+| N8 | DeepSeek 端点偶发 HTTP 200 空响应 | Dify 视为成功且正文为空 | 切换当天约 60 次直接调用中 13 次，成批出现，之后约 30 次未复现 | 仓库已将空正文标记为 `unavailable`。Agent Node v2 对空响应的有限重试仍待实证，30 次真实复验尚未完成 |
 
 ## 0. 设计冲突已裁决
 
