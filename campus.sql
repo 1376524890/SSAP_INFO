@@ -22,14 +22,6 @@ CREATE TABLE IF NOT EXISTS campus_documents (
     key text PRIMARY KEY,
     source text NOT NULL REFERENCES campus_sources(key)
 );
--- 就业实习 was added with the Dify career knowledge base; widen the CHECK on existing databases.
-DO $$ BEGIN
-    IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'campus_versions_category_check') THEN
-        ALTER TABLE campus_versions DROP CONSTRAINT campus_versions_category_check;
-    END IF;
-EXCEPTION WHEN undefined_object THEN NULL; END $$;
-ALTER TABLE campus_versions ADD CONSTRAINT campus_versions_category_check CHECK (category IN ('政策','办事指引','活动','就业实习','工作资料','官方入口'));
-
 CREATE TABLE IF NOT EXISTS campus_versions (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     document text NOT NULL REFERENCES campus_documents(key),
@@ -56,6 +48,20 @@ CREATE TABLE IF NOT EXISTS campus_versions (
     CHECK (activity_end_at IS NULL OR activity_end_at >= activity_at),
     CHECK (category <> '活动' OR (activity_at IS NOT NULL AND location IS NOT NULL))
 );
+-- Older databases may still have the category constraint from before the career dataset.
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'campus_versions'::regclass
+          AND conname = 'campus_versions_category_check'
+          AND strpos(pg_get_constraintdef(oid), '就业实习') > 0
+    ) THEN
+        ALTER TABLE campus_versions DROP CONSTRAINT IF EXISTS campus_versions_category_check;
+        ALTER TABLE campus_versions ADD CONSTRAINT campus_versions_category_check
+            CHECK (category IN ('政策','办事指引','活动','就业实习','工作资料','官方入口'));
+    END IF;
+END $$;
 CREATE UNIQUE INDEX IF NOT EXISTS campus_one_published_version ON campus_versions(document)
 WHERE state = 'published';
 
