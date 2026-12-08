@@ -22,10 +22,10 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', dismissAccount
 
 const path = location.pathname
 const menu = [
-  {path: '/staff/', title: '议题看板', icon: 'topics', detail: '从已授权的问答统计和匿名来源中查看本院共性议题。'},
+  {path: '/staff/', title: '议题看板', icon: 'topics', detail: '快速查看本周议题分布与需要跟进的事项。'},
   {path: '/staff/ask', title: '教师 Agent 问答', icon: 'ask', detail: '查询本院聚合数据、现行政策与岗位授权资料。'},
   {path: '/staff/materials', title: '工作资料库', icon: 'guide', detail: '按标题、发布部门或主题查找当前岗位可见资料。'},
-  {path: '/staff/reports', title: '周报与趋势', icon: 'trend', detail: '按周核对议题变化，查看历史简报和工作参考。'},
+  {path: '/staff/reports', title: '周报与趋势', icon: 'trend', detail: '在同一口径下比较近期变化，并回看各周简报。'},
   {path: '/staff/definitions', title: '数据口径与来源', icon: 'info', detail: '核对统计单位、来源覆盖与当前账号的访问范围。'},
 ]
 const page = menu.find(item => item.path === path)
@@ -52,6 +52,7 @@ const chartReports = computed(() => [...(insights.value?.reports ?? [])].reverse
 const labels = computed(() => chartReports.value.map(report => report.start.slice(5)))
 const values = computed(() => chartReports.value.map(report =>
   topicFilter.value ? report.topics.find(topic => topic.topic === topicFilter.value)?.count ?? null : report.total || null))
+const weeklyMax = computed(() => Math.max(1, ...(activeReport.value?.topics ?? []).map(topic => topic.count)))
 const topicOptions = computed(() => [...new Set(insights.value?.reports.flatMap(report => report.topics.map(topic => topic.topic)))])
 const detailUrl = (name: string) => route('/staff/topic', {name})
 const askUrl = (q: string) => route('/staff/ask', {q})
@@ -97,42 +98,52 @@ onMounted(async () => {
       <div class="scope-box"><strong>{{ profile.position || '教师' }}</strong><p>{{ profile.department || '部门待授权' }}</p><p>{{ profile.insights ? '可查看本院聚合数据' : '研判数据待授权' }}</p></div>
     </aside>
     <main class="staff-content">
-      <div class="page-heading" :class="{ 'dashboard-heading': path === '/staff/' }"><p class="eyebrow">教师工作台 / 工作空间</p>
+      <div class="page-heading dashboard-heading"><p class="eyebrow">教师工作台 / 工作空间</p>
         <h1>{{ path === '/staff/topic' ? '专题研判详情' : page?.title }}</h1>
         <p>{{ page?.detail || '查看议题证据、统计范围与工作参考。' }}</p>
       </div>
       <p v-if="error" role="alert" class="notice">{{ error }}</p>
-      <section v-if="path === '/staff/ask'">
-        <div class="two-columns wide-left"><Ask :student="false" /><aside class="card">
-          <h2>当前可查范围</h2>
-          <p>{{ profile.insights ? profile.department + '聚合数据与数据口径' : '研判数据待授权' }}</p>
-          <p>当前岗位可见的有效政策、工作材料和公开通知。</p>
-          <a href="/staff/materials">打开工作资料库</a>
-        </aside></div>
+      <section v-if="path === '/staff/ask'" class="ask-workspace card" aria-label="教师工作助手">
+        <details class="ask-scope">
+          <summary>当前可查范围</summary>
+          <p>{{ profile.insights ? profile.department + '聚合数据与数据口径' : '研判数据待授权' }}。另可查当前岗位可见的有效政策、工作材料和公开通知。</p>
+        </details>
+        <Ask :student="false" />
       </section>
-      <section v-else-if="path === '/staff/materials'">
-        <div class="toolbar">
-          <label class="sr-only" for="material-search">搜索工作资料</label>
-          <input id="material-search" v-model="filter" placeholder="搜索标题、部门或专题关键词">
-          <label class="sr-only" for="material-category">资料类型</label>
-          <select id="material-category" v-model="category"><option value="">全部类型</option><option v-for="name in categories" :key="name">{{ name }}</option></select>
-          <span class="chip compact">现行有效</span><span class="chip compact">岗位可见</span>
-        </div>
-        <div class="two-columns wide-left">
-          <div class="card">
-            <h2>资料检索结果</h2>
-            <table v-if="matches.length"><thead><tr><th>资料</th><th>发布单位</th><th>版本</th></tr></thead><tbody>
-              <tr v-for="item in matches" :key="item.document" :class="{selected: selected?.document === item.document}"><td><button type="button" class="link-button" @click="selectedDocument = item.document">{{ item.title }}</button></td><td>{{ item.publisher }}</td><td>{{ item.version }}</td></tr>
-            </tbody></table>
+      <section v-else-if="path === '/staff/materials'" class="document-workspace">
+        <div class="document-grid">
+          <section class="card document-index" aria-labelledby="document-index-title">
+            <div class="work-section-header"><h2 id="document-index-title">资料检索结果</h2><span v-if="library">{{ matches.length }} 份</span></div>
+            <div class="document-filters">
+              <label class="sr-only" for="material-search">搜索工作资料</label>
+              <input id="material-search" v-model="filter" placeholder="搜索标题、部门或专题关键词">
+              <label class="sr-only" for="material-category">资料类型</label>
+              <select id="material-category" v-model="category"><option value="">全部类型</option><option v-for="name in categories" :key="name">{{ name }}</option></select>
+            </div>
+            <ul v-if="matches.length" class="document-list">
+              <li v-for="item in matches" :key="item.document">
+                <button type="button" :aria-pressed="selected?.document === item.document" @click="selectedDocument = item.document">
+                  <strong>{{ item.title }}</strong>
+                  <span>{{ item.category }} · {{ item.publisher }} · {{ item.version }}</span>
+                </button>
+              </li>
+            </ul>
             <p v-else-if="library" role="status">暂无符合条件的已发布资料。</p>
             <p v-else-if="!error" role="status">正在加载工作资料</p>
-          </div>
-          <article v-if="selected" class="card"><h2>{{ selected.title }}</h2>
-            <dl><dt>来源</dt><dd>{{ selected.source }}</dd><dt>发布单位</dt><dd>{{ selected.publisher }}</dd><dt>适用范围</dt><dd>{{ selected.audience }}</dd><dt>有效期</dt><dd>{{ selected.effective_on }} 至 {{ selected.expires_on || '以原文为准' }}</dd></dl>
-            <p class="preserve">{{ selected.body }}</p>
+          </section>
+          <article v-if="selected" class="card document-reader">
+            <header>
+              <p class="eyebrow">{{ selected.category }} · {{ selected.version }}</p>
+              <h2>{{ selected.title }}</h2>
+              <p>{{ selected.publisher }} · {{ selected.source }}</p>
+            </header>
+            <dl class="reader-meta"><dt>适用范围</dt><dd>{{ selected.audience }}</dd><dt>有效期</dt><dd>{{ selected.effective_on }} 至 {{ selected.expires_on || '以原文为准' }}</dd></dl>
+            <p class="preserve reader-body">{{ selected.body }}</p>
             <div class="actions"><a class="button secondary" :href="selected.citation_url || selected.original_url" target="_blank" rel="noopener noreferrer">打开原文 ↗</a>
-              <a v-if="selected.category !== '官方入口'" class="button" :href="route('/staff/ask', {document: selected.document, q: '请说明《' + selected.title + '》的适用范围'})">带入教师 Agent</a></div>
+              <a v-if="selected.category !== '官方入口'" class="button" :href="route('/staff/ask', {document: selected.document, q: '请说明《' + selected.title + '》的适用范围'})">带入教师 Agent</a>
+            </div>
           </article>
+          <div v-else class="card document-reader reader-empty"><Icon name="guide" /><p>{{ library ? '没有可预览的资料。可调整左侧检索条件。' : '资料加载后可在这里预览正文。' }}</p></div>
         </div>
       </section>
       <p v-else-if="!profile.insights" role="status" class="card">当前账号未获本院研判数据授权。</p>
@@ -147,18 +158,24 @@ onMounted(async () => {
             <div class="summary-link"><dt class="sr-only">相关页面</dt><dd><a href="/staff/reports">周报与趋势 <Icon name="arrow" /></a></dd></div>
           </dl>
           <div class="two-columns wide-left dashboard-grid">
-            <div class="column dashboard-feed" tabindex="0" role="region" aria-label="议题趋势与重点议题">
-              <div class="card trend-panel"><div class="toolbar"><div><h2>议题趋势</h2><p class="trend-subtitle">最近四个统计周 · 按事件数</p></div><label class="sr-only" for="dashboard-topic">选择图表议题</label><select id="dashboard-topic" v-model="topicFilter"><option value="">全部议题</option><option v-for="name in topicOptions" :key="name">{{ name }}</option></select></div>
-                <Trend v-if="values.some(value => value !== null)" :labels="labels" :values="values" />
+            <div class="dashboard-feed" tabindex="0" role="region" aria-label="本周议题分布与重点议题">
+              <div class="card trend-panel"><div class="toolbar">
+                <div><h2>本周议题分布</h2><p class="trend-subtitle">只列达到展示门槛的本周议题 · 按事件数</p></div>
+                <label class="sr-only" for="dashboard-topic">选择观察议题</label>
+                <select id="dashboard-topic" v-model="topicFilter"><option value="">全部议题</option><option v-for="topic in activeReport.topics" :key="topic.topic">{{ topic.topic }}</option></select>
+              </div>
+                <table v-if="activeReport.topics.length" class="topic-rank">
+                  <thead><tr><th scope="col">议题与分布</th><th scope="col">事件数</th><th scope="col">较上周</th></tr></thead>
+                  <tbody><tr v-for="topic in activeReport.topics" :key="topic.topic" :class="{ selected: preview?.topic === topic.topic }">
+                    <td><a :href="detailUrl(topic.topic)">{{ topic.topic }}</a><div class="rank-bar" aria-hidden="true"><span :style="{width: (topic.count / weeklyMax * 100) + '%'}"></span></div></td>
+                    <td>{{ topic.count }}</td><td>{{ formatChange(topic) }}</td>
+                  </tr></tbody>
+                </table>
                 <div v-else class="empty-trend">
                   <div class="empty-trend-plot" aria-hidden="true"></div>
-                  <div class="empty-trend-label"><Icon name="trend" /><p class="empty">暂无达到展示门槛的趋势数据。</p></div>
+                  <div class="empty-trend-label"><Icon name="trend" /><p class="empty" role="status">本周暂无达到展示门槛的议题。</p></div>
                 </div>
-                <p class="muted chart-note">按事件计数 · <a href="/staff/definitions">查看统计口径</a></p>
-              </div>
-              <div class="card"><h2>重点议题</h2>
-                <table v-if="activeReport.topics.length"><thead><tr><th>议题</th><th>事件数</th><th>较上周</th></tr></thead><tbody><tr v-for="topic in activeReport.topics" :key="topic.topic"><td><a :href="detailUrl(topic.topic)">{{ topic.topic }}</a></td><td>{{ topic.count }}</td><td>{{ formatChange(topic) }}</td></tr></tbody></table>
-                <p v-else role="status">本周暂无达到展示门槛的议题。</p>
+                <p class="muted chart-note">完整周趋势在「周报与趋势」查看。</p>
               </div>
             </div>
             <aside class="card topic-focus">
@@ -166,9 +183,8 @@ onMounted(async () => {
               <h2>{{ preview?.topic || topicFilter || '本期暂无可展示议题' }}</h2>
               <template v-if="preview">
                 <dl class="focus-facts">
-                  <div><dt>本周事件</dt><dd>{{ preview.count }} 个</dd></div>
-                  <div><dt>较上周</dt><dd>{{ formatChange(preview) }}</dd></div>
                   <div><dt>未答量</dt><dd>{{ preview.unanswered ?? '依小样本规则隐藏' }}</dd></div>
+                  <div><dt>可展示来源</dt><dd>{{ preview.sources.length ? preview.sources.length + ' 类' : '暂无明细' }}</dd></div>
                 </dl>
                 <div class="focus-work"><h3>工作参考</h3><p>{{ preview.work }}</p></div>
               </template>
@@ -200,25 +216,46 @@ onMounted(async () => {
           </template>
           <p v-else role="status" class="card">该议题暂无可展示的数据。<a href="/staff/">返回议题看板</a></p>
         </section>
-        <section v-else-if="path === '/staff/reports'">
-          <div class="card"><div class="toolbar"><h2>最近四个统计周</h2><label class="sr-only" for="weekly-topic">趋势议题</label><select id="weekly-topic" v-model="topicFilter"><option value="">全部议题</option><option v-for="name in topicOptions" :key="name">{{ name }}</option></select></div>
-            <Trend v-if="values.some(value => value !== null)" :labels="labels" :values="values" /><p v-else class="empty">暂无可展示的周趋势。</p>
-          </div>
-          <div class="two-columns wide-left">
-            <div class="card"><h2>简报列表</h2><table><thead><tr><th>简报</th><th>统计窗口</th><th>公开议题</th></tr></thead><tbody>
-              <tr v-for="(report, index) in insights.reports" :key="report.start" :class="{selected: index === period}"><td><button type="button" class="link-button" @click="period = index">{{ index === 0 ? '本周研判简报' : '历史研判简报' }}</button></td><td>{{ timeRange(report) }}</td><td>{{ report.topics.length }}</td></tr>
-            </tbody></table></div>
-            <div class="card"><h2>{{ period === 0 ? '本周工作参考' : '历史工作参考' }}</h2><p>{{ timeRange(activeReport) }}</p>
-              <article v-for="topic in activeReport.topics" :key="topic.topic"><h3>{{ topic.topic }}</h3><p>数据依据：{{ topic.count }} 个事件。</p><p>{{ topic.work }}</p></article>
-              <p v-if="!activeReport.topics.length">该统计窗口暂无达到展示门槛的议题。</p>
+        <section v-else-if="path === '/staff/reports'" class="archive-workspace">
+          <div class="report-grid">
+            <aside class="card report-index" aria-labelledby="report-index-title">
+              <div class="work-section-header"><h2 id="report-index-title">简报存档</h2><span>{{ insights.reports.length }} 期</span></div>
+              <ol><li v-for="(report, index) in insights.reports" :key="report.start">
+                <button type="button" :aria-pressed="index === period" @click="period = index">
+                  <strong>{{ index === 0 ? '本周研判简报' : report.start + ' 起 · 历史简报' }}</strong>
+                  <span>{{ timeRange(report) }}</span>
+                </button>
+              </li></ol>
+            </aside>
+            <div class="report-main">
+              <section class="card report-chart" aria-labelledby="report-chart-title">
+                <div class="toolbar"><div><h2 id="report-chart-title">最近四个统计周</h2><p class="trend-subtitle">未达到门槛的周期留空，不当作零</p></div>
+                  <label class="sr-only" for="weekly-topic">趋势议题</label><select id="weekly-topic" v-model="topicFilter"><option value="">全部议题</option><option v-for="name in topicOptions" :key="name">{{ name }}</option></select></div>
+                <Trend v-if="values.some(value => value !== null)" :labels="labels" :values="values" />
+                <div v-else class="empty-trend"><div class="empty-trend-plot" aria-hidden="true"></div><p class="empty-trend-label" role="status">暂无可展示的周趋势。</p></div>
+              </section>
+              <article class="card report-brief">
+                <header><p class="eyebrow">{{ timeRange(activeReport) }}</p><h2>{{ period === 0 ? '本周工作参考' : '历史工作参考' }}</h2></header>
+                <ul v-if="activeReport.topics.length"><li v-for="topic in activeReport.topics" :key="topic.topic"><h3>{{ topic.topic }}</h3><p>{{ topic.work }}</p></li></ul>
+                <p v-else>该统计窗口暂无达到展示门槛的议题。</p>
+              </article>
             </div>
           </div>
         </section>
-        <section v-else-if="path === '/staff/definitions'" class="two-columns wide-left">
-          <div class="card"><h2>来源清单与使用范围</h2><table><thead><tr><th>来源类型</th><th>数据用途</th><th>计数方式</th></tr></thead><tbody><tr v-for="row in insights.definitions" :key="row[0]"><td v-for="cell in row" :key="cell">{{ cell }}</td></tr></tbody></table></div>
-          <div class="card"><h2>如何读统计数据</h2><p>按合格事件计数，分来源去重，事件数不等于人数。</p><p>对比使用同一星期范围及来源覆盖。单独展示门槛为 {{ insights.threshold }} 个事件。</p></div>
-          <div class="card"><h2>当前会话访问范围</h2><p>{{ profile.department }} ／ {{ profile.position || '教师' }}</p><p>可查看本院聚合数据和符合本人岗位权限的现行资料。</p></div>
-          <div class="card"><h2>口径维护</h2><p>来源和授权由归口部门登记。来源变化时暂停显示环比。</p></div>
+        <section v-else-if="path === '/staff/definitions'" class="method-workspace">
+          <section class="card method-sources" id="method-sources" aria-labelledby="method-title">
+            <div class="work-section-header"><h2 id="method-title">来源清单与使用范围</h2><span>{{ insights.definitions.length }} 类来源</span></div>
+            <table><thead><tr><th scope="col">来源类型</th><th scope="col">数据用途</th><th scope="col">计数方式</th></tr></thead><tbody><tr v-for="row in insights.definitions" :key="row[0]"><th scope="row">{{ row[0] }}</th><td v-for="(cell, i) in row.slice(1)" :key="i">{{ cell }}</td></tr></tbody></table>
+          </section>
+          <aside class="card method-rules" aria-label="统计规则与访问范围">
+            <h2>如何读统计数据</h2>
+            <ol><li><strong>按事件计数</strong><p>分来源去重，事件数不等于人数。</p></li>
+              <li><strong>达到门槛后单独展示</strong><p>至少 {{ insights.threshold }} 个合格事件才单独展示。</p></li>
+              <li><strong>同口径才比较</strong><p>按同一星期范围对比，来源覆盖变化时不显示环比。</p></li>
+            </ol>
+            <h2>当前会话访问范围</h2><p>{{ profile.department }} ／ {{ profile.position || '教师' }}</p>
+            <p>来源和授权由归口部门登记。</p>
+          </aside>
         </section>
       </template>
     </main>
@@ -356,6 +393,80 @@ onMounted(async () => {
   .staff-banner .button + .button { margin-left: 0; }
 }
 
+/* Each route has one primary surface; the sidebar only navigates. */
+.staff-content .ask-workspace {
+  max-width: 920px; min-height: min(570px, calc(100dvh - 230px)); margin-inline: auto;
+  display: flex; flex-direction: column; gap: 10px; padding: clamp(14px, 2vw, 28px);
+}
+.ask-scope { align-self: end; max-width: 100%; padding: 5px 9px; border-radius: 7px; background: #edf4fc; color: #2b5075; font-size: .78rem; }
+.ask-scope > summary { cursor: pointer; min-height: 29px; padding-top: 4px; }
+.ask-scope p { max-width: 38ch; padding: 4px 3px; }
+.ask-workspace :deep(.ask-card) { flex: 1; background: transparent; }
+.ask-workspace :deep(.ask-welcome) { border: 0; max-width: 590px; margin: auto; padding: 20px 4px; }
+.ask-workspace :deep(.ask-welcome h2) { font-size: 1.2rem; }
+.ask-workspace :deep(.ask-welcome .chip) { border: 1px solid #d8e6f7; background: #f0f6fd; }
+.ask-workspace :deep(.ask-form) { margin-top: auto; border-color: #b9cfe4; background: #f8fbff; }
+.ask-workspace :deep(.answer-card) { box-shadow: none; }
+
+.document-grid, .report-grid, .method-workspace { display: grid; gap: 14px; align-items: start; }
+.document-grid, .report-grid { grid-template-columns: minmax(215px, .95fr) minmax(0, 2.25fr); }
+.method-workspace { grid-template-columns: minmax(0, 2.15fr) minmax(245px, 1fr); }
+.document-grid > *, .report-grid > *, .method-workspace > * { min-width: 0; }
+.work-section-header { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.work-section-header span { flex: none; color: var(--muted); font-size: .76rem; }
+.document-filters { display: grid; grid-template-columns: minmax(0,1fr); gap: 6px; margin-top: 12px; }
+.document-filters input, .document-filters select { width: 100%; font-size: .84rem; }
+.document-list, .report-index ol, .report-brief ul { padding: 0; list-style: none; }
+.document-list li + li, .report-index li + li { margin-top: 4px; }
+.document-list button, .report-index button {
+  display: grid; gap: 2px; width: 100%; min-height: 48px; padding: 8px 9px; text-align: left;
+  border: 1px solid transparent; border-radius: 7px; background: #f5f8fc; color: #233f5d;
+  overflow-wrap: anywhere;
+}
+.document-list button:hover, .report-index button:hover { background: #eaf2fc; }
+.document-list button[aria-pressed="true"], .report-index button[aria-pressed="true"] { border-color: #bdd3ec; background: #e8f1fb; }
+.document-list strong, .report-index strong { font-size: .83rem; }
+.document-list span, .report-index span { color: #536c87; font-size: .73rem; }
+.staff-content .document-reader { padding: clamp(15px, 2.7vw, 37px); border-top: 3px solid #336a9f; min-height: 330px; }
+.document-reader header { padding-bottom: 12px; border-bottom: 1px solid #e1eaf3; }
+.document-reader header h2 { font-size: clamp(1.15rem, 2vw, 1.6rem); margin-block: 4px; overflow-wrap: anywhere; }
+.document-reader header p:last-child, .reader-meta { color: #4a647f; font-size: .81rem; }
+.reader-meta { margin: 0; padding: 10px 12px; border-radius: 7px; background: #f3f7fc; grid-template-columns: auto minmax(0,1fr); overflow-wrap: anywhere; }
+.reader-body { padding: 7px 0 16px; line-height: 1.75; }
+.reader-empty { display: grid; justify-items: center; align-content: center; gap: 8px; color: #4f6880; }
+.reader-empty .ui-icon { width: 26px; height: 26px; }
+.document-index .work-section-header h2, .report-index .work-section-header h2 { font-size: .94rem; }
+
+.topic-rank { width: 100%; margin-top: 16px; font-variant-numeric: tabular-nums; }
+.topic-rank th:first-child { width: 55%; }
+.topic-rank td:first-child a { font-weight: 700; }
+.topic-rank td { vertical-align: middle; }
+.rank-bar { height: 6px; overflow: hidden; background: #eaf1fa; border-radius: 20px; margin-block: 6px 2px; }
+.rank-bar span { display: block; height: 100%; background: #4077ad; border-radius: 20px; }
+.topic-rank .selected { background: #eef5fd; }
+
+.report-main { display: grid; gap: 13px; }
+.staff-content .report-chart { border-top: 3px solid #305f96; }
+.report-chart .toolbar { align-items: start; }
+.report-chart .toolbar select { margin-left: auto; font-size: .8rem; }
+.report-chart :deep(.trend) { width: 100%; min-width: 0; overflow: hidden; height: clamp(190px, 29dvh, 290px); }
+.report-brief ul li { padding: 10px 0; border-top: 1px solid #dce7f1; }
+.report-brief ul li p { margin-top: 4px; color: #3c5873; }
+.method-workspace { align-items: stretch; }
+.staff-content .method-sources { border-top: 3px solid #336a9f; }
+.method-sources tbody th { background: transparent; color: #284a6b; font-size: .84rem; text-align: left; }
+.method-sources tbody td { color: #3d556e; font-size: .85rem; }
+.method-rules { background: #f8fbff; }
+.method-rules ol { margin: 12px 0; padding-inline-start: 20px; }
+.method-rules li { padding-left: 3px; font-size: .84rem; }
+.method-rules li + li { margin-top: 9px; }
+.method-rules p { color: #4f6881; font-size: .8rem; }
+.method-rules h2:not(:first-child) { padding-top: 12px; border-top: 1px solid #e0eaf4; font-size: .91rem; }
+@media (max-width: 850px) {
+  .document-grid, .report-grid, .method-workspace { grid-template-columns: minmax(0,1fr); }
+  .document-list, .report-index ol { max-height: 220px; overflow-y: auto; }
+  .staff-content .ask-workspace { min-height: 365px; }
+}
 .teacher-account { position: relative; z-index: 3; margin-left: auto; }
 .teacher-account summary { display: flex; align-items: center; gap: 7px; border-radius: 8px; min-height: 39px; padding: 4px 7px; color: #eaf4ff; cursor: pointer; list-style: none; }
 .teacher-account summary::-webkit-details-marker { display: none; }
