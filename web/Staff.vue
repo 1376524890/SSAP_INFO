@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import TeacherAsk from './TeacherAsk.vue'
-import Trend from './Trend.vue'
 import Icon from './Icon.vue'
 import { api, params, route, type Insights, type Material, type Profile, type Topic } from './api'
+
+const Trend = defineAsyncComponent(() => import('./Trend.vue'))
+const MaterialReview = defineAsyncComponent(() => import('./MaterialReview.vue'))
 
 const props = defineProps<{profile: Profile}>()
 defineEmits<{logout: []; switchSpace: [role: Profile['role']]}>()
@@ -46,6 +48,7 @@ const menu = [
 const page = menu.find(item => item.path === path)
 const methodLink = '/staff/reports?view=method#statistical-method'
 const askPage = path === '/staff/ask'
+const reviewPage = path === '/staff/materials' && params.get('view') === 'review'
 const desktopWorkspace = askPage || path === '/staff/materials' || path === '/staff/reports'
 const insights = ref<Insights>()
 const library = ref<Material[]>()
@@ -59,7 +62,7 @@ const activeReport = computed(() => insights.value?.reports[period.value])
 const selectedTopic = computed(() => activeReport.value?.topics.find(topic => topic.topic === params.get('name')))
 const preview = computed(() => topicFilter.value
   ? activeReport.value?.topics.find(topic => topic.topic === topicFilter.value)
-  : activeReport.value?.topics[0])
+  : visibleTopics.value[0])
 const categories = ['政策', '办事指引', '工作资料', '活动', '官方入口']
 const matches = computed(() => (library.value ?? []).filter(item => (!category.value || category.value === item.category)
   && [item.title, item.publisher, ...item.keywords].some(value => value.toLowerCase().includes(filter.value.trim().toLowerCase()))))
@@ -72,14 +75,24 @@ const chartReports = computed(() => [...(insights.value?.reports ?? [])].reverse
 const labels = computed(() => chartReports.value.map(report => report.start.slice(5)))
 const values = computed(() => chartReports.value.map(report =>
   topicFilter.value ? report.topics.find(topic => topic.topic === topicFilter.value)?.count ?? null : report.total || null))
-const weeklyMax = computed(() => Math.max(1, ...(activeReport.value?.topics ?? []).map(topic => topic.count)))
+const visibleTopics = computed(() => [...(activeReport.value?.topics ?? [])].sort((a, b) => b.count - a.count))
+const comparison = computed(() => {
+  const item = preview.value
+  if (!item) return []
+  // change is computed by the API using the same weekday and source coverage.
+  // Do not subtract totals across reports or infer an undisclosed prior count.
+  const prior = item.change === null ? null : item.count - item.change
+  return [{label: '上周同期', value: prior}, {label: '本周同期', value: item.count}]
+})
+const comparisonMax = computed(() => Math.max(1, ...comparison.value.map(bar => bar.value ?? 0)))
+const share = (count: number) => activeReport.value?.total ? count / activeReport.value.total * 100 : 0
 const topicOptions = computed(() => [...new Set(insights.value?.reports.flatMap(report => report.topics.map(topic => topic.topic)))])
 const detailUrl = (name: string) => route('/staff/topic', {name})
 const askUrl = (q: string) => route('/staff/ask', {q})
 
 onMounted(async () => {
   try {
-    if (path === '/staff/materials') library.value = await api<Material[]>('/api/staff/materials')
+    if (path === '/staff/materials' && !reviewPage) library.value = await api<Material[]>('/api/staff/materials')
     if (props.profile.insights && !['/staff/materials', '/staff/ask'].includes(path)) {
       insights.value = await api<Insights>('/api/staff/insights')
       if (path === '/staff/reports' && params.get('view') === 'method') {
@@ -133,7 +146,12 @@ onMounted(async () => {
       <p v-if="error" role="alert" class="notice">{{ error }}</p>
       <TeacherAsk v-if="askPage" :profile="profile" />
       <section v-else-if="path === '/staff/materials'" class="document-workspace">
-        <div class="document-grid">
+        <nav class="material-tabs" aria-label="工作资料库视图">
+          <a href="/staff/materials" :aria-current="!reviewPage ? 'page' : undefined">已发布资料</a>
+          <a href="/staff/materials?view=review" :aria-current="reviewPage ? 'page' : undefined">待审核</a>
+        </nav>
+        <MaterialReview v-if="reviewPage" />
+        <div v-else class="document-grid">
           <section class="card document-index" aria-labelledby="document-index-title">
             <div class="work-section-header"><h2 id="document-index-title">资料检索结果</h2><span v-if="library">{{ matches.length }} 份</span></div>
             <div class="document-filters">
@@ -181,23 +199,36 @@ onMounted(async () => {
           </dl>
           <div class="two-columns wide-left dashboard-grid">
             <div class="dashboard-feed" tabindex="0" role="region" aria-label="本周议题分布与重点议题">
-              <div class="card trend-panel"><div class="toolbar">
-                <div><h2>本周议题分布</h2><p class="trend-subtitle">只列达到展示门槛的本周议题 · 按事件数</p></div>
-                <label class="sr-only" for="dashboard-topic">选择观察议题</label>
-                <select id="dashboard-topic" v-model="topicFilter"><option value="">全部议题</option><option v-for="topic in activeReport.topics" :key="topic.topic">{{ topic.topic }}</option></select>
-              </div>
-                <table v-if="activeReport.topics.length" class="topic-rank">
-                  <thead><tr><th scope="col">议题与分布</th><th scope="col">事件数</th><th scope="col">较上周</th></tr></thead>
-                  <tbody><tr v-for="topic in activeReport.topics" :key="topic.topic" :class="{ selected: preview?.topic === topic.topic }">
-                    <td><a :href="detailUrl(topic.topic)">{{ topic.topic }}</a><div class="rank-bar" aria-hidden="true"><span :style="{width: (topic.count / weeklyMax * 100) + '%'}"></span></div></td>
-                    <td>{{ topic.count }}</td><td>{{ formatChange(topic) }}</td>
-                  </tr></tbody>
-                </table>
-                <div v-else class="empty-trend">
-                  <div class="empty-trend-plot" aria-hidden="true"></div>
-                  <div class="empty-trend-label"><Icon name="trend" /><p class="empty" role="status">本周暂无达到展示门槛的议题。</p></div>
+              <div class="card trend-panel">
+                <header class="board-title">
+                  <div><p class="eyebrow">本周观察 · 同期对比</p><h2>本周议题分布</h2></div>
+                  <div class="board-select"><label for="dashboard-topic">选择观察议题</label>
+                    <select id="dashboard-topic" v-model="topicFilter"><option value="">最多事件议题</option><option v-for="topic in visibleTopics" :key="topic.topic">{{ topic.topic }}</option></select>
+                  </div>
+                </header>
+                <figure v-if="preview" class="board-compare" aria-labelledby="compare-caption">
+                  <figcaption id="compare-caption"><strong>{{ preview.topic }}</strong><span>{{ preview.change === null ? '暂无可比同期' : formatChange(preview) + ' 个事件' }}</span></figcaption>
+                  <div v-for="(bar, i) in comparison" :key="bar.label" class="board-bar" :class="{'is-current': i === 1}">
+                    <span>{{ bar.label }}</span><span class="board-track" aria-hidden="true"><i v-if="bar.value !== null" :style="{width: (bar.value / comparisonMax * 100) + '%'}"></i></span>
+                    <strong>{{ bar.value === null ? '不可比' : bar.value }}</strong>
+                  </div>
+                  <p>同星期范围 · 以事件计数。不可比数据留空。</p>
+                </figure>
+                <div v-else class="board-compare board-empty" role="status">本周暂无达到展示门槛的议题。</div>
+                <div class="board-table-wrap">
+                  <table class="topic-rank">
+                    <caption class="sr-only">本周议题明细</caption>
+                    <thead><tr><th scope="col">议题</th><th scope="col">事件数</th><th scope="col">展示占比</th><th scope="col">较上周同期</th></tr></thead>
+                    <tbody><tr v-for="topic in visibleTopics" :key="topic.topic" :class="{ selected: preview?.topic === topic.topic }">
+                      <th scope="row"><a class="board-topic" :href="detailUrl(topic.topic)">{{ topic.topic }}</a></th>
+                      <td>{{ topic.count }}</td>
+                      <td><span class="rank-bar" aria-hidden="true"><span :style="{width: share(topic.count) + '%'}"></span></span>{{ share(topic.count).toFixed(1) }}%</td>
+                      <td>{{ formatChange(topic) }}</td>
+                    </tr>
+                    <tr v-if="!visibleTopics.length"><td colspan="4">暂无可展示数据</td></tr></tbody>
+                  </table>
                 </div>
-                <p class="muted chart-note">完整周趋势在「周报与趋势」查看。</p>
+                <footer class="board-footer"><span>占比以本期纳入展示的事件为分母。</span><a href="/staff/reports">查看跨周趋势 ›</a></footer>
               </div>
             </div>
             <aside class="card topic-focus">
@@ -251,7 +282,7 @@ onMounted(async () => {
             </aside>
             <div class="report-main">
               <section class="card report-chart" aria-labelledby="report-chart-title">
-                <div class="toolbar"><div><h2 id="report-chart-title">最近四个统计周</h2><p class="trend-subtitle">未达到门槛的周期留空，不当作零</p></div>
+                <div class="toolbar"><div><h2 id="report-chart-title">最近四个统计周</h2><p class="trend-subtitle">未达到门槛的周期留空，不当作零；本周为截至统计日的累计。</p></div>
                   <label class="sr-only" for="weekly-topic">趋势议题</label><select id="weekly-topic" v-model="topicFilter"><option value="">全部议题</option><option v-for="name in topicOptions" :key="name">{{ name }}</option></select></div>
                 <Trend v-if="values.some(value => value !== null)" :labels="labels" :values="values" />
                 <div v-else class="empty-trend"><div class="empty-trend-plot" aria-hidden="true"></div><p class="empty-trend-label" role="status">暂无可展示的周趋势。</p></div>
@@ -379,10 +410,9 @@ onMounted(async () => {
 .focus-actions .focus-action { min-height: 33px; justify-content: space-between; padding: 4px 8px; border-radius: 7px; background: #eaf2fb; }
 .focus-actions .focus-action:hover { background: #dfebf8; }
 @media (min-width: 851px) {
-  .staff-content .dashboard-grid { block-size: max(340px, calc(100dvh - 350px)); align-items: stretch; }
-  .dashboard-feed { min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-gutter: stable; padding: 1px 5px 1px 1px; }
-  .staff-content .dashboard-feed :deep(.trend) { height: clamp(160px, 22dvh, 230px); }
-  .staff-content .dashboard-grid .topic-focus { height: 100%; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; overscroll-behavior: contain; }
+  .staff-content .dashboard-grid { grid-template-columns: minmax(0, 2.15fr) minmax(230px, 1fr); align-items: start; }
+  .dashboard-feed { min-width: 0; }
+  .staff-content .dashboard-grid .topic-focus { align-self: start; }
   .topic-focus .focus-actions { margin-top: 13px; }
 }
 @media (max-width: 850px) {
@@ -457,10 +487,10 @@ onMounted(async () => {
 .document-index .work-section-header h2, .report-index .work-section-header h2 { font-size: .94rem; }
 
 .topic-rank { width: 100%; margin-top: 16px; font-variant-numeric: tabular-nums; }
-.topic-rank th:first-child { width: 55%; }
+.topic-rank th:first-child { width: 39%; }
 .topic-rank td:first-child a { font-weight: 700; }
 .topic-rank td { vertical-align: middle; }
-.rank-bar { height: 6px; overflow: hidden; background: #eaf1fa; border-radius: 20px; margin-block: 6px 2px; }
+.rank-bar { display: inline-block; width: clamp(22px, 5vw, 70px); vertical-align: middle; height: 5px; overflow: hidden; background: #eaf1fa; border-radius: 20px; margin-inline-end: 6px; }
 .rank-bar span { display: block; height: 100%; background: #4077ad; border-radius: 20px; }
 .topic-rank .selected { background: #eef5fd; }
 
@@ -468,7 +498,7 @@ onMounted(async () => {
 .staff-content .report-chart { border-top: 3px solid #305f96; }
 .report-chart .toolbar { align-items: start; }
 .report-chart .toolbar select { margin-left: auto; font-size: .8rem; }
-.report-chart :deep(.trend) { width: 100%; min-width: 0; overflow: hidden; height: clamp(190px, 29dvh, 290px); }
+.report-chart :deep(.trend) { width: 100%; min-width: 0; overflow: hidden; height: clamp(205px, 32dvh, 320px); }
 .report-brief ul li { padding: 10px 0; border-top: 1px solid #dce7f1; }
 .report-brief ul li p { margin-top: 4px; color: #3c5873; }
 @media (max-width: 850px) {
@@ -494,4 +524,32 @@ onMounted(async () => {
   .teacher-account .account-panel { right: -55px; }
 }
 @media (max-width: 359px) { .teacher-account .account-avatar { display: none; } }
+
+.material-tabs { display:flex; gap:6px; margin:0 0 12px; flex:none; }
+.material-tabs a { padding:8px 13px; border:1px solid #dae5f0; border-radius:7px; background:#fff; color:#334f69; font-size:.84rem; text-decoration:none; }
+.material-tabs a[aria-current="page"] { color:#174879; background:#e7f0fb; border-color:#a7c3e0; font-weight:700; }
+.staff-content .trend-panel { display:grid; gap:15px; min-height:clamp(385px,56dvh,520px); align-content:start; }
+.board-title { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; column-gap:16px; row-gap:8px; }
+.board-title .eyebrow { margin:0; color:#496989; font-size:.69rem; }.board-title h2 { margin:.25rem 0 0; }
+.board-select { display:flex; align-items:center; gap:6px; color:#405f7a; font-size:.76rem; }
+.board-select select { margin:0; max-width:min(210px,52vw); }
+.board-compare { margin:0; border:1px solid #dbe7f4; border-radius:9px; background:linear-gradient(120deg,#edf5fd,#f7faff); padding:clamp(11px,1.5vw,20px); }
+.board-compare figcaption { display:flex; justify-content:space-between; align-items:baseline; flex-wrap:wrap; gap:3px 8px; margin-bottom:10px; color:#163963; }
+.board-compare figcaption strong { font-size:1.18rem; }.board-compare figcaption span { color:#285681; font-size:.83rem; font-weight:650; }
+.board-bar { display:grid; grid-template-columns:60px minmax(0,1fr) 3.4rem; align-items:center; gap:8px; margin:8px 0; color:#3c5877; font-size:.78rem; }
+.board-bar strong { text-align:right; font-variant-numeric:tabular-nums; }
+.board-track { min-width:0; height:15px; border-radius:4px; background:#e3edf8; overflow:hidden; }
+.board-track i { display:block; height:100%; border-radius:4px; background:#91afd0; }
+.is-current .board-track i { background:linear-gradient(90deg,#2a5e98,#407cb7); }.is-current strong { color:#174b7e; }
+.board-compare p { font-size:.73rem; color:#486482; margin:6px 0 0; }.board-empty { min-height:134px; display:grid; place-content:center; color:#405f7a; }
+.board-table-wrap { overflow-x:auto; min-width:0; }.board-table-wrap .topic-rank { margin-top:0; }
+.board-table-wrap .topic-rank tbody th { background:none; }
+.board-topic { padding:4px 2px; color:#214f7b; border:0; background:transparent; font-weight:700; text-align:left; }
+.board-topic:hover { text-decoration:underline; }
+.board-footer { display:flex; justify-content:space-between; gap:4px 10px; flex-wrap:wrap; border-top:1px solid #e5edf6; padding-top:8px; color:#4e657e; font-size:.76rem; }
+@media (max-width:550px) {
+  .staff-content .trend-panel { min-height:0; gap:10px; }
+  .dashboard-feed th,.dashboard-feed td { padding:5px 3px; font-size:.72rem; }
+  .rank-bar { display:none; }
+}
 </style>
