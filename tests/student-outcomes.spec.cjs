@@ -38,7 +38,7 @@ test('学生单对话：澄清接续、缺项、同范围冲突、撤回旧依�
   })
   await page.goto(base + '/login')
   await page.getByLabel('学号／工号').fill('student01')
-  await page.getByLabel('密码').fill(process.env.STUDENT_DEMO_PASSWORD)
+  await page.getByLabel('密码', {exact: true}).fill(process.env.STUDENT_DEMO_PASSWORD)
   await page.getByRole('button', {name:'登录',exact:true}).click()
   await expect(page.getByLabel('输入问题')).toBeVisible()
 

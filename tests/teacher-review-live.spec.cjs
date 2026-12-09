@@ -46,7 +46,7 @@ test('真实教师审核：退回、再提、同意；无索引时不能发布',
   const first = await submit('v1', '合成资料初稿，请携带申请表。')
   await page.goto(base + '/login')
   await page.getByLabel('学号／工号').fill(teacher)
-  await page.getByLabel('密码').fill(password)
+  await page.getByLabel('密码', {exact: true}).fill(password)
   await page.getByRole('button', { name: '登录', exact: true }).click()
   await expect(page).toHaveURL(base + '/staff/')
   await page.goto(base + '/staff/materials?view=review')

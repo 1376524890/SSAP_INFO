@@ -5,7 +5,7 @@ const attachment = (name, data) => ({headers: {'Content-Type': 'application/octe
 async function login(page, name){
   await page.goto(base + '/login')
   await page.getByLabel('学号／工号').fill(name)
-  await page.getByLabel('密码').fill(name === 'teacher01' ? process.env.TEACHER_DEMO_PASSWORD : process.env.STUDENT_DEMO_PASSWORD)
+  await page.getByLabel('密码', {exact: true}).fill(name === 'teacher01' ? process.env.TEACHER_DEMO_PASSWORD : process.env.STUDENT_DEMO_PASSWORD)
   await page.getByRole('button', {name: '登录', exact: true}).click()
   await expect(page).toHaveURL(base + (name === 'teacher01' ? '/staff/' : '/'))
 }

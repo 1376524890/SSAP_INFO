@@ -35,7 +35,7 @@ function operations(action, args = [], payload) {
 async function login(page, name) {
   await page.goto(base + '/login')
   await page.getByLabel('学号／工号').fill(name)
-  await page.getByLabel('密码').fill(passwords[name])
+  await page.getByLabel('密码', {exact: true}).fill(passwords[name])
   await page.getByRole('button', {name: '登录', exact: true}).click()
   await expect(page).toHaveURL(base + (name === 'teacher01' ? '/staff/' : '/'))
 }
@@ -97,7 +97,7 @@ test('未登录跳转，业务接口拒绝匿名请求，错误密码给出提�
   for (const path of ['/api/student/services', '/api/staff/materials', '/api/staff/insights', '/api/me'])
     expect((await request.get(base + path)).status()).toBe(401)
   await page.getByLabel('学号／工号').fill('student01')
-  await page.getByLabel('密码').fill('incorrect')
+  await page.getByLabel('密码', {exact: true}).fill('incorrect')
   await page.getByRole('button', {name: '登录', exact: true}).click()
   await expect(page.getByRole('alert')).toContainText('账号或密码错误')
 })
@@ -183,6 +183,34 @@ test('桌面双端占满窗口，学生手机直接打开输入框', async ({pag
   await page.setViewportSize({width: 768, height: 800})
   await expect(page.getByRole('navigation', {name: '教师工作台导航'})).toBeVisible()
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(768)
+})
+
+test('学生历史可展开、滚动、键盘关闭并加载指定对话', async ({page}) => {
+  const time = '2026-12-09T11:00:00Z'
+  await page.route('**/api/conversations', route => route.fulfill({json:
+    Array.from({length: 50}, (_, i) => ({id: 'history-' + i, updated_at: time}))}))
+  await page.route('**/api/conversations/history-0', route => route.fulfill({json: {
+    id: 'history-0',
+    turns: [{question: '之前的办理问题', answer: {
+      mode: 'generated', status: 'answered', answer: '### 办理说明\n1. 提交**申请表**。', sources: [],
+    }}],
+  }}))
+  await page.setViewportSize({width: 390, height: 844})
+  await login(page, 'student01')
+  const summary = page.locator('summary', {hasText:'历史对话'})
+  const list = page.getByRole('list', {name:'最近对话'})
+  await summary.click()
+  await expect(list.getByRole('button')).toHaveCount(50)
+  expect(await list.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true)
+  await page.keyboard.press('Escape')
+  await expect(list).toBeHidden()
+  await expect(summary).toBeFocused()
+  await summary.click()
+  await list.locator('[data-conversation-id="history-0"]').click()
+  await expect(list).toBeHidden()
+  await expect(page.getByText('之前的办理问题', {exact:true})).toBeVisible()
+  await expect(page.getByRole('heading', {name:'办理说明'})).toBeVisible()
+  await expect(page.getByLabel('输入问题')).toBeInViewport()
 })
 
 test('学生问答等待回复时保留下一问草稿，失败时可重试', async ({page}) => {
@@ -418,11 +446,14 @@ test('本人跨设备看历史，其他账号的读写删除被拒，撤回的�
   const mine = await (await same.request.get(base + '/api/conversations')).json()
   const id = mine[0].id
   const path = base + '/api/conversations/' + id
-  await expect(same.getByLabel('历史对话')).toBeVisible()
-  await same.getByLabel('历史对话').selectOption(id)
+  const openHistory = async () => {
+    await same.locator('summary', {hasText: '历史对话'}).click()
+    await same.locator('[data-conversation-id="' + id + '"]').click()
+  }
+  await openHistory()
   await expect(same.getByText(/PIN-DEMO-499/)).toBeVisible()
   await same.reload()
-  await same.getByLabel('历史对话').selectOption(id)
+  await openHistory()
   await expect(same.getByText('历史权限验证怎么办', {exact:true})).toBeVisible()
 
   const other = await browser.newPage()
@@ -433,7 +464,7 @@ test('本人跨设备看历史，其他账号的读写删除被拒，撤回的�
   ], ['history-other-student', otherSecret])
   await other.goto(base + '/login')
   await other.getByLabel('学号／工号').fill('history-other-student')
-  await other.getByLabel('密码').fill(otherSecret)
+  await other.getByLabel('密码', {exact: true}).fill(otherSecret)
   await other.getByRole('button', {name:'登录',exact:true}).click()
   await expect(other).toHaveURL(base + '/')
   expect(await (await other.request.get(base + '/api/conversations')).json()).toEqual([])
