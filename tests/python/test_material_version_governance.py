@@ -126,8 +126,10 @@ class GovernanceDatabaseTest(unittest.TestCase):
         knowledge = Knowledge("http://127.0.0.1/v1", "", uuid4())
         campus_indexing.queue_approved_review(self.db, knowledge, ["办事指引"])
         campus_indexing.next_job(self.db, knowledge)
-        self.db.execute("UPDATE campus_dify_index SET next_attempt=now()+interval '1 day' WHERE version_id=%s",
-                        (self.old_id,))
+        self.db.execute("""
+            UPDATE campus_dify_index SET next_attempt=now()+interval '1 day'
+            WHERE dataset_id=%s AND version_id<>%s
+        """, (str(knowledge.dataset), new_id))
         job = campus_indexing.next_job(self.db, knowledge)
         self.assertEqual(job["version_id"], new_id)
         self.assertTrue(campus_indexing.wanted(job))

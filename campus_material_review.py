@@ -421,6 +421,9 @@ def decide(db, account_id, ticket_id, item, knowledge):
         if item.relation in ("new_version", "supersede_pending") and not latest:
             raise HTTPException(422, "请选择已有可查版本的资料编号")
         agent_relation = row["version_evidence"].get("relation")
+        compared = row["version_evidence"].get("comparison_base_id")
+        if latest and compared and compared != latest[0] and not item.relation:
+            raise HTTPException(422, "比对后已有版本生效，请核对现行版本并修正资料关系，或退回后重新提交")
         if agent_relation == "new_material" and latest and not item.relation:
             raise HTTPException(422, "同编号已有现行版本，请修正关系或填写独立资料编号")
         if document != row["document"] and db.execute(
@@ -431,7 +434,7 @@ def decide(db, account_id, ticket_id, item, knowledge):
             correction = {"relation": item.relation, "original_relation": agent_relation,
                           "original_document": row["document"], "document": document, "reason": note,
                           "compared_with": latest[0] if latest else None, "compared_version": latest[1] if latest else None}
-            if latest and document != row["document"]:
+            if latest and (document != row["document"] or compared != latest[0]):
                 source = registered_source(db, values["source"], {"*"})
                 corrected = comparison(
                     {"document": document, "version": values["version"], "document_text": values["body"],

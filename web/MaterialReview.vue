@@ -269,7 +269,7 @@ onBeforeUnmount(() => { queueRequest?.abort(); detailRequest?.abort(); writeRequ
             <dl class="ticket-meta"><dt>旧版原文</dt><dd class="preserve">{{ change.old_evidence || '未提供' }}</dd>
               <dt>新版原文</dt><dd class="preserve">{{ change.new_evidence || '未提供' }}</dd></dl>
           </details>
-          <details v-if="ticket.version_evidence.paragraphs?.length" class="review-source">
+          <details v-if="ticket.version_evidence.compared_version && ticket.version_evidence.paragraphs?.length" class="review-source">
             <summary>查看正文段落比对</summary>
             <details v-for="(part, index) in ticket.version_evidence.paragraphs" :key="index" class="review-source">
               <summary>{{ paragraphNames[part.kind] }} · {{ Math.max(part.old.length, part.new.length) }} 段</summary>

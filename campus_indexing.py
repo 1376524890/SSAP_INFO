@@ -142,7 +142,7 @@ def synchronize(db, knowledge, job):
         update_index(db, job, document_id, False, 60, "Dify 文档已停用或归档")
         return
 
-    if not job["ready"] or not job["validity_tagged"]:
+    if not job["ready"] or not job["validity_tagged"] or (job["requested_by"] and job["valid"]):
         # Display dates remain ISO strings. Retrieval uses separate numeric day fields
         # because Dify compares time and number metadata as numbers.
         audience = job["audience_roles"] or []
