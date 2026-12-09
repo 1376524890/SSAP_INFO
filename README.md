@@ -11,7 +11,7 @@
 | Windows（PowerShell 或命令提示符） | `.\start.cmd` |
 | macOS / Linux | `./start.sh` |
 
-脚本检查 Python、Docker 和 Compose，按需创建 `.venv`，生成初始密码，构建镜像并等待应用与数据库通过健康检查。应用所需的 Python 和 Node.js 依赖由镜像构建过程安装。启动成功后访问 `http://localhost:8080/login`，登录后进入学生端或教师端。应用默认只监听本机。
+脚本检查 Python、Docker 和 Compose，按需创建 `.venv`，生成初始密码，构建镜像并等待应用与数据库通过健康检查。应用所需的 Python 和 Node.js 依赖由镜像构建过程安装。Python 依赖默认从 PyPI 安装；PyPI 访问缓慢时，在 `.env` 中把 `PIP_INDEX_URL` 设为镜像地址（如 `https://pypi.tuna.tsinghua.edu.cn/simple`）后重新运行启动脚本。启动成功后访问 `http://localhost:8080/login`，登录后进入学生端或教师端。应用默认只监听本机。
 
 重复运行启动脚本会使用已有的 `.env` 和数据库卷。运行 `docker compose down` 停止服务，数据库卷继续保存账号、资料和统计。
 

@@ -17,13 +17,14 @@
 | 公网 | `https://ssap.cyberpioneer.club` 当前 502 —— 公网实例**没有部署运行**，不是故障。验收一律在本机真实环境做，公网结果单独记 |
 | Docker | 需要 `sudo -n docker`（socket 权限） |
 
-**两个 Compose 网络互不相通**：`ssap_info_default` 与 `ssap_qa_dify_default` 是独立 bridge。FastAPI 容器要调 Dify、Dify 的 HTTP 节点要回调 FastAPI，必须：
+**两个 Compose 网络互不相通**：`ssap_info_default` 与 `ssap_qa_dify_default` 是独立 bridge。FastAPI 容器要调 Dify、Dify 的 HTTP 节点要回调 FastAPI，app 容器必须同时在两个网络里。
 
-```bash
-sudo docker network connect ssap_qa_dify_default ssap_info-app-1
-```
-
-- **每次 `docker compose up -d --build app` 后都要重做这一步**（容器重建会丢网络）。
+- **带 `DIFY_DEPLOY_CONFIG` 时，平台只用 `./start.sh` 启动或更新**（2026-12-09 实测）。`scripts/dify_deploy.py` 自己生成 compose override，把 app 容器接入 Dify 网络，并通过环境变量传入 DIFY_* 配置。
+- **不要用裸 `docker compose up` 重建 app**：那样只有 `compose.yaml` + `.env`，网络要手工重连；而且 `.env` 里的 `DIFY_DATASETS`、`DIFY_DATASET_ID` 一旦与知识库 Key 的授权范围对不上，索引循环每次同步都报 `Dify GET /documents: HTTP 403`（2026-12-09 实测：两小时 2073 行；已发布的资料不受影响，但新审核通过的资料会一直停在待生效，因为 `activate_version` 只在同步成功时执行）。判断方法：`docker inspect` 的 `com.docker.compose.project.config_files` 标签里应有 `.state.json.compose.json`。
+- 只有确实用裸 compose 启动过，才需要手工接入网络：
+  ```bash
+  sudo docker network connect ssap_qa_dify_default ssap_info-app-1
+  ```
 - FastAPI 在 Dify 网络里的 IP 固定为 `172.31.250.17`（只要不换子网）。
 - Dify 的 HTTP 节点走 `ssrf_proxy`，私有网段默认被拒。要把 FastAPI IP 加进白名单：
   ```bash
@@ -55,10 +56,12 @@ sudo docker network connect ssap_qa_dify_default ssap_info-app-1
 
 ## 4. FastAPI 侧要点
 
-- **`campus.sql` 的顺序陷阱**：`campus_versions` 的 CHECK 迁移（`DO $$ ... ALTER TABLE`）必须放在 `CREATE TABLE campus_versions` **之后**。放在前面 → 干净 DB（CI）上表不存在直接崩（`exited (3)`），本地已有表的库却测不出来。**任何 schema 改动都要用干净库验一次**：`sudo docker compose down -v && sudo docker compose up -d`。
+- **`campus.sql` 的顺序陷阱**：`campus_versions` 的 CHECK 迁移（`DO $$ ... ALTER TABLE`）必须放在 `CREATE TABLE campus_versions` **之后**。放在前面 → 干净 DB（CI）上表不存在直接崩（`exited (3)`），本地已有表的库却测不出来。**任何 schema 改动都要用干净库验一次**：`sudo docker compose down -v && sudo docker compose up -d`（只在测试实例上这样做；正式实例的 `ssap_info_feedback` 卷不能删）。
 - 改了 `build_graphs.py` 之后**必须重新渲染 DSL**：`cd dify/apps && python3 render_dsl.py`，否则 `.app.yaml` 和图脱节。
 
-- `.env` 由 `compose.yaml` 的 `${VAR:-}` 读取；**改 `.env` 后必须 `docker compose up -d app`**（重建容器）才生效，热重启不够。
+- `.env` 由 `compose.yaml` 的 `${VAR:-}` 读取；**改 `.env` 后必须重建容器**才生效，热重启不够。带 `DIFY_DEPLOY_CONFIG` 时用 `./start.sh`（它会按新配置重建 app）。
+- **镜像构建的 pip 源**：`PIP_INDEX_URL`（写在 `.env`，默认 PyPI，`compose.yaml` 传给 Dockerfile）。这台机器直连 PyPI 很慢：Pillow 的索引页 1.9 MB 要 43 秒，`requirements.txt` 一变、pip 层缓存失效，构建就以 `No matching distribution found for Pillow` 失败（2026-12-09 实测，262 秒后失败）；7897 代理更慢。设为 `https://pypi.tuna.tsinghua.edu.cn/simple` 后同一层 20 秒装完（同日实测）。Docker 构建内部无法从外部注入 pip 配置，所以只能走构建参数。
+- **不要在正式的 app 容器里跑 `tests/python`**：其中的数据库用例直接写 `DATABASE_URL` 指向的库，靠 CI 用一次性数据库兜底。2026-12-09 在正式容器里跑过一次：数据行随事务回滚了，但 `accounts`、`campus_versions` 的自增序列被占用（跳号，无害）。要本地跑就指向一次性数据库。
 - `DIFY_CHAT_BASE_URL` 有值但 `DIFY_*_CHAT_KEY` 为空 → 启动直接报错（设计如此）。CI 故意不配置。
 - `DEMO_ACCOUNTS_ENABLED=true` 是 CI/本机专用开关；`/api/dev/*` 端点只在它为 true 时存在。
 - 演示账号 `student01` / `teacher01`，密码在 `.env`（`scripts/init_accounts.py` 生成，≥12 位）。
@@ -75,7 +78,7 @@ sudo docker exec ssap_info-app-1 python scripts/register_fixtures.py --status   
 ```
 
 - `campus_indexing` 把它们写进 5 个分类知识库（`DIFY_DATASETS` 按类别映射），元数据 `ssap_version`（marker，用于权限检索）+ `ssap_version_id`（平台 bigint，检索工具返回它）。
-- 知识库里**同时存在**旧的合成文档（`service-internship-certificate.md`，无元数据）和新索引文档（`ssap-<marker>`）。旧的 `version_id` 为空会被校验节点丢弃；可以清理但不影响正确性。
+- 手建的旧知识库（带无元数据的 `service-internship-certificate.md` 之类旧合成文档）已于 2026-12-09 清理；现在只有部署脚本管理的 5 个库，里面都是带元数据的 `ssap-<marker>` 文档。
 - 平台类别新增了 `就业实习`（`campus.sql` 用 `DO $$ ... ALTER TABLE` 幂等放宽 CHECK）。
 
 ## 6. 验证链路（真实 Dify）
@@ -94,7 +97,20 @@ with identity.connect() as db:
 - FastAPI 侧结果日志：`logger.info("dify_turn role=... route=... status=... agent=... elapsed=...")` + `campus_audit` 表 `dify_turn` 行。**不含问题文本**。
 - Agent 节点失败走 `fail-branch` → Code 节点输出 `unavailable`，不会整轮崩。
 
-## 7. 已知未完成（PR #12 Draft）
+## 7. 当前状态与未完成（2026-12-09）
 
-- 教师问答 Agent、信息 Agent、态势研判 Agent 及其工具：图在 `build_graphs.py`，**未在 Dify 上创建**。
-- 30 次真实 DeepSeek 请求、四条业务链路端到端、DSL 导出、文档刷新。
+- PR #12、#17、#18、#19 已合并。`./start.sh` 的部署脚本按 `dify/deploy/manifest.yml` 创建并维护 5 个知识库、15 个 Skill、4 个 Roster Agent（学生问答 / 教师问答 / 态势研判 / 信息）、8 个应用和 4 个 Workflow Tool——教师问答、信息、态势研判三个 Agent 都已在 Dify 上创建。工作区与清单一一对应；手建的旧知识库和同名旧 Skill 已在 2026-12-09 清理。
+- **信息 Agent 的轮次上限要手工打 Dify 运行时补丁，`./start.sh` 不做这一步。** 说明见 `dify/reports/material-version-governance.md`。这台机器上已于 2026-12-09 23:54 打上（`deploy/.env` 里有 `SSAP_DIFY_RUNTIME_DIR`）：
+
+  ```bash
+  cd /home/marktom/ssap-qa-dify/deploy
+  sudo docker compose -p ssap_qa_dify -f docker-compose.yaml -f compose.qa.yaml \
+    -f "$SSAP_DIFY_RUNTIME_DIR/compose.yaml" --env-file .env \
+    up -d --no-deps --wait agent_backend api worker
+  ```
+
+  - 必须带 `-p ssap_qa_dify`（否则建出 `deploy-*` 容器）和 `--no-deps`（只重建这三个容器，不碰 ssrf_proxy、数据库等）。
+  - 之后若在这个目录用**不带** `agent-runtime/compose.yaml` 的命令 `up`，这三个容器会被官方镜像重建，补丁悄悄丢失。回滚同理：去掉第三个 `-f`，加 `--force-recreate`。
+  - `api` 的入口脚本先跑数据库迁移，约 70 秒后才开始监听，而健康检查的宽限期只有 30 秒，所以 `--wait` 可能报一次 unhealthy，等下一个检查周期即恢复（2026-12-09 实测）。
+- 打上后实测（2026-12-10）：教师提交一份改版资料，工单的运行记录显示「轮次数 3 · 模型调用 3 次 · 18.3 秒」，打补丁前这几项是「未报告」。**未验证**：真实运行达到轮次上限或超时的路径。
+- PR #19 自带测试的两处环境敏感问题（CI 里不显现）：`tests/python/test_material_version_governance.py` 的两个数据库用例在 `SSAP_STUDENT_DEPLOYMENT=1` 时失败（用例构造的 `Knowledge` 没有知识库映射）；`tests/teacher-review-live.spec.cjs` 的第二个用例假设发布是瞬时的，真实环境里要等索引校验（约 15 秒）。
