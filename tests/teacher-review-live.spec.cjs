@@ -111,7 +111,7 @@ test('教师查看地点变化并登记未来生效版本', async ({ page, reque
 
   await page.goto(base + '/login')
   await page.getByLabel('学号／工号').fill('teacher01')
-  await page.getByLabel('密码').fill(password)
+  await page.getByLabel('密码', {exact: true}).fill(password)
   await page.getByRole('button', { name: '登录', exact: true }).click()
   await expect(page).toHaveURL(base + '/staff/')
   await page.goto(base + '/staff/materials?view=review&ticket=' + ticketId)
