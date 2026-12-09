@@ -49,6 +49,7 @@ const menu = [
 const page = menu.find(item => item.path === path)
 const methodLink = '/staff/reports?view=method#statistical-method'
 const isDashboard = path === '/staff/'
+const reportsPage = path === '/staff/reports'
 const askPage = path === '/staff/ask'
 const reviewPage = path === '/staff/materials' && params.get('view') === 'review'
 const uploadPage = path === '/staff/materials' && params.get('view') === 'submit'
@@ -65,6 +66,14 @@ const filter = ref('')
 const category = ref('')
 const selectedDocument = ref('')
 const period = ref(0)
+const reportBrief = ref<HTMLElement>()
+async function selectReport(index: number) {
+  period.value = index
+  if (!window.matchMedia('(max-width: 850px)').matches) return
+  await nextTick()
+  reportBrief.value?.querySelector('h2')?.focus({preventScroll: true})
+  reportBrief.value?.scrollIntoView({block: 'start'})
+}
 const topicFilter = ref('')
 const activeReport = computed(() => insights.value?.reports[period.value])
 const selectedTopic = computed(() => activeReport.value?.topics.find(topic => topic.topic === params.get('name')))
@@ -133,20 +142,19 @@ async function loadLibrary() {
   finally { libraryLoading.value = false }
 }
 
+async function loadReports() {
+  await loadDashboard()
+  if (insights.value && params.get('view') === 'method') {
+    await nextTick()
+    document.getElementById('statistical-method')?.scrollIntoView({block: 'nearest'})
+  }
+}
+
 onMounted(async () => {
   if (path === '/staff/materials' && !reviewPage && !uploadPage) { await loadLibrary(); return }
   if (isDashboard) { await loadDashboard(); return }
-  try {
-    if (props.profile.insights && !['/staff/materials', '/staff/ask'].includes(path)) {
-      insights.value = await api<Insights>('/api/staff/insights')
-      if (path === '/staff/reports' && params.get('view') === 'method') {
-        await nextTick()
-        document.getElementById('statistical-method')?.scrollIntoView({block: 'nearest'})
-      }
-    }
-  } catch (failure) {
-    error.value = (failure as Error).message
-  }
+  if (reportsPage) { await loadReports(); return }
+  if (path === '/staff/topic') await loadDashboard()
 })
 </script>
 
@@ -187,7 +195,7 @@ onMounted(async () => {
         <h1>{{ path === '/staff/topic' ? '专题研判详情' : page?.title }}</h1>
         <p>{{ page?.detail || '查看议题证据、统计范围与工作参考。' }}</p>
       </div>
-      <p v-if="error && !isDashboard" role="alert" class="notice">{{ error }}</p>
+      <p v-if="error && !isDashboard && !reportsPage" role="alert" class="notice">{{ error }}</p>
       <TeacherAsk v-if="askPage" :profile="profile" />
       <section v-else-if="path === '/staff/materials'" class="document-workspace">
         <nav class="material-tabs" aria-label="工作资料库视图">
@@ -277,6 +285,50 @@ onMounted(async () => {
             <div class="placeholder-rows" aria-hidden="true"><i v-for="index in 3" :key="index"></i></div>
           </template>
         </div>
+      </section>
+      <section v-else-if="reportsPage" class="archive-workspace" aria-label="周报与趋势内容">
+        <section class="card report-chart" aria-labelledby="report-chart-title" :aria-busy="boardLoading">
+          <header class="report-chart-header">
+            <div><p class="eyebrow">跨周观察 · {{ profile.department || '当前授权范围' }}</p><h2 id="report-chart-title">最近四个统计周</h2></div>
+            <label v-if="insights && chartReports.length" class="report-filter" for="weekly-topic">
+              <span>趋势议题</span><select id="weekly-topic" v-model="topicFilter"><option value="">全部议题</option><option v-for="name in topicOptions" :key="name">{{ name }}</option></select>
+            </label>
+          </header>
+          <template v-if="error">
+            <div class="report-state" role="alert"><p>周报暂未加载：{{ error }}</p>
+              <button type="button" class="button secondary" @click="loadReports">重新加载</button>
+            </div>
+          </template>
+          <template v-else-if="!insights">
+            <div class="empty-trend"><div class="empty-trend-plot" aria-hidden="true"></div><p class="empty-trend-label" role="status">正在加载周报与趋势…</p></div>
+          </template>
+          <template v-else>
+            <p class="trend-subtitle">单位：事件。未达到门槛的周期留空，不当作零；本周为截至统计日的累计。</p>
+            <Trend v-if="values.some(value => value !== null)" :labels="labels" :values="values" />
+            <div v-else class="empty-trend"><div class="empty-trend-plot" aria-hidden="true"></div><p class="empty-trend-label" role="status">{{ chartReports.length ? '暂无可展示的周趋势。' : '当前没有可显示的统计周期。' }}</p></div>
+          </template>
+        </section>
+        <div v-if="activeReport && insights" class="report-grid">
+          <aside class="card report-index" aria-labelledby="report-index-title">
+            <div class="work-section-header"><h2 id="report-index-title">简报存档</h2><span>{{ insights.reports.length }} 期</span></div>
+            <ol><li v-for="(report, index) in insights.reports" :key="report.start">
+              <button type="button" :aria-pressed="index === period" @click="selectReport(index)">
+                <strong>{{ index === 0 ? '本周研判简报' : report.start + ' 起 · 历史简报' }}</strong>
+                <span>{{ timeRange(report) }}</span>
+              </button>
+            </li></ol>
+          </aside>
+          <article ref="reportBrief" class="card report-brief" aria-labelledby="report-brief-title" aria-live="polite">
+            <header><h2 id="report-brief-title" tabindex="-1">{{ period === 0 ? '本周工作参考' : '历史工作参考' }}</h2><p>{{ timeRange(activeReport) }}</p></header>
+            <ul v-if="activeReport.topics.length"><li v-for="topic in activeReport.topics" :key="topic.topic"><h3>{{ topic.topic }}</h3><p>{{ topic.work }}</p></li></ul>
+            <p v-else>该统计窗口暂无达到展示门槛的议题。</p>
+          </article>
+        </div>
+        <details v-if="insights" id="statistical-method" class="card report-method" :open="params.get('view') === 'method'">
+          <summary>统计口径与来源</summary>
+          <p>按来源去重，按事件计数（不等于人数）。至少 {{ insights.threshold }} 个合格事件才单独展示。对照周采用相同星期范围，来源覆盖变化时不显示环比。</p>
+          <div class="table-wrap"><table><thead><tr><th scope="col">来源类型</th><th scope="col">数据用途</th><th scope="col">计数方式</th></tr></thead><tbody><tr v-for="row in insights.definitions" :key="row[0]"><th scope="row">{{ row[0] }}</th><td v-for="(cell, i) in row.slice(1)" :key="i">{{ cell }}</td></tr></tbody></table></div>
+        </details>
       </section>
       <p v-else-if="!activeReport && !error" role="status">正在加载研判数据</p>
       <template v-else-if="activeReport && insights">
@@ -369,37 +421,7 @@ onMounted(async () => {
           </template>
           <p v-else role="status" class="card">该议题暂无可展示的数据。<a href="/staff/">返回议题看板</a></p>
         </section>
-        <section v-else-if="path === '/staff/reports'" class="archive-workspace">
-          <div class="report-grid">
-            <aside class="card report-index" aria-labelledby="report-index-title">
-              <div class="work-section-header"><h2 id="report-index-title">简报存档</h2><span>{{ insights.reports.length }} 期</span></div>
-              <ol><li v-for="(report, index) in insights.reports" :key="report.start">
-                <button type="button" :aria-pressed="index === period" @click="period = index">
-                  <strong>{{ index === 0 ? '本周研判简报' : report.start + ' 起 · 历史简报' }}</strong>
-                  <span>{{ timeRange(report) }}</span>
-                </button>
-              </li></ol>
-            </aside>
-            <div class="report-main">
-              <section class="card report-chart" aria-labelledby="report-chart-title">
-                <div class="toolbar"><div><h2 id="report-chart-title">最近四个统计周</h2><p class="trend-subtitle">未达到门槛的周期留空，不当作零；本周为截至统计日的累计。</p></div>
-                  <label class="sr-only" for="weekly-topic">趋势议题</label><select id="weekly-topic" v-model="topicFilter"><option value="">全部议题</option><option v-for="name in topicOptions" :key="name">{{ name }}</option></select></div>
-                <Trend v-if="values.some(value => value !== null)" :labels="labels" :values="values" />
-                <div v-else class="empty-trend"><div class="empty-trend-plot" aria-hidden="true"></div><p class="empty-trend-label" role="status">暂无可展示的周趋势。</p></div>
-              </section>
-              <article class="card report-brief">
-                <header><p class="eyebrow">{{ timeRange(activeReport) }}</p><h2>{{ period === 0 ? '本周工作参考' : '历史工作参考' }}</h2></header>
-                <ul v-if="activeReport.topics.length"><li v-for="topic in activeReport.topics" :key="topic.topic"><h3>{{ topic.topic }}</h3><p>{{ topic.work }}</p></li></ul>
-                <p v-else>该统计窗口暂无达到展示门槛的议题。</p>
-              </article>
-              <details id="statistical-method" class="card report-method" :open="params.get('view') === 'method'">
-                <summary>统计口径与来源</summary>
-                <p>按来源去重，按事件计数（不等于人数）。至少 {{ insights.threshold }} 个合格事件才单独展示。对照周采用相同星期范围，来源覆盖变化时不显示环比。</p>
-                <div class="table-wrap"><table><thead><tr><th scope="col">来源类型</th><th scope="col">数据用途</th><th scope="col">计数方式</th></tr></thead><tbody><tr v-for="row in insights.definitions" :key="row[0]"><th scope="row">{{ row[0] }}</th><td v-for="(cell, i) in row.slice(1)" :key="i">{{ cell }}</td></tr></tbody></table></div>
-              </details>
-            </div>
-          </div>
-        </section>
+
       </template>
     </main>
   </div>
@@ -542,7 +564,8 @@ onMounted(async () => {
 }
 
 /* Fill the workspace, not each individual content card. */
-.document-grid, .report-grid { display: grid; gap: 14px; align-items: stretch; grid-template-columns: minmax(215px, .95fr) minmax(0, 2.25fr); }
+.document-grid, .report-grid { display: grid; gap: 14px; align-items: stretch; }
+.report-grid { grid-template-columns: minmax(205px, 270px) minmax(0, 1fr); }
 .document-grid { grid-template-columns: minmax(224px, 290px) minmax(0, 1fr); }
 .document-grid > *, .report-grid > * { min-width: 0; min-height: 0; }
 .report-method { font-size: .83rem; }
@@ -555,12 +578,12 @@ onMounted(async () => {
   .staff-page-fill { display: flex; flex-direction: column; gap: 0; min-height: 0; padding-block: 23px; }
   .staff-page-fill > .page-heading, .staff-page-fill > .notice { flex: none; }
   .staff-page-fill > .teacher-chat, .staff-page-fill > .document-workspace, .staff-page-fill > .archive-workspace { flex: 1; min-height: 0; }
-  .document-workspace, .archive-workspace { display: flex; flex-direction: column; }
-  .document-grid, .report-grid { flex: 1; min-height: 0; }
+  .document-workspace { display: flex; flex-direction: column; }
+  .document-grid { flex: 1; min-height: 0; }
   .document-index, .report-index { display: flex; flex-direction: column; }
   .document-index .document-list, .report-index ol { overflow: auto; overscroll-behavior-y: contain; }
   .staff-content .document-reader { min-height: 0; overflow: auto; overscroll-behavior-y: contain; }
-  .report-main { min-height: 0; overflow-y: auto; overscroll-behavior-y: contain; align-content: start; }
+  .archive-workspace { overflow-y: auto; overscroll-behavior-y: contain; padding: 1px 3px 2px 1px; }
 }
 .work-section-header { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 .work-section-header span { flex: none; color: var(--muted); font-size: .76rem; }
@@ -616,13 +639,34 @@ onMounted(async () => {
 .rank-bar span { display: block; height: 100%; background: #4077ad; border-radius: 20px; }
 .topic-rank .selected { background: #eef5fd; }
 
-.report-main { display: grid; gap: 13px; }
-.staff-content .report-chart { border-top: 3px solid #305f96; }
-.report-chart .toolbar { align-items: start; }
-.report-chart .toolbar select { margin-left: auto; font-size: .8rem; }
-.report-chart :deep(.trend) { width: 100%; min-width: 0; overflow: hidden; height: clamp(205px, 32dvh, 320px); }
+.archive-workspace { display: grid; align-content: start; gap: 14px; min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.staff-content .report-chart { border-top: 3px solid #305f96; padding: clamp(14px, 2vw, 25px); }
+.report-chart-header { display: flex; justify-content: space-between; align-items: flex-end; flex-wrap: wrap; gap: 9px 18px; }
+.report-chart-header .eyebrow { margin: 0 0 4px; }
+.report-chart-header h2 { margin: 0; font-size: clamp(1.13rem, 1.5vw, 1.35rem); }
+.report-filter { display: flex; align-items: center; gap: 6px; font-size: .81rem; color: #405f79; min-width: 0; }
+.report-filter select { width: min(10rem, 47vw); font-size: .84rem; }
+.report-chart .trend-subtitle { margin: 8px 0 0; font-size: .82rem; }
+.report-chart :deep(.trend) { width: 100%; min-width: 0; overflow: hidden; height: clamp(178px, 27dvh, 274px); }
+.report-chart :deep(.trend-periods) { gap: 7px; }
+.report-chart :deep(.trend-periods > div) { display: grid; gap: 3px; padding: 8px 10px; background: #f4f7fb; }
+.report-chart :deep(.trend-periods > div:last-child) { background: #e9f1fb; box-shadow: inset 0 2px #7ca4d0; }
+.report-chart :deep(.trend-periods dd) { margin: 0; color: #213e5e; font-size: .9rem; overflow-wrap: anywhere; }
+.report-chart :deep(.trend-periods dt) { font-size: .75rem; }
+.report-state { min-height: 145px; display: grid; align-content: center; justify-items: start; gap: 7px; }
+.report-index { align-self: start; }
+.report-index ol, .report-brief ul { margin: 10px 0 0; }
+.report-brief { scroll-margin-top: 80px; }
+.report-brief header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; }
+.report-brief header h2 { font-size: 1rem; margin: 0; }
+.report-brief header p { color: #536c87; font-size: .81rem; margin: 0; }
 .report-brief ul li { padding: 10px 0; border-top: 1px solid #dce7f1; }
-.report-brief ul li p { margin-top: 4px; color: #3c5873; }
+.report-brief ul li h3 { font-size: .9rem; margin: 0; }
+.report-brief ul li p { margin: 3px 0 0; color: #3c5873; overflow-wrap: anywhere; }
+@media (max-width: 450px) {
+  .report-chart :deep(.trend-periods > div) { padding: 6px 4px; }
+  .report-chart :deep(.trend-periods dd) { font-size: .78rem; }
+}
 @media (max-width: 850px) {
   .document-grid, .report-grid { grid-template-columns: minmax(0,1fr); }
   .document-list, .report-index ol { max-height: 250px; overflow-y: auto; }

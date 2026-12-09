@@ -180,3 +180,74 @@ test('工作资料库：手机选中即到正文、可回列表，子页状态�
   await page.goto(libraryUrl + '?view=review')
   await expect(tabs.locator('[aria-current="page"]')).toHaveText('待审核')
 })
+
+const reportsUrl = (process.env.SSAP_UI_PREVIEW_URL || base) + '/staff/reports'
+const reportTopic = (topic, count, work) => ({topic,count,work,change:null,unanswered:null,sources:[]})
+const reportGrid = {threshold:5, definitions:[['学生问答','共性议题','按来源去重']], reports:[
+  {start:'2026-12-07',end:'2026-12-09',total:24,topics:[reportTopic('实习就业',16,'核对实习证明的适用范围与办理入口。'),reportTopic('学生服务',8,'梳理预约办理的常见问题。')]},
+  {start:'2026-11-30',end:'2026-12-06',total:18,topics:[reportTopic('学生服务',18,'复查上周业务处理指引。')]},
+  {start:'2026-11-23',end:'2026-11-29',total:0,topics:[]},
+  {start:'2026-11-16',end:'2026-11-22',total:11,topics:[reportTopic('学生服务',11,'整理常见咨询主题。')]},
+]}
+async function mockReports(page, fulfill, insights=true) {
+  await page.route('**/api/me', route => route.fulfill({json:{
+    login:'teacher01', role:'teacher', available_roles:['teacher'], home:'/staff/',
+    department:'信息学院', position:'辅导员', insights,
+  }}))
+  await page.route('**/api/staff/insights', fulfill)
+}
+test('周报与趋势：跨周图为首屏、过滤与简报切换相互独立', async ({page}) => {
+  await mockReports(page, route=>route.fulfill({json:reportGrid}))
+  for (const width of [320,390,768,1440]) {
+    await page.setViewportSize({width,height:900})
+    await page.goto(reportsUrl)
+    const plot = page.getByRole('img', {name:/按周统计/})
+    const brief = page.getByRole('heading',{name:'本周工作参考'})
+    await expect(plot.locator('canvas').first()).toBeVisible()
+    await expect(brief).toBeVisible()
+    expect((await plot.boundingBox()).y).toBeLessThan((await brief.boundingBox()).y)
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
+    const values = page.locator('.trend-periods dd')
+    await expect(values).toHaveText(['11 个事件','暂无可展示','18 个事件','24 个事件'])
+    if(process.env.SSAP_UI_PREVIEW_URL && [390,1440].includes(width)){
+      await page.screenshot({path:'/tmp/ssap-trends-'+width+'.png'})
+    }
+    await page.getByLabel('趋势议题').selectOption('实习就业')
+    await expect(values).toHaveText(['暂无可展示','暂无可展示','暂无可展示','16 个事件'])
+    await expect(page.getByText('当前仅一期有可展示数据，暂不比较趋势。')).toBeVisible()
+    await expect(brief).toBeVisible()
+    await page.getByRole('button',{name:/2026-11-30 起/}).click()
+    const historical = page.getByRole('heading',{name:'历史工作参考'})
+    await expect(historical).toBeVisible()
+    if(width<=850) await expect(historical).toBeFocused()
+    await expect(page.getByText('复查上周业务处理指引。')).toBeVisible()
+    await expect(page.getByLabel('趋势议题')).toHaveValue('实习就业')
+  }
+  await page.goto(reportsUrl+'?view=method#statistical-method')
+  await expect(page.getByRole('columnheader',{name:'来源类型'})).toBeVisible()
+})
+
+test('周报与趋势：加载失败可重试，空周与未授权有独立状态', async ({page}) => {
+  let count=0
+  let finishFirst
+  const first=new Promise(resolve=>{finishFirst=resolve})
+  await mockReports(page, async route=>{
+    if(++count===1){
+      await first
+      return route.fulfill({status:503,json:{detail:'未连接到研判服务'}})
+    }
+    return route.fulfill({json:{...reportGrid,reports:[]}})
+  })
+  await page.goto(reportsUrl)
+  await expect(page.getByText('正在加载周报与趋势…')).toBeVisible()
+  finishFirst()
+  await expect(page.getByRole('alert')).toContainText('未连接到研判服务')
+  await page.getByRole('button',{name:'重新加载'}).click()
+  await expect(page.getByText('当前没有可显示的统计周期。')).toBeVisible()
+  await expect(page.getByRole('img',{name:/按周统计/})).toHaveCount(0)
+  await page.unroute('**/api/me')
+  await mockReports(page, route=>{count++;return route.abort()},false)
+  await page.reload()
+  await expect(page.getByText('当前账号未获本院研判数据授权。')).toBeVisible()
+  expect(count).toBe(2)
+})

@@ -13,16 +13,17 @@ let chart: EChartsType | undefined
 let resize: ResizeObserver | undefined
 function draw() {
   chart?.setOption({
+    animation: false,
     color: ['#1556af'],
     grid: {left: 42, right: 24, top: 26, bottom: 28},
     tooltip: {trigger: 'axis'},
     xAxis: {type: 'category', data: props.labels, axisLabel: {color: '#52697e'}},
-    yAxis: {type: 'value', minInterval: 1, axisLabel: {color: '#52697e'}, max: ({max}: {max: number}) => Math.max(1, max + Math.max(1, Math.ceil(max * .12)))},
+    yAxis: {type: 'value', min: 0, minInterval: 1, axisLabel: {color: '#52697e'}},
     series: singlePeriod.value
       ? [{type: 'scatter', name: '事件数', data: props.values.flatMap((value, i) => value === null ? [] : [[props.labels[i], value]]),
           symbolSize: 10, label: {show: true, position: 'top', formatter: '{@[1]}'}}]
       : [{type: 'line', name: '事件数', data: props.values, symbol: 'circle', symbolSize: 8,
-          showSymbol: true, showAllSymbol: true, connectNulls: false}],
+          showSymbol: true, showAllSymbol: true, connectNulls: false, lineStyle: {width: 2.5}}],
   }, {replaceMerge: ['series']})
 }
 onMounted(() => {
