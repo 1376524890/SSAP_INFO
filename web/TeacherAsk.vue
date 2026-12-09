@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {computed, nextTick, ref} from 'vue'
+import {computed, nextTick, onBeforeUnmount, onMounted, ref} from 'vue'
 import {api, params, type Answer, type Profile} from './api'
 import Icon from './Icon.vue'
 import TeacherAnswerText from './TeacherAnswerText.vue'
@@ -19,6 +19,17 @@ const useDocument = ref(Boolean(documentKey))
 const input = ref<HTMLInputElement>()
 const picker = ref<HTMLInputElement>()
 const timeline = ref<HTMLElement>()
+const scopeMenu = ref<HTMLDetailsElement>()
+function closeScope(restore = false) {
+  if (!scopeMenu.value?.open) return
+  scopeMenu.value.open = false
+  if (restore) scopeMenu.value.querySelector('summary')?.focus()
+}
+function dismissScope(event: PointerEvent) {
+  if (event.target instanceof Node && !scopeMenu.value?.contains(event.target)) closeScope()
+}
+onMounted(() => document.addEventListener('pointerdown', dismissScope))
+onBeforeUnmount(() => document.removeEventListener('pointerdown', dismissScope))
 const files = ref<Attachment[]>([])
 const turns = ref<Turn[]>([])
 const pending = ref('')
@@ -101,6 +112,7 @@ async function send() {
   const question = draft.value.trim()
   if (question.length < 2 || pending.value || loadingFiles.value || files.value.some(file => file.state === 'failed')) return
   const submitted = files.value.filter(file => file.state === 'ready')
+  closeScope()
   pending.value = question
   draft.value = ''
   submitError.value = ''
@@ -125,23 +137,32 @@ const headings: Record<Answer['mode'], string> = {
   generated: '教师 Agent 答复', evidence: '已审核依据', statistics: '本院数据答复',
   unanswered: '暂未找到依据', unavailable: '服务暂不可用',
 }
+const outcomeTitles: Partial<Record<NonNullable<Answer['status']>, string>> = {
+  clarify: '需要补充', partial: '部分已确认', conflict: '口径待核',
+  no_evidence: '暂未找到依据', unavailable: '服务暂不可用',
+}
+function answerTitle(answer: Answer) { return (answer.status && outcomeTitles[answer.status]) || headings[answer.mode] }
 </script>
 
 <template>
   <section class="teacher-chat card" aria-label="教师工作助手">
     <header class="chat-top">
       <span class="chat-mark"><Icon name="ask" /></span>
-      <div><strong>学工助手</strong><p>{{ profile.department || '当前岗位' }} · 工作会话</p></div>
-      <details class="chat-scope"><summary>当前可查范围</summary>
-        <p>{{ profile.insights ? profile.department + '聚合数据与数据口径' : '研判数据待授权' }}。另可查当前岗位可见的有效政策、工作材料和公开通知。</p>
+      <div class="chat-identity"><strong>工作会话</strong><p>{{ profile.department || '当前岗位' }}</p></div>
+      <details ref="scopeMenu" class="chat-scope" @keydown.esc.stop="closeScope(true)">
+        <summary aria-controls="teacher-chat-scope">当前可查范围 <span aria-hidden="true">⌄</span></summary>
+        <div id="teacher-chat-scope" class="scope-panel">
+          <strong>按账号与岗位授权</strong>
+          <ul><li>{{ profile.insights ? profile.department + '聚合数据与数据口径' : '研判数据待授权' }}</li>
+          <li>当前岗位可见的有效政策、工作材料和公开通知</li></ul>
+        </div>
       </details>
     </header>
 
     <div ref="timeline" class="teacher-timeline">
       <div v-if="!turns.length && !pending" class="chat-start">
-        <span>教师工作助手</span>
-        <h2>查询本院议题和授权工作资料</h2>
-        <p>输入具体事项，查看答复和对应依据。</p>
+        <h2>今天想核查什么？</h2>
+        <p>从本院议题、统计口径或工作资料入手。答复中的出处可以直接打开。</p>
         <div class="example-list">
           <button v-for="[label, question] in examples" :key="label" type="button" @click="suggest(question)"><strong>{{ label }}</strong><span>{{ question }}</span><Icon name="arrow"/></button>
         </div>
@@ -149,9 +170,10 @@ const headings: Record<Answer['mode'], string> = {
       <div v-else class="messages" aria-live="polite">
         <article v-for="(turn, index) in turns" :key="index" class="teacher-turn">
           <p class="teacher-question">{{ turn.question }}</p>
-          <div v-if="turn.answer" class="teacher-answer" :class="{warning: ['unavailable','unanswered'].includes(turn.answer.mode)}">
-            <h2>{{ headings[turn.answer.mode] }}</h2>
+          <div v-if="turn.answer" class="teacher-answer" :class="{warning: ['unavailable','unanswered'].includes(turn.answer.mode) || turn.answer.status === 'conflict'}">
+            <h2>{{ answerTitle(turn.answer) }}</h2>
             <TeacherAnswerText :text="turn.answer.answer" />
+            <p v-if="turn.answer.pending_fields?.length" class="answer-to-verify">待核：{{ turn.answer.pending_fields.join('、') }}</p>
             <details v-if="turn.answer.sources.length" class="teacher-sources" open><summary>依据与出处 · {{ turn.answer.sources.length }} 项</summary>
               <ol><li v-for="source in turn.answer.sources" :key="source.title + source.version">
                 <strong>{{ source.title }}</strong><span>{{ source.publisher }} · {{ source.version }} · {{ source.audience }}</span>
@@ -179,7 +201,7 @@ const headings: Record<Answer['mode'], string> = {
       <ul v-if="files.length" class="composer-files" aria-label="对话附件">
         <li v-for="file in files" :key="file.id">
           <span class="file-name">{{ file.file.name }}</span>
-          <span role="status">{{ file.state === 'reading' ? '读取中' : file.state === 'ready' ? '已读取' : file.error }}</span>
+          <span role="status" class="file-state" :data-state="file.state">{{ file.state === 'reading' ? '读取中' : file.state === 'ready' ? '已读取' : file.error }}</span>
           <button v-if="file.state === 'failed'" type="button" :disabled="Boolean(pending)" @click="readFile(file.id)">重试</button>
           <button type="button" :aria-label="'移除附件 ' + file.file.name" :disabled="Boolean(pending)" @click="remove(file.id)">×</button>
         </li>
@@ -191,7 +213,10 @@ const headings: Record<Answer['mode'], string> = {
         <input id="teacher-question" ref="input" v-model="draft" maxlength="600" minlength="2" placeholder="输入问题" required>
         <button class="button send" :disabled="Boolean(pending) || loadingFiles || files.some(file => file.state === 'failed')">{{ pending ? '查询中' : '发送' }}</button>
       </div>
-      <p class="composer-hint">附件仅在当前会话检索摘录，不入知识库、不发给模型。支持 TXT、MD、CSV、JSON、DOCX，每份 ≤ 2 MiB。</p>
+      <div class="composer-foot">
+        <p class="composer-hint">附件仅用于当前会话摘录，不发给模型。</p>
+        <details class="attachment-help"><summary>附件规格</summary><p>TXT、MD、CSV、JSON、DOCX。每份不超过 2 MiB，每次最多 3 份；不入知识库。</p></details>
+      </div>
     </form>
   </section>
 </template>
@@ -206,10 +231,16 @@ const headings: Record<Answer['mode'], string> = {
 .chat-top p, .chat-scope { color: #47657f; font-size: .75rem; }
 .chat-scope { position: relative; margin-left: auto; }
 .chat-scope summary { cursor: pointer; padding: 7px 8px; background: #f0f6fd; border-radius: 6px; }
-.chat-scope p { position: absolute; right: 0; z-index: 2; width: min(270px, calc(100vw - 60px)); padding: 11px; border: 1px solid #d8e4f1; background: #fff; border-radius: 7px; box-shadow: 0 5px 20px #18355315; }
-.teacher-timeline { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: clamp(13px, 2.25vw, 31px); }
+.chat-identity { min-width: 0; }
+.chat-scope summary { display: flex; align-items: center; gap: 6px; list-style: none; min-height: 34px; }
+.chat-scope summary::-webkit-details-marker { display: none; }
+.chat-scope[open] summary span { transform: rotate(180deg); }
+.scope-panel { position: absolute; right: 0; top: calc(100% + 6px); z-index: 2; width: min(265px, calc(100vw - 60px)); padding: 11px; border: 1px solid #d8e4f1; background: #fff; border-radius: 8px; box-shadow: 0 6px 20px #18355320; }
+.scope-panel strong { color: #21446b; }
+.scope-panel ul { margin: 5px 0 0; padding-inline-start: 1.2em; }
+.scope-panel li + li { margin-top: 3px; }
+.teacher-timeline { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: clamp(13px, 2.25vw, 31px); background: linear-gradient(155deg,#f1f6fc,#fff 50%); }
 .chat-start { max-width: 900px; margin-inline: auto; padding: clamp(12px, 4vh, 42px) 0; }
-.chat-start > span { color: #315a84; font-size: .75rem; font-weight: 700; letter-spacing: .12em; }
 .chat-start h2 { font-size: clamp(1.1rem, 2vw, 1.65rem); margin: 5px 0; line-height: 1.25; }
 .chat-start p { color: #49627d; font-size: .84rem; }
 .example-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(190px, 100%), 1fr)); margin-top: 16px; gap: 8px; }
@@ -221,7 +252,7 @@ const headings: Record<Answer['mode'], string> = {
 .messages { max-width: 900px; margin-inline: auto; }
 .teacher-turn + .teacher-turn { margin-top: 22px; padding-top: 18px; border-top: 1px solid #e7eef5; }
 .teacher-question { margin: 0 0 9px auto; width: fit-content; max-width: 92%; padding: 8px 12px; background: #eaf2fb; border-radius: 9px 9px 2px 9px; color: #1a436b; overflow-wrap: anywhere; }
-.teacher-answer, .file-results { padding: 11px 14px; border: 1px solid #dfe9f4; border-radius: 9px; }
+.teacher-answer, .file-results { padding: 11px 14px; border: 1px solid #dfe9f4; border-radius: 9px; background: #fff; }
 .teacher-answer.warning { border-left: 3px solid #a77a22; }
 .teacher-answer h2, .file-results h2 { font-size: .86rem; margin-bottom: 7px; color: #254a6d; }
 .teacher-sources, .file-results { margin-top: 10px; font-size: .82rem; }
@@ -230,12 +261,22 @@ const headings: Record<Answer['mode'], string> = {
 .teacher-sources li + li, .file-results details + details { margin-top: 9px; }
 .teacher-sources li span { display: block; color: #536d88; overflow-wrap: anywhere; }
 .teacher-sources li p, .file-results details p { white-space: pre-wrap; overflow-wrap: anywhere; }
-.waiting { font-size: .85rem; color: #315a84; }
+.waiting { width: fit-content; max-width: 100%; padding: 7px 10px; border-radius: 6px; background: #eaf3fc; font-size: .82rem; color: #315a84; }
+.answer-to-verify { margin: 8px 0 0; padding: 6px 8px; background: #fcf3e4; border-radius: 6px; color: #795419; font-size: .82rem; }
 .teacher-composer { flex: none; padding: 11px clamp(12px, 2.4vw, 29px); border-top: 1px solid #dfe9f4; background: #f6f9fd; }
-.teacher-input-row { display: grid; grid-template-columns: 39px minmax(0, 1fr) auto; gap: 7px; align-items: center; }
+.teacher-input-row { display: grid; grid-template-columns: 42px minmax(0, 1fr) auto; gap: 7px; align-items: center; }
 .teacher-input-row input { min-width: 0; width: 100%; }
 .attach { min-height: 40px; padding: 0; border: 1px solid #bacfe6; border-radius: 7px; color: #25537c; background: #fff; font-size: 1.35rem; }
-.attach:hover { background: #eaf3fe; }
+.attach:hover:not(:disabled) { background: #eaf3fe; }
+.teacher-input-row .send { min-width: 66px; }
+.composer-foot { display: flex; flex-wrap: wrap; align-items: start; justify-content: space-between; gap: 0 8px; }
+.attachment-help { margin-top: 5px; font-size: .71rem; color: #385b7e; }
+.attachment-help summary { cursor: pointer; }
+.attachment-help p { margin: 4px 0 0; color: #496481; text-align: end; }
+.file-state { overflow-wrap: anywhere; }
+.file-state[data-state="ready"] { color: #176251; }
+.file-state[data-state="failed"] { color: #952c22; }
+@media (max-width: 450px) { .composer-foot { justify-content: flex-start; } .attachment-help p { text-align: start; } }
 .composer-hint { margin-top: 5px; font-size: .71rem; color: #486582; }
 .composer-files { display: flex; flex-wrap: wrap; gap: 5px; max-height: 140px; overflow: auto; list-style: none; padding: 0; margin: 0 0 7px; }
 .composer-files li, .document-context { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; max-width: 100%; padding: 3px 6px; background: #eef4fc; border: 1px solid #d5e2f0; border-radius: 6px; color: #305577; font-size: .75rem; }
