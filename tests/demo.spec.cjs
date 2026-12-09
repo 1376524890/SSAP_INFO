@@ -285,7 +285,7 @@ test('真实问答事件按同意入库、去重，教师在看板和 Agent 查�
   const askTopic = teacher.getByRole('link', {name: '问教师 Agent', exact: true})
   const askPath = await askTopic.getAttribute('href')
   expect(new URL(askPath, base).searchParams.get('q')).toContain('实习证明')
-  await teacher.getByRole('link', {name: '实习证明', exact: true}).click()
+  await teacher.getByRole('link', {name: '查看议题简报', exact: true}).click()
   await expect(teacher.getByRole('heading', {name: '专题研判详情'})).toBeVisible()
   await expect(teacher.getByText('共 10 个事件。', {exact: false})).toBeVisible()
   await expect(teacher.getByRole('cell', {name: '自愿纳入的问答'})).toBeVisible()

@@ -249,15 +249,17 @@ onMounted(async () => {
                   <p>同星期范围 · 以事件计数。不可比数据留空。</p>
                 </figure>
                 <div v-else class="board-compare board-empty" role="status">本周暂无达到展示门槛的议题。</div>
-                <div class="board-table-caption"><h3>本周议题明细</h3><span>按事件数排序</span></div>
+                <div class="board-table-caption"><h3>本周议题明细</h3><span>点一行切换上方对比</span></div>
                 <div class="board-table-wrap">
                   <table class="topic-rank">
                     <caption class="sr-only">本周议题明细</caption>
                     <thead><tr><th scope="col">议题</th><th scope="col">事件数</th><th scope="col">展示占比</th><th scope="col">较上周同期</th></tr></thead>
-                    <tbody><tr v-for="topic in visibleTopics" :key="topic.topic" :class="{ selected: preview?.topic === topic.topic }">
-                      <th scope="row"><a class="board-topic" :href="detailUrl(topic.topic)">{{ topic.topic }}</a>
-                        <button type="button" class="topic-watch" :aria-label="'观察' + topic.topic" :aria-pressed="preview?.topic === topic.topic"
-                          @click="topicFilter = topic.topic">{{ preview?.topic === topic.topic ? '查看中' : '观察' }}</button>
+                    <tbody><tr v-for="topic in visibleTopics" :key="topic.topic" class="selectable-topic"
+                      :class="{ selected: preview?.topic === topic.topic }" @click="topicFilter = topic.topic">
+                      <th scope="row">
+                        <button type="button" class="board-topic" :aria-label="'观察' + topic.topic" :aria-pressed="preview?.topic === topic.topic"
+                          @click.stop="topicFilter = topic.topic">{{ topic.topic }}</button>
+                        <span v-if="preview?.topic === topic.topic" class="topic-current" aria-hidden="true">查看中</span>
                       </th>
                       <td>{{ topic.count }}</td>
                       <td><span class="rank-bar" aria-hidden="true"><span :style="{width: share(topic.count) + '%'}"></span></span>{{ share(topic.count).toFixed(1) }}%</td>
@@ -610,9 +612,12 @@ onMounted(async () => {
 .board-table-caption span { font-size: .73rem; color: #516a83; }
 .staff-dashboard .topic-rank tr.selected { background: #edf5ff; }
 .staff-dashboard .topic-rank tbody td { font-variant-numeric: tabular-nums; }
-.topic-watch { display: inline-block; min-height: 26px; padding: 2px 5px; margin-inline-start: 4px; border: 1px solid #c2d7ed; background: #fff; color: #254f76; border-radius: 5px; font-size: .68rem; }
-.topic-watch[aria-pressed="true"] { background: #dceafb; border-color: #dceafb; }
-.topic-watch:hover { border-color: #507ba6; }
+.staff-dashboard .selectable-topic { cursor: pointer; }
+.staff-dashboard .selectable-topic:hover, .staff-dashboard .selectable-topic:focus-within { background: #e9f2fc; }
+.staff-dashboard .selectable-topic.selected { background: #e0edfc; }
+.selectable-topic .board-topic { cursor: pointer; min-height: 28px; }
+.selectable-topic .board-topic:focus-visible { outline: 2px solid #28639d; outline-offset: 1px; border-radius: 4px; }
+.topic-current { display: inline-block; padding: 2px 5px; margin-inline-start: 3px; border-radius: 5px; background: #ccdef4; color: #234f7c; font-size: .66rem; white-space: nowrap; }
 .staff-dashboard .focus-work { border-left: 2px solid #a4bdd7; padding-inline-start: 9px; }
 .staff-dashboard .focus-sources { margin-block: 10px; font-size: .78rem; color: #274f78; }
 .focus-sources summary { cursor: pointer; font-weight: 650; }
@@ -634,6 +639,5 @@ onMounted(async () => {
 @media (max-width: 420px) {
   .staff-dashboard .board-select { width: 100%; }
   .staff-dashboard .board-select select { flex: 1; max-width: none; min-width: 0; }
-  .staff-dashboard .topic-watch { margin-inline-start: 2px; }
 }
 </style>
