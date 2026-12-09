@@ -5,7 +5,7 @@ import logging
 from psycopg import OperationalError
 from psycopg.rows import dict_row
 
-from campus_dify import DIFY_ERRORS, INDEXABLE, INDEX_LOCK, KnowledgeError, matched_segments
+from campus_dify import DIFY_ERRORS, INDEXABLE, INDEX_LOCK, KnowledgeError, matched_segments, review_index_category
 from campus_operations import activate_version, audit, queue_index
 from campus_store import today
 from identity import connect
@@ -14,7 +14,7 @@ logger = logging.getLogger(__name__)
 
 
 def wanted(job):
-    return (job["active"] and job["valid"] and job["category"] in INDEXABLE
+    return (job["active"] and job["valid"] and review_index_category(job["category"]) in INDEXABLE
             and (job["state"] == "published" or (
                 job["state"] in ("pending", "superseded") and job["requested_by"] is not None
             )))
@@ -22,6 +22,7 @@ def wanted(job):
 
 def queue_approved_review(db, knowledge, categories):
     """Recover pending publication requests after startup or a configuration change."""
+    review_categories = categories + (["官方入口"] if "办事指引" in categories else [])
     with db.transaction():
         ticket = db.execute("""
             SELECT t.id, t.version_id, t.document, t.version, t.reviewed_by, v.category
@@ -32,7 +33,7 @@ def queue_approved_review(db, knowledge, categories):
               AND NOT EXISTS (SELECT 1 FROM material_review_tickets newer
                   WHERE newer.document=t.document AND newer.id>t.id AND newer.status='approved')
             ORDER BY t.reviewed_at,t.id LIMIT 1
-        """, (categories, today(), today())).fetchone()
+        """, (review_categories, today(), today())).fetchone()
         if not ticket:
             return
         ticket_id, version_id, document, version, reviewer, category = ticket
@@ -45,7 +46,8 @@ def queue_approved_review(db, knowledge, categories):
                 WHERE newer.document=t.document AND newer.id>t.id AND newer.status='approved')
         """, (ticket_id,)).rowcount:
             return
-        queue_index(db, knowledge.dataset_for(category), version_id, document, version, str(reviewer))
+        queue_index(db, knowledge.dataset_for(review_index_category(category)),
+                    version_id, document, version, str(reviewer))
 
 
 def next_job(db, knowledge):

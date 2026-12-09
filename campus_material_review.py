@@ -9,6 +9,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, HttpUrl, ValidationError
 
+from campus_dify import review_index_category
 import campus_operations as operations
 from campus_store import today
 
@@ -223,8 +224,9 @@ def detail(db, account_id, ticket_id, knowledge, *, lock=False):
     day = today().isoformat()
     in_effect = material["effective_on"] <= day and (not material["expires_on"] or material["expires_on"] >= day)
     if row["status"] == "approved" and active and in_effect and state in ("pending", "published"):
-        if knowledge and knowledge.manages(row["category"]):
-            dataset = knowledge.dataset_for(row["category"])
+        category = review_index_category(row["category"])
+        if knowledge and knowledge.manages(category):
+            dataset = knowledge.dataset_for(category)
         index = db.execute("""
             SELECT ready, last_error, requested_by FROM campus_dify_index WHERE version_id=%s AND dataset_id=%s
         """, (version_id, dataset)).fetchone() if dataset else None

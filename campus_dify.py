@@ -20,6 +20,12 @@ MAX_REPLY = 4 * 1024 * 1024
 MAX_QUERY = 250
 
 
+def review_index_category(category):
+    if category == "官方入口":
+        return "办事指引"
+    return category
+
+
 class KnowledgeError(RuntimeError):
     """An actionable Dify failure without response bodies or credentials."""
 
