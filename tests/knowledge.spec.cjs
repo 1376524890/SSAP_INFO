@@ -25,7 +25,7 @@ test.beforeAll(() => {
 async function login(page, role) {
   await page.goto(base + '/login')
   await page.getByLabel('学号／工号').fill(role + '01')
-  await page.getByLabel('密码').fill(process.env[role.toUpperCase() + '_DEMO_PASSWORD'])
+  await page.getByLabel('密码', {exact: true}).fill(process.env[role.toUpperCase() + '_DEMO_PASSWORD'])
   await page.getByRole('button', {name: '登录', exact: true}).click()
   await expect(page).toHaveURL(base + (role === 'teacher' ? '/staff/' : '/'))
 }

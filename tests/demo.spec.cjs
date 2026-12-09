@@ -35,7 +35,7 @@ function operations(action, args = [], payload) {
 async function login(page, name) {
   await page.goto(base + '/login')
   await page.getByLabel('学号／工号').fill(name)
-  await page.getByLabel('密码').fill(passwords[name])
+  await page.getByLabel('密码', {exact: true}).fill(passwords[name])
   await page.getByRole('button', {name: '登录', exact: true}).click()
   await expect(page).toHaveURL(base + (name === 'teacher01' ? '/staff/' : '/'))
 }
@@ -97,7 +97,7 @@ test('未登录跳转，业务接口拒绝匿名请求，错误密码给出提�
   for (const path of ['/api/student/services', '/api/staff/materials', '/api/staff/insights', '/api/me'])
     expect((await request.get(base + path)).status()).toBe(401)
   await page.getByLabel('学号／工号').fill('student01')
-  await page.getByLabel('密码').fill('incorrect')
+  await page.getByLabel('密码', {exact: true}).fill('incorrect')
   await page.getByRole('button', {name: '登录', exact: true}).click()
   await expect(page.getByRole('alert')).toContainText('账号或密码错误')
 })
@@ -185,6 +185,40 @@ test('桌面双端占满窗口，学生手机直接打开输入框', async ({pag
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(768)
 })
 
+test('学生历史可展开、滚动、键盘关闭并加载指定对话', async ({page}) => {
+  const time = '2026-12-09T11:00:00Z'
+  await page.route('**/api/conversations', route => route.fulfill({json:
+    Array.from({length: 50}, (_, i) => ({id: 'history-' + i, updated_at: time}))}))
+  await page.route('**/api/conversations/history-0', route => route.fulfill({json: {
+    id: 'history-0',
+    turns: [{question: '之前的办理问题', answer: {
+      mode: 'generated', status: 'answered', answer: '### 办理说明\n1. 提交**申请表**。', sources: [],
+    }}],
+  }}))
+  await page.setViewportSize({width: 390, height: 844})
+  await login(page, 'student01')
+  const summary = page.getByRole('button', {name:'历史对话', exact:true})
+  const list = page.getByRole('list', {name:'最近对话'})
+  const privacy = page.getByRole('checkbox', {name:'自愿纳入匿名主题统计'})
+  await expect(page.locator('.ask-form').getByRole('checkbox')).toHaveCount(0)
+  await page.locator('summary[aria-label="账号设置"]').click()
+  await expect(privacy).toBeVisible()
+  await expect(privacy).not.toBeChecked()
+  await page.keyboard.press('Escape')
+  await summary.click()
+  await expect(list.getByRole('button')).toHaveCount(50)
+  expect(await list.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true)
+  await page.keyboard.press('Escape')
+  await expect(list).toBeHidden()
+  await expect(summary).toBeFocused()
+  await summary.click()
+  await list.locator('[data-conversation-id="history-0"]').click()
+  await expect(list).toBeHidden()
+  await expect(page.getByText('之前的办理问题', {exact:true})).toBeVisible()
+  await expect(page.getByRole('heading', {name:'办理说明'})).toBeVisible()
+  await expect(page.getByLabel('输入问题')).toBeInViewport()
+})
+
 test('学生问答等待回复时保留下一问草稿，失败时可重试', async ({page}) => {
   test.skip(!liveDify, '需要真实 Dify 问答服务')
   await page.setViewportSize({width: 360, height: 760})
@@ -251,7 +285,7 @@ test('真实问答事件按同意入库、去重，教师在看板和 Agent 查�
   const askTopic = teacher.getByRole('link', {name: '问教师 Agent', exact: true})
   const askPath = await askTopic.getAttribute('href')
   expect(new URL(askPath, base).searchParams.get('q')).toContain('实习证明')
-  await teacher.getByRole('link', {name: '实习证明', exact: true}).click()
+  await teacher.getByRole('link', {name: '查看议题简报', exact: true}).click()
   await expect(teacher.getByRole('heading', {name: '专题研判详情'})).toBeVisible()
   await expect(teacher.getByText('共 10 个事件。', {exact: false})).toBeVisible()
   await expect(teacher.getByRole('cell', {name: '自愿纳入的问答'})).toBeVisible()
@@ -262,6 +296,7 @@ test('真实问答事件按同意入库、去重，教师在看板和 Agent 查�
   await expect(teacher.getByText('按事件计数，按来源分别去重。', {exact: false})).toBeVisible()
   await teacher.getByRole('navigation').getByRole('link', {name: '周报与趋势'}).click()
   await expect(teacher.getByRole('heading', {name: '最近四个统计周'})).toBeVisible()
+  await teacher.getByLabel('趋势议题').selectOption('total')
   const periods = teacher.getByRole('term').filter({hasText: /\d\d-\d\d/})
   await expect(periods).toHaveCount(4)
   await expect(teacher.locator('.trend-periods')).toContainText('10 个事件')
@@ -418,11 +453,15 @@ test('本人跨设备看历史，其他账号的读写删除被拒，撤回的�
   const mine = await (await same.request.get(base + '/api/conversations')).json()
   const id = mine[0].id
   const path = base + '/api/conversations/' + id
-  await expect(same.getByLabel('历史对话')).toBeVisible()
-  await same.getByLabel('历史对话').selectOption(id)
+  const openHistory = async () => {
+    const mobileToggle = same.getByRole('button', {name: '历史对话', exact: true})
+    if (await mobileToggle.isVisible()) await mobileToggle.click()
+    await same.locator('[data-conversation-id="' + id + '"]').click()
+  }
+  await openHistory()
   await expect(same.getByText(/PIN-DEMO-499/)).toBeVisible()
   await same.reload()
-  await same.getByLabel('历史对话').selectOption(id)
+  await openHistory()
   await expect(same.getByText('历史权限验证怎么办', {exact:true})).toBeVisible()
 
   const other = await browser.newPage()
@@ -433,7 +472,7 @@ test('本人跨设备看历史，其他账号的读写删除被拒，撤回的�
   ], ['history-other-student', otherSecret])
   await other.goto(base + '/login')
   await other.getByLabel('学号／工号').fill('history-other-student')
-  await other.getByLabel('密码').fill(otherSecret)
+  await other.getByLabel('密码', {exact: true}).fill(otherSecret)
   await other.getByRole('button', {name:'登录',exact:true}).click()
   await expect(other).toHaveURL(base + '/')
   expect(await (await other.request.get(base + '/api/conversations')).json()).toEqual([])
@@ -462,6 +501,7 @@ test('同一账号切换身份不串历史、旧会话撤销、Dify 匿名标识
     expect((await page.request.get(base + '/api/me')).status()).toBe(401)
     await login(page, 'student01')
     const beforeSwitch = await page.context().cookies()
+    await page.locator('summary[aria-label="账号设置"]').click()
     await page.getByRole('button', {name:'切换为教师'}).click()
     await expect(page).toHaveURL(base + '/staff/')
     const former = await browser.newContext()
