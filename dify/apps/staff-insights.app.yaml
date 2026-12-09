@@ -1,0 +1,258 @@
+app:
+  name: 智汇学工-匿名统计查询工具
+  description: 智汇学工-匿名统计查询工具（Agent 调度联调）
+  mode: workflow
+  icon: 📊
+  icon_background: '#DCFCE7'
+  icon_type: emoji
+  use_icon_as_answer_icon: false
+dependencies:
+- type: marketplace
+  current_identifier: null
+  value:
+    marketplace_plugin_unique_identifier: langgenius/openai_api_compatible:0.0.87@f91aff12eb99ddf7a35c82403f25f086fd65391914c3f5d48ce6f702bc7274ef
+    version: null
+kind: app
+site:
+  chat_color_theme: null
+  chat_color_theme_inverted: false
+  copyright: null
+  custom_disclaimer: ''
+  default_language: zh-Hans
+  description: null
+  icon: 📊
+  icon_background: '#DCFCE7'
+  icon_type: emoji
+  input_placeholder: null
+  privacy_policy: null
+  show_workflow_steps: true
+  title: 智汇学工-匿名统计查询工具
+  use_icon_as_answer_icon: false
+version: 0.7.0
+workflow:
+  conversation_variables: []
+  environment_variables:
+  - id: env-ssap_api_base_url
+    name: SSAP_API_BASE_URL
+    value_type: string
+    value: ''
+    description: 平台 API 基础地址（Dify 容器可达），如 http://ssap_info-app-1:8080
+  - id: env-ssap_dify_token
+    name: SSAP_DIFY_TOKEN
+    value_type: secret
+    value: ''
+    description: 平台签发的只读统计 token（token:院系）
+  - id: env-ssap_dify_public_base_url
+    name: SSAP_DIFY_PUBLIC_BASE_URL
+    value_type: string
+    value: ''
+    description: Dify API 容器地址（不带 /v1），定时任务据此回调自身 Webhook，如 http://api:5001
+  - id: env-ssap_insights_webhook_path
+    name: SSAP_INSIGHTS_WEBHOOK_PATH
+    value_type: string
+    value: ''
+    description: 定期态势研判应用的 Webhook 路径，如 /workflows/triggers/…（部署时写入）
+  features: {}
+  graph:
+    nodes:
+    - id: start
+      type: custom
+      width: 244
+      height: 180
+      position:
+        x: 30
+        y: 300
+      positionAbsolute:
+        x: 30
+        y: 300
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: start
+        title: 开始
+        desc: ''
+        selected: false
+        variables:
+        - variable: request_context_id
+          label: request_context_id
+          type: text-input
+          required: true
+          max_length: 64
+          options: []
+          description: 平台签发的请求上下文标识（不透明）
+        - variable: period
+          label: period
+          type: select
+          required: true
+          options:
+          - weekly
+          - monthly
+          description: 统计周期
+        - variable: topic
+          label: topic
+          type: text-input
+          required: false
+          max_length: 64
+          options: []
+          description: 议题过滤（实习证明 / 就业签约 / 学院活动 / 政策与办事 / 其他议题），留空返回全部
+    - id: fetch
+      type: custom
+      width: 244
+      height: 140
+      position:
+        x: 300
+        y: 300
+      positionAbsolute:
+        x: 300
+        y: 300
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: http-request
+        title: 查询匿名统计
+        desc: ''
+        selected: false
+        method: get
+        url: '{{#env.SSAP_API_BASE_URL#}}/api/dify/insights'
+        authorization:
+          type: api-key
+          config:
+            type: bearer
+            api_key: '{{#env.SSAP_DIFY_TOKEN#}}'
+        headers: 'Content-Type: application/json'
+        params: 'request_context_id:{{#start.request_context_id#}}
+
+          period:{{#start.period#}}
+
+          tool_name:ssap_anonymous_insights_query'
+        body:
+          type: none
+          data: []
+        timeout:
+          max_connect_timeout: 5
+          max_read_timeout: 20
+          max_write_timeout: 5
+        retry_config:
+          max_retries: 1
+          retry_enabled: true
+          retry_interval: 500
+          exponential_backoff:
+            enabled: false
+            max_interval: 1000
+            multiplier: 2
+    - id: normalise
+      type: custom
+      width: 244
+      height: 120
+      position:
+        x: 560
+        y: 300
+      positionAbsolute:
+        x: 560
+        y: 300
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: code
+        title: 规范化统计
+        desc: ''
+        selected: false
+        code_language: python3
+        code: "import json\n\ndef main(body: str, status_code: int, period: str, topic: str) -> dict:\n    try:\n        data = json.loads(body) if body and body.strip().startswith(\"{\") else {}\n    except Exception:\n        data = {}\n    code = int(status_code or 0)\n    out = {\"period\": period, \"topic\": topic, \"access\": \"granted\" if code == 200 else \"denied\",\n           \"reports\": [], \"threshold\": None, \"definitions\": [], \"note\": \"\"}\n    if code == 403:\n        out[\"note\"] = \"access_denied: 当前凭据无权访问该院系统计\"\n        return {\"payload\": json.dumps(out, ensure_ascii=False), \"report_count\": 0}\n    if code != 200 or not isinstance(data, dict):\n        out[\"access\"] = \"error\"\n        out[\"note\"] = \"insights_unavailable: 平台统计接口未返回有效数据\"\n        return {\"payload\": json.dumps(out, ensure_ascii=False), \"report_count\": 0}\n    reports = data.get(\"reports\") or []\n    if topic:\n        reports = [dict(r, topics=[t for t in (r.get(\"topics\") or [])\
+          \ if t.get(\"topic\") == topic]) for r in reports]\n    out[\"reports\"] = reports\n    out[\"threshold\"] = data.get(\"threshold\")\n    out[\"definitions\"] = data.get(\"definitions\") or []\n    return {\"payload\": json.dumps(out, ensure_ascii=False), \"report_count\": len(reports)}\n"
+        variables:
+        - variable: body
+          value_selector:
+          - fetch
+          - body
+        - variable: status_code
+          value_selector:
+          - fetch
+          - status_code
+        - variable: period
+          value_selector:
+          - start
+          - period
+        - variable: topic
+          value_selector:
+          - start
+          - topic
+        outputs:
+          payload:
+            type: string
+          report_count:
+            type: number
+    - id: end
+      type: custom
+      width: 244
+      height: 100
+      position:
+        x: 820
+        y: 300
+      positionAbsolute:
+        x: 820
+        y: 300
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: end
+        title: 输出统计
+        desc: ''
+        selected: false
+        outputs:
+        - variable: payload
+          value_selector:
+          - normalise
+          - payload
+          value_type: string
+        - variable: report_count
+          value_selector:
+          - normalise
+          - report_count
+          value_type: number
+    edges:
+    - id: start-source-fetch
+      source: start
+      sourceHandle: source
+      target: fetch
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: start
+        targetType: http-request
+    - id: fetch-source-normalise
+      source: fetch
+      sourceHandle: source
+      target: normalise
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: http-request
+        targetType: code
+    - id: normalise-source-end
+      source: normalise
+      sourceHandle: source
+      target: end
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: code
+        targetType: end
+    viewport:
+      x: 0
+      y: 0
+      zoom: 0.5
+  rag_pipeline_variables: []

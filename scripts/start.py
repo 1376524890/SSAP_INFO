@@ -50,11 +50,19 @@ def main():
         [*compose, "config", "--quiet"],
         "Compose 配置无效。请检查 .env 和 compose.yaml。",
     )
-    print("构建镜像并等待应用与数据库就绪", flush=True)
-    run(
-        [*compose, "up", "--build", "--wait"],
-        "启动失败。请在项目根目录运行 docker compose logs 查看日志。",
-    )
+    variables = subprocess.check_output([*compose, "config", "--environment"], cwd=ROOT, text=True)
+    config = next((line.partition("=")[2] for line in variables.splitlines()
+                   if line.startswith("DIFY_DEPLOY_CONFIG=")), "")
+    if config:
+        if subprocess.run([str(python_path), "-c", "import yaml"], cwd=ROOT, capture_output=True).returncode:
+            run([str(python_path), "-m", "pip", "install", "-r", str(ROOT / "dify/deploy/requirements.txt")],
+                "安装 Dify 部署依赖失败。")
+        run([str(python_path), str(ROOT / "scripts/dify_deploy.py"), "--config", config, "--docker", docker],
+            "学生端 Dify 初始化或验收未通过。")
+    else:
+        print("构建镜像并等待应用与数据库就绪", flush=True)
+        run([*compose, "up", "--build", "--wait"],
+            "启动失败。请在项目根目录运行 docker compose logs 查看日志。")
     print("登录入口    http://localhost:8080/login")
     print("学生端      http://localhost:8080/        账号 student01")
     print("教师端      http://localhost:8080/staff/  账号 teacher01")

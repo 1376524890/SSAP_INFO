@@ -1,7 +1,7 @@
 name: Campus platform
 on:
   pull_request:
-    branches: [main]
+    branches: [main, feat/student-dify-workflow]
   push:
     branches: [main]
 permissions:
@@ -10,6 +10,9 @@ jobs:
   browser:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      DIFY_INGEST_TOKENS: ci-isolated-material-review:信息学院
+      SSAP_TEST_INGEST_TOKEN: ci-isolated-material-review
     steps:
       - name: Download commit
         env:
@@ -20,6 +23,10 @@ jobs:
       - run: ./start.sh
       - run: npm install --no-save @playwright/test@1.56.1
       - run: google-chrome --version
+      - name: Check generated Dify Code nodes
+        run: |
+          docker compose cp tests app:/app/tests
+          docker compose exec -T app python -m unittest discover -s tests/python
       - name: Run campus browser tests
         run: |
           set -a
@@ -32,6 +39,12 @@ jobs:
           source .env
           set +a
           npx playwright test tests/knowledge.spec.cjs --workers=1
+      - name: Run teacher material review against PostgreSQL
+        run: |
+          set -a
+          source .env
+          set +a
+          npx playwright test tests/teacher-review-live.spec.cjs --workers=1
       - if: failure()
         run: docker compose logs
       - if: always()

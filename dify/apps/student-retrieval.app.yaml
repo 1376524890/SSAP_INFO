@@ -1,0 +1,689 @@
+app:
+  name: 智汇学工-学生资料检索工具
+  description: 智汇学工-学生资料检索工具（Agent 调度联调）
+  mode: workflow
+  icon: 🔎
+  icon_background: '#ECFDF5'
+  icon_type: emoji
+  use_icon_as_answer_icon: false
+dependencies:
+- type: marketplace
+  current_identifier: null
+  value:
+    marketplace_plugin_unique_identifier: langgenius/openai_api_compatible:0.0.87@f91aff12eb99ddf7a35c82403f25f086fd65391914c3f5d48ce6f702bc7274ef
+    version: null
+kind: app
+site:
+  chat_color_theme: null
+  chat_color_theme_inverted: false
+  copyright: null
+  custom_disclaimer: ''
+  default_language: zh-Hans
+  description: null
+  icon: 🔎
+  icon_background: '#ECFDF5'
+  icon_type: emoji
+  input_placeholder: null
+  privacy_policy: null
+  show_workflow_steps: true
+  title: 智汇学工-学生资料检索工具
+  use_icon_as_answer_icon: false
+version: 0.7.0
+workflow:
+  conversation_variables: []
+  environment_variables:
+  - id: env-ssap_api_base_url
+    name: SSAP_API_BASE_URL
+    value_type: string
+    value: ''
+    description: 平台 API 基础地址（Dify 容器可达），如 http://ssap_info-app-1:8080
+  - id: env-ssap_dify_token
+    name: SSAP_DIFY_TOKEN
+    value_type: secret
+    value: ''
+    description: 平台签发的只读统计 token（token:院系）
+  - id: env-ssap_dify_public_base_url
+    name: SSAP_DIFY_PUBLIC_BASE_URL
+    value_type: string
+    value: ''
+    description: Dify API 容器地址（不带 /v1），定时任务据此回调自身 Webhook，如 http://api:5001
+  - id: env-ssap_insights_webhook_path
+    name: SSAP_INSIGHTS_WEBHOOK_PATH
+    value_type: string
+    value: ''
+    description: 定期态势研判应用的 Webhook 路径，如 /workflows/triggers/…（部署时写入）
+  features: {}
+  graph:
+    nodes:
+    - id: start
+      type: custom
+      width: 244
+      height: 180
+      position:
+        x: 30
+        y: 300
+      positionAbsolute:
+        x: 30
+        y: 300
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: start
+        title: 开始
+        desc: ''
+        selected: false
+        variables:
+        - variable: query
+          label: query
+          type: text-input
+          required: true
+          max_length: 600
+          options: []
+          description: 问题或子问题
+        - variable: category
+          label: category
+          type: select
+          required: true
+          options:
+          - activity
+          - policy
+          - service
+          - career
+          description: 知识类别（仅作提示，不限制检索范围）
+        - variable: request_context_id
+          label: request_context_id
+          type: text-input
+          required: true
+          max_length: 64
+          options: []
+          description: 平台签发的请求上下文标识（不透明）
+    - id: resolve
+      type: custom
+      width: 244
+      height: 140
+      position:
+        x: 300
+        y: 300
+      positionAbsolute:
+        x: 300
+        y: 300
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: http-request
+        title: 解析请求上下文
+        desc: ''
+        selected: false
+        method: get
+        url: '{{#env.SSAP_API_BASE_URL#}}/api/dify/context'
+        authorization:
+          type: api-key
+          config:
+            type: bearer
+            api_key: '{{#env.SSAP_DIFY_TOKEN#}}'
+        headers: 'Content-Type: application/json'
+        params: 'request_context_id:{{#start.request_context_id#}}
+
+          app:student_chat'
+        body:
+          type: none
+          data: []
+        timeout:
+          max_connect_timeout: 5
+          max_read_timeout: 10
+          max_write_timeout: 5
+        retry_config:
+          max_retries: 1
+          retry_enabled: true
+          retry_interval: 500
+          exponential_backoff:
+            enabled: false
+            max_interval: 1000
+            multiplier: 2
+    - id: scope
+      type: custom
+      width: 244
+      height: 100
+      position:
+        x: 560
+        y: 300
+      positionAbsolute:
+        x: 560
+        y: 300
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: code
+        title: 得到检索范围
+        desc: ''
+        selected: false
+        code_language: python3
+        code: "import json\n\ndef main(body: str, status_code: int) -> dict:\n    data = {}\n    try:\n        data = json.loads(body) if body and body.strip().startswith(\"{\") else {}\n    except Exception:\n        data = {}\n    if not isinstance(data, dict) or int(status_code or 0) != 200:\n        data = {}\n    role = data.get(\"role\")\n    department = str(data.get(\"department\") or \"\")\n    ok = int(status_code or 0) == 200 and data.get(\"valid\") is True and (\n        role == \"student\" or (role == \"teacher\" and bool(department))\n    )\n    return {\"department\": department if ok else \"\",\n            \"position\": str(data.get(\"position\") or \"\") if ok else \"\",\n            \"role\": role if ok else \"\", \"context_valid\": ok}\n"
+        variables:
+        - variable: body
+          value_selector:
+          - resolve
+          - body
+        - variable: status_code
+          value_selector:
+          - resolve
+          - status_code
+        outputs:
+          department:
+            type: string
+          position:
+            type: string
+          role:
+            type: string
+          context_valid:
+            type: boolean
+    - id: route
+      type: custom
+      width: 244
+      height: 200
+      position:
+        x: 820
+        y: 300
+      positionAbsolute:
+        x: 820
+        y: 300
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: if-else
+        title: 校验学生权限
+        desc: ''
+        selected: false
+        logical_operator: and
+        cases:
+        - case_id: student
+          logical_operator: and
+          conditions:
+          - id: auth_student
+            varType: string
+            variable_selector:
+            - scope
+            - role
+            comparison_operator: is
+            value: student
+        isInIteration: false
+        isInLoop: false
+    - id: kr_student
+      type: custom
+      width: 244
+      height: 92
+      position:
+        x: 1100
+        y: 40
+      positionAbsolute:
+        x: 1100
+        y: 40
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: knowledge-retrieval
+        title: 检索学生知识库
+        desc: ''
+        selected: false
+        query_variable_selector:
+        - start
+        - query
+        dataset_ids:
+        - dataset:activity
+        - dataset:policy
+        - dataset:service
+        - dataset:career
+        retrieval_mode: multiple
+        multiple_retrieval_config:
+          top_k: 8
+          score_threshold: null
+          reranking_enable: true
+          reranking_mode: reranking_model
+          reranking_model:
+            reranking_provider_name: langgenius/ollama/ollama
+            reranking_model_name: bge-reranker-base
+          weights: null
+        metadata_filtering_mode: manual
+        metadata_model_config: null
+        metadata_filtering_conditions:
+          logical_operator: and
+          conditions:
+          - name: role
+            comparison_operator: is
+            value: '{{#scope.role#}}'
+          - name: publish_status
+            comparison_operator: is
+            value: published
+        vision:
+          enabled: false
+    - id: empty
+      type: custom
+      width: 244
+      height: 54
+      position:
+        x: 1100
+        y: 700
+      positionAbsolute:
+        x: 1100
+        y: 700
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: template-transform
+        title: 未知类别
+        desc: ''
+        selected: false
+        template: '[]'
+        variables: []
+    - id: empty_to_arr
+      type: custom
+      width: 244
+      height: 80
+      position:
+        x: 1340
+        y: 700
+      positionAbsolute:
+        x: 1340
+        y: 700
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: code
+        title: 空结果转数组
+        desc: ''
+        selected: false
+        code_language: python3
+        code: "def main(s: str) -> dict:\n    return {\"arr\": []}\n"
+        variables:
+        - variable: s
+          value_selector:
+          - empty
+          - output
+        outputs:
+          arr:
+            type: array[object]
+    - id: agg
+      type: custom
+      width: 244
+      height: 200
+      position:
+        x: 1440
+        y: 300
+      positionAbsolute:
+        x: 1440
+        y: 300
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: variable-aggregator
+        title: 合并检索
+        desc: ''
+        selected: false
+        output_type: array[object]
+        variables:
+        - - kr_student
+          - result
+        - - empty_to_arr
+          - arr
+        advanced_settings:
+          group_enabled: false
+          groups: []
+    - id: candidates
+      type: custom
+      width: 244
+      height: 100
+      position:
+        x: 1740
+        y: 300
+      positionAbsolute:
+        x: 1740
+        y: 300
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: code
+        title: 提取候选版本
+        desc: ''
+        selected: false
+        code_language: python3
+        code: "import json\n\ndef main(results: list) -> dict:\n    \"\"\"Collect the candidate platform version ids the retrieval actually found.\n\n    Dify 1.20.0 KR result shape: {content, title, metadata: {doc_metadata, score, document_name}}.\n    ``ssap_version_id`` is the platform ``campus_versions.id`` written by campus_indexing.\n    Documents without it (legacy synthetic corpus) are not candidates: they have no\n    platform row and could never pass authorization. Content is not forwarded here;\n    the platform returns the authorized body from PostgreSQL, never from Dify.\n    \"\"\"\n    seen, items = set(), []\n    for r in results or []:\n        if not isinstance(r, dict):\n            continue\n        top = r.get(\"metadata\") if isinstance(r.get(\"metadata\"), dict) else {}\n        meta = top.get(\"doc_metadata\") or r.get(\"doc_metadata\") or {}\n        meta = meta if isinstance(meta, dict) else {}\n        version = str(meta.get(\"ssap_version_id\") or meta.get(\"\
+          version_id\") or \"\").strip()\n        if version.isdigit() and 0 < int(version) <= 2**63 - 1 and version not in seen:\n            seen.add(version)\n            items.append({\"version_id\": version,\n                          \"title\": str(top.get(\"document_name\") or r.get(\"document_name\") or r.get(\"title\") or \"\")[:200],\n                          \"score\": top.get(\"score\") if top.get(\"score\") is not None else r.get(\"score\")})\n    return {\"candidates\": json.dumps(items, ensure_ascii=False), \"count\": len(items)}\n"
+        variables:
+        - variable: results
+          value_selector:
+          - agg
+          - output
+        outputs:
+          candidates:
+            type: string
+          count:
+            type: number
+    - id: authorize_body
+      type: custom
+      width: 244
+      height: 100
+      position:
+        x: 1980
+        y: 300
+      positionAbsolute:
+        x: 1980
+        y: 300
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: code
+        title: 组装授权请求
+        desc: ''
+        selected: false
+        code_language: python3
+        code: "import json\n\nTOOL_NAME = \"ssap_student_material_retrieval\"\n\ndef main(candidates: str, request_context_id: str, run_id: str = \"\", app_id: str = \"\", workflow_id: str = \"\") -> dict:\n    try:\n        items = json.loads(candidates or \"[]\")\n    except Exception:\n        items = []\n    ids = [str(item.get(\"version_id\")) for item in items if isinstance(item, dict) and item.get(\"version_id\")]\n    # Dify Code nodes must return a dict; the HTTP node reads ``body``.\n    return {\"body\": json.dumps({\"request_context_id\": request_context_id or \"\", \"tool_name\": TOOL_NAME,\n                                \"candidate_version_ids\": ids, \"sys\": {\"workflow_run_id\": run_id or \"\",\n                                \"app_id\": app_id or \"\", \"workflow_id\": workflow_id or \"\"}}, ensure_ascii=False)}\n"
+        variables:
+        - variable: candidates
+          value_selector:
+          - candidates
+          - candidates
+        - variable: request_context_id
+          value_selector:
+          - start
+          - request_context_id
+        - variable: run_id
+          value_selector:
+          - sys
+          - workflow_run_id
+        - variable: app_id
+          value_selector:
+          - sys
+          - app_id
+        - variable: workflow_id
+          value_selector:
+          - sys
+          - workflow_id
+        outputs:
+          body:
+            type: string
+    - id: authorize
+      type: custom
+      width: 244
+      height: 140
+      position:
+        x: 2220
+        y: 300
+      positionAbsolute:
+        x: 2220
+        y: 300
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: http-request
+        title: 平台候选授权
+        desc: ''
+        selected: false
+        method: post
+        url: '{{#env.SSAP_API_BASE_URL#}}/api/dify/retrieval/authorize'
+        authorization:
+          type: api-key
+          config:
+            type: bearer
+            api_key: '{{#env.SSAP_DIFY_TOKEN#}}'
+        headers: 'Content-Type: application/json'
+        params: ''
+        body:
+          type: json
+          data:
+          - key: ''
+            type: text
+            value: '{{#authorize_body.body#}}'
+        timeout:
+          max_connect_timeout: 5
+          max_read_timeout: 15
+          max_write_timeout: 5
+        retry_config:
+          max_retries: 1
+          retry_enabled: true
+          retry_interval: 500
+          exponential_backoff:
+            enabled: false
+            max_interval: 1000
+            multiplier: 2
+    - id: normalise
+      type: custom
+      width: 244
+      height: 120
+      position:
+        x: 2500
+        y: 300
+      positionAbsolute:
+        x: 2500
+        y: 300
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: code
+        title: 规范化资料
+        desc: ''
+        selected: false
+        code_language: python3
+        code: "import json\n\nTOOL_NAME = \"ssap_student_material_retrieval\"\n\ndef main(body: str, status_code: int) -> dict:\n    try:\n        data = json.loads(body) if body and body.strip().startswith(\"{\") else {}\n    except Exception:\n        data = {}\n    code = int(status_code or 0)\n    out = {\"items\": [], \"count\": 0, \"tool_name\": TOOL_NAME, \"access\": \"granted\" if code == 200 else \"denied\",\n           \"rejected\": [], \"note\": \"\"}\n    if code != 200 or not isinstance(data, dict):\n        out[\"access\"] = \"error\"\n        out[\"note\"] = \"platform_authorize_failed: 平台未完成候选资料授权\"\n        return {\"items\": json.dumps(out, ensure_ascii=False), \"count\": 0}\n    authorized = data.get(\"authorized\") or []\n    # Keep the platform's real category; never overwrite it with the Agent's category guess.\n    out[\"items\"] = [{\"version_id\": str(a.get(\"version_id\")), \"title\": str(a.get(\"title\") or \"\")[:200],\n                     \"category\": str(a.get(\"\
+          category\") or \"\"), \"department\": str(a.get(\"department\") or \"\"),\n                     \"publisher\": str(a.get(\"publisher\") or \"\"), \"audience\": str(a.get(\"audience\") or \"\"),\n                     \"version\": str(a.get(\"version\") or \"\"), \"effective_on\": str(a.get(\"effective_on\") or \"\"),\n                     \"expires_on\": str(a.get(\"expires_on\") or \"\"), \"search_summary\": str(a.get(\"search_summary\") or \"\")[:400],\n                     \"content\": str(a.get(\"body\") or \"\")[:1500]} for a in authorized if isinstance(a, dict)]\n    out[\"count\"] = len(out[\"items\"])\n    out[\"rejected\"] = [str(x) for x in (data.get(\"rejected\") or [])]\n    return {\"items\": json.dumps(out, ensure_ascii=False), \"count\": out[\"count\"]}\n"
+        variables:
+        - variable: body
+          value_selector:
+          - authorize
+          - body
+        - variable: status_code
+          value_selector:
+          - authorize
+          - status_code
+        outputs:
+          items:
+            type: string
+          count:
+            type: number
+    - id: end
+      type: custom
+      width: 244
+      height: 120
+      position:
+        x: 2800
+        y: 300
+      positionAbsolute:
+        x: 2800
+        y: 300
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: end
+        title: 输出资料
+        desc: ''
+        selected: false
+        outputs:
+        - variable: items
+          value_selector:
+          - normalise
+          - items
+          value_type: string
+        - variable: count
+          value_selector:
+          - normalise
+          - count
+          value_type: number
+        - variable: context_valid
+          value_selector:
+          - scope
+          - context_valid
+          value_type: boolean
+    edges:
+    - id: start-source-resolve
+      source: start
+      sourceHandle: source
+      target: resolve
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: start
+        targetType: http-request
+    - id: resolve-source-scope
+      source: resolve
+      sourceHandle: source
+      target: scope
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: http-request
+        targetType: code
+    - id: scope-source-route
+      source: scope
+      sourceHandle: source
+      target: route
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: code
+        targetType: if-else
+    - id: route-student-kr_student
+      source: route
+      sourceHandle: student
+      target: kr_student
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: if-else
+        targetType: knowledge-retrieval
+    - id: route-false-empty
+      source: route
+      sourceHandle: 'false'
+      target: empty
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: if-else
+        targetType: template-transform
+    - id: empty-source-empty_to_arr
+      source: empty
+      sourceHandle: source
+      target: empty_to_arr
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: template-transform
+        targetType: code
+    - id: kr_student-source-agg
+      source: kr_student
+      sourceHandle: source
+      target: agg
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: knowledge-retrieval
+        targetType: variable-aggregator
+    - id: empty_to_arr-source-agg
+      source: empty_to_arr
+      sourceHandle: source
+      target: agg
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: code
+        targetType: variable-aggregator
+    - id: agg-source-candidates
+      source: agg
+      sourceHandle: source
+      target: candidates
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: variable-aggregator
+        targetType: code
+    - id: candidates-source-authorize_body
+      source: candidates
+      sourceHandle: source
+      target: authorize_body
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: code
+        targetType: code
+    - id: authorize_body-source-authorize
+      source: authorize_body
+      sourceHandle: source
+      target: authorize
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: code
+        targetType: http-request
+    - id: authorize-source-normalise
+      source: authorize
+      sourceHandle: source
+      target: normalise
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: http-request
+        targetType: code
+    - id: normalise-source-end
+      source: normalise
+      sourceHandle: source
+      target: end
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: code
+        targetType: end
+    viewport:
+      x: 0
+      y: 0
+      zoom: 0.5
+  rag_pipeline_variables: []

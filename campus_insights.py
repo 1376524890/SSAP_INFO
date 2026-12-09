@@ -89,5 +89,78 @@ def weekly(db, department, *, weeks=0):
     return {"start": start, "end": end, "topics": result, "total": sum(item["count"] for item in result)}
 
 
-def reports(db, department):
+def monthly(db, department, *, months=0):
+    """Calendar-month windows with the current month through today; same small-sample rule."""
+    now = today()
+    year, month = now.year, now.month - months
+    while month <= 0:
+        month += 12
+        year -= 1
+    start = now.replace(year=year, month=month, day=1)
+    if months == 0:
+        end = now
+    else:
+        ny, nm = (year, month + 1) if month < 12 else (year + 1, 1)
+        end = min(now.replace(year=ny, month=nm, day=1) - timedelta(days=1), now)
+    previous = start.replace(day=1) - timedelta(days=1)
+    previous = previous.replace(day=1)
+    rows = db.execute("""
+        SELECT e.topic, e.source, e.event_day, count(*), count(*) FILTER (WHERE e.unanswered)
+        FROM campus_events e LEFT JOIN campus_sources s ON e.source = s.key
+        WHERE e.department = %s AND e.event_day BETWEEN %s AND %s
+          AND (e.source = %s OR (s.active AND (s.department = '' OR s.department = e.department)))
+        GROUP BY e.topic, e.source, e.event_day
+    """, (department, previous, end, QA_SOURCE))
+    periods = [{}, {}]
+    for topic, source, day, count, unanswered in rows:
+        index = int(day >= start)
+        sources = periods[index].setdefault(topic, {})
+        data = sources.setdefault(source, [0, 0])
+        data[0] += count
+        data[1] += unanswered
+
+    def publish(topics):
+        allowed = {}
+        small = defaultdict(lambda: [0, 0])
+        for topic, sources in topics.items():
+            if topic in TOPICS and sum(item[0] for item in sources.values()) >= MIN_EVENTS:
+                allowed[topic] = sources
+            else:
+                for source, counts in sources.items():
+                    small[source][0] += counts[0]
+                    small[source][1] += counts[1]
+        if sum(item[0] for item in small.values()) >= MIN_EVENTS:
+            allowed["其他议题"] = dict(small)
+        return allowed
+
+    previous_public, current_public = map(publish, periods)
+    previous_coverage = {key for sources in periods[0].values() for key in sources}
+    coverage = {key for sources in periods[1].values() for key in sources}
+    names = dict(db.execute("SELECT key, name FROM campus_sources").fetchall())
+    result = []
+    for topic, sources in current_public.items():
+        count = sum(item[0] for item in sources.values())
+        unresolved = sum(item[1] for item in sources.values())
+        prior = previous_public.get(topic)
+        comparable = (topic != "其他议题" and prior is not None
+                      and coverage == previous_coverage and sources.keys() == prior.keys())
+        other = sum(value[0] for value in sources.values() if value[0] < MIN_EVENTS)
+        breakdown = [] if other else [
+            {"name": names.get(source, source), "count": value[0]}
+            for source, value in sorted(sources.items())
+        ]
+        result.append({
+            "topic": topic, "count": count,
+            "unanswered": unresolved if unresolved in (0, count) or
+                          min(unresolved, count - unresolved) >= MIN_EVENTS else None,
+            "change": count - sum(item[0] for item in prior.values()) if comparable else None,
+            "sources": breakdown, "work": WORK[topic],
+        })
+    result.sort(key=lambda item: (-item["count"], item["topic"]))
+    return {"start": start, "end": end, "topics": result, "total": sum(item["count"] for item in result)}
+
+
+def reports(db, department, *, period="weekly"):
+    if period == "monthly":
+        return [monthly(db, department, months=offset) for offset in range(3)]
     return [weekly(db, department, weeks=offset) for offset in range(4)]

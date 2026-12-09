@@ -1,0 +1,134 @@
+dify_version: 1.20.0
+dsl_version: 0.7.0
+# Every resource is referenced by logical key. Real workspace ids (datasets, roster
+# Agents, snapshots, tool providers, apps) are resolved at deploy time and kept in the
+# private state file next to the deploy config; nothing workspace-specific is committed.
+models:
+  llm: {name: deepseek-flash, provider: langgenius/openai_api_compatible/openai_api_compatible}
+  text-embedding: {name: bge-m3, provider: langgenius/ollama/ollama}
+  rerank: {name: bge-reranker-base, provider: langgenius/ollama/ollama}
+datasets:
+  activity: {name: SSAP 学生活动, category: 活动}
+  policy: {name: SSAP 学生政策, category: 政策}
+  service: {name: SSAP 学生办事, category: 办事指引}
+  career: {name: SSAP 学生就业, category: 就业实习}
+  staff: {name: SSAP 教师工作资料, category: 工作资料}
+# Document metadata the retrieval tools filter on. The platform writes these on every
+# indexed version (campus_indexing.synchronize); the deployer makes sure the fields exist.
+metadata_fields:
+  - role
+  - publish_status
+  - department
+  - position
+  - category
+  - ssap_version
+  - ssap_version_id
+  - effective_on
+  - expires_on
+skills:
+  - {name: policy-interpretation, path: dify/skills/policy-interpretation/SKILL.md}
+  - {name: activity-info-extraction, path: dify/skills/activity-info-extraction/SKILL.md}
+  - {name: service-guide-organization, path: dify/skills/service-guide-organization/SKILL.md}
+  - {name: career-info-organization, path: dify/skills/career-info-organization/SKILL.md}
+  - {name: official-source-verification, path: dify/skills/official-source-verification/SKILL.md}
+  - {name: document-change-detection, path: dify/skills/document-change-detection/SKILL.md}
+  - {name: document-quality-review, path: dify/skills/document-quality-review/SKILL.md}
+  - {name: evidence-based-answering, path: dify/skills/evidence-based-answering/SKILL.md}
+  - {name: knowledge-search-enrichment, path: dify/skills/knowledge-search-enrichment/SKILL.md}
+  - {name: metadata-normalization, path: dify/skills/metadata-normalization/SKILL.md}
+  - {name: staff-material-analysis, path: dify/skills/staff-material-analysis/SKILL.md}
+  - {name: anonymous-statistics-interpretation, path: dify/skills/anonymous-statistics-interpretation/SKILL.md}
+  - {name: trend-analysis, path: dify/skills/trend-analysis/SKILL.md}
+  - {name: evidence-audit, path: dify/skills/evidence-audit/SKILL.md}
+  - {name: report-writing, path: dify/skills/report-writing/SKILL.md}
+agents:
+  student:
+    name: 智汇学工-学生问答 Agent（自动部署）
+    description: 学生问答：理解问题、拆分子问题、调用学生资料检索工具、按专业 Skill 组织有依据的答复
+    role: 学生事务问答
+    icon: "\U0001F393"
+    prompt: student
+    skills: [policy-interpretation, activity-info-extraction, service-guide-organization, career-info-organization, evidence-based-answering]
+    workflow_tools: [student-retrieval]
+    enable_api: false
+    enable_site: false
+  staff:
+    name: 智汇学工-教师问答 Agent（自动部署）
+    description: 教师问答：政策与工作资料检索、匿名统计解读、专题研判
+    role: 教师工作助手
+    icon: "\U0001F468‍\U0001F3EB"
+    prompt: staff
+    skills: [policy-interpretation, staff-material-analysis, anonymous-statistics-interpretation, trend-analysis, evidence-based-answering, report-writing]
+    workflow_tools: [staff-retrieval, staff-insights, topic-analysis]
+    enable_api: false
+    enable_site: false
+  info:
+    name: 智汇学工-信息 Agent（自动部署）
+    description: 资料处理：来源核验、字段提取、元数据规范化、检索增强、质量审核、版本变化识别
+    role: 资料处理
+    icon: "\U0001F4E5"
+    prompt: info
+    skills: [official-source-verification, document-change-detection, document-quality-review, knowledge-search-enrichment, metadata-normalization]
+    workflow_tools: []
+    enable_api: false
+    enable_site: false
+  insights:
+    name: 智汇学工-态势研判 Agent（自动部署）
+    description: 态势研判：热点识别、趋势分析、数字核验、结构化研判报告
+    role: 态势研判
+    icon: "\U0001F4C8"
+    prompt: insights
+    skills: [anonymous-statistics-interpretation, trend-analysis, evidence-audit, report-writing]
+    workflow_tools: []
+    enable_api: false
+    enable_site: false
+applications:
+  student-retrieval: {name: 智汇学工-学生资料检索工具, file: student-retrieval.app.yaml, mode: workflow, agent: null, service_api: false}
+  staff-retrieval: {name: 智汇学工-教师资料检索工具, file: staff-retrieval.app.yaml, mode: workflow, agent: null, service_api: false}
+  staff-insights: {name: 智汇学工-匿名统计查询工具, file: staff-insights.app.yaml, mode: workflow, agent: null, service_api: false}
+  topic-analysis: {name: 智汇学工-专题研判工具, file: topic-analysis.app.yaml, mode: workflow, agent: insights, service_api: false}
+  student-qa: {name: 智汇学工-学生统一问答, file: student-qa.app.yaml, mode: advanced-chat, agent: student, service_api: true, chat_role: student}
+  staff-assistant: {name: 智汇学工-教师工作助手, file: staff-assistant.app.yaml, mode: advanced-chat, agent: staff, service_api: true, chat_role: teacher}
+  ingest-review: {name: 智汇学工-资料入库审核, file: ingest-review.app.yaml, mode: workflow, agent: info, service_api: true}
+  scheduled-insights: {name: 智汇学工-定期态势研判, file: scheduled-insights.app.yaml, mode: workflow, agent: insights, service_api: false, webhook: true}
+tools:
+  student-retrieval:
+    name: ssap_student_material_retrieval
+    label: 学生资料检索工具
+    description: 检索学生有权访问的政策、活动、办事与就业实习资料，返回平台授权后的资料
+    icon: {background: "#ECFDF5", content: "\U0001F50E"}
+    parameters:
+      query: 学生问题或子问题
+      category: activity、policy、service 或 career（仅作提示，不限制检索范围）
+      request_context_id: 平台签发的请求上下文标识
+  staff-retrieval:
+    name: ssap_staff_material_retrieval
+    label: 教师资料检索工具
+    description: 检索教师有权访问的学校政策与教师工作资料，返回平台授权后的资料
+    icon: {background: "#ECFDF5", content: "\U0001F50E"}
+    parameters:
+      query: 教师问题
+      category: policy 或 staff
+      request_context_id: 平台签发的请求上下文标识
+  staff-insights:
+    name: ssap_anonymous_insights_query
+    label: 匿名统计查询工具
+    description: 查询本院授权范围内的匿名统计（已做小样本合并）
+    icon: {background: "#DCFCE7", content: "\U0001F4CA"}
+    parameters:
+      request_context_id: 平台签发的请求上下文标识
+      period: weekly 或 monthly
+      topic: 议题过滤，留空返回全部
+  topic-analysis:
+    name: ssap_topic_analysis
+    label: 专题研判工具
+    description: 对本院匿名统计做专题研判，返回带待核实事项与工作参考建议的报告
+    icon: {background: "#DCFCE7", content: "\U0001F4C8"}
+    parameters:
+      request_context_id: 平台签发的请求上下文标识
+      question: 研判问题
+      period: weekly 或 monthly
+smoke:
+  question: 实习证明怎么开，还有周五宣讲会在哪？
+  fixtures: [service-internship-certificate, activity-jobfair]
+  expected_text: [实习证明申请表, 信息楼 101]

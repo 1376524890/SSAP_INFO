@@ -27,7 +27,7 @@ CREATE TABLE IF NOT EXISTS campus_versions (
     document text NOT NULL REFERENCES campus_documents(key),
     version text NOT NULL,
     title text NOT NULL,
-    category text NOT NULL CHECK (category IN ('政策','办事指引','活动','工作资料','官方入口')),
+    category text NOT NULL CHECK (category IN ('政策','办事指引','活动','就业实习','工作资料','官方入口')),
     keywords text[] NOT NULL,
     publisher text NOT NULL,
     audience text NOT NULL,
@@ -48,8 +48,30 @@ CREATE TABLE IF NOT EXISTS campus_versions (
     CHECK (activity_end_at IS NULL OR activity_end_at >= activity_at),
     CHECK (category <> '活动' OR (activity_at IS NOT NULL AND location IS NOT NULL))
 );
+-- Older databases may still have the category constraint from before the career dataset.
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'campus_versions'::regclass
+          AND conname = 'campus_versions_category_check'
+          AND strpos(pg_get_constraintdef(oid), '就业实习') > 0
+    ) THEN
+        ALTER TABLE campus_versions DROP CONSTRAINT IF EXISTS campus_versions_category_check;
+        ALTER TABLE campus_versions ADD CONSTRAINT campus_versions_category_check
+            CHECK (category IN ('政策','办事指引','活动','就业实习','工作资料','官方入口'));
+    END IF;
+END $$;
 CREATE UNIQUE INDEX IF NOT EXISTS campus_one_published_version ON campus_versions(document)
 WHERE state = 'published';
+
+-- Retrieval-enrichment text written by the information Agent and approved by a human
+-- reviewer. Empty on legacy rows; it participates in Hybrid Search, the body stays the
+-- source of truth. Add idempotently so an existing database migrates on next start.
+ALTER TABLE campus_versions ADD COLUMN IF NOT EXISTS search_summary text NOT NULL DEFAULT '';
+ALTER TABLE campus_versions ADD COLUMN IF NOT EXISTS aliases text[] NOT NULL DEFAULT '{}';
+ALTER TABLE campus_versions ADD COLUMN IF NOT EXISTS entities jsonb NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE campus_versions ADD COLUMN IF NOT EXISTS extraction_confidence text NOT NULL DEFAULT '';
 
 CREATE TABLE IF NOT EXISTS campus_audit (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -89,3 +111,162 @@ CREATE TABLE IF NOT EXISTS campus_dify_index (
     CHECK (NOT ready OR document_id IS NOT NULL)
 );
 CREATE INDEX IF NOT EXISTS campus_dify_index_due ON campus_dify_index(dataset_id, next_attempt);
+
+CREATE TABLE IF NOT EXISTS conversations (
+    id uuid PRIMARY KEY,
+    account_id bigint NOT NULL REFERENCES accounts(id),
+    role text NOT NULL CHECK(role IN ('student','teacher')),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    dify_conversation_id text
+);
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS dify_conversation_id text;
+CREATE UNIQUE INDEX IF NOT EXISTS conversations_dify ON conversations(dify_conversation_id) WHERE dify_conversation_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS conversations_owner ON conversations(account_id,role,updated_at DESC);
+CREATE TABLE IF NOT EXISTS conversation_turns (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    conversation_id uuid NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    question text NOT NULL,
+    answer jsonb NOT NULL,
+    version_ids bigint[] NOT NULL,
+    insights_department text NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS conversation_turns_thread ON conversation_turns(conversation_id,id);
+CREATE TABLE IF NOT EXISTS dify_end_users (
+    account_id bigint NOT NULL REFERENCES accounts(id),
+    app text NOT NULL CHECK(length(app) BETWEEN 1 AND 135),
+    alias uuid NOT NULL UNIQUE,
+    PRIMARY KEY(account_id,app)
+);
+CREATE TABLE IF NOT EXISTS insight_reports (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    department text NOT NULL,
+    period text NOT NULL,
+    period_kind text NOT NULL CHECK (period_kind IN ('weekly','monthly')),
+    report_md text NOT NULL,
+    to_verify text[] NOT NULL DEFAULT '{}',
+    suggestions text[] NOT NULL DEFAULT '{}',
+    metrics_used text[] NOT NULL DEFAULT '{}',
+    numbers_verified boolean NOT NULL DEFAULT true,
+    unverified_numbers text[] NOT NULL DEFAULT '{}',
+    run_id text NOT NULL DEFAULT '',
+    reviewed_by bigint NOT NULL REFERENCES accounts(id),
+    reviewed_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS insight_reports_dept ON insight_reports(department, reviewed_at DESC);
+CREATE TABLE IF NOT EXISTS ingest_reviews (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    source_id text NOT NULL,
+    dify_run_id text NOT NULL DEFAULT '',
+    decision text NOT NULL CHECK (decision IN ('approved','needs_edit','rejected','validation_failed')),
+    reviewer_note text NOT NULL DEFAULT '',
+    problems text[] NOT NULL DEFAULT '{}',
+    quality_flags text[] NOT NULL DEFAULT '{}',
+    source_verification text NOT NULL DEFAULT '',
+    extraction_notes text NOT NULL DEFAULT '',
+    category text NOT NULL DEFAULT '',
+    title text NOT NULL DEFAULT '',
+    summary text NOT NULL DEFAULT '',
+    keywords text[] NOT NULL DEFAULT '{}',
+    department text NOT NULL DEFAULT '',
+    audience text NOT NULL DEFAULT '',
+    effective_on text NOT NULL DEFAULT '',
+    expires_on text NOT NULL DEFAULT '',
+    is_synthetic boolean NOT NULL DEFAULT false,
+    is_duplicate boolean NOT NULL DEFAULT false,
+    has_version_change boolean NOT NULL DEFAULT false,
+    reviewed_by bigint NOT NULL REFERENCES accounts(id),
+    recorded_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS ingest_reviews_source ON ingest_reviews(source_id, recorded_at DESC);
+
+-- Unattended scheduled-insights reports wait here until a teacher of the department
+-- reviews and saves them through /api/staff/insights/reports. Only a draft: never
+-- shown on the dashboard until a teacher signs off.
+CREATE TABLE IF NOT EXISTS insight_drafts (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    department text NOT NULL,
+    period text NOT NULL,
+    period_kind text NOT NULL CHECK (period_kind IN ('weekly','monthly')),
+    report_md text NOT NULL,
+    to_verify text[] NOT NULL DEFAULT '{}',
+    suggestions text[] NOT NULL DEFAULT '{}',
+    metrics_used text[] NOT NULL DEFAULT '{}',
+    numbers_verified boolean NOT NULL DEFAULT true,
+    unverified_numbers text[] NOT NULL DEFAULT '{}',
+    run_id text NOT NULL DEFAULT '',
+    status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','saved','dismissed')),
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS insight_drafts_dept ON insight_drafts(department, created_at DESC);
+
+-- One row per real Workflow Tool invocation (see campus_audit.py). Records which tool
+-- ran for which turn, what it returned and whether the platform authorized it; it never
+-- stores credentials or student question text.
+CREATE TABLE IF NOT EXISTS dify_tool_invocations (
+    invocation_id text PRIMARY KEY,
+    request_context_hash text NOT NULL,
+    account_id bigint NOT NULL,
+    app text NOT NULL,
+    parent_workflow_run_id text NOT NULL DEFAULT '',
+    tool_workflow_run_id text NOT NULL DEFAULT '',
+    tool_name text NOT NULL DEFAULT '',
+    app_id text NOT NULL DEFAULT '',
+    workflow_id text NOT NULL DEFAULT '',
+    status text NOT NULL CHECK (status IN ('started','succeeded','failed')),
+    invoked_at timestamptz NOT NULL DEFAULT now(),
+    completed_at timestamptz,
+    result_count integer NOT NULL DEFAULT 0,
+    result_version_ids bigint[] NOT NULL DEFAULT '{}',
+    elapsed_ms integer,
+    error_code text NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS dify_tool_invocations_context
+    ON dify_tool_invocations(request_context_hash, invoked_at);
+CREATE INDEX IF NOT EXISTS dify_tool_invocations_run
+    ON dify_tool_invocations(parent_workflow_run_id);
+
+CREATE TABLE IF NOT EXISTS material_review_grants (
+    account_id bigint NOT NULL REFERENCES accounts(id),
+    department text NOT NULL DEFAULT '',
+    position text NOT NULL DEFAULT '',
+    PRIMARY KEY (account_id, department, position),
+    CHECK (department <> '' OR position = '')
+);
+
+CREATE TABLE IF NOT EXISTS material_review_tickets (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    source_id text NOT NULL REFERENCES campus_sources(key),
+    document text NOT NULL,
+    version text NOT NULL,
+    material jsonb NOT NULL,
+    payload_hash text NOT NULL,
+    run_id text NOT NULL,
+    summary text NOT NULL,
+    quality_flags text[] NOT NULL,
+    version_note text NOT NULL,
+    is_synthetic boolean NOT NULL,
+    status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','needs_edit','rejected')),
+    revision integer NOT NULL DEFAULT 1,
+    submitted_at timestamptz NOT NULL DEFAULT now(),
+    reviewed_at timestamptz,
+    reviewed_by bigint REFERENCES accounts(id),
+    reviewer_note text,
+    version_id bigint UNIQUE REFERENCES campus_versions(id),
+    index_requested boolean NOT NULL DEFAULT false,
+    UNIQUE (document, version),
+    CHECK ((status = 'approved') = (version_id IS NOT NULL)),
+    CHECK (NOT index_requested OR version_id IS NOT NULL)
+);
+CREATE INDEX IF NOT EXISTS material_review_queue ON material_review_tickets(submitted_at DESC, id DESC);
+
+-- An original a teacher uploaded from 工作资料库. The platform serves it back as the material's
+-- 原文, so the text a student opens is the text the teacher reviewed, and the deployed information
+-- Agent can read it over the same origin as the registered source.
+CREATE TABLE IF NOT EXISTS material_originals (
+    key text PRIMARY KEY,
+    source_id text NOT NULL REFERENCES campus_sources(key),
+    uploaded_by bigint NOT NULL REFERENCES accounts(id),
+    filename text NOT NULL,
+    content bytea NOT NULL CHECK (octet_length(content) BETWEEN 1 AND 8388608),
+    created_at timestamptz NOT NULL DEFAULT now()
+);

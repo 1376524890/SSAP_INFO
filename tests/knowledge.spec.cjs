@@ -4,6 +4,7 @@ const { randomUUID } = require('node:crypto')
 const { join } = require('node:path')
 const base = 'http://localhost:8080'
 const liveDify = process.env.SSAP_TEST_DIFY === '1'
+// Q&A content now comes from the Dify student Chatflow; these tests assert on it.
 const liveGeneration = process.env.SSAP_TEST_GENERATION === '1'
 // Commands that stop and restore the embedding service, used by the outage test.
 const outageCommand = process.env.SSAP_TEST_DIFY_OUTAGE
@@ -59,6 +60,7 @@ function publishFixture(payload) {
 }
 
 test('八种文件可检索；学生页面从问答结果下载授权 DOCX 原件', async ({page, request}) => {
+  test.skip(!liveDify, '需要真实 Dify 问答服务')
   if (liveDify) test.setTimeout(300000)
   await page.setViewportSize({width: 390, height: 844})
   await login(page, 'student')
@@ -88,6 +90,7 @@ test('八种文件可检索；学生页面从问答结果下载授权 DOCX 原�
 })
 
 test('教师岗位资料隔离，撤回后停止查询和下载', async ({page, browser}) => {
+  test.skip(!liveDify, '需要真实 Dify 问答服务')
   if (liveDify) test.setTimeout(120000)
   await login(page, 'teacher')
   await page.getByRole('link', {name: '教师 Agent 问答'}).click()
@@ -123,7 +126,7 @@ test('真实 Dify 索引就绪后切换版本，旧引用失效', async ({page})
   const operation = ['campus_operations.py', '--operator', 'browser-fixtures']
   python([...operation, 'stage'], {
     source: 'fictional-kb-fixtures', document: 'sample-internship', version: 'v2',
-    title: '演示｜实习证明办理更新', category: '政策', keywords: ['实习证明'],
+    title: '演示｜实习证明办理更新', category: '办事指引', keywords: ['实习证明'],
     publisher: '虚构信息学院（测试）', audience: '仅测试环境', department: '信息学院',
     audience_roles: ['student'], original_url: 'https://example.invalid/internship',
     body: '虚构验收资料。实习证明办理现需提交演示登记表 C。',
@@ -147,7 +150,7 @@ test('索引失败期间旧版继续服务，恢复后继续处理', async ({pag
   await login(page, 'student')
   const document = 'outage-drill'
   const day = python(['-c', 'from campus_store import today; print(today())']).trim()
-  const fixture = {source: 'fictional-kb-fixtures', document, category: '政策', keywords: ['故障演练预约'],
+  const fixture = {source: 'fictional-kb-fixtures', document, category: '办事指引', keywords: ['故障演练预约'],
     publisher: '虚构信息学院（测试）', audience: '仅测试环境', department: '信息学院',
     audience_roles: ['student'], original_url: 'https://example.invalid/outage-drill', effective_on: day}
   publishFixture({...fixture, version: 'v1', title: '演示｜故障演练预约',

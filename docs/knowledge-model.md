@@ -1,18 +1,10 @@
 # 知识库与模型问答
 
-## 三项配置
+## 问答配置
 
-先按项目入口启动，在宿主机私有 `.env` 填写：
+问答的分类、检索和生成全部在 Dify Chatflow 内完成，平台不再直连模型。在宿主机私有 `.env` 填写 `DIFY_CHAT_BASE_URL`、`DIFY_STUDENT_CHAT_KEY`、`DIFY_TEACHER_CHAT_KEY`（见 `dify/API.md`）。
 
-```dotenv
-MODEL_BASE_URL=https://your-provider.example/v1
-MODEL_API_KEY=replace-with-your-key
-MODEL_NAME=your-provider-model-id
-```
-
-Base URL 是模型服务给出的 OpenAI-compatible API 根地址（通常包含 `/v1`，不附加 `/chat/completions`）。模型 ID 与 Key 由服务方提供；服务须支持非流式 Chat Completions 文本回复。设置三项后运行 `docker compose up -d --wait --force-recreate app`，无需重建数据库或镜像。三项都移除可切回资料检索模式。若继续用 Dify Workflow，保留原 Dify 设置并移除这三项；两种回答生成方式不能混用，均可配合 Dify 知识检索。
-
-FastAPI 按角色、院系、岗位和资料有效期过滤。启用 Dify 知识库时，按允许查看的版本执行混合检索，配置了重排模型时再由模型重排。配置模型后，只发送问题、已授权资料的标题、适用范围、编号及短片段。平台校验模型返回的引用序号，并在返回前复核会话与资料是否仍有效。下载原件时重新做权限校验。教师统计依旧来自平台自身，不由模型计算。
+FastAPI 按角色、院系、岗位和资料有效期过滤资料，并把当前有效的已发布资料同步到 Dify 知识库（见下节）。Chatflow 返回后，平台对每个引用的 `version_id` 按当前授权复核，在返回前再次校验会话与资料是否仍有效。下载原件时重新做权限校验。教师统计依旧来自平台自身，不由模型计算。
 
 API Key 留在宿主机私有 `.env`，不用写进前端或 Git。校内正式资料接入外部模型前先确认学校授权、服务保留策略和可出域范围。未选获准模型前只使用虚构测试资料。
 
@@ -29,7 +21,7 @@ API Key 留在宿主机私有 `.env`，不用写进前端或 Git。校内正式�
 |`DIFY_RERANK_MODEL`|可选。该提供方下的重排模型标识，与提供方同时填写|
 |`DIFY_MIN_SCORE`|可选。Dify 结果的最低相关度得分，不小于 0；低于该值的片段不作为依据|
 
-配置后重新创建应用容器。启用时，平台把当前有效的已发布政策、办事指引、活动和工作资料同步到该知识库。平台使用文本索引，Word 等文件的原件仍由系统按权限提供下载。确保这些已发布资料都获准进入该知识库。启用 Dify 检索后，回答生成仍可独立选择直连模型、Dify Workflow 或只展示带引用的依据。
+配置后重新创建应用容器。启用时，平台把当前有效的已发布政策、办事指引、活动和工作资料同步到该知识库。平台使用文本索引，Word 等文件的原件仍由系统按权限提供下载。确保这些已发布资料都获准进入该知识库。启用 Dify 检索后，回答由 Dify Chatflow 生成，平台只做引用复核。
 
 重排模型是预留的接口。两项都填写时按模型重排，这是正式运行的方式。都留空时属于联调模式：平台改用 Dify 的加权混合得分排序，向量相似度占 0.7、关键词相似度占 0.3，嵌入模型取自该知识库自身的设置，应用启动时记录一条警告日志。联调模式只用于打通流程，不能作为「关键词加语义检索、再重排」的验收依据。之后在 Dify 中配置好获准的重排模型，填上这两项并重新创建应用容器即可，无需改动代码。
 
@@ -60,6 +52,10 @@ API Key 留在宿主机私有 `.env`，不用写进前端或 Git。校内正式�
 - Ollama 不提供重排接口，所以联调时重排两项留空。需要验证重排链路时，Dify 的 Ollama 插件可以把 Rerank 模型的 Base URL 指向兼容的外部重排服务：地址以 `/rerank` 结尾，返回 `results[].relevance_score`。联调可以使用本地开源重排模型；正式运行接入的模型须经校方获准，并按同一组用例复测排序。
 - 容器内的 `127.0.0.1` 不是宿主机。Ollama 运行在宿主机时，把它绑定到 Dify 所在 Docker 网桥的网关地址，在 Dify 的 `SSRF_PROXY_ALLOW_PRIVATE_IPS` 中放行该地址，并在宿主机防火墙上只对这个网桥放行 Ollama 端口。不要让 Ollama 监听 `0.0.0.0`。
 - Dify 1.20.0 默认的 Weaviate 全文索引按词切分，无法匹配没有空格的中文，混合检索的全文一半对中文不起作用。在 Dify 的 `.env` 设置 `WEAVIATE_ENABLE_TOKENIZER_GSE=true` 和 `WEAVIATE_TOKENIZATION=gse` 可启用 GSE 分词。`semitechnologies/weaviate:1.39.13` 镜像缺少 GSE 的日语词典：把 `github.com/go-ego/gse v0.80.3` 的 `data/dict/jp/dict.txt` 挂载到容器内同名的相对路径（工作目录为 `/`），否则词典加载失败，全文检索返回空。设置后新建的知识库才生效。
+
+## Dify 多场景调度
+
+平台级 Dify 应用划分、学生与教师 Chatflow、研判与审核 Workflow、信息 Agent 的职责边界见 [Dify 多场景调度设计](dify-orchestration-design.md)。四个应用已发布，DSL 与运行记录在 `dify/` 目录。知识库由平台索引同步，分类、检索和生成在 Dify 内完成；权限及资料版本仍由平台在返回前复核。
 
 ## 实际点检
 

@@ -2,7 +2,7 @@
 import json
 import math
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from itertools import batched
 from urllib.error import HTTPError, URLError
@@ -10,13 +10,20 @@ from urllib.parse import urlencode, urlsplit
 from urllib.request import Request
 from uuid import UUID
 
-from campus_ai import opener
+from campus_dify_chat import opener
 
 METADATA = "ssap_version"
-INDEXABLE = ("政策", "办事指引", "活动", "工作资料")
+VERSION_ID_METADATA = "ssap_version_id"
+INDEXABLE = ("政策", "办事指引", "活动", "就业实习", "工作资料")
 INDEX_LOCK = 0x5353415044494659
 MAX_REPLY = 4 * 1024 * 1024
 MAX_QUERY = 250
+
+
+def review_index_category(category):
+    if category == "官方入口":
+        return "办事指引"
+    return category
 
 
 class KnowledgeError(RuntimeError):
@@ -34,9 +41,22 @@ class Knowledge:
     provider: str = ""
     model: str = ""
     min_score: float | None = None
+    # Category -> dataset id. Dify holds one Classic Knowledge Base per material
+    # category; ``dataset`` is the default used when a category is unmapped.
+    datasets: dict = field(default_factory=dict, compare=False, hash=False)  # mapping is looked up, never hashed
 
-    def request(self, method, path="", payload=None, *, missing=False):
-        route = f"/datasets/{self.dataset}{path}"
+    def manages(self, category):
+        return category in INDEXABLE and (
+            os.getenv("SSAP_STUDENT_DEPLOYMENT") != "1" or category in self.datasets
+        )
+
+    def dataset_for(self, category):
+        """Dataset that holds ``category`` (falls back to the default dataset)."""
+        value = self.datasets.get(category)
+        return value if isinstance(value, UUID) else (UUID(value) if value else self.dataset)
+
+    def request(self, method, path="", payload=None, *, missing=False, dataset=None):
+        route = f"/datasets/{dataset or self.dataset}{path}"
         request = Request(
             self.url + route,
             data=None if payload is None else json.dumps(payload, ensure_ascii=False).encode(),
@@ -68,39 +88,65 @@ class Knowledge:
             raise KnowledgeError("Dify 返回的数据格式有误")
         return data
 
-    def find_documents(self, name):
+    def find_documents(self, name, *, dataset=None):
         matches = []
         page = 1
         while True:
             query = urlencode({"keyword": name, "page": page, "limit": 50})
-            result = self.request("GET", "/documents?" + query)
+            result = self.request("GET", "/documents?" + query, dataset=dataset)
             matches.extend(UUID(item["id"]) for item in result["data"] if item["name"] == name)
             if not result["has_more"]:
                 return matches
             page += 1
 
-    def add_document(self, name, title, body):
-        result = self.request("POST", "/document/create-by-text", {
-            "name": name, "text": f"{title}\n\n{body}",
+    def add_document(self, name, title, body, *, dataset=None, search_summary="", keywords=()):
+        """Create one indexed document.
+
+        The indexed text is ``title + category + search_summary + keywords + body``:
+        the summary and keywords (approved by a human reviewer, produced by the
+        information Agent at ingest time) widen Hybrid Search recall, while the
+        body remains the final source of truth for every answer.
+        """
+        head = [title]
+        if search_summary:
+            head.append(search_summary)
+        if keywords:
+            head.append(" ".join(keywords))
+        result = self.request("POST", "/document/create-by-text", dataset=dataset, payload={
+            "name": name, "text": "\n\n".join(head) + "\n\n" + body,
             "indexing_technique": "high_quality", "doc_form": "text_model",
             "process_rule": {"mode": "automatic"},
         })
         return UUID(result["document"]["id"])
 
-    def set_marker(self, document, marker):
-        fields = self.request("GET", "/metadata")["doc_metadata"]
-        field = next((item for item in fields if item["name"] == METADATA), None)
+    def _metadata_field(self, dataset, name):
+        fields = self.request("GET", "/metadata", dataset=dataset)["doc_metadata"]
+        field = next((item for item in fields if item["name"] == name), None)
         if field is None:
-            field = self.request("POST", "/metadata", {"name": METADATA, "type": "string"})
+            field = self.request("POST", "/metadata", dataset=dataset, payload={"name": name, "type": "string"})
         if field["type"] != "string":
-            raise KnowledgeError("Dify 的 ssap_version 元数据字段必须为文本")
-        self.request("POST", "/documents/metadata", {"operation_data": [{
-            "document_id": str(document),
-            "metadata_list": [{"id": field["id"], "name": METADATA, "value": str(marker)}],
+            raise KnowledgeError(f"Dify 的 {name} 元数据字段必须为文本")
+        return field
+
+    def set_marker(self, document, marker, *, dataset=None, version_id=None, metadata=None):
+        """Tag a Dify document with the platform version marker and (optionally) the platform version id.
+
+        ``ssap_version`` is the opaque marker used for permission-scoped retrieval;
+        ``ssap_version_id`` is the platform ``campus_versions.id`` the retrieval
+        tools return as ``version_id`` so the Agent never has to map markers.
+        ``metadata`` carries the document properties the retrieval filters on.
+        """
+        values = dict(metadata or {}, **{METADATA: str(marker)})
+        if version_id is not None:
+            values[VERSION_ID_METADATA] = str(version_id)
+        entries = [{"id": self._metadata_field(dataset, name)["id"], "name": name, "value": value}
+                   for name, value in values.items()]
+        self.request("POST", "/documents/metadata", dataset=dataset, payload={"operation_data": [{
+            "document_id": str(document), "metadata_list": entries,
         }]})
 
-    def remove_document(self, document):
-        self.request("DELETE", f"/documents/{document}", missing=True)
+    def remove_document(self, document, *, dataset=None):
+        self.request("DELETE", f"/documents/{document}", missing=True, dataset=dataset)
 
     @lru_cache(maxsize=16)
     def embedding(self):
@@ -119,8 +165,8 @@ class Knowledge:
                                "embedding_model_name": model},
             "keyword_setting": {"keyword_weight": 0.3}}}
 
-    def retrieve(self, question, markers):
-        return self.request("POST", "/retrieve", {
+    def retrieve(self, question, markers, *, dataset=None):
+        return self.request("POST", "/retrieve", dataset=dataset, payload={
             "query": question,
             "retrieval_model": {
                 "search_method": "hybrid_search",
@@ -147,6 +193,13 @@ def configuration():
     if not all(values[:3]):
         raise ValueError("Dify 知识库配置须同时填写 " + "、".join(connection))
     url, key, dataset, provider, model, min_score = values
+    # DIFY_DATASETS="政策=<uuid>,办事指引=<uuid>,活动=<uuid>,就业实习=<uuid>" maps material
+    # categories to their own knowledge bases; unmapped categories use DIFY_DATASET_ID.
+    datasets = {}
+    for entry in filter(None, (item.strip() for item in os.getenv("DIFY_DATASETS", "").split(","))):
+        category, _, ident = entry.partition("=")
+        if category in INDEXABLE and ident:
+            datasets[category] = UUID(ident)
     if bool(provider) != bool(model):
         raise ValueError("Dify 重排模型须同时填写 " + "、".join(optional[:2]))
     threshold = None
@@ -162,7 +215,7 @@ def configuration():
             or parsed.password or parsed.query or parsed.fragment or not parsed.path.rstrip("/").endswith("/v1")):
         raise ValueError("DIFY_KNOWLEDGE_BASE_URL 必须为以 /v1 结尾的校内 Dify API 地址")
     _ = parsed.port
-    return Knowledge(url.rstrip("/"), key, UUID(dataset), provider, model, threshold)
+    return Knowledge(url.rstrip("/"), key, UUID(dataset), provider, model, threshold, datasets)
 
 
 def matched_segments(records, allowed, min_score=None):

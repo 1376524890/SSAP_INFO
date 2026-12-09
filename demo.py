@@ -1,20 +1,31 @@
 import asyncio
+import json
 import logging
+import os
+import re
 from contextlib import asynccontextmanager
+from secrets import compare_digest
 from uuid import UUID
 from urllib.parse import quote, unquote
 
-import campus_ai
 import campus_dify
+import campus_audit
+import campus_context
+import campus_dify_chat
 import campus_files
 import campus_indexing
+import campus_intake
+import campus_material_review as material_review
+import campus_history
 import campus_insights
 import campus_store
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi import (Depends, FastAPI, File, Form, HTTPException, Path, Query, Request,
+                     Response, UploadFile)
 from fastapi.responses import FileResponse, RedirectResponse
 import identity
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, HttpUrl
+from typing import Literal
 from starlette.concurrency import run_in_threadpool
 
 connect = identity.connect
@@ -22,7 +33,8 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app):
-    campus_ai.validate_configuration()
+    app.state.dify_insights_tokens = configured_insights_tokens()
+    app.state.dify_ingest_tokens = configured_insights_tokens("DIFY_INGEST_TOKENS")
     knowledge = campus_dify.configuration()
     app.state.knowledge = knowledge
     if knowledge and not (knowledge.provider and knowledge.model):
@@ -30,6 +42,13 @@ async def lifespan(app):
     with connect() as db:
         identity.initialize(db)
         campus_store.initialize(db)
+        campus_context.initialize(db)
+        campus_audit.initialize(db)
+    # Classification, retrieval and generation live in Dify Chatflow; there is no local AI path.
+    dify_chat = campus_dify_chat.configuration()
+    if dify_chat is None:
+        logger.warning("DIFY_CHAT_BASE_URL 与 DIFY_*_CHAT_KEY 未配置：问答接口将返回 unavailable")
+    app.state.dify_chat = dify_chat
     if knowledge is None:
         yield
         return
@@ -73,7 +92,9 @@ def me(user=Depends(identity.current)):
     if not user:
         raise HTTPException(401, "请登录")
     with connect() as db:
-        return campus_store.profile(db, user)
+        result = campus_store.profile(db, user)
+        result.pop("account_id")
+        return dict(result, available_roles=identity.roles(db, user))
 
 @app.get("/health/ready")
 def ready():
@@ -90,6 +111,49 @@ def signed_in(user=Depends(identity.current)):
 
 student = identity.require_role("student")
 teacher = identity.require_role("teacher")
+
+
+class SpaceChange(BaseModel):
+    role: Literal["student", "teacher"]
+
+
+def locked_session(db, request, user):
+    if identity.session_user(db, request, lock=True) != user:
+        raise HTTPException(401, "会话已变化，请重新登录")
+
+
+@app.post("/api/session/space")
+def switch_space(item: SpaceChange, request: Request, response: Response, user=Depends(signed_in)):
+    with connect() as db:
+        db.execute("SELECT id FROM accounts WHERE id=%s FOR UPDATE", (user["account_id"],))
+        if identity.session_user(db, request) != user:
+            raise HTTPException(401, "会话已变化，请重新登录")
+        if item.role not in identity.roles(db, user):
+            raise HTTPException(403, "当前账号未获得该身份")
+        identity.issue_session(db, user["account_id"], request, response, role=item.role)
+    return {"home": identity.HOME[item.role]}
+
+
+@app.get("/api/conversations")
+def list_history(request: Request, user=Depends(signed_in)):
+    with connect() as db:
+        locked_session(db, request, user)
+        return campus_history.list_conversations(db, user)
+
+
+@app.get("/api/conversations/{conversation_id}")
+def read_history(conversation_id: UUID, request: Request, user=Depends(signed_in)):
+    with connect() as db:
+        locked_session(db, request, user)
+        return campus_history.read(db, user, conversation_id)
+
+
+@app.delete("/api/conversations/{conversation_id}")
+def delete_history(conversation_id: UUID, request: Request, user=Depends(signed_in)):
+    with connect() as db:
+        locked_session(db, request, user)
+        campus_history.delete(db, user, conversation_id)
+    return {"deleted": True}
 
 
 @app.get("/api/student/services")
@@ -180,6 +244,25 @@ def citation(version_id: int, user=Depends(signed_in)):
     return RedirectResponse(original, status_code=303)
 
 
+@app.get("/api/materials/originals/{key}")
+def material_original(key: str = Path(pattern=r"^[a-z0-9][a-z0-9_-]{0,100}$")):
+    """An original a teacher uploaded, served as the material's 原文.
+
+    Public within the platform origin: the deployed information Agent reads it to verify a
+    submission against its registered source, and a student is sent here by a citation. The key is
+    unguessable and carries no access scope of its own — the citation route decides who may read.
+    """
+    with connect() as db:
+        row = db.execute("SELECT filename, content FROM material_originals WHERE key=%s", (key,)).fetchone()
+    if not row:
+        raise HTTPException(404, "原始文件不可查看")
+    filename, content = row
+    return Response(content, media_type="application/octet-stream", headers={
+        "Content-Disposition": "attachment; filename*=UTF-8''" + quote(filename, safe=""),
+        "X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=300",
+    })
+
+
 @app.get("/api/citations/{version_id}/official")
 def official_entry(version_id: int, user=Depends(signed_in)):
     if version_id <= 0:
@@ -196,125 +279,609 @@ def official_entry(version_id: int, user=Depends(signed_in)):
 class Question(BaseModel):
     text: str = Field(min_length=2, max_length=600, pattern=r"\S")
     event_id: UUID | None = None
+    conversation_id: UUID | None = None
+    save_history: bool = False
     document: str = Field(default="", max_length=64)
 
 
-def statistics_response(report, topic):
-    topics = report["topics"]
-    if topic != "其他议题":
-        topics = [item for item in topics if item["topic"] == topic]
-    if not topics:
-        return {"mode": "unanswered", "answer": "当前统计窗口内没有达到展示门槛的匹配议题。", "sources": []}
-    details = [
-        f"{item['topic']}：{item['count']} 个事件。{item['work']}" for item in topics
-    ]
-    return {"mode": "statistics", "answer": "\n".join(details), "sources": [{
-        "title": "本院议题统计", "publisher": "智汇学工", "audience": "按本院研判授权",
-        "version": f"{report['start']} 至 {report['end']}", "original_url": "/staff/reports?view=method#statistical-method",
-    }]}
+def ask_via_dify(item, request, user, question):
+    """Dify Chatflow owns classification, retrieval and generation.
+
+    This function only does what Dify must never do: session binding, citation
+    re-check against the platform's authorized versions, history and audit.
+    """
+    dify_chat = request.app.state.dify_chat
+    unavailable = {"mode": "unavailable", "status": "unavailable", "answer": campus_dify_chat.UNAVAILABLE_ANSWER}
+    with connect() as db:
+        locked_session(db, request, user)
+        if item.conversation_id is not None:
+            campus_history.require(db, user, item.conversation_id)
+        remote_conv = campus_history.dify_conversation(db, user, item.conversation_id) if item.conversation_id else ""
+        if dify_chat is None or not dify_chat.keys.get(user["role"]):
+            result = unavailable
+        else:
+            try:
+                result = campus_dify_chat.chat(db, request, user, item, remote_conv)
+            except campus_dify_chat.ChatError as error:
+                logger.warning("Dify chat 失败：%s", error)
+                result = unavailable
+        remote_conv = result.pop("dify_conversation_id", "")
+        result.pop("dify_message_id", None)
+        agent_status = result.pop("agent_status", None)
+        context_hash = result.pop("context_hash", "")
+        run = result.pop("run", None) or {}
+        elapsed = result.pop("elapsed", 0.0)
+        ttft = result.pop("ttft", None)
+        reason = result.pop("reason", "")
+        dependencies = set(result.pop("version_ids", []))
+        locked_session(db, request, user)
+        scope = campus_store.profile(db, user)
+        # Three separate checks: (1) the cited version must still be visible to this
+        # account under the platform's authorization rule, (2) it must have come back
+        # from a retrieval tool *this* turn and been authorized by the platform, and
+        # (3) a positive status needs at least one such citation. A version that merely
+        # exists in the database is not a valid citation for this turn.
+        audit = campus_audit.summarize(db, context_hash) if context_hash else {}
+        authorized = set(audit.get("authorized_version_ids") or [])
+        allowed = campus_store.allowed_ids(db, scope, dependencies, lock=True)
+        dependencies &= allowed & authorized
+        # A statistics answer is evidenced by the metrics it cites, a material answer by a
+        # version this turn's tools returned and the platform authorized. Neither may stand in
+        # for the other, and with no completed tool at all nothing can be cited.
+        metrics = [m for m in (result.get("metrics_used") or []) if isinstance(m, str)]
+        statistical = bool(metrics) and user["role"] == "teacher"
+        if audit.get("succeeded", 0) == 0 or (
+                not dependencies and not statistical
+                and result["status"] in ("answered", "partial", "conflict")):
+            dependencies.clear()
+            result = {"mode": "unanswered", "status": "no_evidence",
+                      "answer": "暂未找到适用的已审核依据，请通过官方办事入口向负责部门确认。"}
+        elif dependencies:
+            campus_audit.mark_used(db, context_hash=context_hash, version_ids=dependencies)
+        if statistical and audit.get("succeeded"):
+            db.execute("INSERT INTO campus_audit(action, target, operator) VALUES ('tool_result_used', %s, %s)",
+                       (json.dumps({"context": context_hash, "metrics": metrics[:20]}, ensure_ascii=False),
+                        "dify-audit"))
+        result["sources"] = [
+            campus_store.source_metadata(row) for row in
+            (campus_store.materials(db, scope, version_ids=sorted(dependencies)) if dependencies else [])
+        ]
+        # Result log per turn: inputs (role, route) + outcome (status, agent node, latency). No question text.
+        logger.info("dify_turn role=%s route=%s status=%s mode=%s agent=%s reason=%s elapsed=%.3f ttft=%s versions=%d tools=%s",
+                    user["role"], result.get("route", ""), result["status"], result["mode"],
+                    json.dumps(agent_status, ensure_ascii=False) if agent_status else None, reason, elapsed,
+                    f"{ttft:.3f}" if ttft is not None else None, len(dependencies),
+                    f"{audit.get('started', 0)}/{audit.get('succeeded', 0)}")
+        db.execute("INSERT INTO campus_audit(action, target, operator) VALUES ('dify_turn', %s, %s)",
+                   (json.dumps({"role": user["role"], "route": result.get("route", ""), "status": result["status"],
+                                "reason": reason, "elapsed": round(elapsed, 3), "tools": audit.get("started"),
+                                "tools_completed": audit.get("succeeded"),
+                                "workflow_run_id": run.get("workflow_run_id"), "workflow_status": run.get("status"),
+                                "nodes": {key: {"status": value.get("status"), "elapsed_time": value.get("elapsed_time")}
+                                          for key, value in (run.get("nodes") or {}).items()},
+                                "agent": agent_status}, ensure_ascii=False), str(user["account_id"])))
+        if item.save_history or item.conversation_id:
+            result["conversation_id"] = campus_history.append(
+                db, user, item.conversation_id, question, result, dependencies, "", dify_conversation_id=remote_conv)
+        if user["role"] == "student" and item.event_id and scope["department"]:
+            db.execute("""
+                INSERT INTO campus_events(department, source, external_id, topic, event_day, unanswered)
+                VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING
+            """, (scope["department"], campus_insights.QA_SOURCE, item.event_id, campus_store.classify(question),
+                  campus_store.today(), result["mode"] in ("unanswered", "unavailable")))
+    return result
 
 
-def evidence_is_current(db, request, user, document, evidence):
-    current = identity.current(request)
-    if not current or current != user:
-        raise HTTPException(401, "会话已变化，请重新登录")
-    scope = campus_store.profile(db, current)
-    allowed = {row["id"] for row in campus_store.materials(db, scope, document=document)}
-    return all(row["id"] in allowed for row in evidence)
 
+def configured_insights_tokens(variable="DIFY_INSIGHTS_TOKENS"):
+    entries = (entry.strip() for entry in os.getenv(variable, "").split(","))
+    tokens = []
+    for entry in filter(None, entries):
+        token, separator, department = entry.partition(":")
+        if not separator or not token or not department:
+            raise ValueError(f"{variable} 须按 token:院系 配置")
+        tokens.append((token.encode(), department))
+    return tuple(tokens)
+
+
+def _dify_scopes(request):
+    """Departments the calling Dify workspace credential may read; 401 if unknown.
+
+    ``DIFY_INSIGHTS_TOKENS="token:院系,..."`` binds a token to named departments.
+    The deployment's own workspace token is configured as ``token:*``: it may read
+    every department the platform actually has (``identity_spaces`` plus the
+    demo access table), never a department nobody is assigned to. Authorization
+    for a specific teacher still comes from that teacher's own profile.
+    """
+    scheme, _, value = request.headers.get("Authorization", "").partition(" ")
+    if scheme.lower() != "bearer" or not value:
+        raise HTTPException(401, "无效的统计访问凭据")
+    scopes = {
+        scope for token, scope in request.app.state.dify_insights_tokens
+        if compare_digest(token, value.encode())
+    }
+    if not scopes:
+        raise HTTPException(401, "无效的统计访问凭据")
+    if "*" in scopes:
+        with connect() as db:
+            known = {row[0] for row in db.execute(
+                "SELECT DISTINCT department FROM identity_spaces WHERE department <> '' "
+                "UNION SELECT DISTINCT department FROM campus_access WHERE department <> ''").fetchall()}
+        scopes = known
+    return scopes
+
+
+def _dify_insights_authorized(request, department):
+    return department in _dify_scopes(request)
+
+
+STUDENT_RETRIEVAL_CATEGORIES = ("活动", "政策", "办事指引", "就业实习")
+# Maximum candidate versions one tool call may submit for authorization.
+MAX_CANDIDATES = 20
+# Maximum characters of body text returned per authorized candidate.
+MAX_EXCERPT = 1500
+
+
+class AuthorizeRequest(BaseModel):
+    request_context_id: str = Field(min_length=16, max_length=64)
+    tool_name: str = Field(min_length=1, max_length=120)
+    candidate_version_ids: list[str] = Field(default_factory=list, max_length=MAX_CANDIDATES)
+    sys: dict = Field(default_factory=dict)
+
+
+@app.get("/api/dify/context")
+def dify_context(request: Request, request_context_id: str = "", app: str = ""):
+    """Resolve an opaque request_context_id into the scope a Workflow Tool may use.
+
+    Called by the retrieval / insights tools with the workspace bearer. Only the
+    role, department and position the platform already decided for the signed-in
+    account are returned; the handle itself carries nothing. Invalid or expired
+    handles return ``valid=false`` so the tool retrieves nothing.
+
+    No version list is returned. The tool searches its knowledge bases, hands a
+    bounded candidate list to ``POST /api/dify/retrieval/authorize``, and only
+    then receives authorized bodies. Enumerating every approved version per
+    request would grow with the corpus and is deliberately not done.
+    """
+    scopes = _dify_scopes(request)
+    if app not in campus_dify_chat.APP_KEYS:
+        raise HTTPException(400, "未知的 Dify 应用")
+    with connect() as db:
+        result = campus_context.resolve(db, context_id=request_context_id, app=app, token_scopes=scopes)
+    if result.get("valid") and app == "student_chat":
+        result["department"] = ""
+    return result
+
+
+@app.post("/api/dify/retrieval/authorize")
+def dify_retrieval_authorize(item: AuthorizeRequest, request: Request):
+    """Authorize the candidate versions a retrieval tool actually found.
+
+    The tool sends the opaque handle, its own logical name, the platform version
+    ids it found in the knowledge-base metadata and whatever ``sys.*`` run
+    identifiers its workflow could read. The platform re-checks each candidate
+    against the same visibility rule used for citations (published, in effect,
+    source active, audience, department, position), records the invocation as
+    started → succeeded, and returns only the authorized bodies.
+
+    A version that exists in the database but was not returned by this tool call
+    never reaches this endpoint, so it cannot become a citation for this turn.
+    """
+    scopes = _dify_scopes(request)
+    context_hash = campus_context.hash_of(item.request_context_id)
+    with connect() as db:
+        # The same endpoint serves both retrieval tools: the handle itself says which
+        # Dify app issued it, so a student handle can never authorize teacher material.
+        scope = campus_context.resolve(db, context_id=item.request_context_id, app=None, token_scopes=scopes)
+        if not scope.get("valid"):
+            raise HTTPException(403, "请求上下文无效或无权访问")
+        app = scope["app"]
+        campus_audit.record_start(db, context_hash=context_hash, account_id=scope["account_id"],
+                                  app=app, tool_name=item.tool_name, sys=item.sys)
+        candidates = _candidate_ids(item.candidate_version_ids)
+        rows = campus_store.authorized_candidates(db, scope, candidates)
+        campus_audit.record_completion(db, context_hash=context_hash, tool_name=item.tool_name,
+                                       result_count=len(rows), version_ids=[row["id"] for row in rows], sys=item.sys)
+        return {"authorized": [{
+            "version_id": row["id"], "title": row["title"], "category": row["category"],
+            "department": row["department"] if "department" in row else scope["department"],
+            "keywords": row["keywords"], "search_summary": row["search_summary"],
+            "publisher": row["publisher"], "audience": row["audience"], "version": row["version"],
+            "effective_on": row["effective_on"], "expires_on": row["expires_on"],
+            "body": row["body"][:MAX_EXCERPT],
+        } for row in rows], "rejected": sorted(set(candidates) - {row["id"] for row in rows})}
+
+
+def _candidate_ids(values):
+    ids = []
+    for value in values:
+        text = str(value).strip()
+        if text.isdigit() and 0 < int(text) <= 2**63 - 1 and int(text) not in ids:
+            ids.append(int(text))
+    return ids[:MAX_CANDIDATES]
+
+
+@app.get("/api/dify/insights")
+def dify_insights(request: Request, department: str = "", request_context_id: str = "", period: str = "weekly",
+                  tool_name: str = ""):
+    """Read-only anonymous aggregates for Dify workflows (teacher tools, scheduled report).
+
+    Bearer tokens are configured as ``DIFY_INSIGHTS_TOKENS="token:department,..."``.
+    With ``request_context_id`` the department comes from the resolved context
+    (the teacher's own department, checked against the credential's scope);
+    without it the explicit ``department`` must be inside the credential scope.
+    No account, student identity or conversation is ever returned. Small-sample
+    merging is applied by ``campus_insights`` before anything leaves the platform.
+    """
+    scopes = _dify_scopes(request)
+    if period not in ("weekly", "monthly"):
+        raise HTTPException(400, "period 须为 weekly 或 monthly")
+    audit_hash, audit_account, audit_app = "", 0, ""
+    if request_context_id:
+        with connect() as db:
+            scope = campus_context.resolve(db, context_id=request_context_id, app="teacher_chat", token_scopes=scopes)
+        if not scope.get("valid"):
+            raise HTTPException(403, "请求上下文无效或无权访问")
+        if scope.get("role") != "teacher" or not scope.get("department"):
+            raise HTTPException(403, "当前账号没有研判数据权限")
+        department = scope["department"]
+        audit_hash = campus_context.hash_of(request_context_id)
+        audit_account, audit_app = scope.get("account_id") or 0, scope.get("app") or "teacher_chat"
+    elif not _dify_insights_authorized(request, department):
+        raise HTTPException(403, "该凭据无权访问此院系统计")
+    with connect() as db:
+        # A department is real when any account holds it: campus_access carries the primary
+        # teacher grant, identity_spaces a second space. Both must count, or a department whose
+        # teachers were granted through campus_access looks nonexistent to the Dify tools.
+        row = db.execute("""
+            SELECT 1 FROM identity_spaces WHERE department=%s
+            UNION ALL SELECT 1 FROM campus_access WHERE department=%s LIMIT 1
+        """, (department, department)).fetchone()
+        if not row:
+            raise HTTPException(404, "院系不存在")
+        reports = campus_insights.reports(db, department, period=period)
+        if tool_name:
+            # The statistics callers report themselves so the turn has a completed tool.
+            campus_audit.record_start(db, context_hash=audit_hash, account_id=audit_account, app=audit_app,
+                                      tool_name=tool_name)
+            campus_audit.record_completion(db, context_hash=audit_hash, tool_name=tool_name,
+                                           result_count=len(reports), version_ids=[], error_code="")
+        return {
+            "reports": reports,
+            "threshold": campus_insights.MIN_EVENTS,
+            "definitions": campus_insights.DEFINITIONS,
+            "period": period,
+        }
+
+
+def ingest_scopes(request):
+    scheme, _, token = request.headers.get("Authorization", "").partition(" ")
+    scopes = {scope for secret, scope in request.app.state.dify_ingest_tokens
+              if scheme.lower() == "bearer" and token and compare_digest(secret, token.encode())}
+    if not scopes:
+        raise HTTPException(401, "无效的资料整理服务凭据")
+    return scopes
+
+
+@app.get("/api/dify/ingest/check")
+def dify_ingest_check(request: Request, source_id: str = Query(min_length=1, max_length=64),
+                      document: str = Query(pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$"),
+                      version: str = Query(min_length=1, max_length=60)):
+    scopes = ingest_scopes(request)
+    with connect() as db:
+        name, kind, owner, homepage, department, active = material_review.registered_source(db, source_id, scopes)
+        known = db.execute("""
+            SELECT v.version, v.title, v.effective_on, md5(v.body) AS body_hash
+            FROM campus_versions v JOIN campus_documents d ON d.key=v.document
+            WHERE d.source=%s AND v.document=%s AND v.state='published'
+            ORDER BY v.id DESC LIMIT 1
+        """, (source_id, document)).fetchone()
+        ticket = db.execute("""
+            SELECT id, version FROM material_review_tickets
+            WHERE source_id=%s AND document=%s ORDER BY (version=%s) DESC, id DESC LIMIT 1
+        """, (source_id, document, version)).fetchone()
+    return {
+        "source": {"name": name, "kind": kind, "owner": owner, "homepage": homepage, "department": department,
+                   "active": active},
+        "published": dict(zip(("version", "title", "effective_on", "body_hash"), known)) if known else None,
+        "existing_ticket": {"id": str(ticket[0]), "version": ticket[1]} if ticket else None,
+    }
+
+
+@app.post("/api/dify/ingest/tickets")
+def dify_ingest_ticket(item: material_review.Submission, request: Request):
+    scopes = ingest_scopes(request)
+    with connect() as db:
+        return material_review.submit(db, item, scopes)
+
+
+@app.post("/api/dify/ingest/review", status_code=410)
+def legacy_dify_ingest_review():
+    raise HTTPException(410, "请在智汇学工工作资料库处理审核工单")
+
+
+@app.get("/api/staff/material-reviews")
+def staff_material_review_queue(request: Request, status: material_review.Status = "pending",
+                                limit: int = Query(30, ge=1, le=100),
+                                cursor: int | None = Query(None, ge=1, le=material_review.MAX_ID),
+                                user=Depends(teacher)):
+    with connect() as db:
+        locked_session(db, request, user)
+        return material_review.list_tickets(db, user["account_id"], status, limit, cursor)
+
+
+@app.get("/api/staff/material-reviews/{ticket_id}")
+def staff_material_review_detail(request: Request, ticket_id: int = Path(ge=1, le=material_review.MAX_ID),
+                                 user=Depends(teacher)):
+    with connect() as db:
+        locked_session(db, request, user)
+        return material_review.detail(db, user["account_id"], ticket_id, request.app.state.knowledge)
+
+
+@app.post("/api/staff/material-reviews/{ticket_id}/decision")
+def staff_material_review_decision(item: material_review.Decision, request: Request,
+                                   ticket_id: int = Path(ge=1, le=material_review.MAX_ID), user=Depends(teacher)):
+    material_review.check_origin(request)
+    with connect() as db:
+        locked_session(db, request, user)
+        return material_review.decide(db, user["account_id"], ticket_id, item, request.app.state.knowledge)
+
+
+@app.get("/api/staff/material-sources")
+def staff_material_sources(request: Request, document: str = Query(default="", max_length=64),
+                           user=Depends(teacher)):
+    """Registered sources a teacher may submit material under, for the 工作资料库 upload form."""
+    with connect() as db:
+        locked_session(db, request, user)
+        material_review.grants(db, user["account_id"])
+        next_version_document = document if re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", document or "") else ""
+        with db.cursor() as query:
+            rows = query.execute("""
+                SELECT s.key, s.name, s.department, s.homepage FROM campus_sources s
+                WHERE s.active AND s.kind NOT IN ('校园墙','匿名问卷','匿名反馈')
+                  AND EXISTS (SELECT 1 FROM material_review_grants g WHERE g.account_id=%s
+                              AND (g.department='' OR g.department=s.department))
+                ORDER BY s.department, s.name
+            """, (user["account_id"],)).fetchall()
+        # Departments this teacher may review, for registering a source from the same form.
+        with db.cursor() as query:
+            scope = [row[0] for row in query.execute(
+                "SELECT DISTINCT department FROM material_review_grants WHERE account_id=%s ORDER BY 1",
+                (user["account_id"],)).fetchall()]
+            if "" in scope:
+                scope = [row[0] for row in query.execute("""
+                    SELECT DISTINCT department FROM campus_sources WHERE department <> ''
+                    UNION SELECT DISTINCT department FROM identity_spaces WHERE department <> ''
+                    ORDER BY 1
+                """).fetchall()]
+        with db.cursor() as query:
+            used = [row[0] for row in query.execute(
+                "SELECT version FROM material_review_tickets WHERE document=%s"
+                " UNION SELECT version FROM campus_versions WHERE document=%s",
+                (next_version_document, next_version_document)).fetchall()] if next_version_document else []
+    return {"items": [{"source_id": r[0], "name": r[1], "department": r[2], "homepage": r[3]} for r in rows],
+            "departments": scope, "intake_configured": campus_intake.configured(),
+            "next_version": campus_intake.next_version(campus_store.today().isoformat(), used)}
+
+
+class SourceDraft(BaseModel):
+    """A source a teacher registers while submitting material, within their own review scope."""
+    key: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$")
+    name: str = Field(min_length=1, max_length=120)
+    owner: str = Field(min_length=1, max_length=120)
+    homepage: HttpUrl
+    department: str = Field(min_length=1, max_length=120)
+
+
+@app.post("/api/staff/material-sources")
+def staff_material_source_register(item: SourceDraft, request: Request, user=Depends(teacher)):
+    """Register a source the teacher may submit under.
+
+    The department comes from the teacher's own review grant, so a teacher cannot open a source for
+    a department they are not authorized to review.
+    """
+    material_review.check_origin(request)
+    with connect() as db:
+        locked_session(db, request, user)
+        material_review.grants(db, user["account_id"])
+        grants = [row[0] for row in db.execute(
+            "SELECT department FROM material_review_grants WHERE account_id=%s", (user["account_id"],)).fetchall()]
+        if "" not in grants and item.department not in grants:
+            raise HTTPException(403, "只能为本人审核范围内的院系登记资料来源")
+        if db.execute("SELECT 1 FROM campus_sources WHERE key=%s", (item.key,)).fetchone():
+            raise HTTPException(409, "该来源标识已登记，请直接选用")
+        db.execute("""
+            INSERT INTO campus_sources(key, name, kind, owner, homepage, department, cadence)
+            VALUES (%s,%s,'官方数据',%s,%s,%s,'按需更新')
+        """, (item.key, item.name, item.owner, str(item.homepage), item.department))
+        db.execute("INSERT INTO campus_audit(action, target, operator) VALUES ('register-source', %s, %s)",
+                   (item.key, str(user["account_id"])))
+        return {"source_id": item.key, "name": item.name, "department": item.department,
+                "homepage": str(item.homepage)}
+
+
+@app.post("/api/staff/materials/submit")
+def staff_material_submit(request: Request,
+                          version: str = Form(min_length=1, max_length=60),
+                          source_id: str = Form("", pattern=r"^$|^[a-z0-9][a-z0-9_-]{0,63}$"),
+                          document: str = Form("", pattern=r"^$|^[a-z0-9][a-z0-9_-]{0,63}$"),
+                          version_explicit: str = Form(default="", pattern=r"^$|^(true|false)$"),
+                          url: str = Form(default="", max_length=2000),
+                          text: str = Form(default="", max_length=50000),
+                          file: UploadFile | None = File(default=None), user=Depends(teacher)):
+    """Submit material to the deployed information Agent for teacher review.
+
+    A teacher may attach a file, paste the text, or name a URL. The platform stores the original and
+    hands it to the Agent, which decides the source, category and scope; the teacher can correct any
+    of that in the review ticket. Nothing is published here.
+    """
+    material_review.check_origin(request)
+    with connect() as db:
+        locked_session(db, request, user)
+        material_review.grants(db, user["account_id"])
+        if not (file is not None or url.strip() or text.strip()):
+            raise HTTPException(422, "请上传附件、粘贴正文或提供资料网址")
+        if source_id:
+            row = db.execute("""
+                SELECT 1 FROM campus_sources s WHERE s.key=%s AND s.active
+                  AND EXISTS (SELECT 1 FROM material_review_grants g WHERE g.account_id=%s
+                              AND (g.department='' OR g.department=s.department))
+            """, (source_id, user["account_id"])).fetchone()
+            if not row:
+                raise HTTPException(404, "资料来源不可用或不在您的审核范围内")
+        else:
+            # The information Agent judges the source; the platform still needs one registered source
+            # to file the ticket under, so use the teacher's own department.
+            source_id = campus_intake.default_source(db, user["account_id"])
+            if not source_id:
+                raise HTTPException(403, "当前没有可提交资料的已登记来源，请先登记一个来源")
+        return campus_intake.submit(db, user["account_id"], source_id=source_id, version=version,
+                                    document=document or "", origin=str(request.base_url).rstrip("/"),
+                                    upload=file, text=text, url=url.strip(),
+                                    version_explicit=version_explicit == "true")
+
+
+class InsightDraft(BaseModel):
+    """Draft the scheduled-insights Workflow hands to the platform for teacher review."""
+    department: str = Field(min_length=1, max_length=120)
+    period: str = Field(min_length=1, max_length=64)
+    period_kind: str = Field(default="weekly", pattern=r"^(weekly|monthly)$")
+    report_md: str = Field(min_length=1, max_length=8000)
+    to_verify: list[str] = Field(default_factory=list, max_length=40)
+    suggestions: list[str] = Field(default_factory=list, max_length=40)
+    metrics_used: list[str] = Field(default_factory=list, max_length=40)
+    numbers_verified: bool = True
+    unverified_numbers: list[str] = Field(default_factory=list, max_length=40)
+    run_id: str = Field(default="", max_length=64)
+
+
+@app.get("/api/dify/insights/departments")
+def dify_insight_departments(request: Request):
+    """Departments the calling Dify credential may run scheduled analysis for.
+
+    The scheduled-insights Workflow asks this first and runs one independent
+    analysis per department, so no fixed environment variable can pin every
+    run to a single department. Each department is still authorized separately
+    when its statistics are fetched and when its draft is saved.
+    """
+    scopes = sorted(_dify_scopes(request))
+    with connect() as db:
+        known = {row[0] for row in db.execute("""
+            SELECT DISTINCT department FROM identity_spaces WHERE department <> ''
+            UNION SELECT DISTINCT department FROM campus_access WHERE department <> ''
+        """).fetchall()}
+    return {"departments": [name for name in scopes if name in known], "scope": scopes}
+
+
+@app.post("/api/dify/insights/drafts")
+def save_insight_draft(item: InsightDraft, request: Request):
+    """Store a scheduled-insights report as a pending draft (bearer-authenticated).
+
+    The Workflow runs unattended; its report is not published here. It is kept
+    as a draft for a teacher of that department to review and save through
+    ``POST /api/staff/insights/reports`` with their own session.
+    """
+    scopes = _dify_scopes(request)
+    if item.department not in scopes:
+        raise HTTPException(403, "该凭据无权保存该院系研判草稿")
+    with connect() as db:
+        row = db.execute("""
+            SELECT 1 FROM identity_spaces WHERE department=%s
+            UNION ALL SELECT 1 FROM campus_access WHERE department=%s LIMIT 1
+        """, (item.department, item.department)).fetchone()
+        if not row:
+            raise HTTPException(404, "院系不存在")
+        db.execute("""
+            INSERT INTO insight_drafts(department, period, period_kind, report_md, to_verify, suggestions,
+                                       metrics_used, numbers_verified, unverified_numbers, run_id)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id
+        """, (item.department, item.period, item.period_kind, item.report_md, item.to_verify, item.suggestions,
+              item.metrics_used, item.numbers_verified, item.unverified_numbers, item.run_id))
+        draft_id = db.fetchone()[0]
+        db.execute("INSERT INTO campus_audit(action, target, operator) VALUES ('insight_draft', %s, %s)",
+                   (json.dumps({"department": item.department, "period": item.period, "run_id": item.run_id,
+                                "draft": draft_id}, ensure_ascii=False), "dify-schedule"))
+        return {"draft_id": draft_id}
+
+
+@app.get("/api/staff/insights/drafts")
+def list_insight_drafts(user=Depends(teacher)):
+    """Pending scheduled-insights drafts for the teacher's own department."""
+    with connect() as db:
+        scope = campus_store.profile(db, user, insights=True)
+        rows = db.execute("""
+            SELECT id, period, period_kind, report_md, to_verify, suggestions, metrics_used,
+                   numbers_verified, unverified_numbers, run_id, created_at
+            FROM insight_drafts WHERE department=%s AND status='pending' ORDER BY created_at DESC LIMIT 20
+        """, (scope["department"],)).fetchall()
+        return [{"id": r[0], "period": r[1], "period_kind": r[2], "report_md": r[3], "to_verify": r[4],
+                 "suggestions": r[5], "metrics_used": r[6], "numbers_verified": r[7], "unverified_numbers": r[8],
+                 "run_id": r[9], "created_at": r[10]} for r in rows]
+
+
+class InsightReport(BaseModel):
+    report_md: str = Field(min_length=1, max_length=8000)
+    period: str = Field(default="", max_length=64)
+    period_kind: str = Field(default="weekly", pattern=r"^(weekly|monthly)$")
+    to_verify: list[str] = Field(default_factory=list, max_length=40)
+    suggestions: list[str] = Field(default_factory=list, max_length=40)
+    metrics_used: list[str] = Field(default_factory=list, max_length=40)
+    numbers_verified: bool = True
+    unverified_numbers: list[str] = Field(default_factory=list, max_length=40)
+    run_id: str = Field(default="", max_length=64)
+    draft_id: int | None = None
+
+
+@app.post("/api/staff/insights/reports")
+def save_insight_report(item: InsightReport, request: Request, user=Depends(teacher)):
+    """Save a human-reviewed insight report for the teacher's own department.
+
+    The Workflow output is only saved after a teacher confirms it; numbers that
+    the Workflow could not verify are recorded so the dashboard can flag them.
+    When ``draft_id`` names a scheduled-insights draft of this department, the
+    draft is marked saved so it leaves the pending list.
+    """
+    with connect() as db:
+        locked_session(db, request, user)
+        scope = campus_store.profile(db, user, insights=True)
+        if not item.numbers_verified:
+            raise HTTPException(422, "报告中存在无法对应到统计结果的数字，请修正后再保存")
+        db.execute("""
+            INSERT INTO insight_reports(department, period, period_kind, report_md, to_verify, suggestions,
+                                        metrics_used, numbers_verified, unverified_numbers, run_id, reviewed_by)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id
+        """, (scope["department"], item.period, item.period_kind, item.report_md, item.to_verify, item.suggestions,
+              item.metrics_used, item.numbers_verified, item.unverified_numbers, item.run_id, user["account_id"]))
+        row = db.fetchone()
+        if item.draft_id is not None:
+            changed = db.execute("""
+                UPDATE insight_drafts SET status='saved' WHERE id=%s AND department=%s AND status='pending'
+            """, (item.draft_id, scope["department"])).rowcount
+            if not changed:
+                raise HTTPException(404, "研判草稿不存在或不属于本院系")
+        db.execute("INSERT INTO campus_audit(action, target, operator) VALUES ('insight_report.saved', %s, %s)",
+                   (f"insight_report:{row[0]}", str(user["account_id"])))
+        return {"id": row[0]}
+
+
+@app.get("/api/staff/insights/reports")
+def list_insight_reports(user=Depends(teacher)):
+    """Saved (human-reviewed) insight reports for the teacher's own department."""
+    with connect() as db:
+        scope = campus_store.profile(db, user, insights=True)
+        rows = db.execute("""
+            SELECT id, period, period_kind, report_md, to_verify, suggestions, metrics_used, numbers_verified, run_id, reviewed_at
+            FROM insight_reports WHERE department = %s ORDER BY reviewed_at DESC, id DESC LIMIT 50
+        """, (scope["department"],)).fetchall()
+        return [{"id": r[0], "period": r[1], "period_kind": r[2], "report_md": r[3], "to_verify": r[4], "suggestions": r[5],
+                 "metrics_used": r[6], "numbers_verified": r[7], "run_id": r[8], "reviewed_at": r[9]} for r in rows]
 
 @app.post("/api/questions")
 def ask(item: Question, request: Request, user=Depends(signed_in)):
     question = item.text.strip()
     if len(question) < 2:
         raise HTTPException(422, "请输入至少两个字符")
-    with connect() as db:
-        scope = campus_store.profile(db, user)
-        topic = campus_store.classify(question)
-        student_intent = campus_store.student_route(question, item.document) if user["role"] == "student" else None
-        if student_intent == "clarify":
-            return {"mode": "unanswered", "answer": "你想问哪件事？说一下事项、政策或活动名称，我就能帮你查。",
-                    "sources": []}
-        statistical_question = user["role"] == "teacher" and not item.document and any(
-            word in question for word in ("议题", "统计", "环比", "趋势", "计算", "口径", "怎么算")
-        )
-        if statistical_question:
-            campus_store.profile(db, user, insights=True)
-            report = campus_insights.weekly(db, scope["department"])
-            if any(word in question for word in ("口径", "计算", "怎么算")):
-                result = {"mode": "statistics", "answer": (
-                    "按事件计数，按来源分别去重。环比使用对照周相同星期范围；覆盖来源变化时不计算环比。"
-                    f"单独展示门槛为 {campus_insights.MIN_EVENTS} 个事件。"
-                ), "sources": [{"title": "数据口径与来源", "publisher": "智汇学工",
-                                "audience": "按本院研判授权", "version": str(report["end"]),
-                                "original_url": "/staff/reports?view=method#statistical-method"}]}
-            else:
-                if not any(word in question for words in campus_store.TOPICS.values() for word in words
-                           if word not in ("就业", "政策", "活动")):
-                    topic = "其他议题"
-                result = statistics_response(report, topic)
-        else:
-            category = {"activity": "活动", "policy": "政策"}.get(student_intent, "")
-            eligible = campus_store.materials(db, scope, document=item.document, category=category)
-            if item.document and user["role"] == "student":
-                eligible = [row for row in eligible if row["category"] == "办事指引"]
-            if item.document and not eligible:
-                raise HTTPException(404, "当前账号无法查看该资料")
-            knowledge = request.app.state.knowledge
-            retrieval_failed = False
-            if knowledge is not None:
-                if len(question) > campus_dify.MAX_QUERY:
-                    raise HTTPException(422, f"知识库问题最多 {campus_dify.MAX_QUERY} 个字符")
-                try:
-                    rows = campus_dify.evidence(db, knowledge, eligible, question)
-                except campus_dify.DIFY_ERRORS as error:
-                    logger.warning("Dify 检索失败：%s", error if isinstance(error, campus_dify.KnowledgeError)
-                                   else type(error).__name__)
-                    rows = []
-                    retrieval_failed = True
-            elif item.document and user["role"] == "teacher":
-                rows = [row for row in eligible if row["category"] != "官方入口"]
-            else:
-                rows = campus_store.evidence(eligible, question)
-            if retrieval_failed:
-                result = {"mode": "unavailable", "answer": "知识检索暂不可用，请使用官方办事入口。", "sources": []}
-            elif not rows:
-                result = {"mode": "unanswered", "answer": (
-                    "暂未找到适用的已审核依据，请通过官方办事入口向负责部门确认。"
-                ), "sources": []}
-            else:
-                result = {"mode": "unanswered", "answer": "资料已更新，请重新查询。", "sources": []}
-                if knowledge is None or evidence_is_current(db, request, user, item.document, rows):
-                    answer = campus_ai.answer(question, scope, rows)
-                    if evidence_is_current(db, request, user, item.document, rows):
-                        result = answer
-        if user["role"] == "student":
-            if result["mode"] in ("generated", "evidence"):
-                by_citation = {f"/api/citations/{row['id']}": row for row in rows}
-                for source in result["sources"]:
-                    row = by_citation.get(source.get("citation_url"))
-                    if row and row["category"] == "办事指引":
-                        source["service_fields"] = campus_store.service_fields(row)
-                    elif row and row["category"] == "活动":
-                        source["activity"] = {key: row[key] for key in ("activity_at", "activity_end_at", "location")}
-            if result["mode"] in ("unanswered", "unavailable"):
-                current_guides = campus_store.materials(
-                    db, scope, category="办事指引", document=item.document
-                ) if item.document else []
-                entry = campus_store.official_entry_url(current_guides[0]) if current_guides else None
-                result["official_entry_url"] = entry
-                if entry is None and result["answer"] != "资料已更新，请重新查询。":
-                    message = "问答服务暂不可用。" if result["mode"] == "unavailable" else "暂未找到适用的已审核依据。"
-                    result["answer"] = message + ("暂无已核实的办理链接，请向负责部门核实。" if item.document
-                                                else "可补充事项名称或适用对象后再问。")
-        if user["role"] == "student" and item.event_id and scope["department"]:
-            # No account, question text, session, or model response is stored with the event.
-            db.execute("""
-                INSERT INTO campus_events(department, source, external_id, topic, event_day, unanswered)
-                VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING
-            """, (scope["department"], campus_insights.QA_SOURCE, item.event_id, topic,
-                  campus_store.today(), result["mode"] in ("unanswered", "unavailable")))
-    return result
+    return ask_via_dify(item, request, user, question)
 
 
 app.mount("/assets", StaticFiles(directory="static/assets"), name="assets")
@@ -338,3 +905,24 @@ def page(path: str, user=Depends(identity.current)):
     if path not in allowed:
         return RedirectResponse(home, status_code=303)
     return FileResponse("static" + home + "index.html")
+
+
+
+
+# ---- Dev tooling: rendered Dify graphs for the Studio deployment script ----
+# Read-only. The Studio tab (same origin via the local nginx) fetches these and
+# posts them to the Console API, which only accepts the browser JWT. Guarded by
+# DEMO_ACCOUNTS_ENABLED so the endpoint is absent outside CI / local QA.
+@app.get("/api/dev/dify-graphs/{which}")
+def dev_dify_graph(which: str):
+    if os.getenv("DEMO_ACCOUNTS_ENABLED", "true") != "true":
+        raise HTTPException(404)
+    from dify.apps import build_graphs as bg
+    graphs = {"student": bg.student_graph, "staff": bg.staff_graph, "student-retrieval": bg.student_retrieval_graph,
+              "staff-retrieval": bg.staff_retrieval_graph, "staff-insights": bg.staff_insights_graph,
+              "topic-analysis": bg.topic_analysis_graph, "insights": bg.insights_report_graph, "ingest": bg.ingest_review_graph}
+    if which not in graphs:
+        raise HTTPException(404)
+    # Agent bindings come from the deployment record, never from a baked-in workspace id.
+    graph = graphs[which]()
+    return {"graph": graph, "features": bg.FEATURES, "env_vars": bg.STAFF_ENV_VARS}

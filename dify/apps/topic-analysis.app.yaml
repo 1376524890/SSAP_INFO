@@ -1,0 +1,650 @@
+app:
+  name: 智汇学工-专题研判工具
+  description: 智汇学工-专题研判工具（Agent 调度联调）
+  mode: workflow
+  icon: 📈
+  icon_background: '#DCFCE7'
+  icon_type: emoji
+  use_icon_as_answer_icon: false
+dependencies:
+- type: marketplace
+  current_identifier: null
+  value:
+    marketplace_plugin_unique_identifier: langgenius/openai_api_compatible:0.0.87@f91aff12eb99ddf7a35c82403f25f086fd65391914c3f5d48ce6f702bc7274ef
+    version: null
+kind: app
+site:
+  chat_color_theme: null
+  chat_color_theme_inverted: false
+  copyright: null
+  custom_disclaimer: ''
+  default_language: zh-Hans
+  description: null
+  icon: 📈
+  icon_background: '#DCFCE7'
+  icon_type: emoji
+  input_placeholder: null
+  privacy_policy: null
+  show_workflow_steps: true
+  title: 智汇学工-专题研判工具
+  use_icon_as_answer_icon: false
+version: 0.7.0
+workflow:
+  conversation_variables: []
+  environment_variables:
+  - id: env-ssap_api_base_url
+    name: SSAP_API_BASE_URL
+    value_type: string
+    value: ''
+    description: 平台 API 基础地址（Dify 容器可达），如 http://ssap_info-app-1:8080
+  - id: env-ssap_dify_token
+    name: SSAP_DIFY_TOKEN
+    value_type: secret
+    value: ''
+    description: 平台签发的只读统计 token（token:院系）
+  - id: env-ssap_dify_public_base_url
+    name: SSAP_DIFY_PUBLIC_BASE_URL
+    value_type: string
+    value: ''
+    description: Dify API 容器地址（不带 /v1），定时任务据此回调自身 Webhook，如 http://api:5001
+  - id: env-ssap_insights_webhook_path
+    name: SSAP_INSIGHTS_WEBHOOK_PATH
+    value_type: string
+    value: ''
+    description: 定期态势研判应用的 Webhook 路径，如 /workflows/triggers/…（部署时写入）
+  features: {}
+  graph:
+    nodes:
+    - id: start
+      type: custom
+      width: 244
+      height: 160
+      position:
+        x: 30
+        y: 300
+      positionAbsolute:
+        x: 30
+        y: 300
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: start
+        title: 开始
+        desc: ''
+        selected: false
+        variables:
+        - variable: request_context_id
+          label: request_context_id
+          type: text-input
+          required: true
+          max_length: 64
+          options: []
+          description: 平台签发的请求上下文标识（不透明）
+        - variable: question
+          label: question
+          type: text-input
+          required: true
+          max_length: 600
+          options: []
+          description: 研判问题
+        - variable: period
+          label: period
+          type: text-input
+          required: false
+          max_length: 32
+          options: []
+          default: weekly
+          description: 统计周期 weekly / monthly
+    - id: fetch
+      type: custom
+      width: 244
+      height: 140
+      position:
+        x: 300
+        y: 300
+      positionAbsolute:
+        x: 300
+        y: 300
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: http-request
+        title: 查询匿名统计
+        desc: ''
+        selected: false
+        method: get
+        url: '{{#env.SSAP_API_BASE_URL#}}/api/dify/insights'
+        authorization:
+          type: api-key
+          config:
+            type: bearer
+            api_key: '{{#env.SSAP_DIFY_TOKEN#}}'
+        headers: 'Content-Type: application/json'
+        params: 'request_context_id:{{#start.request_context_id#}}
+
+          period:{{#start.period#}}
+
+          tool_name:ssap_topic_analysis'
+        body:
+          type: none
+          data: []
+        timeout:
+          max_connect_timeout: 5
+          max_read_timeout: 20
+          max_write_timeout: 5
+        retry_config:
+          max_retries: 1
+          retry_enabled: true
+          retry_interval: 500
+          exponential_backoff:
+            enabled: false
+            max_interval: 1000
+            multiplier: 2
+    - id: guard
+      type: custom
+      width: 244
+      height: 160
+      position:
+        x: 560
+        y: 300
+      positionAbsolute:
+        x: 560
+        y: 300
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: if-else
+        title: 统计可访问且有数据
+        desc: ''
+        selected: false
+        logical_operator: and
+        cases:
+        - case_id: has_data
+          logical_operator: and
+          conditions:
+          - id: g1
+            comparison_operator: '='
+            value: '200'
+            varType: number
+            variable_selector:
+            - fetch
+            - status_code
+          - id: g2
+            comparison_operator: not empty
+            value: ''
+            varType: string
+            variable_selector:
+            - fetch
+            - body
+        isInIteration: false
+        isInLoop: false
+    - id: agent
+      type: custom
+      width: 244
+      height: 220
+      position:
+        x: 820
+        y: 240
+      positionAbsolute:
+        x: 820
+        y: 240
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: agent
+        title: 态势研判 Agent
+        desc: ''
+        selected: false
+        version: '2'
+        agent_node_kind: dify_agent
+        agent_task: '研判问题：{{#start.question#}}
+
+          统计周期：{{#start.period#}}
+
+
+          平台匿名统计（已做小样本合并，threshold 以下不单列；数字只能来自这里）：
+
+          {{#fetch.body#}}
+
+
+          按照你的工作方法输出研判报告。严格只使用上面统计中的数字，不得推算、不得编造，禁止推断具体学生状态或身份。change 为 null 表示周期之间来源覆盖不一致、不可比，须在报告中说明。'
+        agent_declared_outputs:
+        - id: null
+          name: report_md
+          type: string
+          description: Markdown 研判报告，400 字以内，含小标题：统计周期、主要趋势、变化情况、热点议题、关联政策、待核实事项、工作参考建议
+          required: true
+          file: null
+          array_item: null
+          children: []
+          check: null
+          failure_strategy:
+            retry:
+              enabled: true
+              max_retries: 2
+              retry_interval_ms: 500
+            on_failure: fail_branch
+            default_value: null
+        - id: null
+          name: trends
+          type: array
+          description: 主要趋势
+          required: false
+          file: null
+          array_item:
+            type: string
+            description: null
+            children: []
+          children: []
+          check: null
+          failure_strategy:
+            retry:
+              enabled: true
+              max_retries: 2
+              retry_interval_ms: 500
+            on_failure: fail_branch
+            default_value: null
+        - id: null
+          name: hot_topics
+          type: array
+          description: 热点议题
+          required: false
+          file: null
+          array_item:
+            type: string
+            description: null
+            children: []
+          children: []
+          check: null
+          failure_strategy:
+            retry:
+              enabled: true
+              max_retries: 2
+              retry_interval_ms: 500
+            on_failure: fail_branch
+            default_value: null
+        - id: null
+          name: to_verify
+          type: array
+          description: 待核实事项，每条说明需要哪个部门核实什么
+          required: false
+          file: null
+          array_item:
+            type: string
+            description: null
+            children: []
+          children: []
+          check: null
+          failure_strategy:
+            retry:
+              enabled: true
+              max_retries: 2
+              retry_interval_ms: 500
+            on_failure: fail_branch
+            default_value: null
+        - id: null
+          name: suggestions
+          type: array
+          description: 工作参考建议，措辞为参考而非指令
+          required: false
+          file: null
+          array_item:
+            type: string
+            description: null
+            children: []
+          children: []
+          check: null
+          failure_strategy:
+            retry:
+              enabled: true
+              max_retries: 2
+              retry_interval_ms: 500
+            on_failure: fail_branch
+            default_value: null
+        - id: null
+          name: metrics_used
+          type: array
+          description: 引用的统计字段，格式 topic.count / topic.change / topic.unanswered / total
+          required: false
+          file: null
+          array_item:
+            type: string
+            description: null
+            children: []
+          children: []
+          check: null
+          failure_strategy:
+            retry:
+              enabled: true
+              max_retries: 2
+              retry_interval_ms: 500
+            on_failure: fail_branch
+            default_value: null
+        - id: null
+          name: cited_policies
+          type: array
+          description: 关联的政策资料 title，只能来自统计 payload 或输入资料
+          required: false
+          file: null
+          array_item:
+            type: string
+            description: null
+            children: []
+          children: []
+          check: null
+          failure_strategy:
+            retry:
+              enabled: true
+              max_retries: 2
+              retry_interval_ms: 500
+            on_failure: fail_branch
+            default_value: null
+        agent_output_routes:
+          enabled: false
+          routes: []
+        error_strategy: fail-branch
+        retry_config:
+          max_retries: 0
+          retry_enabled: false
+          retry_interval: 0
+          exponential_backoff:
+            enabled: false
+            max_interval: 10000
+            multiplier: 2
+    - id: failed
+      type: custom
+      width: 244
+      height: 80
+      position:
+        x: 820
+        y: 520
+      positionAbsolute:
+        x: 820
+        y: 520
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: code
+        title: 统计不可用或 Agent 失败
+        desc: ''
+        selected: false
+        code_language: python3
+        code: "import json\n\ndef main(error_message: str) -> dict:\n    envelope = {\"answer\": \"问答服务暂不可用，请前往官方办事入口。\", \"status\": \"unavailable\", \"route\": \"\",\n                \"pending_fields\": [], \"evidence\": [], \"sub_questions\": [], \"metrics_used\": [], \"citations\": []}\n    return {\"answer\": envelope[\"answer\"], \"status\": \"unavailable\", \"route\": \"\", \"pending_fields\": [],\n            \"evidence\": [], \"sub_questions\": [], \"metrics_used\": [], \"citations\": [],\n            \"envelope\": json.dumps(envelope, ensure_ascii=False)}\n"
+        variables:
+        - variable: error_message
+          value_selector:
+          - agent
+          - error_message
+        outputs:
+          answer:
+            type: string
+          status:
+            type: string
+          route:
+            type: string
+          pending_fields:
+            type: array[string]
+          evidence:
+            type: array[object]
+          sub_questions:
+            type: array[string]
+          envelope:
+            type: string
+          metrics_used:
+            type: array[string]
+          citations:
+            type: array[number]
+    - id: report
+      type: custom
+      width: 244
+      height: 120
+      position:
+        x: 1150
+        y: 300
+      positionAbsolute:
+        x: 1150
+        y: 300
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: code
+        title: 整理研判报告
+        desc: ''
+        selected: false
+        code_language: python3
+        code: "def main(report_md: str, trends: list, hot_topics: list, to_verify: list, suggestions: list, metrics_used: list, cited_policies: list) -> dict:\n    s = lambda v: [str(x)[:200] for x in (v or [])][:20] if isinstance(v, list) else []\n    return {\"report_md\": (report_md or \"\").strip(), \"trends\": s(trends), \"hot_topics\": s(hot_topics),\n            \"to_verify\": s(to_verify), \"suggestions\": s(suggestions), \"metrics_used\": s(metrics_used),\n            \"cited_policies\": s(cited_policies)}\n"
+        variables:
+        - variable: report_md
+          value_selector:
+          - agent
+          - report_md
+        - variable: trends
+          value_selector:
+          - agent
+          - trends
+        - variable: hot_topics
+          value_selector:
+          - agent
+          - hot_topics
+        - variable: to_verify
+          value_selector:
+          - agent
+          - to_verify
+        - variable: suggestions
+          value_selector:
+          - agent
+          - suggestions
+        - variable: metrics_used
+          value_selector:
+          - agent
+          - metrics_used
+        - variable: cited_policies
+          value_selector:
+          - agent
+          - cited_policies
+        outputs:
+          report_md:
+            type: string
+          trends:
+            type: array[string]
+          hot_topics:
+            type: array[string]
+          to_verify:
+            type: array[string]
+          suggestions:
+            type: array[string]
+          metrics_used:
+            type: array[string]
+          cited_policies:
+            type: array[string]
+    - id: agg
+      type: custom
+      width: 244
+      height: 140
+      position:
+        x: 1440
+        y: 300
+      positionAbsolute:
+        x: 1440
+        y: 300
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: variable-aggregator
+        title: 合并报告
+        desc: ''
+        selected: false
+        output_type: string
+        variables:
+        - - report
+          - report_md
+        - - failed
+          - answer
+        advanced_settings:
+          group_enabled: false
+          groups: []
+    - id: end
+      type: custom
+      width: 244
+      height: 160
+      position:
+        x: 1740
+        y: 300
+      positionAbsolute:
+        x: 1740
+        y: 300
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: end
+        title: 输出研判
+        desc: ''
+        selected: false
+        outputs:
+        - variable: report_md
+          value_selector:
+          - agg
+          - output
+          value_type: string
+        - variable: trends
+          value_selector:
+          - report
+          - trends
+          value_type: array[string]
+        - variable: to_verify
+          value_selector:
+          - report
+          - to_verify
+          value_type: array[string]
+        - variable: suggestions
+          value_selector:
+          - report
+          - suggestions
+          value_type: array[string]
+        - variable: metrics_used
+          value_selector:
+          - report
+          - metrics_used
+          value_type: array[string]
+    edges:
+    - id: start-source-fetch
+      source: start
+      sourceHandle: source
+      target: fetch
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: start
+        targetType: http-request
+    - id: fetch-source-guard
+      source: fetch
+      sourceHandle: source
+      target: guard
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: http-request
+        targetType: if-else
+    - id: guard-has_data-agent
+      source: guard
+      sourceHandle: has_data
+      target: agent
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: if-else
+        targetType: agent
+    - id: guard-false-failed
+      source: guard
+      sourceHandle: 'false'
+      target: failed
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: if-else
+        targetType: code
+    - id: agent-fail-branch-failed
+      source: agent
+      sourceHandle: fail-branch
+      target: failed
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: agent
+        targetType: code
+    - id: agent-source-report
+      source: agent
+      sourceHandle: source
+      target: report
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: agent
+        targetType: code
+    - id: report-source-agg
+      source: report
+      sourceHandle: source
+      target: agg
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: code
+        targetType: variable-aggregator
+    - id: failed-source-agg
+      source: failed
+      sourceHandle: source
+      target: agg
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: code
+        targetType: variable-aggregator
+    - id: agg-source-end
+      source: agg
+      sourceHandle: source
+      target: end
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: variable-aggregator
+        targetType: end
+    viewport:
+      x: 0
+      y: 0
+      zoom: 0.5
+  rag_pipeline_variables: []

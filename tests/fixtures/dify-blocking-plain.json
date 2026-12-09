@@ -1,0 +1,28 @@
+{
+  "_source": "Same app and endpoint, captured from the pre-envelope publish (workflow 2a36768d). Shows the shape FastAPI must tolerate when the Answer node emits prose: `data` is absent/null and metadata.retriever_resources is empty.",
+  "_verified_on": "2026-12-07",
+  "event": "message",
+  "task_id": "eba18dbc-redacted",
+  "id": "82076d9a-redacted",
+  "message_id": "82076d9a-redacted",
+  "conversation_id": "cdaf23d8-redacted",
+  "mode": "advanced-chat",
+  "answer": "根据「演示｜实习证明办理指引」（合成测试资料），办理实习证明所需材料为：①演示实习证明申请表；②演示实习单位确认单（需单位盖章）。注意事项：单位确认单须为原件扫描件。如有疑问可联系演示学院教学办公室（虚构）。",
+  "data": null,
+  "metadata": {
+    "annotation_reply": null,
+    "retriever_resources": [],
+    "usage": {
+      "prompt_tokens": 1934,
+      "completion_tokens": 1032,
+      "total_tokens": 2966,
+      "total_price": "0",
+      "currency": "USD",
+      "latency": 16.308,
+      "time_to_first_token": 22.543,
+      "time_to_generate": 0
+    },
+    "reasoning": {}
+  },
+  "created_at": 1796641832
+}

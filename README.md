@@ -17,11 +17,11 @@
 
 学生端包含政策问答、学院活动和办事指引。教师工作台包含议题看板、专题详情、教师 Agent 问答、工作资料库、周报与趋势、数据口径。首次启动需要管理员导入已获准的来源、资料及匿名数据。具体命令见[运行手册](docs/operations.md)。
 
-## 接入模型并试跑知识库
+## 接入 Dify 并试跑知识库
 
-启动后在宿主机私有 `.env` 填入模型服务的 API 基础地址、API Key、模型 ID，重建 app 容器即可。支持 OpenAI-compatible Chat Completions，也保留已有 Dify Workflow 模式；二选一。没有模型配置时，仍可查看按权限命中的已审核依据。
+启动后在宿主机私有 `.env` 填入 Dify Chatflow 的 API 地址与学生、教师两个应用的 Key，重建 app 容器即可。问题分类、检索、重排和生成全部在 Dify 内完成，平台只做权限与引用复核。未配置时问答接口返回「暂不可用」。
 
-[三项模型配置、文件导入与八格式演示](docs/knowledge-model.md)
+[Chatflow 配置、文件导入与八格式演示](docs/knowledge-model.md) · [Dify 应用清单与 DSL](dify/README.md)
 
 ## 登录与身份管理
 

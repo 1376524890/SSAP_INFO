@@ -7,6 +7,7 @@ from typing import Literal, Self
 from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, Field, HttpUrl, model_validator
+from psycopg.types.json import Jsonb
 
 import campus_dify
 from campus_insights import reports
@@ -34,7 +35,7 @@ class Material(BaseModel):
     source: str
     version: str = Field(min_length=1, max_length=60)
     title: str = Field(min_length=1, max_length=180)
-    category: Literal["政策", "办事指引", "活动", "工作资料", "官方入口"]
+    category: Literal["政策", "办事指引", "活动", "就业实习", "工作资料", "官方入口"]
     keywords: list[str] = Field(min_length=1, max_length=20)
     publisher: str = Field(min_length=1)
     audience: str = Field(min_length=1)
@@ -49,6 +50,12 @@ class Material(BaseModel):
     activity_at: AwareDatetime | None = None
     activity_end_at: AwareDatetime | None = None
     location: str | None = None
+    # Retrieval enrichment proposed by the information Agent and approved by the
+    # reviewer. Empty on legacy rows; indexed text and search recall use it.
+    search_summary: str = Field(default="", max_length=400)
+    aliases: list[str] = Field(default_factory=list, max_length=20)
+    entities: list[dict] = Field(default_factory=list, max_length=40)
+    extraction_confidence: str = Field(default="", pattern=r"^(high|medium|low)?$")
 
     @model_validator(mode="after")
     def check_scope(self) -> Self:
@@ -59,6 +66,7 @@ class Material(BaseModel):
         if not all(2 <= len(word.strip()) <= 80 for word in self.keywords):
             raise ValueError("检索关键词需要 2 至 80 个字符")
         self.keywords = sorted({word.strip() for word in self.keywords})
+        self.aliases = sorted({word.strip() for word in self.aliases if 2 <= len(word.strip()) <= 80})
         return self
 
 
@@ -88,39 +96,47 @@ def register(db, data):
     """, values)
 
 
-def stage(db, data):
+def stage(db, data, *, review=False):
+    invalid = ValueError if review else SystemExit
     source = db.execute("SELECT kind, active FROM campus_sources WHERE key = %s FOR SHARE",
                         (data.source,)).fetchone()
     if not source or not source[1] or source[0] in ("校园墙", "匿名问卷", "匿名反馈"):
-        raise SystemExit("请使用有效的正式资料来源；匿名信号使用 import-events。")
+        raise invalid("请使用有效的正式资料来源；匿名信号使用 import-events。")
     db.execute("INSERT INTO campus_documents(key, source) VALUES (%s, %s) ON CONFLICT DO NOTHING",
                (data.document, data.source))
     owner = db.execute("SELECT source FROM campus_documents WHERE key = %s FOR UPDATE",
                        (data.document,)).fetchone()[0]
     if owner != data.source:
-        raise SystemExit("资料编号已归属另一来源。")
+        raise invalid("资料编号已归属另一来源。")
     values = data.model_dump()
     values["original_url"] = str(data.original_url) if data.original_url else ""
     values["official_url"] = str(data.official_url) if data.official_url else None
+    # Compare the plain list with what PostgreSQL returns; wrap as Jsonb only for the INSERT.
+    entities = values["entities"]
     existing = db.execute("""
         SELECT title, category, keywords, publisher, audience, department, audience_roles, position,
-               original_url, official_url, body, effective_on, expires_on, activity_at, activity_end_at, location
+               original_url, official_url, body, effective_on, expires_on, activity_at, activity_end_at, location,
+               search_summary, aliases, entities, extraction_confidence
         FROM campus_versions WHERE document = %s AND version = %s
     """, (data.document, data.version)).fetchone()
     fields = ("title", "category", "keywords", "publisher", "audience", "department", "audience_roles",
               "position", "original_url", "official_url", "body", "effective_on", "expires_on",
-              "activity_at", "activity_end_at", "location")
+              "activity_at", "activity_end_at", "location", "search_summary", "aliases", "entities",
+              "extraction_confidence")
     if existing:
         if existing != tuple(values[field] for field in fields):
-            raise SystemExit("同一版本的内容已变化，请使用新版本编号。")
+            raise invalid("同一版本的内容已变化，请使用新版本编号。")
         return False
+    values["entities"] = Jsonb(entities)
     db.execute("""
         INSERT INTO campus_versions(document, version, title, category, keywords, publisher, audience,
             department, audience_roles, position, original_url, official_url, body, effective_on,
-            expires_on, activity_at, activity_end_at, location)
+            expires_on, activity_at, activity_end_at, location, search_summary, aliases, entities,
+            extraction_confidence)
         VALUES (%(document)s, %(version)s, %(title)s, %(category)s, %(keywords)s, %(publisher)s, %(audience)s,
             %(department)s, %(audience_roles)s, %(position)s, %(original_url)s, %(official_url)s,
-            %(body)s, %(effective_on)s, %(expires_on)s, %(activity_at)s, %(activity_end_at)s, %(location)s)
+            %(body)s, %(effective_on)s, %(expires_on)s, %(activity_at)s, %(activity_end_at)s, %(location)s,
+            %(search_summary)s, %(aliases)s, %(entities)s, %(extraction_confidence)s)
     """, values)
     return True
 
@@ -201,19 +217,26 @@ def publish(db, document, version, operator):
         raise SystemExit("只可发布当前有效的待审或上一已审版本。")
     version_id, _, _, _, category = row
     knowledge = campus_dify.configuration()
-    cancel_publication(db, document)
-    if knowledge and category in campus_dify.INDEXABLE:
-        db.execute("""
-            INSERT INTO campus_dify_index(dataset_id, version_id, requested_by)
-            VALUES (%s, %s, %s)
-            ON CONFLICT (dataset_id, version_id) DO UPDATE
-            SET requested_by = EXCLUDED.requested_by, next_attempt = now(), last_error = NULL
-        """, (knowledge.dataset, version_id, operator))
-        audit(db, "publish-request", f"{document}:{version}", operator)
+    if db.execute("SELECT 1 FROM material_review_tickets WHERE version_id=%s", (version_id,)).fetchone():
+        raise SystemExit("此资料由教师工单发布，请在工作资料库查看同步状态。")
+    if knowledge and knowledge.manages(category):
+        queue_index(db, knowledge.dataset_for(category), version_id, document, version, operator)
         return False
+    cancel_publication(db, document)
     activate_version(db, document, version_id)
     audit(db, "publish", f"{document}:{version}", operator)
     return True
+
+
+def queue_index(db, dataset_id, version_id, document, version, operator):
+    cancel_publication(db, document)
+    db.execute("""
+        INSERT INTO campus_dify_index(dataset_id, version_id, requested_by)
+        VALUES (%s, %s, %s)
+        ON CONFLICT (dataset_id, version_id) DO UPDATE
+        SET requested_by = EXCLUDED.requested_by, next_attempt = now(), last_error = NULL
+    """, (dataset_id, version_id, operator))
+    audit(db, "publish-request", f"{document}:{version}", operator)
 
 
 def register_events(db, data):
@@ -253,6 +276,11 @@ def main():
     grant.add_argument("department")
     grant.add_argument("--position", default="")
     grant.add_argument("--insights", action="store_true")
+    for action in ("grant-material-review", "revoke-material-review"):
+        permission = commands.add_parser(action)
+        permission.add_argument("account")
+        permission.add_argument("--department", default="")
+        permission.add_argument("--position", default="")
     args = parser.parse_args()
     with connect() as db:
         if args.action == "register-source":
@@ -325,6 +353,20 @@ def main():
         elif args.action == "weekly":
             print(json.dumps(reports(db, args.department), ensure_ascii=False, default=str))
             return
+        elif args.action in ("grant-material-review", "revoke-material-review"):
+            account = db.execute("""
+                SELECT a.id FROM accounts a WHERE a.login=%s AND (a.role='teacher' OR EXISTS (
+                    SELECT 1 FROM identity_spaces m WHERE m.account_id=a.id AND m.role='teacher'
+                )) FOR UPDATE OF a
+            """, (args.account,)).fetchone()
+            if not account or (args.position and not args.department):
+                raise SystemExit("需要教师账号，岗位授权必须指定院系。")
+            values = (account[0], args.department, args.position)
+            if args.action == "grant-material-review":
+                db.execute("INSERT INTO material_review_grants VALUES (%s,%s,%s) ON CONFLICT DO NOTHING", values)
+            else:
+                db.execute("DELETE FROM material_review_grants WHERE (account_id,department,position)=(%s,%s,%s)", values)
+            target = f"{args.account}:{args.department or '全校'}:{args.position}"
         else:
             account = db.execute("SELECT id, role FROM accounts WHERE login = %s FOR UPDATE",
                                  (args.account,)).fetchone()

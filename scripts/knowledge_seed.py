@@ -27,7 +27,7 @@ def make_sample(root, today):
         path = root / (name + "." + suffix)
         data.append({
             "file": path.name, "document": "sample-" + name, "source": SOURCE, "version": "v1",
-            "title": "演示｜" + title, "category": "政策" if role == "student" else "工作资料",
+            "title": "演示｜" + title, "category": "办事指引" if name == "internship" else ("政策" if role == "student" else "工作资料"),
             "keywords": [term], "publisher": "虚构信息学院（测试）", "audience": "仅测试环境",
             "department": "信息学院", "audience_roles": [role],
             "position": "辅导员" if role == "teacher" else "", "effective_on": today.isoformat(),

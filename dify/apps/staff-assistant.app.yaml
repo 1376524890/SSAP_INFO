@@ -1,0 +1,603 @@
+app:
+  name: 智汇学工-教师工作助手
+  description: 智汇学工-教师工作助手（Agent 调度联调）
+  mode: advanced-chat
+  icon: 🧑‍🏫
+  icon_background: '#FEF3C7'
+  icon_type: emoji
+  use_icon_as_answer_icon: false
+dependencies:
+- type: marketplace
+  current_identifier: null
+  value:
+    marketplace_plugin_unique_identifier: langgenius/openai_api_compatible:0.0.87@f91aff12eb99ddf7a35c82403f25f086fd65391914c3f5d48ce6f702bc7274ef
+    version: null
+kind: app
+site:
+  chat_color_theme: null
+  chat_color_theme_inverted: false
+  copyright: null
+  custom_disclaimer: ''
+  default_language: zh-Hans
+  description: null
+  icon: 🧑‍🏫
+  icon_background: '#FEF3C7'
+  icon_type: emoji
+  input_placeholder: null
+  privacy_policy: null
+  show_workflow_steps: true
+  title: 智汇学工-教师工作助手
+  use_icon_as_answer_icon: false
+version: 0.7.0
+workflow:
+  conversation_variables: []
+  environment_variables: []
+  features:
+    opening_statement: ''
+    suggested_questions: []
+    suggested_questions_after_answer:
+      enabled: false
+    speech_to_text:
+      enabled: false
+    text_to_speech:
+      enabled: false
+      language: ''
+      voice: ''
+    file_upload:
+      enabled: false
+      image:
+        enabled: false
+        number_limits: 3
+        transfer_methods:
+        - remote_url
+        - local_file
+      allowed_file_extensions:
+      - .JPG
+      - .JPEG
+      - .PNG
+      - .GIF
+      - .WEBP
+      - .SVG
+      allowed_file_types:
+      - image
+      allowed_file_upload_methods:
+      - local_file
+      - remote_url
+      number_limits: 3
+      fileUploadConfig:
+        audio_file_size_limit: 50
+        batch_count_limit: 5
+        file_size_limit: 15
+        image_file_size_limit: 10
+        video_file_size_limit: 100
+        workflow_file_upload_limit: 10
+    retriever_resource:
+      enabled: true
+    sensitive_word_avoidance:
+      enabled: false
+  graph:
+    nodes:
+    - id: start
+      type: custom
+      width: 244
+      height: 160
+      position:
+        x: 30
+        y: 300
+      positionAbsolute:
+        x: 30
+        y: 300
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: start
+        title: 用户输入
+        desc: ''
+        selected: false
+        variables:
+        - variable: request_context_id
+          label: request_context_id
+          type: text-input
+          required: false
+          max_length: 64
+          options: []
+          default: ''
+          description: 平台签发的短期请求上下文标识（不透明）
+    - id: agent
+      type: custom
+      width: 244
+      height: 220
+      position:
+        x: 330
+        y: 300
+      positionAbsolute:
+        x: 330
+        y: 300
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: agent
+        title: 教师问答 Agent
+        desc: ''
+        selected: false
+        version: '2'
+        agent_node_kind: dify_agent
+        agent_task: '教师当前问题：{{#sys.query#}}
+
+          平台请求上下文标识（原样传给每个工具的 request_context_id 参数，不要解析或改写）：{{#start.request_context_id#}}
+
+
+          先判断问题类型并调用对应工具，再作答：凡涉及本院学生关注什么、议题分布、事件数、未答情况、本周/上周/本月/上月变化、趋势、环比，必须调用「匿名统计查询工具」（period=weekly 或 monthly，可选 topic 过滤）；需要把统计与政策关联、给出待核实事项和工作建议的专题分析，必须调用「专题研判工具」（question=研判问题）；学校政策或教师工作资料问题调用「教师资料检索工具」（category=policy 或 staff）。三个工具可以组合调用，但每个最多调用一次。涉及统计的问题在调用统计工具之前不得回答 no_evidence。只依据工具返回的资料与统计作答，数字必须原样引用统计工具返回的字段，不得推算；evidence_refs 只能填资料工具返回的 version_id 与 title。
+
+          最后通过 final_output 返回结构化结果。status：answered / partial（部分依据，pending_fields 列出待核实）/ no_evidence（无依据或当前院系无可用统计，说明并引导）/ clarify（缺少对象或周期无法判断）。工具返回 access_denied 或无权时，如实说明当前账号无权查看，不要猜测内容。'
+        agent_declared_outputs:
+        - id: null
+          name: status
+          type: string
+          description: answered | clarify | partial | no_evidence
+          required: true
+          file: null
+          array_item: null
+          children: []
+          check: null
+          failure_strategy:
+            retry:
+              enabled: true
+              max_retries: 2
+              retry_interval_ms: 500
+            on_failure: fail_branch
+            default_value: null
+        - id: null
+          name: answer
+          type: string
+          description: 给教师的中文答复正文，纯文本，不要 JSON 或 Markdown 代码块
+          required: true
+          file: null
+          array_item: null
+          children: []
+          check: null
+          failure_strategy:
+            retry:
+              enabled: true
+              max_retries: 2
+              retry_interval_ms: 500
+            on_failure: fail_branch
+            default_value: null
+        - id: null
+          name: route
+          type: string
+          description: policy | staff_materials | insights | topic_analysis | personal | other
+          required: false
+          file: null
+          array_item: null
+          children: []
+          check: null
+          failure_strategy:
+            retry:
+              enabled: true
+              max_retries: 2
+              retry_interval_ms: 500
+            on_failure: fail_branch
+            default_value: null
+        - id: null
+          name: pending_fields
+          type: array
+          description: 现行资料未说明、需向发布部门核实的要点
+          required: false
+          file: null
+          array_item:
+            type: string
+            description: null
+            children: []
+          children: []
+          check: null
+          failure_strategy:
+            retry:
+              enabled: true
+              max_retries: 2
+              retry_interval_ms: 500
+            on_failure: fail_branch
+            default_value: null
+        - id: null
+          name: sub_questions
+          type: array
+          description: 教师问答不拆子问题，固定为空数组
+          required: false
+          file: null
+          array_item:
+            type: string
+            description: null
+            children: []
+          children: []
+          check: null
+          failure_strategy:
+            retry:
+              enabled: true
+              max_retries: 2
+              retry_interval_ms: 500
+            on_failure: fail_branch
+            default_value: null
+        - id: null
+          name: evidence_refs
+          type: array
+          description: 支持答复的资料引用，每项 version_id 与 title 只能来自工具返回
+          required: true
+          file: null
+          array_item:
+            type: object
+            description: null
+            children:
+            - name: version_id
+              type: string
+              description: null
+              required: true
+              file: null
+              array_item: null
+              children: []
+            - name: title
+              type: string
+              description: null
+              required: false
+              file: null
+              array_item: null
+              children: []
+          children: []
+          check: null
+          failure_strategy:
+            retry:
+              enabled: true
+              max_retries: 2
+              retry_interval_ms: 500
+            on_failure: fail_branch
+            default_value: null
+        - id: null
+          name: metrics_used
+          type: array
+          description: 答复中引用的统计字段，格式 topic.count / topic.change / topic.unanswered / total
+          required: false
+          file: null
+          array_item:
+            type: string
+            description: null
+            children: []
+          children: []
+          check: null
+          failure_strategy:
+            retry:
+              enabled: true
+              max_retries: 2
+              retry_interval_ms: 500
+            on_failure: fail_branch
+            default_value: null
+        agent_output_routes:
+          enabled: false
+          routes: []
+        error_strategy: fail-branch
+        retry_config:
+          max_retries: 0
+          retry_enabled: false
+          retry_interval: 0
+          exponential_backoff:
+            enabled: false
+            max_interval: 10000
+            multiplier: 2
+    - id: check
+      type: custom
+      width: 244
+      height: 200
+      position:
+        x: 660
+        y: 220
+      positionAbsolute:
+        x: 660
+        y: 220
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: code
+        title: 校验答复
+        desc: ''
+        selected: false
+        code_language: python3
+        code: "import json, re\n\nVALID = (\"answered\", \"clarify\", \"partial\", \"conflict\", \"no_evidence\", \"unavailable\")\nUNAVAILABLE_ANSWER = \"问答服务暂不可用，请前往官方办事入口。\"\nNO_EVIDENCE_ANSWER = \"暂未找到支持该问题的已审核资料，请通过官方办事入口向负责部门确认。\"\nVERSION_ID = re.compile(r\"[1-9][0-9]{0,18}\")\n\ndef _unavailable(route: str) -> dict:\n    return _emit(UNAVAILABLE_ANSWER, \"unavailable\", route, [], [], [], [], [], None)\n\ndef _emit(answer, status, route, pending, questions, evidence, metrics, citations, note: str) -> dict:\n    pending = [str(x)[:120] for x in pending][:10]\n    questions = [str(x)[:600] for x in questions][:3]\n    evidence = evidence[:12]\n    metrics = [str(x)[:120] for x in metrics][:20]\n    citations = [int(x) for x in citations if isinstance(x, (int, float)) and not isinstance(x, bool)][:20]\n    envelope = {\"answer\": answer, \"status\": status, \"route\": route, \"pending_fields\": pending,\n                \"evidence\": evidence, \"sub_questions\": questions, \"metrics_used\"\
+          : metrics, \"citations\": citations}\n    if note:\n        envelope[\"note\"] = note\n    return {\"answer\": answer, \"status\": status, \"route\": route, \"pending_fields\": pending,\n            \"evidence\": evidence, \"sub_questions\": questions, \"metrics_used\": metrics, \"citations\": citations,\n            \"envelope\": json.dumps(envelope, ensure_ascii=False)}\n\ndef main(status: str, answer: str, route: str, pending_fields: list, sub_questions: list,\n         evidence_refs: list, metrics_used: list) -> dict:\n    route = route if isinstance(route, str) else \"\"\n    ans = (answer or \"\").strip() if isinstance(answer, str) else \"\"\n    pending = pending_fields if isinstance(pending_fields, list) else []\n    questions = sub_questions if isinstance(sub_questions, list) else []\n    refs = evidence_refs if isinstance(evidence_refs, list) else []\n    metrics = metrics_used if isinstance(metrics_used, list) else []\n\n    if not ans or ans.startswith((\"{\", \"[\"\
+          , \"```\")) or status not in VALID or status == \"unavailable\":\n        return _unavailable(route)\n\n    evidence = []\n    for item in refs:\n        if not isinstance(item, dict):\n            return _unavailable(route)\n        version = item.get(\"version_id\")\n        version = str(version).strip() if isinstance(version, (str, int)) and not isinstance(version, bool) else \"\"\n        if not VERSION_ID.fullmatch(version):\n            # Synthetic corpus markers (demo-v1-…) have no platform row; keep the\n            # answer readable in Studio but drop the reference so the platform\n            # will downgrade to no_evidence rather than reject the whole turn.\n            continue\n        evidence.append({\"version_id\": version, \"title\": str(item.get(\"title\") or \"\")[:200]})\n\n    # A statistics answer cites metrics rather than material versions; either is evidence.\n    cited_metrics = [m for m in metrics if isinstance(m, str) and m.strip()]\n    if status in\
+          \ (\"answered\", \"partial\", \"conflict\") and not evidence and not cited_metrics:\n        return _emit(NO_EVIDENCE_ANSWER, \"no_evidence\", route, [], questions, [], [], [], None)\n    if not all(isinstance(x, str) for x in pending + questions + metrics):\n        return _unavailable(route)\n    return _emit(ans, status, route, pending, questions, evidence, metrics, [], None)\n"
+        variables:
+        - variable: status
+          value_selector:
+          - agent
+          - status
+        - variable: answer
+          value_selector:
+          - agent
+          - answer
+        - variable: route
+          value_selector:
+          - agent
+          - route
+        - variable: pending_fields
+          value_selector:
+          - agent
+          - pending_fields
+        - variable: sub_questions
+          value_selector:
+          - agent
+          - sub_questions
+        - variable: evidence_refs
+          value_selector:
+          - agent
+          - evidence_refs
+        - variable: metrics_used
+          value_selector:
+          - agent
+          - metrics_used
+        outputs:
+          answer:
+            type: string
+          status:
+            type: string
+          route:
+            type: string
+          pending_fields:
+            type: array[string]
+          evidence:
+            type: array[object]
+          sub_questions:
+            type: array[string]
+          metrics_used:
+            type: array[string]
+          citations:
+            type: array[number]
+          envelope:
+            type: string
+    - id: failed
+      type: custom
+      width: 244
+      height: 80
+      position:
+        x: 660
+        y: 520
+      positionAbsolute:
+        x: 660
+        y: 520
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: code
+        title: Agent 失败
+        desc: ''
+        selected: false
+        code_language: python3
+        code: "import json\n\ndef main(error_message: str) -> dict:\n    envelope = {\"answer\": \"问答服务暂不可用，请前往官方办事入口。\", \"status\": \"unavailable\", \"route\": \"\",\n                \"pending_fields\": [], \"evidence\": [], \"sub_questions\": [], \"metrics_used\": [], \"citations\": []}\n    return {\"answer\": envelope[\"answer\"], \"status\": \"unavailable\", \"route\": \"\", \"pending_fields\": [],\n            \"evidence\": [], \"sub_questions\": [], \"metrics_used\": [], \"citations\": [],\n            \"envelope\": json.dumps(envelope, ensure_ascii=False)}\n"
+        variables:
+        - variable: error_message
+          value_selector:
+          - agent
+          - error_message
+        outputs:
+          answer:
+            type: string
+          status:
+            type: string
+          route:
+            type: string
+          pending_fields:
+            type: array[string]
+          evidence:
+            type: array[object]
+          sub_questions:
+            type: array[string]
+          envelope:
+            type: string
+          metrics_used:
+            type: array[string]
+          citations:
+            type: array[number]
+    - id: agg
+      type: custom
+      width: 244
+      height: 200
+      position:
+        x: 990
+        y: 300
+      positionAbsolute:
+        x: 990
+        y: 300
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: variable-aggregator
+        title: 合并答复
+        desc: ''
+        selected: false
+        output_type: string
+        variables:
+        - - check
+          - envelope
+        - - failed
+          - envelope
+        advanced_settings:
+          group_enabled: false
+          groups: []
+    - id: final
+      type: custom
+      width: 244
+      height: 160
+      position:
+        x: 1290
+        y: 300
+      positionAbsolute:
+        x: 1290
+        y: 300
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: code
+        title: 最终答复
+        desc: ''
+        selected: false
+        code_language: python3
+        code: "import json\n\ndef main(payload: str) -> dict:\n    try:\n        d = json.loads(payload) if payload else {}\n    except Exception:\n        d = {}\n    if not isinstance(d, dict):\n        d = {}\n    answer = d.get(\"answer\") or \"问答服务暂不可用，请前往官方办事入口。\"\n    status = d.get(\"status\") if d.get(\"status\") in (\"answered\", \"clarify\", \"partial\", \"conflict\", \"no_evidence\", \"unavailable\") else \"unavailable\"\n    evidence = d.get(\"evidence\") if isinstance(d.get(\"evidence\"), list) else []\n    return {\"answer\": answer, \"status\": status, \"route\": str(d.get(\"route\") or \"\"),\n            \"pending_fields\": [str(x) for x in (d.get(\"pending_fields\") or [])][:10],\n            \"evidence\": evidence, \"sub_questions\": [str(x) for x in (d.get(\"sub_questions\") or [])][:3],\n            \"metrics_used\": [str(x) for x in (d.get(\"metrics_used\") or [])][:20],\n            \"envelope\": json.dumps(d, ensure_ascii=False)}\n"
+        variables:
+        - variable: payload
+          value_selector:
+          - agg
+          - output
+        outputs:
+          answer:
+            type: string
+          status:
+            type: string
+          route:
+            type: string
+          pending_fields:
+            type: array[string]
+          evidence:
+            type: array[object]
+          sub_questions:
+            type: array[string]
+          metrics_used:
+            type: array[string]
+          envelope:
+            type: string
+    - id: answer
+      type: custom
+      width: 244
+      height: 160
+      position:
+        x: 1590
+        y: 300
+      positionAbsolute:
+        x: 1590
+        y: 300
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: answer
+        title: 答复
+        desc: ''
+        selected: false
+        answer: '{{#final.answer#}}'
+        variables:
+        - variable: status
+          value_selector:
+          - final
+          - status
+        - variable: route
+          value_selector:
+          - final
+          - route
+        - variable: pending_fields
+          value_selector:
+          - final
+          - pending_fields
+        - variable: evidence
+          value_selector:
+          - final
+          - evidence
+        - variable: sub_questions
+          value_selector:
+          - final
+          - sub_questions
+        - variable: metrics_used
+          value_selector:
+          - final
+          - metrics_used
+    edges:
+    - id: start-source-agent
+      source: start
+      sourceHandle: source
+      target: agent
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: start
+        targetType: agent
+    - id: agent-source-check
+      source: agent
+      sourceHandle: source
+      target: check
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: agent
+        targetType: code
+    - id: agent-fail-branch-failed
+      source: agent
+      sourceHandle: fail-branch
+      target: failed
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: agent
+        targetType: code
+    - id: check-source-agg
+      source: check
+      sourceHandle: source
+      target: agg
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: code
+        targetType: variable-aggregator
+    - id: failed-source-agg
+      source: failed
+      sourceHandle: source
+      target: agg
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: code
+        targetType: variable-aggregator
+    - id: agg-source-final
+      source: agg
+      sourceHandle: source
+      target: final
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: variable-aggregator
+        targetType: code
+    - id: final-source-answer
+      source: final
+      sourceHandle: source
+      target: answer
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: code
+        targetType: answer
+    viewport:
+      x: 0
+      y: 0
+      zoom: 0.5
+  rag_pipeline_variables: []
