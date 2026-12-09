@@ -111,10 +111,8 @@ const workMaterials = [
     keywords:['咨询'], original_url:'https://example.org/portal', body:'从学院办事服务页查看负责部门。'},
 ]
 async function mockLibrary(page, fulfill) {
-  await page.route('**/api/me', route => route.fulfill({json:{
-    login:'teacher01', role:'teacher', available_roles:['teacher'], home:'/staff/',
-    department:'信息学院', position:'辅导员', insights:true,
-  }}))
+  if (!process.env.SSAP_UI_PREVIEW_URL) await login(page, 'teacher01')
+  else await mockTeacherProfile(page, true)
   await page.route('**/api/staff/materials', fulfill)
 }
 
@@ -189,11 +187,15 @@ const reportGrid = {threshold:5, definitions:[['学生问答','共性议题','�
   {start:'2026-11-23',end:'2026-11-29',total:0,topics:[]},
   {start:'2026-11-16',end:'2026-11-22',total:11,topics:[reportTopic('学生服务',11,'整理常见咨询主题。')]},
 ]}
-async function mockReports(page, fulfill, insights=true) {
+async function mockTeacherProfile(page, insights) {
   await page.route('**/api/me', route => route.fulfill({json:{
     login:'teacher01', role:'teacher', available_roles:['teacher'], home:'/staff/',
     department:'信息学院', position:'辅导员', insights,
   }}))
+}
+async function mockReports(page, fulfill, insights=true) {
+  if (!process.env.SSAP_UI_PREVIEW_URL && insights) await login(page, 'teacher01')
+  if (process.env.SSAP_UI_PREVIEW_URL || !insights) await mockTeacherProfile(page, insights)
   await page.route('**/api/staff/insights', fulfill)
 }
 test('周报与趋势：跨周图为首屏、过滤与简报切换相互独立', async ({page}) => {

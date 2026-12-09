@@ -11,6 +11,13 @@ const initial = {
 }
 
 test.beforeEach(async ({page}) => {
+  if (!process.env.SSAP_UI_PREVIEW_URL) {
+    await page.goto(base + '/login')
+    await page.getByLabel('学号／工号').fill('teacher01')
+    await page.getByLabel('密码', {exact:true}).fill(process.env.TEACHER_DEMO_PASSWORD)
+    await page.getByRole('button',{name:'登录',exact:true}).click()
+    await expect(page).toHaveURL(base + '/staff/')
+  }
   await page.route('**/api/me', route => route.fulfill({json:profile}))
 })
 
@@ -61,6 +68,7 @@ test('看板以同期图和明细为中心；少样本不补零，桌面和手�
   await page.getByRole('link',{name:'查看跨周趋势'}).click()
   await expect(page.getByRole('heading',{name:'最近四个统计周'})).toBeVisible()
   await expect(page.getByRole('img',{name:'按周统计的事件数，具体数值见下方'})).toBeVisible()
+  await page.getByLabel('趋势议题').selectOption('total')
   await expect(page.getByLabel('各周期数据')).toContainText('暂无可展示')
   empty = true
   await page.goto(base + '/staff/')
