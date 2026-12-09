@@ -231,30 +231,54 @@ class GraphCodeNodeTest(unittest.TestCase):
         self.assertFalse(out["numbers_verified"])
         self.assertEqual(out["unverified_numbers"], ["99"])
 
-    def test_ingest_validate_requires_extraction_summary_keywords_and_fields(self):
-        good_summary = "本指引说明在校学生开具实习证明的适用对象、所需材料、办理步骤、办理地点与办理时限，可回答实习证明怎么开、要交什么材料、去哪里领取。"
-        ok = self.run_node("validate", category="办事指引", title="实习证明办理指引", department="信息学院", effective_on="2026-01-01",
-                           summary="这是一段足够长的摘要用于测试字段校验节点。", quality_flags=[], extraction_ok=True, is_duplicate=False,
-                           search_summary=good_summary, keywords=["实习证明", "申请表", "确认单", "学院办公室", "办理时限"],
-                           extraction_confidence="high")
-        self.assertTrue(ok["valid"], ok["problems"])
-        # An extracted document with a short search summary or too few keywords is flagged.
-        thin = self.run_node("validate", category="办事指引", title="实习证明办理指引", department="信息学院", effective_on="2026-01-01",
-                             summary="这是一段足够长的摘要用于测试字段校验节点。", quality_flags=[], extraction_ok=True, is_duplicate=False,
-                             search_summary="太短", keywords=["实习证明"], extraction_confidence="low")
-        self.assertFalse(thin["valid"])
-        self.assertTrue(any("检索摘要" in p for p in thin["problems"]))
-        self.assertTrue(any("关键词" in p for p in thin["problems"]))
-        bad = self.run_node("validate", category="办事指引", title="", department="", effective_on="2026/01/01",
-                            summary="短", quality_flags=["含学生姓名：张三"], extraction_ok=False, is_duplicate=True,
-                            search_summary="", keywords=[], extraction_confidence="")
-        self.assertFalse(bad["valid"])
-        self.assertTrue(any("正文未能提取" in p for p in bad["problems"]))
-        self.assertTrue(any("个人信息" in p or "姓名" in p for p in bad["problems"]))
-        self.assertTrue(any("重复" in p for p in bad["problems"]))
-        # Without an extracted body the search summary is not required.
-        self.assertFalse(any("检索摘要" in p for p in bad["problems"]))
-        self.assertEqual(bad["decision_hint"], "duplicate")
+    def ingest_comparison(self, body, prior):
+        original = {"source_id": "registry", "document": "transcript", "version": "v5",
+                    "source_url": "https://example.edu/transcripts", "document_text": body}
+        lineage = {"source": {}, "today": "2026-12-09", "lineage": [
+            {"version_id": "42", "document": "transcript", "version": "v4", "body": prior,
+             "effective_on": "2026-01-01", "expires_on": "", "state": "published"},
+        ]}
+        intake = json.dumps(original)
+        return intake, self.run_node("compare", intake=intake, lineage=json.dumps(lineage))
+
+    def test_ingest_diff_is_supplied_to_the_ticket(self):
+        previous = "# 成绩单指引\n## 办理地点\n教务楼一层\n## 办理时限\n三天"
+        body = previous.replace("一层", "二层")
+        intake, computed = self.ingest_comparison(body, previous)
+        decision = computed["decision"]
+        self.assertEqual(computed["blocked"], "no")
+        self.assertEqual(decision["compared_with"], "42")
+        self.assertEqual(decision["relation"], "new_version")
+        self.assertEqual([(item["field"], item["before"], item["after"]) for item in decision["changes"]],
+                         [("办理地点", "教务楼一层", "教务楼二层")])
+        self.assertNotIn(body, json.loads(computed["agent_evidence"]).values())
+        outputs = {field: ([] if kind.startswith("array") else "") for field, (kind, _) in self.bg.INFO_FIELDS.items()}
+        outputs.update(extraction_ok=True, summary="资料摘要", search_summary="内容过短", keywords=["成绩单"])
+        packed = self.run_node("prepare", run_id="ingest-123", intake=intake, decision=decision, **outputs)
+        ticket = json.loads(packed["body"])
+        self.assertEqual(ticket["changes"], decision["changes"])
+        self.assertEqual(ticket["compared_with"], "42")
+        self.assertFalse(ticket["extraction_ok"])
+        self.assertIn("检索摘要须为 60 至 240 个字符", ticket["quality_flags"])
+
+    def test_ingest_duplicate_and_unreadable_material_bypass_agent(self):
+        previous = "# 成绩单指引\n## 办理地点\n教务楼"
+        for body, code in [(previous, "duplicate_material"), ("[原文附件](https://example.edu/file.pdf)", "material_rejected")]:
+            _, result = self.ingest_comparison(body, previous)
+            self.assertEqual(result["blocked"], "yes")
+            with self.assertRaisesRegex(ValueError, code):
+                self.run_node("reject", decision=result["decision"])
+
+    def test_ingest_agent_limit_preserves_code_findings(self):
+        previous = "# 成绩单指引\n办理地点：教务楼"
+        intake, computed = self.ingest_comparison(previous.replace("教务楼", "行政楼"), previous)
+        result = self.run_node("agent_failed", intake=intake, run_id="ingest-124",
+                               decision=computed["decision"], error="Exceeded request_limit of 12")
+        ticket = json.loads(result["body"])
+        self.assertFalse(ticket["extraction_ok"])
+        self.assertEqual(ticket["extraction_confidence"], "low")
+        self.assertEqual(ticket["changes"][0]["after"], "行政楼")
+        self.assertIn("信息 Agent 达到轮次上限，结论可能不完整", ticket["quality_flags"])
 
     def test_context_resolve_tolerates_bad_platform_response(self):
         out = self.run_node("scope", body='{"valid":true,"role":"teacher","department":"信息学院"}', status_code=200)

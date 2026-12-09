@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import Icon from './Icon.vue'
-import { api } from './api'
+import { api, ApiError } from './api'
 
 type Mode = 'file' | 'text' | 'url'
 interface Source { source_id: string; name: string; department: string; homepage: string }
-interface Receipt { ticket_id: string; created: boolean; run_id: string; document: string; version: string; characters: number }
+interface Receipt { ticket_id: string; created: boolean; run_id: string; document: string; version: string; characters: number; suggestion?: string }
 interface SourceList { items: Source[]; departments: string[]; intake_configured: boolean; next_version: string }
 interface SourceDraft { key: string; name: string; owner: string; homepage: string; department: string }
 
@@ -24,6 +24,7 @@ const url = ref('')
 const title = ref('')
 const busy = ref(false)
 const error = ref('')
+const interruptedTicket = ref('')
 const receipt = ref<Receipt>()
 const creating = ref(false)
 const sourceFormOpen = ref(false)
@@ -101,6 +102,7 @@ async function submit() {
   busy.value = true
   error.value = ''
   receipt.value = undefined
+  interruptedTicket.value = ''
   try {
     const body = new FormData()
     body.append('version', version.value.trim())
@@ -117,6 +119,7 @@ async function submit() {
     document.value = ''
   } catch (reason) {
     error.value = reason instanceof Error ? reason.message : '提交失败，请重试。'
+    if (reason instanceof ApiError && reason.ticketId) interruptedTicket.value = reason.ticketId
   } finally {
     busy.value = false
   }
@@ -210,13 +213,16 @@ onBeforeUnmount(() => controller.abort())
       <button class="button" type="submit" :disabled="!ready">{{ busy ? '智能体研判并提单中…' : '提交给智能体录入知识库' }}</button>
     </form>
 
-    <p v-if="error" class="review-message" role="alert">{{ error }}</p>
+    <p v-if="error" class="review-message" role="alert">{{ error }}
+      <a v-if="interruptedTicket" :href="'/staff/materials?view=review&ticket=' + encodeURIComponent(interruptedTicket)">打开审核工单</a>
+    </p>
     <div v-if="receipt" class="submit-receipt" role="status">
       <Icon name="guide" />
       <div>
         <p><strong>{{ receipt.created ? '智能体已提交审核工单' : '该资料版本已有工单' }}</strong> 编号 {{ receipt.ticket_id }}</p>
         <p>资料 {{ receipt.document }} · {{ receipt.version }} · 正文 {{ receipt.characters }} 字 · Dify 运行 {{ receipt.run_id }}</p>
-        <p>请在<a href="/staff/materials?view=review">待审核</a>中核对智能体研判的来源、类别与质量提示，确认或指正后决定是否入库。</p>
+        <p><a :href="'/staff/materials?view=review&ticket=' + encodeURIComponent(receipt.ticket_id)">打开审核工单</a>
+          {{ receipt.suggestion || '核对资料内容后决定是否入库。' }}</p>
       </div>
     </div>
   </section>

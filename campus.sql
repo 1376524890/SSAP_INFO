@@ -257,6 +257,31 @@ CREATE TABLE IF NOT EXISTS material_review_tickets (
     CHECK ((status = 'approved') = (version_id IS NOT NULL)),
     CHECK (NOT index_requested OR version_id IS NOT NULL)
 );
+ALTER TABLE material_review_tickets ADD COLUMN IF NOT EXISTS version_evidence jsonb NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE material_review_tickets ADD COLUMN IF NOT EXISTS reviewer_relation jsonb;
+ALTER TABLE material_review_tickets ADD COLUMN IF NOT EXISTS runtime_metrics jsonb NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE material_review_tickets ADD COLUMN IF NOT EXISTS publication_mode text NOT NULL DEFAULT 'immediate';
+ALTER TABLE material_review_tickets ADD COLUMN IF NOT EXISTS extraction_ok boolean NOT NULL DEFAULT true;
+ALTER TABLE campus_versions ADD COLUMN IF NOT EXISTS superseded_on date;
+ALTER TABLE campus_versions ADD COLUMN IF NOT EXISTS superseded_by bigint REFERENCES campus_versions(id);
+ALTER TABLE campus_dify_index ADD COLUMN IF NOT EXISTS validity_tagged boolean NOT NULL DEFAULT false;
+
+-- Restore the replacement dates that can be established from existing publish events.
+WITH timeline AS (
+    SELECT v.id, a.id AS audit_id,
+           lead(v.id) OVER by_document AS next_version,
+           lead((a.recorded_at AT TIME ZONE 'Asia/Shanghai')::date) OVER by_document AS replaced_on
+    FROM campus_versions v JOIN campus_audit a ON a.target=v.document || ':' || v.version
+    WHERE a.action='publish'
+      AND v.document IN (SELECT document FROM campus_versions WHERE state='superseded' AND superseded_on IS NULL)
+    WINDOW by_document AS (PARTITION BY v.document ORDER BY a.recorded_at, a.id)
+), last_replacement AS (
+    SELECT DISTINCT ON (id) id, next_version, replaced_on
+    FROM timeline WHERE next_version<>id ORDER BY id, audit_id DESC
+)
+UPDATE campus_versions v SET superseded_on=t.replaced_on, superseded_by=t.next_version
+FROM last_replacement t
+WHERE v.id=t.id AND v.state='superseded' AND v.superseded_on IS NULL;
 CREATE INDEX IF NOT EXISTS material_review_queue ON material_review_tickets(submitted_at DESC, id DESC);
 
 -- An original a teacher uploaded from 工作资料库. The platform serves it back as the material's

@@ -71,6 +71,10 @@ export interface Answer {
   official_entry_url?: string | null
 }
 
+export class ApiError extends Error {
+  constructor(message: string, readonly code?: string, readonly ticketId?: string) { super(message) }
+}
+
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, init)
   if (response.status === 401) {
@@ -79,7 +83,11 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   }
   if (!response.ok) {
     const payload = await response.json()
-    throw new Error(typeof payload.detail === 'string' ? payload.detail : '请求失败，请核对输入后重试。')
+    const detail = payload.detail
+    if (detail && typeof detail.message === 'string') {
+      throw new ApiError([detail.message, detail.suggestion].filter(Boolean).join('。'), detail.code, detail.ticket_id)
+    }
+    throw new ApiError(typeof detail === 'string' ? detail : '请求失败，请核对输入后重试。')
   }
   return response.json()
 }

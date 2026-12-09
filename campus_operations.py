@@ -187,9 +187,21 @@ def import_files(db, manifest, operator):
 
 
 def activate_version(db, document, version_id):
-    db.execute("UPDATE campus_versions SET state = 'superseded' WHERE document = %s AND state = 'published'",
-               (document,))
-    db.execute("UPDATE campus_versions SET state = 'published' WHERE id = %s", (version_id,))
+    day = today()
+    target = db.execute("""
+        SELECT 1 FROM campus_versions WHERE id=%s AND document=%s AND state IN ('pending','superseded')
+          AND effective_on<=%s AND (expires_on IS NULL OR expires_on>=%s) FOR UPDATE
+    """, (version_id, document, day, day)).fetchone()
+    if not target:
+        return False
+    db.execute("""
+        UPDATE campus_versions SET state='superseded', superseded_on=%s, superseded_by=%s
+        WHERE document=%s AND state='published'
+    """, (day, version_id, document))
+    db.execute("""
+        UPDATE campus_versions SET state='published', superseded_on=NULL, superseded_by=NULL WHERE id=%s
+    """, (version_id,))
+    return True
 
 
 def cancel_publication(db, document):
@@ -228,8 +240,9 @@ def publish(db, document, version, operator):
     return True
 
 
-def queue_index(db, dataset_id, version_id, document, version, operator):
-    cancel_publication(db, document)
+def queue_index(db, dataset_id, version_id, document, version, operator, *, cancel_others=True):
+    if cancel_others:
+        cancel_publication(db, document)
     db.execute("""
         INSERT INTO campus_dify_index(dataset_id, version_id, requested_by)
         VALUES (%s, %s, %s)

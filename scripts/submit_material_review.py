@@ -4,9 +4,15 @@ import ipaddress
 import json
 from pathlib import Path
 import socket
+import sys
 from urllib.parse import urlsplit
 
 from dify_deploy import DeploymentError, Http, origin, private_json
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from campus_intake import IntakeRejected, IntakeTimedOut, IntakeUnavailable, run_workflow
+from campus_version_governance import comparison, ticket_decision
+from campus_version_payload import ticket_payload
 
 
 def _is_local(address):
@@ -47,26 +53,55 @@ def main():
     console = origin(config["console_url"])
     if state["target"] != [console, config["workspace_id"].lower()]:
         raise SystemExit("部署状态与配置的 Dify 工作区不符。")
-    service = Http(service_origin(config, console) + "/v1")
+    service_url = service_origin(config, console) + "/v1"
+    platform = Http(origin(config.get("platform_test_url", "http://localhost:8080"), allow_private_http=True))
+    bearer = {"Authorization": "Bearer " + state["ingest_token"]}
     data = json.loads(args.intake.read_text(encoding="utf-8"))
     if not isinstance(data, dict):
         raise SystemExit("资料提交文件必须是 JSON 对象。")
+    timed_out = False
     try:
-        _, _, result = service.request("POST", "/workflows/run", {
-            "inputs": {"intake": json.dumps(data, ensure_ascii=False)},
-            "response_mode": "blocking",
-            "user": "ssap-material-intake",
-        }, headers={"Authorization": "Bearer " + state["keys"]["ingest-workflow"]["token"]}, timeout=300)
-    except DeploymentError:
-        raise SystemExit("Dify 资料提单请求失败，请核查工作流运行记录及部署配置。") from None
-    receipt = result["data"]
-    run_id = result.get("workflow_run_id") or receipt["id"]
-    if receipt["status"] != "succeeded":
-        raise SystemExit(f"资料工作流未完成。Dify 运行 ID {run_id}")
-    output = receipt["outputs"]
-    if not isinstance(output.get("ticket_id"), str) or type(output.get("created")) is not bool:
-        raise SystemExit(f"资料工作流返回无效工单。Dify 运行 ID {run_id}")
-    print(json.dumps(dict(ticket_id=output["ticket_id"], created=output["created"], run_id=run_id)))
+        ticket_id, created, run_id, metrics = run_workflow(
+            data, service_url=service_url, api_key=state["keys"]["ingest-workflow"]["token"],
+        )
+    except IntakeRejected as error:
+        raise SystemExit(f"{error.code}：{error}。Dify 运行 {error.run_id}") from None
+    except IntakeUnavailable as error:
+        raise SystemExit(f"service_unreachable：{error}。请联系管理员。") from None
+    except IntakeTimedOut as error:
+        from urllib.parse import urlencode
+        from uuid import uuid4
+        from campus_material_review import RunMetrics
+
+        query = urlencode(dict(source_id=data["source_id"], document=data["document"], version=data["version"],
+                               position=data.get("position", "")))
+        run_id = error.run_id or f"timeout:{uuid4()}"
+        metrics = RunMetrics.model_validate(error.metrics)
+        try:
+            _, _, lookup = platform.request("GET", "/api/dify/ingest/check?" + query, headers=bearer)
+            evidence = comparison(data, lookup)
+            _, _, receipt = platform.request("POST", "/api/dify/ingest/tickets", ticket_payload(
+                data, ticket_decision(evidence, lookup["today"]), {}, run_id,
+                failure="信息 Agent 运行超时，请核对并补充资料字段",
+            ), headers=bearer)
+        except DeploymentError as cause:
+            raise SystemExit(f"workflow_timeout：无法保留审核工单。{cause}") from None
+        ticket_id, created = receipt["ticket_id"], receipt["created"]
+        timed_out = True
+
+    try:
+        _, _, status = platform.request("POST", f"/api/dify/ingest/tickets/{ticket_id}/runtime", {
+            "source_id": data["source_id"], "document": data["document"], "version": data["version"],
+            "run_id": run_id, "metrics": metrics.model_dump(exclude_none=True),
+        }, headers=bearer) if created else (None, None, {})
+    except DeploymentError as error:
+        raise SystemExit(f"工单 {ticket_id} 已创建，运行指标写入失败。{error}") from None
+    code = "workflow_timeout" if timed_out or metrics.timed_out else (
+        "extraction_incomplete" if status.get("extraction_ok") is False else "accepted")
+    print(json.dumps(dict(ticket_id=ticket_id, created=created, run_id=run_id, code=code,
+                          metrics=metrics.model_dump(exclude_none=True)), ensure_ascii=False))
+    if code == "workflow_timeout":
+        raise SystemExit("资料整理运行超时。请打开审核工单核对资料，或稍后重试。")
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@
 import json
 import math
 import os
+from datetime import date
 from dataclasses import dataclass, field
 from functools import lru_cache
 from itertools import batched
@@ -11,9 +12,20 @@ from urllib.request import Request
 from uuid import UUID
 
 from campus_dify_chat import opener
+from campus_store import today
 
 METADATA = "ssap_version"
 VERSION_ID_METADATA = "ssap_version_id"
+EFFECTIVE_DAY = "ssap_effective_day"
+EXPIRES_DAY = "ssap_expires_day"
+NEVER_EXPIRES = date.max.toordinal()
+
+
+def date_conditions(day):
+    return [
+        {"name": EFFECTIVE_DAY, "comparison_operator": "≤", "value": day},
+        {"name": EXPIRES_DAY, "comparison_operator": "≥", "value": day},
+    ]
 INDEXABLE = ("政策", "办事指引", "活动", "就业实习", "工作资料")
 INDEX_LOCK = 0x5353415044494659
 MAX_REPLY = 4 * 1024 * 1024
@@ -119,13 +131,13 @@ class Knowledge:
         })
         return UUID(result["document"]["id"])
 
-    def _metadata_field(self, dataset, name):
+    def _metadata_field(self, dataset, name, kind):
         fields = self.request("GET", "/metadata", dataset=dataset)["doc_metadata"]
         field = next((item for item in fields if item["name"] == name), None)
         if field is None:
-            field = self.request("POST", "/metadata", dataset=dataset, payload={"name": name, "type": "string"})
-        if field["type"] != "string":
-            raise KnowledgeError(f"Dify 的 {name} 元数据字段必须为文本")
+            field = self.request("POST", "/metadata", dataset=dataset, payload={"name": name, "type": kind})
+        if field["type"] != kind:
+            raise KnowledgeError(f"Dify 的 {name} 元数据字段类型应为 {kind}")
         return field
 
     def set_marker(self, document, marker, *, dataset=None, version_id=None, metadata=None):
@@ -139,7 +151,7 @@ class Knowledge:
         values = dict(metadata or {}, **{METADATA: str(marker)})
         if version_id is not None:
             values[VERSION_ID_METADATA] = str(version_id)
-        entries = [{"id": self._metadata_field(dataset, name)["id"], "name": name, "value": value}
+        entries = [{"id": self._metadata_field(dataset, name, "number" if type(value) is int else "string")["id"], "name": name, "value": value}
                    for name, value in values.items()]
         self.request("POST", "/documents/metadata", dataset=dataset, payload={"operation_data": [{
             "document_id": str(document), "metadata_list": entries,
@@ -165,7 +177,10 @@ class Knowledge:
                                "embedding_model_name": model},
             "keyword_setting": {"keyword_weight": 0.3}}}
 
-    def retrieve(self, question, markers, *, dataset=None):
+    def retrieve(self, question, markers, *, dataset=None, on_day=None):
+        if not markers:
+            return []
+        day = (on_day or today()).toordinal()
         return self.request("POST", "/retrieve", dataset=dataset, payload={
             "query": question,
             "retrieval_model": {
@@ -174,10 +189,10 @@ class Knowledge:
                 "top_k": 12,
                 "score_threshold_enabled": False,
                 "metadata_filtering_conditions": {
-                    "logical_operator": "or",
+                    "logical_operator": "and",
                     "conditions": [
-                        {"name": METADATA, "comparison_operator": "is", "value": str(marker)}
-                        for marker in markers
+                        {"name": METADATA, "comparison_operator": "in", "value": [str(marker) for marker in markers]},
+                        *date_conditions(day),
                     ],
                 },
             },
