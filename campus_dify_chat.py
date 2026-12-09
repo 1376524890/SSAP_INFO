@@ -294,7 +294,12 @@ def tool_evidence(agent_status, callbacks, audit=None):
     audit = audit or {}
     started = audit.get("started", 0)
     succeeded = audit.get("succeeded", 0)
-    if started and not completed and len(configured) == 1:
+    # The platform audit names the tools that actually completed; that list is
+    # authoritative and does not depend on how many tools the Agent was given.
+    recorded = [item["tool_name"] for item in audit.get("invocations", []) if item.get("status") == "succeeded"]
+    if recorded:
+        completed = recorded
+    elif started and not completed and len(configured) == 1:
         completed = [configured[0]] * started if succeeded == started else completed
     calls = max(agent_status.get("tool_calls") or 0, len(completed), started, callbacks or 0)
     return dict(agent_status, tool_callbacks=callbacks, completed_tools=completed, tool_calls=calls,

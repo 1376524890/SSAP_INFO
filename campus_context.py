@@ -100,8 +100,8 @@ def resolve(db, *, context_id, app, token_scopes):
     if app != "student_chat" and token_scopes is not None and department and department not in token_scopes:
         return {"valid": False, "reason": "department_not_in_token_scope"}
     db.execute("UPDATE request_contexts SET uses = uses + 1 WHERE id=%s", (_hash(context_id),))
-    return {"valid": True, "role": role, "department": department, "position": position, "app": app,
-            "conversation_id": str(conversation_id) if conversation_id else ""}
+    return {"valid": True, "account_id": account_id, "role": role, "department": department,
+            "position": position, "app": app, "conversation_id": str(conversation_id) if conversation_id else ""}
 
 
 def uses(db, context_id):

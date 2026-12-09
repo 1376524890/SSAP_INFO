@@ -127,7 +127,11 @@ class StreamContractTest(unittest.TestCase):
         self.assertEqual((proof["tools_started"], proof["tools_succeeded"]), (3, 2))
         self.assertEqual(sorted({t["tool_name"] for t in proof["tools"] if t["status"] == "succeeded"}),
                          ["ssap_anonymous_insights_query", "ssap_student_material_retrieval"])
-        self.assertEqual(proof["completed_tools"], [])  # several configured tools → names stay empty
+        # Unlike the Agent log, the platform audit names each completed tool even with several bound.
+        self.assertEqual(sorted(proof["completed_tools"]),
+                         ["ssap_anonymous_insights_query", "ssap_student_material_retrieval"])
+        # The tool that started but never completed is not among them.
+        self.assertNotIn("ssap_topic_analysis", proof["completed_tools"])
 
     def test_streamed_tool_calls_are_kept_over_the_platform_count(self):
         events = [{"event": "agent_log", "data": {"id": "call-1", "status": "succeeded", "data": {"tool_name": "old_strategy_tool"}}},
@@ -284,7 +288,7 @@ class GraphCodeNodeTest(unittest.TestCase):
         # The authorise body carries the handle, the logical tool name and whatever sys.* exists.
         ns2 = {}
         exec(compile(code["authorize_body"], "authorize_body", "exec"), ns2)
-        body = json.loads(ns2["main"](picked["candidates"], "ctx-123", "run-9", "app-1", "wf-1"))
+        body = json.loads(ns2["main"](picked["candidates"], "ctx-123", "run-9", "app-1", "wf-1")["body"])
         self.assertEqual(body["request_context_id"], "ctx-123")
         self.assertEqual(body["tool_name"], "ssap_student_material_retrieval")
         self.assertEqual(body["candidate_version_ids"], ["21", "31"])

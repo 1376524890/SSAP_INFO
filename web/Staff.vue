@@ -6,7 +6,7 @@ import Icon from './Icon.vue'
 import { api, params, route, type Insights, type Material, type Profile, type Topic } from './api'
 
 const props = defineProps<{profile: Profile}>()
-defineEmits<{logout: []}>()
+defineEmits<{logout: []; switchSpace: [role: Profile['role']]}>()
 
 const account = ref<HTMLDetailsElement>()
 function closeAccount(restoreFocus = false) {

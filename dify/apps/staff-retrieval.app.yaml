@@ -451,7 +451,7 @@ workflow:
         desc: ''
         selected: false
         code_language: python3
-        code: "import json\n\nTOOL_NAME = \"ssap_staff_material_retrieval\"\n\ndef main(candidates: str, request_context_id: str, run_id: str = \"\", app_id: str = \"\", workflow_id: str = \"\") -> str:\n    try:\n        items = json.loads(candidates or \"[]\")\n    except Exception:\n        items = []\n    ids = [str(item.get(\"version_id\")) for item in items if isinstance(item, dict) and item.get(\"version_id\")]\n    return json.dumps({\"request_context_id\": request_context_id or \"\", \"tool_name\": TOOL_NAME,\n                       \"candidate_version_ids\": ids, \"sys\": {\"workflow_run_id\": run_id or \"\",\n                       \"app_id\": app_id or \"\", \"workflow_id\": workflow_id or \"\"}}, ensure_ascii=False)\n"
+        code: "import json\n\nTOOL_NAME = \"ssap_staff_material_retrieval\"\n\ndef main(candidates: str, request_context_id: str, run_id: str = \"\", app_id: str = \"\", workflow_id: str = \"\") -> dict:\n    try:\n        items = json.loads(candidates or \"[]\")\n    except Exception:\n        items = []\n    ids = [str(item.get(\"version_id\")) for item in items if isinstance(item, dict) and item.get(\"version_id\")]\n    # Dify Code nodes must return a dict; the HTTP node reads ``body``.\n    return {\"body\": json.dumps({\"request_context_id\": request_context_id or \"\", \"tool_name\": TOOL_NAME,\n                                \"candidate_version_ids\": ids, \"sys\": {\"workflow_run_id\": run_id or \"\",\n                                \"app_id\": app_id or \"\", \"workflow_id\": workflow_id or \"\"}}, ensure_ascii=False)}\n"
         variables:
         - variable: candidates
           value_selector:
@@ -502,6 +502,7 @@ workflow:
             type: bearer
             api_key: '{{#env.SSAP_DIFY_TOKEN#}}'
         headers: 'Content-Type: application/json'
+        params: ''
         body:
           type: json
           data:

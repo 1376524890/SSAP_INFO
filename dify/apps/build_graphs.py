@@ -411,15 +411,16 @@ AUTHORIZE_BODY = r'''import json
 
 TOOL_NAME = "__TOOL_NAME__"
 
-def main(candidates: str, request_context_id: str, run_id: str = "", app_id: str = "", workflow_id: str = "") -> str:
+def main(candidates: str, request_context_id: str, run_id: str = "", app_id: str = "", workflow_id: str = "") -> dict:
     try:
         items = json.loads(candidates or "[]")
     except Exception:
         items = []
     ids = [str(item.get("version_id")) for item in items if isinstance(item, dict) and item.get("version_id")]
-    return json.dumps({"request_context_id": request_context_id or "", "tool_name": TOOL_NAME,
-                       "candidate_version_ids": ids, "sys": {"workflow_run_id": run_id or "",
-                       "app_id": app_id or "", "workflow_id": workflow_id or ""}}, ensure_ascii=False)
+    # Dify Code nodes must return a dict; the HTTP node reads ``body``.
+    return {"body": json.dumps({"request_context_id": request_context_id or "", "tool_name": TOOL_NAME,
+                                "candidate_version_ids": ids, "sys": {"workflow_run_id": run_id or "",
+                                "app_id": app_id or "", "workflow_id": workflow_id or ""}}, ensure_ascii=False)}
 '''
 
 # Build the tool's JSON output from what the platform authorized. Items the platform
@@ -601,6 +602,7 @@ def retrieval_tool_graph(*, title, description, categories, datasets, tool_role,
                       url="{{#env.SSAP_API_BASE_URL#}}/api/dify/retrieval/authorize",
                       authorization={"type": "api-key", "config": {"type": "bearer", "api_key": "{{#env.SSAP_DIFY_TOKEN#}}"}},
                       headers="Content-Type: application/json",
+                      params="",
                       body={"type": "json", "data": [{"key": "", "type": "text", "value": "{{#authorize_body.body#}}"}]},
                       timeout={"max_connect_timeout": 5, "max_read_timeout": 15, "max_write_timeout": 5},
                       retry_config={"max_retries": 1, "retry_enabled": True, "retry_interval": 500,
@@ -1074,12 +1076,12 @@ def main(urls: str) -> dict:
 DRAFT_BODY = r'''import json
 
 def main(department: str, period: str, period_kind: str, report_md: str, numbers_verified: bool,
-         to_verify: list, suggestions: list, metrics_used: list, unverified_numbers: list, run_id: str) -> str:
+         to_verify: list, suggestions: list, metrics_used: list, unverified_numbers: list, run_id: str) -> dict:
     # An unverified number is still saved as a draft, flagged, so a teacher sees it and corrects it.
-    return json.dumps({"department": department, "period": period, "period_kind": period_kind or "weekly",
+    return {"body": json.dumps({"department": department, "period": period, "period_kind": period_kind or "weekly",
                        "report_md": report_md, "to_verify": to_verify or [], "suggestions": suggestions or [],
                        "metrics_used": metrics_used or [], "numbers_verified": bool(numbers_verified),
-                       "unverified_numbers": unverified_numbers or [], "run_id": run_id or ""}, ensure_ascii=False)
+                       "unverified_numbers": unverified_numbers or [], "run_id": run_id or ""}, ensure_ascii=False)}
 '''
 
 

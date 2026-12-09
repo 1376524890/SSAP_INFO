@@ -110,7 +110,8 @@ def stage(db, data):
     values = data.model_dump()
     values["original_url"] = str(data.original_url) if data.original_url else ""
     values["official_url"] = str(data.official_url) if data.official_url else None
-    values["entities"] = Jsonb(values["entities"])
+    # Compare the plain list with what PostgreSQL returns; wrap as Jsonb only for the INSERT.
+    entities = values["entities"]
     existing = db.execute("""
         SELECT title, category, keywords, publisher, audience, department, audience_roles, position,
                original_url, official_url, body, effective_on, expires_on, activity_at, activity_end_at, location,
@@ -125,6 +126,7 @@ def stage(db, data):
         if existing != tuple(values[field] for field in fields):
             raise SystemExit("同一版本的内容已变化，请使用新版本编号。")
         return False
+    values["entities"] = Jsonb(entities)
     db.execute("""
         INSERT INTO campus_versions(document, version, title, category, keywords, publisher, audience,
             department, audience_roles, position, original_url, official_url, body, effective_on,

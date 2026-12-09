@@ -204,7 +204,11 @@ def prepare_student_smoke():
             body = path.read_bytes()
             material = material_for(path)
             department = os.environ["SSAP_SMOKE_DEPARTMENT"]
-            version = "smoke-" + sha256(body + department.encode()).hexdigest()[:16]
+            # The version id covers the body *and* the retrieval enrichment, so a change to
+            # search_summary / keywords yields a new version instead of clashing with the old one.
+            version = "smoke-" + sha256(body + department.encode()
+                                         + material.search_summary.encode()
+                                         + ",".join(material.keywords).encode()).hexdigest()[:16]
             material = material.model_copy(update={
                 "version": version, "original_url": None, "department": department,
                 "effective_on": date(2025, 1, 1),

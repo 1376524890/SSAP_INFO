@@ -82,7 +82,8 @@ def record_completion(db, *, context_hash, tool_name, result_count, version_ids,
         return None
     elapsed = None
     if row[1] is not None:
-        elapsed = int((datetime.now(CAMPUS_TIME).replace(tzinfo=None) - row[1]).total_seconds() * 1000)
+        # ``invoked_at`` is timestamptz; compare like with like.
+        elapsed = int((datetime.now(CAMPUS_TIME) - row[1]).total_seconds() * 1000)
     db.execute("""
         UPDATE dify_tool_invocations
         SET status=%s, completed_at=now(), result_count=%s, result_version_ids=%s,
@@ -126,7 +127,10 @@ def summarize(db, context_hash):
         "invocations": [{"tool_name": r[0], "status": r[1], "result_count": r[2], "result_version_ids": r[3],
                          "elapsed_ms": r[4], "error_code": r[5], "tool_workflow_run_id": r[6],
                          "invoked_at": r[7]} for r in rows],
-        "started": sum(1 for r in rows if r[1] == STATUS_STARTED),
+        # ``started`` counts every invocation that began (whatever its final state);
+        # ``pending`` is the subset still waiting for completion.
+        "started": len(rows),
+        "pending": sum(1 for r in rows if r[1] == STATUS_STARTED),
         "succeeded": sum(1 for r in rows if r[1] == STATUS_SUCCEEDED),
         "failed": sum(1 for r in rows if r[1] == STATUS_FAILED),
         "authorized_version_ids": sorted({v for r in rows if r[1] == STATUS_SUCCEEDED for v in r[3]}),

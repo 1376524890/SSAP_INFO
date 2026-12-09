@@ -76,9 +76,9 @@ def authorized_candidates(db, scope, ids):
         SELECT v.id, v.title, v.category, v.keywords, v.search_summary, v.publisher, v.audience,
                v.version, v.effective_on, v.expires_on, v.body
     """ + VISIBLE_VERSION_SQL + " AND v.id = ANY(%(ids)s) ORDER BY v.id"
-    rows = db.execute(query, dict(scope, today=today(), ids=ids)).fetchall()
-    columns = [column.name for column in rows.description]
-    return [dict(zip(columns, row)) for row in rows]
+    cursor = db.execute(query, dict(scope, today=today(), ids=ids))
+    columns = [column.name for column in cursor.description]
+    return [dict(zip(columns, row)) for row in cursor.fetchall()]
 
 
 def materials(db, scope, *, category="", document="", search="", version_id=0, version_ids=None):
