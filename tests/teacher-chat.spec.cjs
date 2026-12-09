@@ -162,6 +162,10 @@ test('工作资料库：手机选中即到正文、可回列表，子页状态�
     await expect(row).toHaveAttribute('aria-pressed','true')
     const title = page.getByRole('heading',{name:'交换生申请说明'})
     await expect(title).toBeVisible()
+    const textSize = async locator => locator.evaluate(el => parseFloat(getComputedStyle(el).fontSize))
+    const body = page.getByRole('region',{name:'资料正文'}).locator('p')
+    expect(await textSize(body)).toBeGreaterThanOrEqual(17)
+    expect(await textSize(title)).toBeLessThanOrEqual((await textSize(body)) + 1)
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
     if(width <= 850) {
       await expect(title).toBeFocused()

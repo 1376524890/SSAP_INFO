@@ -235,14 +235,19 @@ onMounted(async () => {
           <article v-if="selected" :key="selected.document" ref="reader" class="card document-reader" aria-labelledby="material-reader-title">
             <button type="button" class="material-back" @click="backToMaterials">‹ 返回资料列表</button>
             <header>
-              <p class="eyebrow">{{ selected.category }} · {{ selected.version }}</p>
-              <h2 id="material-reader-title" tabindex="-1">{{ selected.title }}</h2>
-              <p>{{ selected.publisher }} · {{ selected.source }}</p>
+              <div class="reader-heading">
+                <p class="eyebrow">{{ selected.category }} · {{ selected.version }}</p>
+                <h2 id="material-reader-title" tabindex="-1">{{ selected.title }}</h2>
+                <p>{{ selected.publisher }} · {{ selected.source }}</p>
+              </div>
               <div class="actions reader-actions"><a class="button secondary" :href="selected.citation_url || selected.original_url" target="_blank" rel="noopener noreferrer">打开原文 ↗</a>
-                <a v-if="selected.category !== '官方入口'" class="button" :href="route('/staff/ask', {document: selected.document, q: '请说明《' + selected.title + '》的适用范围'})">带入教师 Agent</a>
+                <a v-if="selected.category !== '官方入口'" class="button secondary" :href="route('/staff/ask', {document: selected.document, q: '请说明《' + selected.title + '》的适用范围'})">带入教师 Agent</a>
               </div>
             </header>
-            <dl class="reader-meta"><dt>适用范围</dt><dd>{{ selected.audience }}</dd><dt>有效期</dt><dd>{{ selected.effective_on }} 至 {{ selected.expires_on || '以原文为准' }}</dd></dl>
+            <dl class="reader-meta">
+              <div><dt>适用范围</dt><dd>{{ selected.audience }}</dd></div>
+              <div><dt>有效期</dt><dd>{{ selected.effective_on }} 至 {{ selected.expires_on || '以原文为准' }}</dd></div>
+            </dl>
             <section class="reader-copy" aria-label="资料正文">
               <h3>资料正文</h3><p class="preserve reader-body">{{ selected.body }}</p>
             </section>
@@ -582,17 +587,22 @@ onMounted(async () => {
 .document-list button[aria-pressed="true"], .report-index button[aria-pressed="true"] { border-color: #bdd3ec; background: #e8f1fb; }
 .document-list strong, .report-index strong { font-size: .83rem; }
 .document-list span, .report-index span { color: #536c87; font-size: .73rem; }
-.staff-content .document-reader { padding: clamp(15px, 2.7vw, 37px); border-top: 3px solid #336a9f; min-height: 330px; }
-.document-reader header { padding-bottom: 12px; border-bottom: 1px solid #e1eaf3; }
-.document-reader header h2 { font-size: clamp(1.15rem, 2vw, 1.6rem); margin-block: 4px; overflow-wrap: anywhere; }
-.document-reader header p:not(.eyebrow), .reader-meta { color: #4a647f; font-size: .81rem; }
-.reader-meta { margin: 0; padding: 10px 12px; border-radius: 7px; background: #f3f7fc; grid-template-columns: auto minmax(0,1fr); overflow-wrap: anywhere; }
-.reader-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
-.reader-actions .button { margin: 0; font-size: .81rem; }
-.reader-meta { margin-top: 12px; }
-.reader-copy { max-width: 72ch; padding-top: 18px; }
-.reader-copy h3 { font-size: .8rem; color: #4a647f; margin: 0 0 6px; }
-.reader-body { margin: 0; padding: 0 0 16px; line-height: 1.8; overflow-wrap: anywhere; }
+.staff-content .document-reader { padding: clamp(16px, 2.3vw, 32px); border-top: 2px solid #aec6df; min-height: 330px; }
+.document-reader header { display: flex; align-items: start; flex-wrap: wrap; column-gap: 18px; row-gap: 6px; }
+.reader-heading { flex: 1 1 15rem; min-width: 0; }
+.document-reader header h2 { font-size: 1.125rem; font-weight: 680; line-height: 1.4; margin: 3px 0; overflow-wrap: anywhere; }
+.reader-heading p { margin: 0; font-size: .81rem; }
+.reader-heading p:not(.eyebrow), .reader-meta { color: #4a647f; font-size: .82rem; }
+.reader-meta { display: flex; flex-wrap: wrap; gap: 5px 22px; margin: 12px 0; padding: 0; overflow-wrap: anywhere; }
+.reader-meta div { display: flex; flex-wrap: wrap; gap: 2px 8px; }
+.reader-meta dt { color: #52677e; }
+.reader-meta dd { margin: 0; }
+.reader-actions { display: flex; gap: 6px; flex-wrap: wrap; margin: 3px 0 0; }
+.reader-actions .button { margin: 0; min-height: 34px; padding: 6px 10px; font-size: .8rem; }
+.reader-copy { border-top: 1px solid #d9e5f1; padding: 16px 0 2px; }
+.reader-copy h3 { display: flex; align-items: center; gap: 8px; font-size: .84rem; color: #315779; margin: 0 0 8px; }
+.reader-copy h3::before { content: ''; width: 3px; height: 13px; border-radius: 2px; background: #3d76aa; }
+.reader-body { max-width: 42em; margin: 0; color: #1a3047; font-size: clamp(1.0625rem, 1rem + .3vw, 1.1875rem); line-height: 1.85; overflow-wrap: anywhere; }
 .material-back { display: none; }
 .reader-empty { display: grid; justify-items: center; align-content: center; gap: 8px; color: #4f6880; }
 .reader-empty .ui-icon { width: 26px; height: 26px; }
