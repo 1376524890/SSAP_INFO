@@ -42,6 +42,12 @@ test('看板以同期图和明细为中心；少样本不补零，桌面和手�
   if (process.env.SSAP_SCREENSHOTS) await page.screenshot({path:process.env.SSAP_SCREENSHOTS+'/teacher-dashboard.png', fullPage:true})
   await page.getByLabel('选择观察议题').selectOption('其他议题')
   await expect(chart).toContainText('上周同期不可比')
+  const path = page.url()
+  await table.getByRole('button', {name:'观察实习证明'}).click()
+  await expect(chart).toContainText('上周同期20')
+  await expect(table.getByRole('button', {name:'观察实习证明'})).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.getByLabel('选择观察议题')).toHaveValue('实习证明')
+  expect(page.url()).toBe(path)
   for (const width of [390,320]) {
     await page.setViewportSize({width,height:820})
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
@@ -55,6 +61,30 @@ test('看板以同期图和明细为中心；少样本不补零，桌面和手�
   await page.goto(base + '/staff/')
   await expect(table).toContainText('暂无可展示数据')
   await expect(page.getByText('本周暂无达到展示门槛的议题。')).toBeVisible()
+})
+
+test('看板加载保留主区，失败可就地重试', async ({page}) => {
+  let attempt = 0
+  let release
+  await page.route('**/api/staff/insights', async route => {
+    attempt++
+    if (attempt === 1) {
+      await new Promise(resolve => { release = resolve })
+      return route.fulfill({status:503, json:{detail:'测试：研判数据不可用'}})
+    }
+    return route.fulfill({json:{threshold:10, definitions:[], reports:[
+      {start:'2026-12-07',end:'2026-12-09',total:0,topics:[]},
+    ]}})
+  })
+  await page.goto(base + '/staff/')
+  const placeholder = page.locator('.dashboard-placeholder')
+  await expect(placeholder.getByRole('status')).toContainText('正在加载研判数据')
+  await expect.poll(() => Boolean(release)).toBe(true)
+  release()
+  await expect(placeholder.getByRole('alert')).toContainText('研判数据暂未加载')
+  await page.getByRole('button', {name:'重新加载'}).click()
+  await expect(page.getByRole('table', {name:'本周议题明细'})).toContainText('暂无可展示数据')
+  expect(attempt).toBe(2)
 })
 
 for (const expected of ['approved','needs_edit','rejected']) {

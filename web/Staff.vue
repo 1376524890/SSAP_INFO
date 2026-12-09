@@ -48,11 +48,13 @@ const menu = [
 ]
 const page = menu.find(item => item.path === path)
 const methodLink = '/staff/reports?view=method#statistical-method'
+const isDashboard = path === '/staff/'
 const askPage = path === '/staff/ask'
 const reviewPage = path === '/staff/materials' && params.get('view') === 'review'
 const uploadPage = path === '/staff/materials' && params.get('view') === 'submit'
 const desktopWorkspace = askPage || path === '/staff/materials' || path === '/staff/reports'
 const insights = ref<Insights>()
+const boardLoading = ref(false)
 const library = ref<Material[]>()
 const error = ref('')
 const filter = ref('')
@@ -92,7 +94,17 @@ const topicOptions = computed(() => [...new Set(insights.value?.reports.flatMap(
 const detailUrl = (name: string) => route('/staff/topic', {name})
 const askUrl = (q: string) => route('/staff/ask', {q})
 
+async function loadDashboard() {
+  if (!props.profile.insights || boardLoading.value) return
+  boardLoading.value = true
+  error.value = ''
+  try { insights.value = await api<Insights>('/api/staff/insights') }
+  catch (failure) { error.value = (failure as Error).message }
+  finally { boardLoading.value = false }
+}
+
 onMounted(async () => {
+  if (isDashboard) { await loadDashboard(); return }
   try {
     if (path === '/staff/materials' && !reviewPage && !uploadPage) library.value = await api<Material[]>('/api/staff/materials')
     if (props.profile.insights && !['/staff/materials', '/staff/ask'].includes(path)) {
@@ -145,7 +157,7 @@ onMounted(async () => {
         <h1>{{ path === '/staff/topic' ? '专题研判详情' : page?.title }}</h1>
         <p>{{ page?.detail || '查看议题证据、统计范围与工作参考。' }}</p>
       </div>
-      <p v-if="error" role="alert" class="notice">{{ error }}</p>
+      <p v-if="error && !isDashboard" role="alert" class="notice">{{ error }}</p>
       <TeacherAsk v-if="askPage" :profile="profile" />
       <section v-else-if="path === '/staff/materials'" class="document-workspace">
         <nav class="material-tabs" aria-label="工作资料库视图">
@@ -191,15 +203,33 @@ onMounted(async () => {
         </div>
       </section>
       <p v-else-if="!profile.insights" role="status" class="card">当前账号未获本院研判数据授权。</p>
+      <section v-else-if="isDashboard && !activeReport" class="staff-dashboard">
+        <div class="dashboard-summary placeholder-summary" aria-hidden="true">
+          <div v-for="index in 4" :key="index"><i></i><i></i></div>
+        </div>
+        <div class="card trend-panel dashboard-placeholder" :aria-busy="!error">
+          <template v-if="error">
+            <p role="alert">研判数据暂未加载：{{ error }}</p>
+            <button type="button" class="button secondary board-retry" @click="loadDashboard">重新加载</button>
+          </template>
+          <template v-else-if="insights && !boardLoading">
+            <p role="status">当前没有可显示的统计周期。</p>
+          </template>
+          <template v-else>
+            <p role="status">正在加载研判数据…</p>
+            <div class="placeholder-chart" aria-hidden="true"><i></i><i></i></div>
+            <div class="placeholder-rows" aria-hidden="true"><i v-for="index in 3" :key="index"></i></div>
+          </template>
+        </div>
+      </section>
       <p v-else-if="!activeReport && !error" role="status">正在加载研判数据</p>
       <template v-else-if="activeReport && insights">
         <section v-if="path === '/staff/'" class="staff-dashboard">
           <dl class="dashboard-summary" aria-label="本周统计概览">
+            <div class="summary-metric"><dt>纳入展示的事件</dt><dd>{{ activeReport.total }} <span>个</span></dd></div>
+            <div class="summary-metric"><dt>达到门槛的议题</dt><dd>{{ activeReport.topics.length }} <span>项</span></dd></div>
             <div class="summary-window"><dt>统计窗口</dt><dd>{{ timeRange(activeReport) }}</dd></div>
             <div><dt>统计范围</dt><dd>{{ profile.department }}</dd></div>
-            <div><dt>纳入展示的事件</dt><dd>{{ activeReport.total }}<span> 个</span></dd></div>
-            <div><dt>达到门槛的议题</dt><dd>{{ activeReport.topics.length }}<span> 项</span></dd></div>
-            <div class="summary-link"><dt class="sr-only">相关页面</dt><dd><a href="/staff/reports">周报与趋势 <Icon name="arrow" /></a></dd></div>
           </dl>
           <div class="two-columns wide-left dashboard-grid">
             <div class="dashboard-feed" tabindex="0" role="region" aria-label="本周议题分布与重点议题">
@@ -210,8 +240,8 @@ onMounted(async () => {
                     <select id="dashboard-topic" v-model="topicFilter"><option value="">最多事件议题</option><option v-for="topic in visibleTopics" :key="topic.topic">{{ topic.topic }}</option></select>
                   </div>
                 </header>
-                <figure v-if="preview" class="board-compare" aria-labelledby="compare-caption">
-                  <figcaption id="compare-caption"><strong>{{ preview.topic }}</strong><span>{{ preview.change === null ? '暂无可比同期' : formatChange(preview) + ' 个事件' }}</span></figcaption>
+                <figure v-if="preview" class="board-compare" aria-labelledby="compare-caption" aria-live="polite">
+                  <figcaption id="compare-caption"><strong>{{ preview.topic }}</strong><span>{{ preview.change === null ? '暂无可比同期' : '较上周同期 ' + formatChange(preview) + ' 个事件' }}</span></figcaption>
                   <div v-for="(bar, i) in comparison" :key="bar.label" class="board-bar" :class="{'is-current': i === 1}">
                     <span>{{ bar.label }}</span><span class="board-track" aria-hidden="true"><i v-if="bar.value !== null" :style="{width: (bar.value / comparisonMax * 100) + '%'}"></i></span>
                     <strong>{{ bar.value === null ? '不可比' : bar.value }}</strong>
@@ -219,12 +249,16 @@ onMounted(async () => {
                   <p>同星期范围 · 以事件计数。不可比数据留空。</p>
                 </figure>
                 <div v-else class="board-compare board-empty" role="status">本周暂无达到展示门槛的议题。</div>
+                <div class="board-table-caption"><h3>本周议题明细</h3><span>按事件数排序</span></div>
                 <div class="board-table-wrap">
                   <table class="topic-rank">
                     <caption class="sr-only">本周议题明细</caption>
                     <thead><tr><th scope="col">议题</th><th scope="col">事件数</th><th scope="col">展示占比</th><th scope="col">较上周同期</th></tr></thead>
                     <tbody><tr v-for="topic in visibleTopics" :key="topic.topic" :class="{ selected: preview?.topic === topic.topic }">
-                      <th scope="row"><a class="board-topic" :href="detailUrl(topic.topic)">{{ topic.topic }}</a></th>
+                      <th scope="row"><a class="board-topic" :href="detailUrl(topic.topic)">{{ topic.topic }}</a>
+                        <button type="button" class="topic-watch" :aria-label="'观察' + topic.topic" :aria-pressed="preview?.topic === topic.topic"
+                          @click="topicFilter = topic.topic">{{ preview?.topic === topic.topic ? '查看中' : '观察' }}</button>
+                      </th>
                       <td>{{ topic.count }}</td>
                       <td><span class="rank-bar" aria-hidden="true"><span :style="{width: share(topic.count) + '%'}"></span></span>{{ share(topic.count).toFixed(1) }}%</td>
                       <td>{{ formatChange(topic) }}</td>
@@ -243,6 +277,10 @@ onMounted(async () => {
                   <div><dt>未答量</dt><dd>{{ preview.unanswered ?? '依小样本规则隐藏' }}</dd></div>
                   <div><dt>可展示来源</dt><dd>{{ preview.sources.length ? preview.sources.length + ' 类' : '暂无明细' }}</dd></div>
                 </dl>
+                <details v-if="preview.sources.length" class="focus-sources">
+                  <summary>查看来源分布</summary>
+                  <ul><li v-for="source in preview.sources" :key="source.name"><span>{{ source.name }}</span><strong>{{ source.count }} 个</strong></li></ul>
+                </details>
                 <div class="focus-work"><h3>工作参考</h3><p>{{ preview.work }}</p></div>
               </template>
               <template v-else>
@@ -555,5 +593,47 @@ onMounted(async () => {
   .staff-content .trend-panel { min-height:0; gap:10px; }
   .dashboard-feed th,.dashboard-feed td { padding:5px 3px; font-size:.72rem; }
   .rank-bar { display:none; }
+}
+
+/* Dashboard only: a strong comparison panel, compact context, and stable loading height. */
+.staff-dashboard .dashboard-summary { display: grid; grid-template-columns: .9fr .95fr 1.55fr 1fr; padding: 0 8px; }
+.staff-dashboard .dashboard-summary > div { display: grid; align-content: center; min-height: 68px; padding: 8px 12px; }
+.staff-dashboard .dashboard-summary > div:last-child { border-right: 0; }
+.staff-dashboard .summary-metric dd { font-size: clamp(1.18rem, 2vw, 1.56rem); line-height: 1.2; color: #184d7f; }
+.staff-dashboard .summary-window dd { overflow-wrap: anywhere; }
+.staff-dashboard .board-compare { background: linear-gradient(142deg,#e9f2fc,#f5f9fe 75%); }
+.staff-dashboard .board-track { height: 18px; border-radius: 4px; }
+.staff-dashboard .board-bar { grid-template-columns: 63px minmax(0,1fr) 3.1rem; }
+.staff-dashboard .board-compare figcaption span { padding: 3px 7px; border-radius: 5px; background: #fff; border: 1px solid #d3e2f1; }
+.staff-dashboard .board-table-caption { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin: 1px 0 -7px; }
+.board-table-caption h3 { color: #193e62; font-size: .94rem; margin: 0; }
+.board-table-caption span { font-size: .73rem; color: #516a83; }
+.staff-dashboard .topic-rank tr.selected { background: #edf5ff; }
+.staff-dashboard .topic-rank tbody td { font-variant-numeric: tabular-nums; }
+.topic-watch { display: inline-block; min-height: 26px; padding: 2px 5px; margin-inline-start: 4px; border: 1px solid #c2d7ed; background: #fff; color: #254f76; border-radius: 5px; font-size: .68rem; }
+.topic-watch[aria-pressed="true"] { background: #dceafb; border-color: #dceafb; }
+.topic-watch:hover { border-color: #507ba6; }
+.staff-dashboard .focus-work { border-left: 2px solid #a4bdd7; padding-inline-start: 9px; }
+.staff-dashboard .focus-sources { margin-block: 10px; font-size: .78rem; color: #274f78; }
+.focus-sources summary { cursor: pointer; font-weight: 650; }
+.focus-sources ul { margin: 5px 0 0; padding: 0; list-style: none; }
+.focus-sources li { display: flex; justify-content: space-between; gap: 8px; border-bottom: 1px solid #dfe9f4; padding-block: 4px; }
+.staff-dashboard .dashboard-placeholder { color: #385773; margin-top: 12px; align-content: start; }
+.dashboard-placeholder .board-retry { justify-self: start; }
+.placeholder-summary i, .placeholder-chart i, .placeholder-rows i { display: block; background: #e4edf7; height: 9px; border-radius: 4px; }
+.placeholder-summary i:first-child { width: 62%; margin-bottom: 7px; }
+.placeholder-summary i:last-child { width: 78%; height: 13px; }
+.placeholder-chart { min-height: 135px; padding: 24px 12%; background: #f3f8fe; border-radius: 8px; }
+.placeholder-chart i { width: 67%; height: 14px; margin: 12px 0; }
+.placeholder-chart i + i { width: 85%; }
+.placeholder-rows i { height: 24px; margin-block: 8px; }
+@media (max-width: 850px) {
+  .staff-dashboard .dashboard-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .staff-dashboard .dashboard-summary > div { min-height: 47px; }
+}
+@media (max-width: 420px) {
+  .staff-dashboard .board-select { width: 100%; }
+  .staff-dashboard .board-select select { flex: 1; max-width: none; min-width: 0; }
+  .staff-dashboard .topic-watch { margin-inline-start: 2px; }
 }
 </style>
