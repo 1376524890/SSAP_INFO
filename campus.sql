@@ -258,3 +258,15 @@ CREATE TABLE IF NOT EXISTS material_review_tickets (
     CHECK (NOT index_requested OR version_id IS NOT NULL)
 );
 CREATE INDEX IF NOT EXISTS material_review_queue ON material_review_tickets(submitted_at DESC, id DESC);
+
+-- An original a teacher uploaded from 工作资料库. The platform serves it back as the material's
+-- 原文, so the text a student opens is the text the teacher reviewed, and the deployed information
+-- Agent can read it over the same origin as the registered source.
+CREATE TABLE IF NOT EXISTS material_originals (
+    key text PRIMARY KEY,
+    source_id text NOT NULL REFERENCES campus_sources(key),
+    uploaded_by bigint NOT NULL REFERENCES accounts(id),
+    filename text NOT NULL,
+    content bytea NOT NULL CHECK (octet_length(content) BETWEEN 1 AND 8388608),
+    created_at timestamptz NOT NULL DEFAULT now()
+);

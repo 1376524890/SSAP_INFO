@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 from contextlib import asynccontextmanager
 from secrets import compare_digest
 from uuid import UUID
@@ -13,15 +14,17 @@ import campus_context
 import campus_dify_chat
 import campus_files
 import campus_indexing
+import campus_intake
 import campus_material_review as material_review
 import campus_history
 import campus_insights
 import campus_store
-from fastapi import Depends, FastAPI, HTTPException, Path, Query, Request, Response
+from fastapi import (Depends, FastAPI, File, Form, HTTPException, Path, Query, Request,
+                     Response, UploadFile)
 from fastapi.responses import FileResponse, RedirectResponse
 import identity
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, HttpUrl
 from typing import Literal
 from starlette.concurrency import run_in_threadpool
 
@@ -239,6 +242,25 @@ def citation(version_id: int, user=Depends(signed_in)):
                 "X-Content-Type-Options": "nosniff",
             })
     return RedirectResponse(original, status_code=303)
+
+
+@app.get("/api/materials/originals/{key}")
+def material_original(key: str = Path(pattern=r"^[a-z0-9][a-z0-9_-]{0,100}$")):
+    """An original a teacher uploaded, served as the material's 原文.
+
+    Public within the platform origin: the deployed information Agent reads it to verify a
+    submission against its registered source, and a student is sent here by a citation. The key is
+    unguessable and carries no access scope of its own — the citation route decides who may read.
+    """
+    with connect() as db:
+        row = db.execute("SELECT filename, content FROM material_originals WHERE key=%s", (key,)).fetchone()
+    if not row:
+        raise HTTPException(404, "原始文件不可查看")
+    filename, content = row
+    return Response(content, media_type="application/octet-stream", headers={
+        "Content-Disposition": "attachment; filename*=UTF-8''" + quote(filename, safe=""),
+        "X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=300",
+    })
 
 
 @app.get("/api/citations/{version_id}/official")
@@ -547,7 +569,7 @@ def dify_ingest_check(request: Request, source_id: str = Query(min_length=1, max
                       version: str = Query(min_length=1, max_length=60)):
     scopes = ingest_scopes(request)
     with connect() as db:
-        name, kind, owner, homepage, department, _ = material_review.registered_source(db, source_id, scopes)
+        name, kind, owner, homepage, department, active = material_review.registered_source(db, source_id, scopes)
         known = db.execute("""
             SELECT v.version, v.title, v.effective_on, md5(v.body) AS body_hash
             FROM campus_versions v JOIN campus_documents d ON d.key=v.document
@@ -559,7 +581,8 @@ def dify_ingest_check(request: Request, source_id: str = Query(min_length=1, max
             WHERE source_id=%s AND document=%s ORDER BY (version=%s) DESC, id DESC LIMIT 1
         """, (source_id, document, version)).fetchone()
     return {
-        "source": {"name": name, "kind": kind, "owner": owner, "homepage": homepage, "department": department},
+        "source": {"name": name, "kind": kind, "owner": owner, "homepage": homepage, "department": department,
+                   "active": active},
         "published": dict(zip(("version", "title", "effective_on", "body_hash"), known)) if known else None,
         "existing_ticket": {"id": str(ticket[0]), "version": ticket[1]} if ticket else None,
     }
@@ -602,6 +625,120 @@ def staff_material_review_decision(item: material_review.Decision, request: Requ
     with connect() as db:
         locked_session(db, request, user)
         return material_review.decide(db, user["account_id"], ticket_id, item, request.app.state.knowledge)
+
+
+@app.get("/api/staff/material-sources")
+def staff_material_sources(request: Request, document: str = Query(default="", max_length=64),
+                           user=Depends(teacher)):
+    """Registered sources a teacher may submit material under, for the 工作资料库 upload form."""
+    with connect() as db:
+        locked_session(db, request, user)
+        material_review.grants(db, user["account_id"])
+        next_version_document = document if re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", document or "") else ""
+        with db.cursor() as query:
+            rows = query.execute("""
+                SELECT s.key, s.name, s.department, s.homepage FROM campus_sources s
+                WHERE s.active AND s.kind NOT IN ('校园墙','匿名问卷','匿名反馈')
+                  AND EXISTS (SELECT 1 FROM material_review_grants g WHERE g.account_id=%s
+                              AND (g.department='' OR g.department=s.department))
+                ORDER BY s.department, s.name
+            """, (user["account_id"],)).fetchall()
+        # Departments this teacher may review, for registering a source from the same form.
+        with db.cursor() as query:
+            scope = [row[0] for row in query.execute(
+                "SELECT DISTINCT department FROM material_review_grants WHERE account_id=%s ORDER BY 1",
+                (user["account_id"],)).fetchall()]
+            if "" in scope:
+                scope = [row[0] for row in query.execute("""
+                    SELECT DISTINCT department FROM campus_sources WHERE department <> ''
+                    UNION SELECT DISTINCT department FROM identity_spaces WHERE department <> ''
+                    ORDER BY 1
+                """).fetchall()]
+        with db.cursor() as query:
+            used = [row[0] for row in query.execute(
+                "SELECT version FROM material_review_tickets WHERE document=%s"
+                " UNION SELECT version FROM campus_versions WHERE document=%s",
+                (next_version_document, next_version_document)).fetchall()] if next_version_document else []
+    return {"items": [{"source_id": r[0], "name": r[1], "department": r[2], "homepage": r[3]} for r in rows],
+            "departments": scope, "intake_configured": campus_intake.configured(),
+            "next_version": campus_intake.next_version(campus_store.today().isoformat(), used)}
+
+
+class SourceDraft(BaseModel):
+    """A source a teacher registers while submitting material, within their own review scope."""
+    key: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$")
+    name: str = Field(min_length=1, max_length=120)
+    owner: str = Field(min_length=1, max_length=120)
+    homepage: HttpUrl
+    department: str = Field(min_length=1, max_length=120)
+
+
+@app.post("/api/staff/material-sources")
+def staff_material_source_register(item: SourceDraft, request: Request, user=Depends(teacher)):
+    """Register a source the teacher may submit under.
+
+    The department comes from the teacher's own review grant, so a teacher cannot open a source for
+    a department they are not authorized to review.
+    """
+    material_review.check_origin(request)
+    with connect() as db:
+        locked_session(db, request, user)
+        material_review.grants(db, user["account_id"])
+        grants = [row[0] for row in db.execute(
+            "SELECT department FROM material_review_grants WHERE account_id=%s", (user["account_id"],)).fetchall()]
+        if "" not in grants and item.department not in grants:
+            raise HTTPException(403, "只能为本人审核范围内的院系登记资料来源")
+        if db.execute("SELECT 1 FROM campus_sources WHERE key=%s", (item.key,)).fetchone():
+            raise HTTPException(409, "该来源标识已登记，请直接选用")
+        db.execute("""
+            INSERT INTO campus_sources(key, name, kind, owner, homepage, department, cadence)
+            VALUES (%s,%s,'官方数据',%s,%s,%s,'按需更新')
+        """, (item.key, item.name, item.owner, str(item.homepage), item.department))
+        db.execute("INSERT INTO campus_audit(action, target, operator) VALUES ('register-source', %s, %s)",
+                   (item.key, str(user["account_id"])))
+        return {"source_id": item.key, "name": item.name, "department": item.department,
+                "homepage": str(item.homepage)}
+
+
+@app.post("/api/staff/materials/submit")
+def staff_material_submit(request: Request,
+                          version: str = Form(min_length=1, max_length=60),
+                          source_id: str = Form("", pattern=r"^$|^[a-z0-9][a-z0-9_-]{0,63}$"),
+                          document: str = Form("", pattern=r"^$|^[a-z0-9][a-z0-9_-]{0,63}$"),
+                          version_explicit: str = Form(default="", pattern=r"^$|^(true|false)$"),
+                          url: str = Form(default="", max_length=2000),
+                          text: str = Form(default="", max_length=50000),
+                          file: UploadFile | None = File(default=None), user=Depends(teacher)):
+    """Submit material to the deployed information Agent for teacher review.
+
+    A teacher may attach a file, paste the text, or name a URL. The platform stores the original and
+    hands it to the Agent, which decides the source, category and scope; the teacher can correct any
+    of that in the review ticket. Nothing is published here.
+    """
+    material_review.check_origin(request)
+    with connect() as db:
+        locked_session(db, request, user)
+        material_review.grants(db, user["account_id"])
+        if not (file is not None or url.strip() or text.strip()):
+            raise HTTPException(422, "请上传附件、粘贴正文或提供资料网址")
+        if source_id:
+            row = db.execute("""
+                SELECT 1 FROM campus_sources s WHERE s.key=%s AND s.active
+                  AND EXISTS (SELECT 1 FROM material_review_grants g WHERE g.account_id=%s
+                              AND (g.department='' OR g.department=s.department))
+            """, (source_id, user["account_id"])).fetchone()
+            if not row:
+                raise HTTPException(404, "资料来源不可用或不在您的审核范围内")
+        else:
+            # The information Agent judges the source; the platform still needs one registered source
+            # to file the ticket under, so use the teacher's own department.
+            source_id = campus_intake.default_source(db, user["account_id"])
+            if not source_id:
+                raise HTTPException(403, "当前没有可提交资料的已登记来源，请先登记一个来源")
+        return campus_intake.submit(db, user["account_id"], source_id=source_id, version=version,
+                                    document=document or "", origin=str(request.base_url).rstrip("/"),
+                                    upload=file, text=text, url=url.strip(),
+                                    version_explicit=version_explicit == "true")
 
 
 class InsightDraft(BaseModel):

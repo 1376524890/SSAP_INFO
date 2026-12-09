@@ -76,14 +76,28 @@ def skill_matches(files, markdown):
 # What the Studio writes back when a workflow is merely opened: node sizes and positions, and
 # empty defaults. They change the draft hash without anybody editing the workflow.
 LAYOUT_KEYS = frozenset({"position", "positionAbsolute", "width", "height", "zIndex", "selected", "parentId", "extent"})
+# The Studio renders a bound roster Agent's Skills and tools onto the node, then drops them again on
+# the next save, and fills in an HTTP node's default retry policy. They mirror the Agent and the
+# node schema rather than describe an edit, so comparing them only reports that somebody opened the
+# workflow. A retry policy the committed DSL does declare is kept and still compared.
+RENDERED_BINDING_KEYS = frozenset({"skill_ids", "tools"})
+STUDIO_RETRY_DEFAULT = {"retry_enabled": True, "max_retries": 3, "retry_interval": 100,
+                        "retry_backoff": None, "exponential_backoff": None}
+
+
+def studio_retry_default(value):
+    """True for the retry policy the Studio writes when it opens an HTTP node."""
+    return isinstance(value, dict) and all(value.get(key) == item for key, item in STUDIO_RETRY_DEFAULT.items())
 
 
 def workflow_content(workflow):
     """The graph, features and variable definitions of a workflow, without layout or stored values."""
-    def strip(value):
+    def strip(value, parent=None):
         if isinstance(value, dict):
-            return {key: strip(item) for key, item in value.items()
-                    if key not in LAYOUT_KEYS and item not in (None, "", [], {})}
+            return {key: strip(item, key) for key, item in value.items()
+                    if key not in LAYOUT_KEYS and item not in (None, "", [], {})
+                    and not (parent == "agent_binding" and key in RENDERED_BINDING_KEYS)
+                    and not (key == "retry_config" and studio_retry_default(item))}
         if isinstance(value, list):
             return [strip(item) for item in value]
         return value
@@ -195,8 +209,9 @@ class Http:
 
 
 class Deployment:
-    def __init__(self, config, manifest, state, state_path):
+    def __init__(self, config, manifest, state, state_path, docker="docker"):
         self.config = config
+        self.docker = docker
         self.spec = manifest
         self.console = Http(origin(config["console_url"]))
         self.state = state
@@ -687,6 +702,15 @@ class Deployment:
                                       for slug, spec in self.spec["datasets"].items()),
             "DIFY_RERANK_PROVIDER": self.spec["models"]["rerank"]["provider"],
             "DIFY_RERANK_MODEL": self.spec["models"]["rerank"]["name"],
+            # The workspace's own workflow key, so 工作资料库 can hand an uploaded document to the
+            # information Agent without anyone opening the Studio or running a local command.
+            "DIFY_INGEST_WORKFLOW_KEY": self.keys["ingest-workflow"]["token"],
+            # The address Dify containers reach the platform on; an uploaded original is served
+            # there so the information Agent can read it back.
+            "SSAP_PLATFORM_URL": self.platform_url,
+            # The host as seen from the containers: a teacher may submit a URL they opened on the
+            # host itself, which is a different address from inside the platform container.
+            "SSAP_HOST_GATEWAY": urlsplit(self.platform_url).hostname or "",
             "SSAP_STUDENT_DEPLOYMENT": "1",
         }, f"{token}:*"
 
@@ -694,8 +718,6 @@ class Deployment:
         """Resource ids of this deployment, for the run log and the acceptance report."""
         return {"datasets": self.datasets, "skills": self.skills, "agents": self.agents, "apps": self.apps,
                 "tools": self.tools, "target": self.state["target"]}
-
-
 def renamed_skill(markdown, name):
     metadata, body = skill_content(markdown)
     metadata["name"] = name
@@ -773,7 +795,7 @@ def main():
                     "networks": {"ssap_dify": {"external": True, "name": name}},
                 })
                 command.extend(["-f", str(ROOT / "compose.yaml"), "-f", str(override)])
-            deployment = Deployment(config, spec, state, state_path)
+            deployment = Deployment(config, spec, state, state_path, docker=args.docker)
             platform_env, platform_token = deployment.provision()
             # The committed DSLs stay workspace-neutral; record the real bindings privately for the next render.
             save_private(config_path.with_name("agent-binding.json"),

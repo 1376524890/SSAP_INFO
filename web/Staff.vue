@@ -6,6 +6,7 @@ import { api, params, route, type Insights, type Material, type Profile, type To
 
 const Trend = defineAsyncComponent(() => import('./Trend.vue'))
 const MaterialReview = defineAsyncComponent(() => import('./MaterialReview.vue'))
+const MaterialSubmit = defineAsyncComponent(() => import('./MaterialSubmit.vue'))
 
 const props = defineProps<{profile: Profile}>()
 defineEmits<{logout: []; switchSpace: [role: Profile['role']]}>()
@@ -49,6 +50,7 @@ const page = menu.find(item => item.path === path)
 const methodLink = '/staff/reports?view=method#statistical-method'
 const askPage = path === '/staff/ask'
 const reviewPage = path === '/staff/materials' && params.get('view') === 'review'
+const uploadPage = path === '/staff/materials' && params.get('view') === 'submit'
 const desktopWorkspace = askPage || path === '/staff/materials' || path === '/staff/reports'
 const insights = ref<Insights>()
 const library = ref<Material[]>()
@@ -92,7 +94,7 @@ const askUrl = (q: string) => route('/staff/ask', {q})
 
 onMounted(async () => {
   try {
-    if (path === '/staff/materials' && !reviewPage) library.value = await api<Material[]>('/api/staff/materials')
+    if (path === '/staff/materials' && !reviewPage && !uploadPage) library.value = await api<Material[]>('/api/staff/materials')
     if (props.profile.insights && !['/staff/materials', '/staff/ask'].includes(path)) {
       insights.value = await api<Insights>('/api/staff/insights')
       if (path === '/staff/reports' && params.get('view') === 'method') {
@@ -149,8 +151,10 @@ onMounted(async () => {
         <nav class="material-tabs" aria-label="工作资料库视图">
           <a href="/staff/materials" :aria-current="!reviewPage ? 'page' : undefined">已发布资料</a>
           <a href="/staff/materials?view=review" :aria-current="reviewPage ? 'page' : undefined">待审核</a>
+          <a href="/staff/materials?view=submit" :aria-current="uploadPage ? 'page' : undefined">提交资料</a>
         </nav>
         <MaterialReview v-if="reviewPage" />
+        <MaterialSubmit v-else-if="uploadPage" />
         <div v-else class="document-grid">
           <section class="card document-index" aria-labelledby="document-index-title">
             <div class="work-section-header"><h2 id="document-index-title">资料检索结果</h2><span v-if="library">{{ matches.length }} 份</span></div>

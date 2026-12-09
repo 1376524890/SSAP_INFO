@@ -18,6 +18,9 @@ DecisionName = Literal["approved", "needs_edit", "rejected"]
 Status = Literal["pending", "approved", "needs_edit", "rejected", "all"]
 CATEGORIES = Literal["政策", "办事指引", "活动", "就业实习", "工作资料", "官方入口"]
 
+# Route the platform serves an uploaded original on; see demo.material_original.
+UPLOADED_ORIGINAL_ROUTE = "/api/materials/originals/"
+
 
 class Submission(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -80,8 +83,14 @@ def submit(db, item, scopes):
     name, _, owner, homepage, department, _ = registered_source(db, item.source_id, scopes, lock=True)
     origin = urlsplit(homepage)
     supplied = urlsplit(str(item.source_url))
+    # An original uploaded through 工作资料库 is stored and served by the platform, so its host is
+    # the platform's own. It is still the authoritative text, so accept that one route and keep
+    # rejecting every other link outside the registered source.
+    uploaded = supplied.path.startswith(UPLOADED_ORIGINAL_ROUTE) and db.execute(
+        "SELECT 1 FROM material_originals WHERE key=%s", (supplied.path.rsplit("/", 1)[-1],)).fetchone()
     if (supplied.username or supplied.password or supplied.fragment
-            or (supplied.scheme, supplied.hostname, supplied.port) != (origin.scheme, origin.hostname, origin.port)
+            or not uploaded and (supplied.scheme, supplied.hostname, supplied.port)
+            != (origin.scheme, origin.hostname, origin.port)
             or any(key.lower() in {"token", "access_token", "api_key", "signature", "key", "auth"}
                    for key, _ in parse_qsl(supplied.query))):
         raise HTTPException(422, "原文链接必须属于已登记的公开来源")
@@ -277,6 +286,18 @@ def decide(db, account_id, ticket_id, item, knowledge):
             "SELECT id FROM campus_versions WHERE document=%s AND version=%s",
             (material.document, material.version),
         ).fetchone()[0]
+    if version_id:
+        # Keep the uploaded original with the version, so a citation serves the platform's own copy
+        # instead of the address the Dify containers reach it on.
+        original = db.execute("""
+            INSERT INTO campus_attachments(version_id, filename, content)
+            SELECT %s, o.filename, o.content FROM material_originals o
+            WHERE o.key = split_part(%s, '/', -1)
+            ON CONFLICT (version_id) DO NOTHING
+        """, (version_id, row["material"].get("original_url") or "")).rowcount
+        if original:
+            db.execute("UPDATE campus_versions SET original_url = %s WHERE id = %s",
+                       (f"/api/citations/{version_id}", version_id))
     db.execute("""
         UPDATE material_review_tickets SET status=%s, revision=revision+1, reviewer_note=%s,
             reviewed_by=%s, reviewed_at=now(), version_id=%s WHERE id=%s
