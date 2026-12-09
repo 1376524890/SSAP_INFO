@@ -8,6 +8,13 @@ x-index-environment: &index-environment
   DIFY_DATASETS: ${DIFY_DATASETS:-}
   DATABASE_URL: postgresql://demo:local-demo@db/demo
 
+# Both images are built from the same definition. PIP_INDEX_URL selects the Python package index and
+# defaults to PyPI; set it in .env where PyPI is slow or unreachable.
+x-build: &build
+  context: .
+  args:
+    PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
+
 services:
   db:
     image: postgres:16-alpine
@@ -23,7 +30,7 @@ services:
       timeout: 3s
       retries: 30
   app:
-    build: .
+    build: *build
     environment:
       DEMO_ACCOUNTS_ENABLED: ${DEMO_ACCOUNTS_ENABLED:-true}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
@@ -55,7 +62,7 @@ services:
       retries: 30
   validity-check:
     profiles: ["maintenance"]
-    build: .
+    build: *build
     command: ["python", "-m", "campus_validity_migration"]
     environment:
       <<: *index-environment

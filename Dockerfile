@@ -8,7 +8,10 @@ RUN npm run typecheck && npm run build
 FROM python:3.12-slim
 WORKDIR /app
 COPY requirements.txt ./
-RUN pip install --no-cache-dir -r requirements.txt
+# Package index for the Python dependencies. The default is PyPI; where PyPI is slow or unreachable,
+# pass a mirror through PIP_INDEX_URL (compose.yaml forwards the variable of the same name from .env).
+ARG PIP_INDEX_URL=https://pypi.org/simple
+RUN pip install --no-cache-dir -i "${PIP_INDEX_URL}" -r requirements.txt
 COPY demo.py identity.py campus_*.py campus.sql ./
 COPY scripts/knowledge_seed.py scripts/register_fixtures.py scripts/dify_deploy.py scripts/
 COPY dify/knowledge/fixtures dify/knowledge/fixtures
