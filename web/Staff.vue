@@ -56,6 +56,10 @@ const desktopWorkspace = askPage || path === '/staff/materials' || path === '/st
 const insights = ref<Insights>()
 const boardLoading = ref(false)
 const library = ref<Material[]>()
+const libraryLoading = ref(false)
+const libraryError = ref('')
+const materialSearch = ref<HTMLInputElement>()
+const materialRows = ref<HTMLUListElement>()
 const error = ref('')
 const filter = ref('')
 const category = ref('')
@@ -73,6 +77,23 @@ const matches = computed(() => (library.value ?? []).filter(item => (!category.v
 const reader = ref<HTMLElement>()
 watch(selectedDocument, () => { if (reader.value) reader.value.scrollTop = 0 })
 const selected = computed(() => matches.value.find(item => item.document === selectedDocument.value) ?? matches.value[0])
+function clearMaterialFilters() {
+  filter.value = ''
+  category.value = ''
+  materialSearch.value?.focus()
+}
+async function selectMaterial(document: string) {
+  selectedDocument.value = document
+  if (!window.matchMedia('(max-width: 850px)').matches) return
+  await nextTick()
+  const heading = reader.value?.querySelector('h2')
+  heading?.focus({preventScroll: true})
+  reader.value?.scrollIntoView({block: 'start'})
+}
+function backToMaterials() {
+  const row = materialRows.value?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]')
+  ;(row ?? materialSearch.value)?.focus()
+}
 const timeRange = (report: {start: string; end: string}) => report.start + ' 至 ' + report.end
 const formatChange = (topic: Topic) => topic.change === null ? '暂无可比数据' : topic.change > 0 ? '+' + topic.change : String(topic.change)
 const chartReports = computed(() => [...(insights.value?.reports ?? [])].reverse())
@@ -103,10 +124,19 @@ async function loadDashboard() {
   finally { boardLoading.value = false }
 }
 
+async function loadLibrary() {
+  if (libraryLoading.value) return
+  libraryLoading.value = true
+  libraryError.value = ''
+  try { library.value = await api<Material[]>('/api/staff/materials') }
+  catch (failure) { libraryError.value = (failure as Error).message || '暂时无法读取资料。' }
+  finally { libraryLoading.value = false }
+}
+
 onMounted(async () => {
+  if (path === '/staff/materials' && !reviewPage && !uploadPage) { await loadLibrary(); return }
   if (isDashboard) { await loadDashboard(); return }
   try {
-    if (path === '/staff/materials' && !reviewPage && !uploadPage) library.value = await api<Material[]>('/api/staff/materials')
     if (props.profile.insights && !['/staff/materials', '/staff/ask'].includes(path)) {
       insights.value = await api<Insights>('/api/staff/insights')
       if (path === '/staff/reports' && params.get('view') === 'method') {
@@ -161,45 +191,66 @@ onMounted(async () => {
       <TeacherAsk v-if="askPage" :profile="profile" />
       <section v-else-if="path === '/staff/materials'" class="document-workspace">
         <nav class="material-tabs" aria-label="工作资料库视图">
-          <a href="/staff/materials" :aria-current="!reviewPage ? 'page' : undefined">已发布资料</a>
+          <a href="/staff/materials" :aria-current="!reviewPage && !uploadPage ? 'page' : undefined">已发布资料</a>
           <a href="/staff/materials?view=review" :aria-current="reviewPage ? 'page' : undefined">待审核</a>
           <a href="/staff/materials?view=submit" :aria-current="uploadPage ? 'page' : undefined">提交资料</a>
         </nav>
         <MaterialReview v-if="reviewPage" />
         <MaterialSubmit v-else-if="uploadPage" />
         <div v-else class="document-grid">
-          <section class="card document-index" aria-labelledby="document-index-title">
-            <div class="work-section-header"><h2 id="document-index-title">资料检索结果</h2><span v-if="library">{{ matches.length }} 份</span></div>
+          <section class="card document-index" aria-labelledby="document-index-title" :aria-busy="libraryLoading">
+            <div class="work-section-header"><h2 id="document-index-title">资料检索结果</h2>
+              <span v-if="library" role="status">{{ matches.length }} 份</span>
+            </div>
             <div class="document-filters">
               <label class="sr-only" for="material-search">搜索工作资料</label>
-              <input id="material-search" v-model="filter" placeholder="搜索标题、部门或专题关键词">
+              <input id="material-search" ref="materialSearch" v-model="filter" type="search" placeholder="搜索标题、部门或关键词">
               <label class="sr-only" for="material-category">资料类型</label>
-              <select id="material-category" v-model="category"><option value="">全部类型</option><option v-for="name in categories" :key="name">{{ name }}</option></select>
+              <div class="document-filter-row">
+                <select id="material-category" v-model="category"><option value="">全部类型</option><option v-for="name in categories" :key="name">{{ name }}</option></select>
+                <button type="button" class="material-clear" :disabled="!filter && !category" @click="clearMaterialFilters">清除筛选</button>
+              </div>
             </div>
-            <ul v-if="matches.length" class="document-list">
+            <div v-if="libraryError" class="material-state" role="alert">
+              <strong>工作资料暂未加载</strong><p>{{ libraryError }}</p>
+              <button type="button" class="button secondary" @click="loadLibrary">重新加载</button>
+            </div>
+            <div v-else-if="libraryLoading" class="material-state" role="status">
+              <p>正在加载工作资料…</p>
+              <div class="material-skeleton" aria-hidden="true"><i v-for="index in 4" :key="index"></i></div>
+            </div>
+            <ul v-else-if="matches.length" ref="materialRows" class="document-list">
               <li v-for="item in matches" :key="item.document">
-                <button type="button" :aria-pressed="selected?.document === item.document" @click="selectedDocument = item.document">
+                <button type="button" :aria-pressed="selected?.document === item.document" @click="selectMaterial(item.document)">
                   <strong>{{ item.title }}</strong>
                   <span>{{ item.category }} · {{ item.publisher }} · {{ item.version }}</span>
                 </button>
               </li>
             </ul>
-            <p v-else-if="library" role="status">暂无符合条件的已发布资料。</p>
-            <p v-else-if="!error" role="status">正在加载工作资料</p>
+            <div v-else-if="library" class="material-state" role="status">
+              <strong>{{ library.length ? '没有匹配的资料' : '当前暂无已发布资料' }}</strong>
+              <p>{{ library.length ? '试试换个关键词，或切回全部类型。' : '资料发布后会显示在这里。' }}</p>
+            </div>
           </section>
-          <article v-if="selected" :key="selected.document" ref="reader" class="card document-reader">
+          <article v-if="selected" :key="selected.document" ref="reader" class="card document-reader" aria-labelledby="material-reader-title">
+            <button type="button" class="material-back" @click="backToMaterials">‹ 返回资料列表</button>
             <header>
               <p class="eyebrow">{{ selected.category }} · {{ selected.version }}</p>
-              <h2>{{ selected.title }}</h2>
+              <h2 id="material-reader-title" tabindex="-1">{{ selected.title }}</h2>
               <p>{{ selected.publisher }} · {{ selected.source }}</p>
+              <div class="actions reader-actions"><a class="button secondary" :href="selected.citation_url || selected.original_url" target="_blank" rel="noopener noreferrer">打开原文 ↗</a>
+                <a v-if="selected.category !== '官方入口'" class="button" :href="route('/staff/ask', {document: selected.document, q: '请说明《' + selected.title + '》的适用范围'})">带入教师 Agent</a>
+              </div>
             </header>
             <dl class="reader-meta"><dt>适用范围</dt><dd>{{ selected.audience }}</dd><dt>有效期</dt><dd>{{ selected.effective_on }} 至 {{ selected.expires_on || '以原文为准' }}</dd></dl>
-            <p class="preserve reader-body">{{ selected.body }}</p>
-            <div class="actions"><a class="button secondary" :href="selected.citation_url || selected.original_url" target="_blank" rel="noopener noreferrer">打开原文 ↗</a>
-              <a v-if="selected.category !== '官方入口'" class="button" :href="route('/staff/ask', {document: selected.document, q: '请说明《' + selected.title + '》的适用范围'})">带入教师 Agent</a>
-            </div>
+            <section class="reader-copy" aria-label="资料正文">
+              <h3>资料正文</h3><p class="preserve reader-body">{{ selected.body }}</p>
+            </section>
           </article>
-          <div v-else class="card document-reader reader-empty"><Icon name="guide" /><p>{{ library ? '没有可预览的资料。可调整左侧检索条件。' : '资料加载后可在这里预览正文。' }}</p></div>
+          <div v-else class="card document-reader reader-empty">
+            <Icon name="guide" /><strong>资料预览</strong>
+            <p>{{ libraryLoading ? '正在准备预览。' : libraryError ? '重新加载后可查看资料。' : '有可读资料时，正文与原文入口会显示在这里。' }}</p>
+          </div>
         </div>
       </section>
       <p v-else-if="!profile.insights" role="status" class="card">当前账号未获本院研判数据授权。</p>
@@ -487,6 +538,7 @@ onMounted(async () => {
 
 /* Fill the workspace, not each individual content card. */
 .document-grid, .report-grid { display: grid; gap: 14px; align-items: stretch; grid-template-columns: minmax(215px, .95fr) minmax(0, 2.25fr); }
+.document-grid { grid-template-columns: minmax(224px, 290px) minmax(0, 1fr); }
 .document-grid > *, .report-grid > * { min-width: 0; min-height: 0; }
 .report-method { font-size: .83rem; }
 .report-method summary { cursor: pointer; color: #204b73; font-weight: 700; min-height: 25px; }
@@ -509,6 +561,16 @@ onMounted(async () => {
 .work-section-header span { flex: none; color: var(--muted); font-size: .76rem; }
 .document-filters { display: grid; grid-template-columns: minmax(0,1fr); gap: 6px; margin-top: 12px; }
 .document-filters input, .document-filters select { width: 100%; font-size: .84rem; }
+.document-filter-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+.material-clear, .material-back { padding: 6px 8px; border: 0; border-radius: 6px; background: transparent; color: #275783; font-size: .81rem; }
+.material-clear:disabled { opacity: .6; }
+.material-clear:not(:disabled):hover, .material-back:hover { background: #eaf2fc; }
+.document-list { margin: 10px 0 0; }
+.material-state { display: grid; justify-items: start; gap: 6px; margin-top: 12px; padding: 11px; border-radius: 8px; background: #f3f7fc; font-size: .82rem; overflow-wrap: anywhere; }
+.material-state p { margin: 0; }
+.material-skeleton { display: grid; width: 100%; gap: 8px; margin-top: 4px; }
+.material-skeleton i { height: 32px; border-radius: 6px; background: #e3ecf6; }
+.document-list button[aria-pressed="true"] { box-shadow: inset 3px 0 #336a9f; }
 .document-list, .report-index ol, .report-brief ul { padding: 0; list-style: none; }
 .document-list li + li, .report-index li + li { margin-top: 4px; }
 .document-list button, .report-index button {
@@ -523,9 +585,15 @@ onMounted(async () => {
 .staff-content .document-reader { padding: clamp(15px, 2.7vw, 37px); border-top: 3px solid #336a9f; min-height: 330px; }
 .document-reader header { padding-bottom: 12px; border-bottom: 1px solid #e1eaf3; }
 .document-reader header h2 { font-size: clamp(1.15rem, 2vw, 1.6rem); margin-block: 4px; overflow-wrap: anywhere; }
-.document-reader header p:last-child, .reader-meta { color: #4a647f; font-size: .81rem; }
+.document-reader header p:not(.eyebrow), .reader-meta { color: #4a647f; font-size: .81rem; }
 .reader-meta { margin: 0; padding: 10px 12px; border-radius: 7px; background: #f3f7fc; grid-template-columns: auto minmax(0,1fr); overflow-wrap: anywhere; }
-.reader-body { padding: 7px 0 16px; line-height: 1.75; }
+.reader-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.reader-actions .button { margin: 0; font-size: .81rem; }
+.reader-meta { margin-top: 12px; }
+.reader-copy { max-width: 72ch; padding-top: 18px; }
+.reader-copy h3 { font-size: .8rem; color: #4a647f; margin: 0 0 6px; }
+.reader-body { margin: 0; padding: 0 0 16px; line-height: 1.8; overflow-wrap: anywhere; }
+.material-back { display: none; }
 .reader-empty { display: grid; justify-items: center; align-content: center; gap: 8px; color: #4f6880; }
 .reader-empty .ui-icon { width: 26px; height: 26px; }
 .document-index .work-section-header h2, .report-index .work-section-header h2 { font-size: .94rem; }
@@ -548,6 +616,8 @@ onMounted(async () => {
 @media (max-width: 850px) {
   .document-grid, .report-grid { grid-template-columns: minmax(0,1fr); }
   .document-list, .report-index ol { max-height: 250px; overflow-y: auto; }
+  .material-back { display: inline-block; margin-bottom: 6px; }
+  .document-reader { scroll-margin-top: 80px; }
 }
 .teacher-account { position: relative; z-index: 3; margin-left: auto; }
 .teacher-account summary { display: flex; align-items: center; gap: 7px; border-radius: 8px; min-height: 39px; padding: 4px 7px; color: #eaf4ff; cursor: pointer; list-style: none; }
@@ -569,7 +639,7 @@ onMounted(async () => {
 }
 @media (max-width: 359px) { .teacher-account .account-avatar { display: none; } }
 
-.material-tabs { display:flex; gap:6px; margin:0 0 12px; flex:none; }
+.material-tabs { display:flex; flex-wrap: wrap; gap:6px; margin:0 0 12px; flex:none; }
 .material-tabs a { padding:8px 13px; border:1px solid #dae5f0; border-radius:7px; background:#fff; color:#334f69; font-size:.84rem; text-decoration:none; }
 .material-tabs a[aria-current="page"] { color:#174879; background:#e7f0fb; border-color:#a7c3e0; font-weight:700; }
 .staff-content .trend-panel { display:grid; gap:15px; min-height:clamp(385px,56dvh,520px); align-content:start; }

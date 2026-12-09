@@ -93,3 +93,86 @@ test('侧栏北京时间按分钟更新，移动端不占空间', async ({page})
   await page.setViewportSize({width:390, height:844})
   await expect(clock).toBeHidden()
 })
+
+const libraryUrl = (process.env.SSAP_UI_PREVIEW_URL || base) + '/staff/materials'
+const workMaterials = [
+  {document:'internship', title:'实习证明办理指引', publisher:'实践教学办公室', category:'办事指引',
+    version:'v2', audience:'信息学院辅导员', source:'学院工作资料', effective_on:'2026-12-01',
+    expires_on:'2027-06-30', keywords:['实习'], original_url:'https://example.org/internship',
+    citation_url:'/api/citations/12', body:'提交实习申请表后，由学院实践教学办公室核对材料。\n\n在工作日到学院办公室领取证明。'},
+  {document:'exchange', title:'交换生申请说明', publisher:'国际合作办公室', category:'政策',
+    version:'v3', audience:'信息学院教师', source:'部门通知', effective_on:'2026-11-18',
+    keywords:['国际交流'], original_url:'https://example.org/exchange', body:'先完成学院初审，再提交申请材料。'},
+  {document:'registration', title:'新生报到工作手册', publisher:'学生工作办公室', category:'工作资料',
+    version:'v1', audience:'信息学院辅导员', source:'学院工作资料', effective_on:'2026-09-01',
+    keywords:['报到'], original_url:'https://example.org/registration', body:'按工作指引核对报到事项。'},
+  {document:'portal', title:'学院办事服务入口', publisher:'信息学院', category:'官方入口',
+    version:'v1', audience:'信息学院教师', source:'学院网站', effective_on:'2026-09-01',
+    keywords:['咨询'], original_url:'https://example.org/portal', body:'从学院办事服务页查看负责部门。'},
+]
+async function mockLibrary(page, fulfill) {
+  await page.route('**/api/me', route => route.fulfill({json:{
+    login:'teacher01', role:'teacher', available_roles:['teacher'], home:'/staff/',
+    department:'信息学院', position:'辅导员', insights:true,
+  }}))
+  await page.route('**/api/staff/materials', fulfill)
+}
+
+test('工作资料库：加载失败可就地重试，筛选和正文同步', async ({page}) => {
+  await page.setViewportSize({width:1440,height:900})
+  let count = 0
+  let finishFirst
+  const first = new Promise(resolve => { finishFirst = resolve })
+  await mockLibrary(page, async route => {
+    if (++count === 1) {
+      await first
+      return route.fulfill({status:503,json:{detail:'暂时连接失败'}})
+    }
+    return route.fulfill({json:workMaterials})
+  })
+  await page.goto(libraryUrl)
+  await expect(page.getByText('正在加载工作资料…')).toBeVisible()
+  await expect(page.getByRole('region',{name:'资料检索结果'})).toHaveAttribute('aria-busy','true')
+  finishFirst()
+  await expect(page.getByRole('alert')).toContainText('暂时连接失败')
+  await page.getByRole('button',{name:'重新加载'}).click()
+  await expect(page.getByRole('heading',{name:'实习证明办理指引'})).toBeVisible()
+  await expect(page.getByRole('link',{name:/打开原文/})).toHaveAttribute('href','/api/citations/12')
+  await expect(page.getByRole('link',{name:'带入教师 Agent'})).toHaveAttribute('href',/document=internship/)
+  if (process.env.SSAP_UI_PREVIEW_URL) await page.screenshot({path:'/tmp/ssap-library-desktop.png'})
+  await page.getByLabel('搜索工作资料').fill('国际合作')
+  await expect(page.getByRole('heading',{name:'交换生申请说明'})).toBeVisible()
+  await page.getByLabel('资料类型').selectOption('官方入口')
+  await expect(page.getByText('没有匹配的资料')).toBeVisible()
+  await page.getByRole('button',{name:'清除筛选'}).click()
+  await expect(page.getByLabel('搜索工作资料')).toBeFocused()
+  await page.getByRole('button',{name:/学院办事服务入口/}).click()
+  await expect(page.getByRole('heading',{name:'学院办事服务入口'})).toBeVisible()
+  await expect(page.getByRole('link',{name:'带入教师 Agent'})).toHaveCount(0)
+  expect(count).toEqual(2)
+})
+
+test('工作资料库：手机选中即到正文、可回列表，子页状态唯一', async ({page}) => {
+  await mockLibrary(page, route => route.fulfill({json:workMaterials}))
+  for (const width of [320,390,768,1440]) {
+    await page.setViewportSize({width,height:844})
+    await page.goto(libraryUrl)
+    const row = page.getByRole('button',{name:/交换生申请说明/})
+    await row.click()
+    await expect(row).toHaveAttribute('aria-pressed','true')
+    const title = page.getByRole('heading',{name:'交换生申请说明'})
+    await expect(title).toBeVisible()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
+    if(width <= 850) {
+      await expect(title).toBeFocused()
+      if (width === 390 && process.env.SSAP_UI_PREVIEW_URL) await page.screenshot({path:'/tmp/ssap-library-mobile.png'})
+      await page.getByRole('button',{name:/返回资料列表/}).click()
+      await expect(row).toBeFocused()
+    }
+  }
+  await page.goto(libraryUrl + '?view=submit')
+  const tabs = page.getByRole('navigation',{name:'工作资料库视图'})
+  await expect(tabs.locator('[aria-current="page"]')).toHaveText('提交资料')
+  await page.goto(libraryUrl + '?view=review')
+  await expect(tabs.locator('[aria-current="page"]')).toHaveText('待审核')
+})
