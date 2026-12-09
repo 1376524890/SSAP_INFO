@@ -90,6 +90,23 @@ def update_index(db, job, document_id, ready, delay, error=None):
     """, (document_id, ready, ready, delay, error, job["dataset_id"], job["version_id"]))
 
 
+def version_metadata(job):
+    role = "teacher" if job["audience_roles"] == ["teacher"] else "student"
+    return {
+        "role": role, "publish_status": "published", "department": job["department"] or "public",
+        "position": job["position"] or "public", "category": job["category"],
+        "effective_on": job["effective_on"].isoformat(), "expires_on": job["expires_on"].isoformat() if job["expires_on"] else "",
+        EFFECTIVE_DAY: job["effective_on"].toordinal(),
+        EXPIRES_DAY: job["expires_on"].toordinal() if job["expires_on"] else NEVER_EXPIRES,
+    }
+
+
+def version_retrievable(knowledge, job, document_id, *, day, scope=None, legacy=False):
+    marker = str(job["marker"])
+    records = knowledge.retrieve(job["title"], [marker], dataset=job["dataset_id"], on_day=day, scope=scope, legacy=legacy)
+    return any(matched_segments(records, {str(document_id): (job["version_id"], marker)}))
+
+
 def synchronize(db, knowledge, job):
     marker = job["marker"]
     name = f"ssap-{marker}"
@@ -143,24 +160,9 @@ def synchronize(db, knowledge, job):
         return
 
     if not job["ready"] or not job["validity_tagged"] or (job["requested_by"] and job["valid"]):
-        # Display dates remain ISO strings. Retrieval uses separate numeric day fields
-        # because Dify compares time and number metadata as numbers.
-        audience = job["audience_roles"] or []
-        metadata = {
-            "role": "teacher" if "teacher" in audience and "student" not in audience else "student",
-            "publish_status": "published",
-            "department": job["department"] or "public",
-            "position": job["position"] or "public",
-            "category": job["category"],
-            "effective_on": job["effective_on"].isoformat() if job["effective_on"] else "",
-            "expires_on": job["expires_on"].isoformat() if job["expires_on"] else "",
-            EFFECTIVE_DAY: job["effective_on"].toordinal(),
-            EXPIRES_DAY: job["expires_on"].toordinal() if job["expires_on"] else NEVER_EXPIRES,
-        }
-        knowledge.set_marker(document_id, marker, dataset=dataset, version_id=job["version_id"], metadata=metadata)
-        records = knowledge.retrieve(job["title"], [marker], dataset=dataset,
-                                     on_day=max(today(), job["effective_on"]))
-        if not list(matched_segments(records, {str(document_id): (job["version_id"], str(marker))})):
+        knowledge.set_marker(document_id, marker, dataset=dataset, version_id=job["version_id"],
+                             metadata=version_metadata(job), existing=remote.get("doc_metadata") or ())
+        if not version_retrievable(knowledge, job, document_id, day=max(today(), job["effective_on"])):
             raise KnowledgeError("Dify 已生成索引，但未通过带权限条件的混合检索验证")
 
     with db.transaction(), db.cursor(row_factory=dict_row) as cursor:

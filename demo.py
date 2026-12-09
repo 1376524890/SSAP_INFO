@@ -449,10 +449,8 @@ def dify_context(request: Request, request_context_id: str = "", app: str = ""):
         raise HTTPException(400, "未知的 Dify 应用")
     with connect() as db:
         result = campus_context.resolve(db, context_id=request_context_id, app=app, token_scopes=scopes)
-    if result.get("valid"):
-        result["campus_day"] = campus_store.today().toordinal()
-        if app == "student_chat":
-            result["department"] = ""
+    if result.get("valid") and app == "student_chat":
+        result["department"] = ""
     return result
 
 
@@ -575,6 +573,15 @@ def dify_ingest_check(request: Request, source_id: str = Query(min_length=1, max
     with connect() as db:
         source = material_review.registered_source(db, source_id, scopes)
         return material_review.lookup_versions(db, source_id, document, source, position=position)
+
+
+@app.post("/api/dify/ingest/check")
+def dify_ingest_compare_candidates(item: material_review.LineageRequest, request: Request):
+    scopes = ingest_scopes(request)
+    with connect() as db:
+        source = material_review.registered_source(db, item.source_id, scopes)
+        return material_review.lookup_versions(db, item.source_id, item.document, source,
+                                               position=item.position, body=item.document_text)
 
 
 @app.post("/api/dify/ingest/tickets")

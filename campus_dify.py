@@ -131,16 +131,7 @@ class Knowledge:
         })
         return UUID(result["document"]["id"])
 
-    def _metadata_field(self, dataset, name, kind):
-        fields = self.request("GET", "/metadata", dataset=dataset)["doc_metadata"]
-        field = next((item for item in fields if item["name"] == name), None)
-        if field is None:
-            field = self.request("POST", "/metadata", dataset=dataset, payload={"name": name, "type": kind})
-        if field["type"] != kind:
-            raise KnowledgeError(f"Dify 的 {name} 元数据字段类型应为 {kind}")
-        return field
-
-    def set_marker(self, document, marker, *, dataset=None, version_id=None, metadata=None):
+    def set_marker(self, document, marker, *, dataset=None, version_id=None, metadata=None, existing=()):
         """Tag a Dify document with the platform version marker and (optionally) the platform version id.
 
         ``ssap_version`` is the opaque marker used for permission-scoped retrieval;
@@ -151,8 +142,17 @@ class Knowledge:
         values = dict(metadata or {}, **{METADATA: str(marker)})
         if version_id is not None:
             values[VERSION_ID_METADATA] = str(version_id)
-        entries = [{"id": self._metadata_field(dataset, name, "number" if type(value) is int else "string")["id"], "name": name, "value": value}
-                   for name, value in values.items()]
+        fields = {field["name"]: field for field in self.request("GET", "/metadata", dataset=dataset)["doc_metadata"]}
+        entries = [{key: entry[key] for key in ("id", "name", "value")} for entry in existing
+                   if entry["id"] != "built-in" and entry["name"] not in values]
+        for name, value in values.items():
+            kind = "number" if type(value) is int else "string"
+            field = fields.get(name)
+            if field is None:
+                field = self.request("POST", "/metadata", dataset=dataset, payload={"name": name, "type": kind})
+            if field["type"] != kind:
+                raise KnowledgeError(f"Dify 的 {name} 元数据字段类型应为 {kind}")
+            entries.append({"id": field["id"], "name": name, "value": value})
         self.request("POST", "/documents/metadata", dataset=dataset, payload={"operation_data": [{
             "document_id": str(document), "metadata_list": entries,
         }]})
@@ -177,10 +177,16 @@ class Knowledge:
                                "embedding_model_name": model},
             "keyword_setting": {"keyword_weight": 0.3}}}
 
-    def retrieve(self, question, markers, *, dataset=None, on_day=None):
+    def retrieve(self, question, markers, *, dataset=None, on_day=None, scope=None, legacy=False):
         if not markers:
             return []
-        day = (on_day or today()).toordinal()
+        conditions = [{"name": METADATA, "comparison_operator": "is", "value": str(markers[0])}] if len(markers) == 1 else [
+            {"name": METADATA, "comparison_operator": "in", "value": [str(marker) for marker in markers]},
+        ]
+        conditions.extend({"name": name, "comparison_operator": "is", "value": value}
+                          for name, value in (scope or {}).items())
+        if not legacy:
+            conditions.extend(date_conditions((on_day or today()).toordinal()))
         return self.request("POST", "/retrieve", dataset=dataset, payload={
             "query": question,
             "retrieval_model": {
@@ -190,10 +196,7 @@ class Knowledge:
                 "score_threshold_enabled": False,
                 "metadata_filtering_conditions": {
                     "logical_operator": "and",
-                    "conditions": [
-                        {"name": METADATA, "comparison_operator": "in", "value": [str(marker) for marker in markers]},
-                        *date_conditions(day),
-                    ],
+                    "conditions": conditions,
                 },
             },
         })["records"]

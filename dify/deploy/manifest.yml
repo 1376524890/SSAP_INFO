@@ -25,6 +25,9 @@ metadata_fields:
   - ssap_version_id
   - effective_on
   - expires_on
+metadata_numeric_fields:
+  - ssap_effective_day
+  - ssap_expires_day
 skills:
   - {name: policy-interpretation, path: dify/skills/policy-interpretation/SKILL.md}
   - {name: activity-info-extraction, path: dify/skills/activity-info-extraction/SKILL.md}

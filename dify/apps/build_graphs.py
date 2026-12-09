@@ -464,7 +464,8 @@ def main(body: str, status_code: int) -> dict:
 # platform. The platform validates the handle (expiry, binding to this Dify app
 # and conversation) and returns only the scope fields allowed for retrieval.
 # An invalid handle yields an empty role and cannot enter retrieval branches.
-CONTEXT_RESOLVE = r'''import json
+CONTEXT_RESOLVE = r'''from datetime import datetime, timedelta, timezone
+import json
 
 def main(body: str, status_code: int) -> dict:
     data = {}
@@ -481,7 +482,7 @@ def main(body: str, status_code: int) -> dict:
     )
     return {"department": department if ok else "",
             "position": str(data.get("position") or "") if ok else "",
-            "role": role if ok else "", "context_valid": ok, "campus_day": int(data.get("campus_day") or 0)}
+            "role": role if ok else "", "context_valid": ok, "campus_day": datetime.now(timezone(timedelta(hours=8))).date().toordinal()}
 '''
 
 
@@ -1462,13 +1463,13 @@ def main(intake: str) -> dict:
     if not all(isinstance(data.get(key), str) and data[key].strip()
                for key in ("source_id", "document", "version", "source_url", "document_text")):
         raise ValueError("material_rejected: 资料来源、编号、版本、链接和正文均为必填项")
-    return {key: data.get(key, "") for key in ("source_id", "document", "version", "position")}
+    return {"body": json.dumps(data, ensure_ascii=False)}
 '''
 
 INGEST_REJECT = r'''def main(decision: dict) -> dict:
     if decision["relation"] == "duplicate":
-        raise ValueError("duplicate_material: 正文与已有版本 " + decision["compared_version"] + " 重复")
-    raise ValueError("material_rejected: " + (decision["readability"] or "正文疑似含个人信息"))
+        return {"code": "duplicate_material", "message": "正文与已有版本 " + decision["compared_version"] + " 重复"}
+    return {"code": "material_rejected", "message": decision["readability"] or "正文疑似含个人信息"}
 '''
 
 INGEST_RESULT = r'''import json
@@ -1515,9 +1516,12 @@ def ingest_review_graph(agent_binding=None):
 
 def main(intake, decision, run_id, error):
     text = str(error or "").lower()
-    message = ("信息 Agent 达到轮次上限，结论可能不完整" if any(term in text for term in
-               ("request limit", "iteration limit", "usage limit", "max iterations", "request_limit", "usagelimit"))
-               else "信息 Agent 整理中断，请核对并补充资料字段")
+    message = "信息 Agent 整理中断，请核对并补充资料字段"
+    if "configured limit" in text and "seconds" in text:
+        message = "信息 Agent 运行超时，请核对并补充资料字段"
+    elif any(term in text for term in ("request limit", "iteration limit", "usage limit", "max iterations",
+                                       "request_limit", "usagelimit")):
+        message = "信息 Agent 达到轮次上限，结论可能不完整"
     return {"body": json.dumps(ticket_payload(json.loads(intake), decision, {}, run_id, failure=message), ensure_ascii=False)}
 '''
     nodes = [
@@ -1526,12 +1530,12 @@ def main(intake, decision, run_id, error):
              "max_length": 62000, "options": [], "description": "登记来源、版本、正文与访问范围"},
         ]),
         code("intake", 300, "核对提交字段", INGEST_INPUT, [("intake", ["start", "intake"])],
-             dict.fromkeys(("source_id", "document", "version", "position"), "string")),
-        node("dedupe", "http-request", 575, 300, title="查询版本谱系", method="get",
+             {"body": "string"}),
+        node("dedupe", "http-request", 575, 300, title="查询版本谱系", method="post",
              url="{{#env.SSAP_API_BASE_URL#}}/api/dify/ingest/check", authorization=bearer,
-             headers="Content-Type: application/json",
-             params="source_id:{{#intake.source_id#}}\ndocument:{{#intake.document#}}\nversion:{{#intake.version#}}\nposition:{{#intake.position#}}",
-             body={"type": "none", "data": []}, timeout=timeout),
+             headers="Content-Type: application/json", params="",
+             body={"type": "json", "data": [{"key": "", "type": "text", "value": "{{#intake.body#}}"}]},
+             timeout=timeout),
         code("compare", 950, "计算正文与字段变化", governance,
              [("intake", ["start", "intake"]), ("lineage", ["dedupe", "body"]),
               ("status_code", ["dedupe", "status_code"])],
@@ -1565,12 +1569,18 @@ def main(intake, decision, run_id, error):
                   handle="false" if left["id"] == "route_review" else "source")
              for left, right in zip(nodes, nodes[1:])]
     nodes.extend([
-        code("reject", 1675, "退回重复或无效资料", INGEST_REJECT, [("decision", ["compare", "decision"])], {}, y=50),
+        code("reject", 1675, "退回重复或无效资料", INGEST_REJECT, [("decision", ["compare", "decision"])],
+             {"code": "string", "message": "string"}, y=50),
+        node("reject_end", "end", 1950, 50, title="返回退回原因", outputs=[
+            {"variable": key, "value_selector": ["reject", key], "value_type": "string"}
+            for key in ("code", "message")
+        ]),
         code("agent_failed", 1950, "保留已整理字段", degraded,
              common + [("error", ["ssap_material_information", "error_message"])], {"body": "string"}, y=600),
     ])
     edges.extend([
         edge("route_review", "reject", handle="blocked", stype="if-else", dtype="code"),
+        edge("reject", "reject_end", stype="code", dtype="end"),
         edge("ssap_material_information", "agent_failed", handle="fail-branch", stype="agent", dtype="code"),
         edge("agent_failed", "merge_payload", stype="code", dtype="variable-aggregator"),
     ])

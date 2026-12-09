@@ -90,20 +90,14 @@ workflow:
         desc: ''
         selected: false
         code_language: python3
-        code: "import json\n\ndef main(intake: str) -> dict:\n    data = json.loads(intake)\n    if not all(isinstance(data.get(key), str) and data[key].strip()\n               for key in (\"source_id\", \"document\", \"version\", \"source_url\", \"document_text\")):\n        raise ValueError(\"material_rejected: 资料来源、编号、版本、链接和正文均为必填项\")\n    return {key: data.get(key, \"\") for key in (\"source_id\", \"document\", \"version\", \"position\")}\n"
+        code: "import json\n\ndef main(intake: str) -> dict:\n    data = json.loads(intake)\n    if not all(isinstance(data.get(key), str) and data[key].strip()\n               for key in (\"source_id\", \"document\", \"version\", \"source_url\", \"document_text\")):\n        raise ValueError(\"material_rejected: 资料来源、编号、版本、链接和正文均为必填项\")\n    return {\"body\": json.dumps(data, ensure_ascii=False)}\n"
         variables:
         - variable: intake
           value_selector:
           - start
           - intake
         outputs:
-          source_id:
-            type: string
-          document:
-            type: string
-          version:
-            type: string
-          position:
+          body:
             type: string
     - id: dedupe
       type: custom
@@ -123,7 +117,7 @@ workflow:
         title: 查询版本谱系
         desc: ''
         selected: false
-        method: get
+        method: post
         url: '{{#env.SSAP_API_BASE_URL#}}/api/dify/ingest/check'
         authorization: &id001
           type: api-key
@@ -131,16 +125,13 @@ workflow:
             type: bearer
             api_key: '{{#env.SSAP_INGEST_TOKEN#}}'
         headers: 'Content-Type: application/json'
-        params: 'source_id:{{#intake.source_id#}}
-
-          document:{{#intake.document#}}
-
-          version:{{#intake.version#}}
-
-          position:{{#intake.position#}}'
+        params: ''
         body:
-          type: none
-          data: []
+          type: json
+          data:
+          - key: ''
+            type: text
+            value: '{{#intake.body#}}'
         timeout: &id002
           max_connect_timeout: 5
           max_read_timeout: 20
@@ -840,13 +831,46 @@ workflow:
         desc: ''
         selected: false
         code_language: python3
-        code: "def main(decision: dict) -> dict:\n    if decision[\"relation\"] == \"duplicate\":\n        raise ValueError(\"duplicate_material: 正文与已有版本 \" + decision[\"compared_version\"] + \" 重复\")\n    raise ValueError(\"material_rejected: \" + (decision[\"readability\"] or \"正文疑似含个人信息\"))\n"
+        code: "def main(decision: dict) -> dict:\n    if decision[\"relation\"] == \"duplicate\":\n        return {\"code\": \"duplicate_material\", \"message\": \"正文与已有版本 \" + decision[\"compared_version\"] + \" 重复\"}\n    return {\"code\": \"material_rejected\", \"message\": decision[\"readability\"] or \"正文疑似含个人信息\"}\n"
         variables:
         - variable: decision
           value_selector:
           - compare
           - decision
-        outputs: {}
+        outputs:
+          code:
+            type: string
+          message:
+            type: string
+    - id: reject_end
+      type: custom
+      width: 244
+      height: 90
+      position:
+        x: 1950
+        y: 50
+      positionAbsolute:
+        x: 1950
+        y: 50
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: end
+        title: 返回退回原因
+        desc: ''
+        selected: false
+        outputs:
+        - variable: code
+          value_selector:
+          - reject
+          - code
+          value_type: string
+        - variable: message
+          value_selector:
+          - reject
+          - message
+          value_type: string
     - id: agent_failed
       type: custom
       width: 244
@@ -871,8 +895,8 @@ workflow:
           \ result.get(\"location\")\n    effective = metadata[\"effective_on\"] or parse_date(intake.get(\"effective_on\")) or parse_date(result.get(\"effective_on\"))\n    expires = metadata[\"expires_on\"] or parse_date(intake.get(\"expires_on\")) or parse_date(result.get(\"expires_on\"))\n    activity = intake.get(\"activity_at\") or result.get(\"activity_at\")\n    incomplete = bool(failure or inadequate_enrichment or not result.get(\"extraction_ok\") or not effective or audience not in (\"student\", \"teacher\", \"all\")\n                      or category not in CATEGORIES.values() or category == \"活动\" and not (activity and location))\n    if category == \"活动\" and not (activity and location):\n        flags.append(\"活动缺少开始时间或地点\")\n    if incomplete:\n        flags.append(failure or \"信息 Agent 整理不完整，请核对并补充资料字段\")\n    if not effective:\n        flags.append(\"生效日期待教师确认\")\n    if expires and effective and expires < effective:\n        flags.append(\"失效日期早于生效日期，请核对\")\n        expires\
           \ = None\n        incomplete = True\n    if category not in CATEGORIES.values() or category == \"活动\" and not (activity and location):\n        category = \"工作资料\"\n    if category == \"工作资料\" or intake.get(\"position\") or audience not in (\"student\", \"teacher\", \"all\"):\n        audience = \"teacher\"\n    confidence = result.get(\"relation_confidence\")\n    if confidence not in (\"high\", \"medium\", \"low\"):\n        confidence = decision[\"relation_confidence\"]\n    relation = result.get(\"relation\") or decision[\"relation\"]\n    if relation not in (\"new_material\", \"new_version\", \"supersede_pending\"):\n        relation = decision[\"relation\"]\n    if confidence == \"low\":\n        relation = \"new_material\"\n    data = {key: intake[key] for key in (\"source_id\", \"document\", \"version\", \"source_url\", \"document_text\",\n                                         \"position\", \"is_synthetic\") if key in intake}\n    data.update(run_id=run_id, title=title,\
           \ category=category, audience=audience,\n                effective_on=effective or decision[\"today\"], expires_on=expires or None,\n                activity_at=activity if category == \"活动\" else None,\n                activity_end_at=intake.get(\"activity_end_at\") if category == \"活动\" and activity else None,\n                location=location[:300] if location else None,\n                summary=summary[:400], search_summary=search_summary[:400],\n                keywords=keywords[:20] or [title[:80] if len(title) >= 2 else \"待补充\"],\n                aliases=(result.get(\"aliases\") or [])[:20], entities=(result.get(\"entities\") or [])[:40],\n                quality_flags=flags[:40], extraction_ok=not incomplete,\n                source_verification=str(result.get(\"source_verification\") or \"登记来源已核对，发布出处待教师确认\")[:400],\n                extraction_notes=str(result.get(\"extraction_notes\") or \"\")[:1000],\n                extraction_confidence=\"low\" if incomplete else\
-          \ (result.get(\"extraction_confidence\") if result.get(\"extraction_confidence\") in (\"high\", \"medium\", \"low\") else \"medium\"),\n                relation=relation, compared_with=None if relation == \"new_material\" else decision[\"compared_with\"],\n                comparison_base_id=decision[\"compared_with\"], effective_conflict=decision[\"effective_conflict\"],\n                relation_confidence=confidence, relation_reason=str(result.get(\"relation_reason\") or \"\")[:1000],\n                changes=decision[\"changes\"])\n    return data\n\n\ndef main(intake, decision, run_id, error):\n    text = str(error or \"\").lower()\n    message = (\"信息 Agent 达到轮次上限，结论可能不完整\" if any(term in text for term in\n               (\"request limit\", \"iteration limit\", \"usage limit\", \"max iterations\", \"request_limit\", \"usagelimit\"))\n               else \"信息 Agent 整理中断，请核对并补充资料字段\")\n    return {\"body\": json.dumps(ticket_payload(json.loads(intake), decision, {}, run_id,\
-          \ failure=message), ensure_ascii=False)}\n"
+          \ (result.get(\"extraction_confidence\") if result.get(\"extraction_confidence\") in (\"high\", \"medium\", \"low\") else \"medium\"),\n                relation=relation, compared_with=None if relation == \"new_material\" else decision[\"compared_with\"],\n                comparison_base_id=decision[\"compared_with\"], effective_conflict=decision[\"effective_conflict\"],\n                relation_confidence=confidence, relation_reason=str(result.get(\"relation_reason\") or \"\")[:1000],\n                changes=decision[\"changes\"])\n    return data\n\n\ndef main(intake, decision, run_id, error):\n    text = str(error or \"\").lower()\n    message = \"信息 Agent 整理中断，请核对并补充资料字段\"\n    if \"configured limit\" in text and \"seconds\" in text:\n        message = \"信息 Agent 运行超时，请核对并补充资料字段\"\n    elif any(term in text for term in (\"request limit\", \"iteration limit\", \"usage limit\", \"max iterations\",\n                                       \"request_limit\", \"usagelimit\")):\n\
+          \        message = \"信息 Agent 达到轮次上限，结论可能不完整\"\n    return {\"body\": json.dumps(ticket_payload(json.loads(intake), decision, {}, run_id, failure=message), ensure_ascii=False)}\n"
         variables:
         - variable: intake
           value_selector: *id003
@@ -1020,6 +1044,18 @@ workflow:
         isInLoop: false
         sourceType: if-else
         targetType: code
+    - id: reject-source-reject_end
+      source: reject
+      sourceHandle: source
+      target: reject_end
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: code
+        targetType: end
     - id: ssap_material_information-fail-branch-agent_failed
       source: ssap_material_information
       sourceHandle: fail-branch

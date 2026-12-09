@@ -266,8 +266,9 @@ class GraphCodeNodeTest(unittest.TestCase):
         for body, code in [(previous, "duplicate_material"), ("[原文附件](https://example.edu/file.pdf)", "material_rejected")]:
             _, result = self.ingest_comparison(body, previous)
             self.assertEqual(result["blocked"], "yes")
-            with self.assertRaisesRegex(ValueError, code):
-                self.run_node("reject", decision=result["decision"])
+            refusal = self.run_node("reject", decision=result["decision"])
+            self.assertEqual(refusal["code"], code)
+            self.assertTrue(refusal["message"])
 
     def test_ingest_agent_limit_preserves_code_findings(self):
         previous = "# 成绩单指引\n办理地点：教务楼"

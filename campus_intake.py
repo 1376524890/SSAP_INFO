@@ -175,6 +175,8 @@ async def stream_workflow(intake, *, service_url=None, api_key=None):
                         if receipt.get("status") not in ("succeeded", "partial-succeeded", "partial_succeeded"):
                             failure(receipt.get("error"), run_id, metrics)
                         outputs = receipt.get("outputs") or {}
+                        if outputs.get("code") in ("duplicate_material", "material_rejected"):
+                            raise IntakeRejected(outputs["code"], str(outputs.get("message") or "资料未通过检查"), run_id)
                         if not str(outputs.get("ticket_id", "")).isdigit() or type(outputs.get("created")) is not bool:
                             raise IntakeUnavailable("资料整理服务返回的工单格式不正确")
                         return outputs["ticket_id"], outputs["created"], run_id, review.RunMetrics.model_validate(metrics)
@@ -338,7 +340,7 @@ def submit(db, account_id, *, source_id, version, document, origin, upload=None,
         run_id = timeout.run_id or f"timeout:{key}"
         metrics = review.RunMetrics.model_validate(timeout.metrics)
         source = review.registered_source(db, source_id, {"*"})
-        lookup = review.lookup_versions(db, source_id, document, source)
+        lookup = review.lookup_versions(db, source_id, document, source, body=body)
         evidence = comparison(intake, lookup)
         submission = review.Submission.model_validate(ticket_payload(
             intake, ticket_decision(evidence, lookup["today"]), {}, run_id,

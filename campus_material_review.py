@@ -12,7 +12,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, HttpUrl, Valid
 
 from campus_dify import review_index_category
 import campus_operations as operations
-from campus_version_governance import comparison
+from campus_version_governance import comparison, normalize, similarity
 from campus_store import today
 
 MAX_ID = 2**63 - 1
@@ -106,7 +106,39 @@ def registered_source(db, source_id, scopes, *, lock=False):
     return source
 
 
-def lookup_versions(db, source_id, document, source, *, position=""):
+class LineageRequest(BaseModel):
+    source_id: str = Field(min_length=1, max_length=64)
+    document: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$")
+    version: str = Field(min_length=1, max_length=60)
+    position: str = Field(default="", max_length=120)
+    document_text: str = Field(min_length=1, max_length=50000)
+
+
+def matching_documents(db, source_id, document, position, body, threshold):
+    if not body:
+        return [], 0
+    normalized = normalize(body)
+    candidates, match_count = [], 0
+    with db.cursor(name="material_similarity_candidates", row_factory=dict_row) as query:
+        query.execute("""
+            SELECT v.id::text AS version_id, v.document, v.version, v.title, v.state,
+                   v.effective_on::text, v.expires_on::text, v.body, v.location, v.position
+            FROM campus_versions v JOIN campus_documents d ON d.key=v.document
+            WHERE d.source=%s AND v.document<>%s AND v.position=%s AND v.state='published'
+            ORDER BY v.id DESC
+        """, (source_id, document, position))
+        for row in query:
+            score = similarity(normalized, normalize(row["body"]))
+            if score < threshold:
+                continue
+            match_count += 1
+            candidates.append((score, row))
+            candidates.sort(key=lambda candidate: candidate[0], reverse=True)
+            del candidates[12:]
+    return [row for _, row in candidates], match_count
+
+
+def lookup_versions(db, source_id, document, source, *, position="", body=""):
     name, kind, owner, homepage, department, active = source
     with db.cursor(row_factory=dict_row) as query:
         versions = query.execute("""
@@ -127,20 +159,17 @@ def lookup_versions(db, source_id, document, source, *, position=""):
             WHERE source_id=%s AND document=%s AND status='pending' AND material->>'position'=%s
             ORDER BY id DESC
         """, (source_id, document, position)).fetchall()
-        candidates = query.execute("""
-            SELECT v.id::text AS version_id, v.document, v.version, v.title, v.state,
-                   v.effective_on::text, v.expires_on::text, v.body, v.location, v.position
-            FROM campus_versions v JOIN campus_documents d ON d.key=v.document
-            WHERE d.source=%s AND v.document<>%s AND v.position=%s AND v.state='published'
-            ORDER BY v.id DESC LIMIT 20
-        """, (source_id, document, position)).fetchall()
+    duplicate_threshold = float(os.getenv("SSAP_MATERIAL_DUPLICATE_SIMILARITY", "0.98"))
+    relation_threshold = float(os.getenv("SSAP_MATERIAL_RELATED_SIMILARITY", "0.7"))
+    if not 0 < relation_threshold <= duplicate_threshold <= 1:
+        raise ValueError("资料相似度阈值配置无效")
+    candidates, matching_count = matching_documents(db, source_id, document, position, body, relation_threshold)
     return {
         "source": dict(name=name, kind=kind, owner=owner, homepage=homepage, department=department, active=active),
-        "lineage": versions + pending, "candidates": candidates,
+        "lineage": versions + pending, "candidates": candidates, "matching_count": matching_count,
         "first_record": not (versions or pending), "lineage_status": "已有版本" if versions or pending else "首次收录",
         "today": today().isoformat(),
-        "duplicate_similarity": float(os.getenv("SSAP_MATERIAL_DUPLICATE_SIMILARITY", "0.98")),
-        "related_similarity": float(os.getenv("SSAP_MATERIAL_RELATED_SIMILARITY", "0.7")),
+        "duplicate_similarity": duplicate_threshold, "related_similarity": relation_threshold,
     }
 
 
@@ -220,7 +249,7 @@ def submit(db, item, scopes):
         raise HTTPException(409, "资料版本已通过其他流程登记")
     values = material.model_dump(mode="json")
     evidence = comparison(item.model_dump(mode="json"),
-                          lookup_versions(db, item.source_id, item.document, source, position=item.position))
+                          lookup_versions(db, item.source_id, item.document, source, position=item.position, body=item.document_text))
     if evidence["relation"] == "duplicate":
         raise intake_error(409, "duplicate_material", f"正文与已有版本 {evidence['compared_version']} 重复",
                            "请查看已有版本")

@@ -11,6 +11,7 @@ import campus_indexing
 import campus_material_review as review
 import campus_operations as operations
 import campus_store
+from campus_validity_migration import current_versions
 from campus_dify import Knowledge, date_conditions
 from campus_version_governance import comparison, scan, ticket_decision
 from campus_version_payload import ticket_payload
@@ -95,6 +96,36 @@ class GovernanceDatabaseTest(unittest.TestCase):
             intake, ticket_decision(evidence, lookup["today"]), {}, f"{self.source}-{version}",
             failure="整理中断，保留待审工单"))
         return review.submit(self.db, item, {"信息学院"})
+
+    def test_cutover_only_checks_active_published_and_current_versions(self):
+        knowledge = Knowledge("http://127.0.0.1/v1", "", uuid4())
+        expected = (knowledge.dataset, self.old_id, self.document, "v4")
+        self.assertIn(expected, current_versions(self.db, knowledge, self.day))
+        self.assertNotIn(expected, current_versions(self.db, knowledge, self.baseline_day - timedelta(days=1)))
+        self.db.execute("UPDATE campus_versions SET expires_on=%s WHERE id=%s", (self.baseline_day, self.old_id))
+        self.assertNotIn(expected, current_versions(self.db, knowledge, self.day))
+        self.assertIn(expected, current_versions(self.db, knowledge, self.baseline_day))
+        self.db.execute("UPDATE campus_sources SET active=false WHERE key=%s", (self.source,))
+        self.assertNotIn(expected, current_versions(self.db, knowledge, self.baseline_day))
+
+    def test_cross_document_match_includes_older_published_material(self):
+        for index in range(21):
+            key = f"{self.source}-{index}"
+            operations.stage(self.db, operations.Material(
+                document=key, source=self.source, version="v1", title="图书馆说明",
+                category="办事指引", keywords=["图书馆"], publisher="教务处", audience="学生",
+                department="信息学院", audience_roles=["student"], body=f"图书馆阅览须知第 {index} 号",
+                effective_on=self.baseline_day, original_url="https://example.edu/transcript"))
+            version_id = self.db.execute("SELECT id FROM campus_versions WHERE document=%s", (key,)).fetchone()[0]
+            self.assertTrue(operations.activate_version(self.db, key, version_id))
+        source = review.registered_source(self.db, self.source, {"信息学院"})
+        key = self.source + "-copy"
+        result = review.lookup_versions(self.db, self.source, key, source, body=self.old_body)
+        self.assertTrue(result["first_record"])
+        self.assertEqual(result["matching_count"], 1)
+        self.assertEqual([row["version_id"] for row in result["candidates"]], [str(self.old_id)])
+        evidence = comparison(dict(document=key, version="v1", document_text=self.old_body), result)
+        self.assertTrue(any("疑似重复" in flag for flag in evidence["flags"]))
 
     def test_scheduled_switch_duplicate_filter_and_prior_reference(self):
         with self.db.transaction():

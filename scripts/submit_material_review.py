@@ -69,16 +69,13 @@ def main():
     except IntakeUnavailable as error:
         raise SystemExit(f"service_unreachable：{error}。请联系管理员。") from None
     except IntakeTimedOut as error:
-        from urllib.parse import urlencode
         from uuid import uuid4
         from campus_material_review import RunMetrics
 
-        query = urlencode(dict(source_id=data["source_id"], document=data["document"], version=data["version"],
-                               position=data.get("position", "")))
         run_id = error.run_id or f"timeout:{uuid4()}"
         metrics = RunMetrics.model_validate(error.metrics)
         try:
-            _, _, lookup = platform.request("GET", "/api/dify/ingest/check?" + query, headers=bearer)
+            _, _, lookup = platform.request("POST", "/api/dify/ingest/check", data, headers=bearer)
             evidence = comparison(data, lookup)
             _, _, receipt = platform.request("POST", "/api/dify/ingest/tickets", ticket_payload(
                 data, ticket_decision(evidence, lookup["today"]), {}, run_id,
