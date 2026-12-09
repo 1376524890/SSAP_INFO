@@ -1,10 +1,24 @@
 <script setup lang="ts">
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import Ask from './Ask.vue'
 import Icon from './Icon.vue'
 import type { Profile } from './api'
 
 defineProps<{profile: Profile}>()
 defineEmits<{logout: []; switchSpace: [role: Profile['role']]}>()
+const collectStatistics = ref(false)
+const account = ref<HTMLDetailsElement>()
+function dismissAccount(event: PointerEvent) {
+  if (event.target instanceof Node && account.value && !account.value.contains(event.target)) account.value.open = false
+}
+function closeAccount(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || !account.value?.open) return
+  event.stopPropagation()
+  account.value.open = false
+  account.value.querySelector('summary')?.focus()
+}
+onMounted(() => document.addEventListener('pointerdown', dismissAccount))
+onBeforeUnmount(() => document.removeEventListener('pointerdown', dismissAccount))
 </script>
 
 <template>
@@ -12,29 +26,50 @@ defineEmits<{logout: []; switchSpace: [role: Profile['role']]}>()
     <header class="student-top">
       <span class="brand-mark" aria-hidden="true"><Icon name="topics" /></span>
       <strong>智汇学工</strong>
-      <span v-if="profile.department" class="chip compact">{{ profile.department }}</span>
-    <button v-if="profile.available_roles?.includes('teacher')" type="button" class="button secondary" @click="$emit('switchSpace', 'teacher')">切换为教师</button>
-      <button type="button" class="link-button" @click="$emit('logout')">退出登录</button>
+      <details ref="account" class="student-account" @keydown="closeAccount">
+        <summary aria-label="账号设置" aria-controls="student-account-panel">
+          <span class="account-avatar" aria-hidden="true">{{ profile.login.slice(0, 1).toUpperCase() }}</span>
+          <span class="account-login">{{ profile.login }}</span>
+          <span aria-hidden="true">⌄</span>
+        </summary>
+        <section id="student-account-panel" class="account-panel" aria-labelledby="student-account-heading">
+          <h2 id="student-account-heading">账号设置</h2>
+          <dl><dt>账号</dt><dd>{{ profile.login }}</dd><dt>身份</dt><dd>学生</dd>
+            <template v-if="profile.department"><dt>院系</dt><dd>{{ profile.department }}</dd></template>
+          </dl>
+          <div class="account-privacy">
+            <label><input v-model="collectStatistics" type="checkbox" aria-describedby="student-statistics-help">自愿纳入匿名主题统计</label>
+            <p id="student-statistics-help">仅记录主题及是否有答复。默认关闭，仅在本次打开的页面生效。</p>
+          </div>
+          <button v-if="profile.available_roles?.includes('teacher')" type="button" class="link-button" @click="$emit('switchSpace', 'teacher')">切换为教师</button>
+          <button type="button" class="link-button" @click="$emit('logout')">退出登录</button>
+        </section>
+      </details>
     </header>
     <main class="student-content">
-      <div class="student-hero compact-hero">
-        <h1>学工问答</h1>
-        <p>政策 · 办事 · 实习就业 · 学院活动</p>
-      </div>
-      <Ask student />
+      <Ask student :collect-statistics="collectStatistics" />
     </main>
   </div>
 </template>
 
 <style scoped>
-.student-conversation { background: radial-gradient(ellipse at 80% 4%, #e3edf8aa, transparent 48%), #f4f7fb; }
-.student-hero { padding: 10px 0 12px; border-radius: 0; border-bottom: 1px solid #d8e4f0; background: none; color: #143555; }
-.student-hero::before { content: none; }
-.student-hero h1 { font-size: clamp(1.12rem, 3vw, 1.42rem); }
-.student-hero p { color: #506a84; font-size: .83rem; margin-top: 2px; }
-.student-content > .ask-mobile { margin-top: 10px; overflow: visible; }
-.student-content > .ask-mobile :deep(.turns) { min-width: 0; }
-@media (min-height: 500px) {
-  .student-conversation :deep(.ask-mobile .turns) { min-height: 0; }
-}
+.student-conversation { max-width: none; background: radial-gradient(ellipse at 80% 4%, #e3edf8aa, transparent 48%), #f4f7fb; }
+.student-conversation .student-content { display: flex; flex-direction: column; width: 100%; max-width: none; padding: 0; min-height: 0; }
+.student-top { position: relative; z-index: 10; flex: none; }
+.student-account { margin-left: auto; position: relative; min-width: 0; }
+.student-account summary { min-height: 40px; padding: 3px 9px; display: flex; align-items: center; gap: 7px; list-style: none; cursor: pointer; border: 1px solid #d1deed; border-radius: 9px; color: #244b75; background: #ffffffe8; }
+.student-account summary::-webkit-details-marker { display: none; }
+.student-account summary:hover { background: #eaf2fa; }
+.account-avatar { width: 25px; height: 25px; display: grid; place-content: center; border-radius: 50%; background: #dcecff; color: #214b7c; font-weight: 750; }
+.account-login { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: min(145px, 28vw); font-size: .83rem; }
+.account-panel { position: absolute; top: calc(100% + 8px); right: 0; width: min(294px, calc(100vw - 36px)); border: 1px solid #d4e2f1; background: #fff; border-radius: 12px; padding: 14px; box-shadow: 0 12px 32px #18375424; color: #193852; }
+.account-panel h2 { font-size: 1rem; margin: 0 0 9px; }
+.account-panel dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; font-size: .83rem; margin: 0 0 11px; }
+.account-panel dt, .account-privacy p { color: #516984; }
+.account-panel dd { margin: 0; overflow-wrap: anywhere; }
+.account-privacy { padding: 11px 0; border-block: 1px solid #e4ebf4; font-size: .82rem; }
+.account-privacy label { display: flex; align-items: flex-start; gap: 6px; cursor: pointer; }
+.account-privacy input { flex: none; margin-top: 3px; }
+.account-privacy p { font-size: .76rem; margin: 4px 0 0; }
+.student-top .account-panel .link-button { display: block; padding-inline: 0; margin: 0; min-height: 36px; }
 </style>

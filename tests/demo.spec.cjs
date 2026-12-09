@@ -197,8 +197,14 @@ test('学生历史可展开、滚动、键盘关闭并加载指定对话', async
   }}))
   await page.setViewportSize({width: 390, height: 844})
   await login(page, 'student01')
-  const summary = page.locator('summary', {hasText:'历史对话'})
+  const summary = page.getByRole('button', {name:'历史对话', exact:true})
   const list = page.getByRole('list', {name:'最近对话'})
+  const privacy = page.getByRole('checkbox', {name:'自愿纳入匿名主题统计'})
+  await expect(page.locator('.ask-form').getByRole('checkbox')).toHaveCount(0)
+  await page.locator('summary[aria-label="账号设置"]').click()
+  await expect(privacy).toBeVisible()
+  await expect(privacy).not.toBeChecked()
+  await page.keyboard.press('Escape')
   await summary.click()
   await expect(list.getByRole('button')).toHaveCount(50)
   expect(await list.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true)
@@ -447,7 +453,8 @@ test('本人跨设备看历史，其他账号的读写删除被拒，撤回的�
   const id = mine[0].id
   const path = base + '/api/conversations/' + id
   const openHistory = async () => {
-    await same.locator('summary', {hasText: '历史对话'}).click()
+    const mobileToggle = same.getByRole('button', {name: '历史对话', exact: true})
+    if (await mobileToggle.isVisible()) await mobileToggle.click()
     await same.locator('[data-conversation-id="' + id + '"]').click()
   }
   await openHistory()
@@ -493,6 +500,7 @@ test('同一账号切换身份不串历史、旧会话撤销、Dify 匿名标识
     expect((await page.request.get(base + '/api/me')).status()).toBe(401)
     await login(page, 'student01')
     const beforeSwitch = await page.context().cookies()
+    await page.locator('summary[aria-label="账号设置"]').click()
     await page.getByRole('button', {name:'切换为教师'}).click()
     await expect(page).toHaveURL(base + '/staff/')
     const former = await browser.newContext()
