@@ -91,7 +91,8 @@ def resolve(db, *, context_id, app, token_scopes):
         return {"valid": False, "reason": "expired"}
     if uses >= MAX_USES:
         return {"valid": False, "reason": "exhausted"}
-    if bound_app != app:
+    # ``app=None`` means "the handle says": used by endpoints that serve several tools.
+    if app is not None and bound_app != app:
         return {"valid": False, "reason": "app_mismatch"}
     # Teacher scope is department-bound: the calling credential must be allowed
     # to read the caller's department, so a teacher cannot resolve a handle
@@ -101,7 +102,7 @@ def resolve(db, *, context_id, app, token_scopes):
         return {"valid": False, "reason": "department_not_in_token_scope"}
     db.execute("UPDATE request_contexts SET uses = uses + 1 WHERE id=%s", (_hash(context_id),))
     return {"valid": True, "account_id": account_id, "role": role, "department": department,
-            "position": position, "app": app, "conversation_id": str(conversation_id) if conversation_id else ""}
+            "position": position, "app": bound_app, "conversation_id": str(conversation_id) if conversation_id else ""}
 
 
 def uses(db, context_id):

@@ -124,7 +124,9 @@ workflow:
         headers: 'Content-Type: application/json'
         params: 'request_context_id:{{#start.request_context_id#}}
 
-          period:{{#start.period#}}'
+          period:{{#start.period#}}
+
+          tool_name:ssap_topic_analysis'
         body:
           type: none
           data: []
@@ -164,8 +166,8 @@ workflow:
           logical_operator: and
           conditions:
           - id: g1
-            comparison_operator: ==
-            value: 200
+            comparison_operator: '='
+            value: '200'
             varType: number
             variable_selector:
             - fetch

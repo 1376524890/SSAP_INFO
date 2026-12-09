@@ -302,13 +302,23 @@ def ask_via_dify(item, request, user, question):
         authorized = set(audit.get("authorized_version_ids") or [])
         allowed = campus_store.allowed_ids(db, scope, dependencies, lock=True)
         dependencies &= allowed & authorized
-        if (audit.get("succeeded", 0) == 0 and user["role"] == "student") or (
-                not dependencies and result["status"] in ("answered", "partial", "conflict")):
+        # A statistics answer is evidenced by the metrics it cites, a material answer by a
+        # version this turn's tools returned and the platform authorized. Neither may stand in
+        # for the other, and with no completed tool at all nothing can be cited.
+        metrics = [m for m in (result.get("metrics_used") or []) if isinstance(m, str)]
+        statistical = bool(metrics) and user["role"] == "teacher"
+        if audit.get("succeeded", 0) == 0 or (
+                not dependencies and not statistical
+                and result["status"] in ("answered", "partial", "conflict")):
             dependencies.clear()
             result = {"mode": "unanswered", "status": "no_evidence",
                       "answer": "暂未找到适用的已审核依据，请通过官方办事入口向负责部门确认。"}
         elif dependencies:
             campus_audit.mark_used(db, context_hash=context_hash, version_ids=dependencies)
+        if statistical and audit.get("succeeded"):
+            db.execute("INSERT INTO campus_audit(action, target, operator) VALUES ('tool_result_used', %s, %s)",
+                       (json.dumps({"context": context_hash, "metrics": metrics[:20]}, ensure_ascii=False),
+                        "dify-audit"))
         result["sources"] = [
             campus_store.source_metadata(row) for row in
             (campus_store.materials(db, scope, version_ids=sorted(dependencies)) if dependencies else [])
@@ -437,11 +447,14 @@ def dify_retrieval_authorize(item: AuthorizeRequest, request: Request):
     scopes = _dify_scopes(request)
     context_hash = campus_context.hash_of(item.request_context_id)
     with connect() as db:
-        scope = campus_context.resolve(db, context_id=item.request_context_id, app="student_chat", token_scopes=scopes)
+        # The same endpoint serves both retrieval tools: the handle itself says which
+        # Dify app issued it, so a student handle can never authorize teacher material.
+        scope = campus_context.resolve(db, context_id=item.request_context_id, app=None, token_scopes=scopes)
         if not scope.get("valid"):
             raise HTTPException(403, "请求上下文无效或无权访问")
+        app = scope["app"]
         campus_audit.record_start(db, context_hash=context_hash, account_id=scope["account_id"],
-                                  app="student_chat", tool_name=item.tool_name, sys=item.sys)
+                                  app=app, tool_name=item.tool_name, sys=item.sys)
         candidates = _candidate_ids(item.candidate_version_ids)
         rows = campus_store.authorized_candidates(db, scope, candidates)
         campus_audit.record_completion(db, context_hash=context_hash, tool_name=item.tool_name,
@@ -466,7 +479,8 @@ def _candidate_ids(values):
 
 
 @app.get("/api/dify/insights")
-def dify_insights(request: Request, department: str = "", request_context_id: str = "", period: str = "weekly"):
+def dify_insights(request: Request, department: str = "", request_context_id: str = "", period: str = "weekly",
+                  tool_name: str = ""):
     """Read-only anonymous aggregates for Dify workflows (teacher tools, scheduled report).
 
     Bearer tokens are configured as ``DIFY_INSIGHTS_TOKENS="token:department,..."``.
@@ -479,6 +493,7 @@ def dify_insights(request: Request, department: str = "", request_context_id: st
     scopes = _dify_scopes(request)
     if period not in ("weekly", "monthly"):
         raise HTTPException(400, "period 须为 weekly 或 monthly")
+    audit_hash, audit_account, audit_app = "", 0, ""
     if request_context_id:
         with connect() as db:
             scope = campus_context.resolve(db, context_id=request_context_id, app="teacher_chat", token_scopes=scopes)
@@ -487,14 +502,29 @@ def dify_insights(request: Request, department: str = "", request_context_id: st
         if scope.get("role") != "teacher" or not scope.get("department"):
             raise HTTPException(403, "当前账号没有研判数据权限")
         department = scope["department"]
+        audit_hash = campus_context.hash_of(request_context_id)
+        audit_account, audit_app = scope.get("account_id") or 0, scope.get("app") or "teacher_chat"
     elif not _dify_insights_authorized(request, department):
         raise HTTPException(403, "该凭据无权访问此院系统计")
     with connect() as db:
-        row = db.execute("SELECT 1 FROM identity_spaces WHERE department=%s LIMIT 1", (department,)).fetchone()
+        # A department is real when any account holds it: campus_access carries the primary
+        # teacher grant, identity_spaces a second space. Both must count, or a department whose
+        # teachers were granted through campus_access looks nonexistent to the Dify tools.
+        row = db.execute("""
+            SELECT 1 FROM identity_spaces WHERE department=%s
+            UNION ALL SELECT 1 FROM campus_access WHERE department=%s LIMIT 1
+        """, (department, department)).fetchone()
         if not row:
             raise HTTPException(404, "院系不存在")
+        reports = campus_insights.reports(db, department, period=period)
+        if tool_name:
+            # The statistics callers report themselves so the turn has a completed tool.
+            campus_audit.record_start(db, context_hash=audit_hash, account_id=audit_account, app=audit_app,
+                                      tool_name=tool_name)
+            campus_audit.record_completion(db, context_hash=audit_hash, tool_name=tool_name,
+                                           result_count=len(reports), version_ids=[], error_code="")
         return {
-            "reports": campus_insights.reports(db, department, period=period),
+            "reports": reports,
             "threshold": campus_insights.MIN_EVENTS,
             "definitions": campus_insights.DEFINITIONS,
             "period": period,
@@ -652,8 +682,10 @@ def dify_insight_departments(request: Request):
     """
     scopes = sorted(_dify_scopes(request))
     with connect() as db:
-        known = {row[0] for row in db.execute(
-            "SELECT DISTINCT department FROM identity_spaces WHERE department <> ''").fetchall()}
+        known = {row[0] for row in db.execute("""
+            SELECT DISTINCT department FROM identity_spaces WHERE department <> ''
+            UNION SELECT DISTINCT department FROM campus_access WHERE department <> ''
+        """).fetchall()}
     return {"departments": [name for name in scopes if name in known], "scope": scopes}
 
 
@@ -669,7 +701,10 @@ def save_insight_draft(item: InsightDraft, request: Request):
     if item.department not in scopes:
         raise HTTPException(403, "该凭据无权保存该院系研判草稿")
     with connect() as db:
-        row = db.execute("SELECT 1 FROM identity_spaces WHERE department=%s LIMIT 1", (item.department,)).fetchone()
+        row = db.execute("""
+            SELECT 1 FROM identity_spaces WHERE department=%s
+            UNION ALL SELECT 1 FROM campus_access WHERE department=%s LIMIT 1
+        """, (item.department, item.department)).fetchone()
         if not row:
             raise HTTPException(404, "院系不存在")
         db.execute("""

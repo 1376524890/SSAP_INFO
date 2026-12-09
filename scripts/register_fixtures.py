@@ -27,7 +27,8 @@ from identity import connect  # noqa: E402
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = ROOT / "dify" / "knowledge" / "fixtures"
 SOURCE_KEY = "dify-fixtures"
-PREFIX = {"policy": "政策", "service": "办事指引", "activity": "活动", "career": "就业实习", "staff": "工作资料"}
+PREFIX = {"policy": "政策", "service": "办事指引", "activity": "活动", "career": "就业实习", "staff": "工作资料",
+          "teacher-policy": "政策"}
 TITLES = {
     "policy-leave": "学生请假管理办法", "policy-leave-supplement-conflict": "本科生请假审批补充规定（口径冲突样本）",
     "policy-scholarship": "奖学金评定办法", "service-internship-certificate": "实习证明办理指引",
@@ -35,11 +36,13 @@ TITLES = {
     "career-agreement": "就业协议签订与解约流程", "career-summer-internship": "暑期实习项目申报",
     "staff-counselor-talk": "辅导员谈心谈话工作规范", "staff-emergency-handbook": "学生突发事件应急手册",
     "staff-funding-report": "资助工作月报表模板",
+    "teacher-policy": "教师岗位政策与办事口径",
 }
 KEYWORDS = {
     "policy": ["请假", "奖学金", "政策", "审批"], "service": ["办理", "材料", "证明", "补办", "办事指引"],
     "activity": ["活动", "宣讲会", "报名", "志愿者", "讲座"], "career": ["就业", "实习", "协议", "签约", "宣讲"],
     "staff": ["辅导员", "应急", "报表", "工作规范", "工作资料"],
+    "teacher-policy": ["教师政策", "教师请假", "调课", "人事系统", "教务办公室"],
 }
 # Retrieval enrichment for the synthetic corpus, mirroring what the information Agent
 # proposes and a reviewer approves for a real document. Every statement is supported by
@@ -109,6 +112,12 @@ ENRICHMENT = {
                           "可回答资助月报怎么填、按什么口径统计、什么时候报送。",
         "aliases": ["资助月报", "月报表"], "entities": [{"type": "material", "value": "月报表模板"}],
     },
+    "teacher-policy": {
+        "search_summary": "本说明面向在岗教师与辅导员，说明教师请假、外出、调课的申请流程、审批部门、办理时限和"
+                          "教师办事入口，可回答教师怎么请假、调课找谁审批、人事和教务分别办什么。",
+        "aliases": ["教师政策", "教师请假", "调课审批"],
+        "entities": [{"type": "department", "value": "演示人事处"}, {"type": "department", "value": "演示教务办公室"}],
+    },
 }
 
 
@@ -118,7 +127,7 @@ def material_for(path):
     category = PREFIX[category_key]
     body = path.read_text(encoding="utf-8")
     title = "演示｜" + TITLES.get(stem, name) + "（合成测试资料）"
-    teacher = category_key == "staff"
+    teacher = category_key in ("staff", "teacher-policy")
     # A fixed recent effective date keeps every version valid for both weekly and monthly windows.
     effective = date.today() - timedelta(days=30)
     extra = ENRICHMENT.get(stem, {})
@@ -191,42 +200,37 @@ SMOKE_FIXTURES = ("service-internship-certificate", "activity-jobfair")
 
 
 def prepare_student_smoke():
-    """Stage and index reproducible attachments for the managed test deployment."""
+    """Make the two smoke fixtures published, indexed and downloadable, then return their ids."""
     if os.getenv("SSAP_STUDENT_DEPLOYMENT") != "1":
         raise SystemExit("请在自动部署的测试环境运行合成资料验收。")
-    from hashlib import sha256
-
     versions = []
     with connect() as db:
         ensure_source(db)
+        department = os.environ["SSAP_SMOKE_DEPARTMENT"]
         for stem in SMOKE_FIXTURES:
             path = FIXTURES / (stem + ".md")
             body = path.read_bytes()
+            # One published version per document (campus_one_published_version): the smoke test
+            # uses the same v1 row the rest of the corpus uses instead of racing it with a
+            # smoke-only version. The attachment makes the citation downloadable.
             material = material_for(path)
-            department = os.environ["SSAP_SMOKE_DEPARTMENT"]
-            # The version id covers the body *and* the retrieval enrichment, so a change to
-            # search_summary / keywords yields a new version instead of clashing with the old one.
-            version = "smoke-" + sha256(body + department.encode()
-                                         + material.search_summary.encode()
-                                         + ",".join(material.keywords).encode()).hexdigest()[:16]
-            material = material.model_copy(update={
-                "version": version, "original_url": None, "department": department,
-                "effective_on": date(2025, 1, 1),
-                "activity_at": (datetime(2025, 11, 14, 19, tzinfo=ZoneInfo("Asia/Shanghai"))
-                                if stem.startswith("activity-") else None),
-            })
             stage(db, material)
             version_id, state = db.execute("SELECT id, state FROM campus_versions WHERE document=%s AND version=%s",
-                                           (material.document, version)).fetchone()
+                                           (material.document, material.version)).fetchone()
+            # The citation is served from the attachment through campus_attachments; the row
+            # keeps its registered original_url so re-staging stays idempotent.
             db.execute("""
                 INSERT INTO campus_attachments(version_id, filename, content) VALUES (%s,%s,%s)
-                ON CONFLICT (version_id) DO NOTHING
+                ON CONFLICT (version_id) DO UPDATE SET content = EXCLUDED.content
             """, (version_id, path.name, body))
-            if state == "pending" and not db.execute("""
-                SELECT 1 FROM campus_dify_index WHERE version_id=%s AND requested_by IS NOT NULL
-            """, (version_id,)).fetchone():
-                publish(db, material.document, version, "student-deployment")
+            if state == "pending":
+                publish(db, material.document, material.version, "student-deployment")
             versions.append(version_id)
+        # The corpus is department-scoped; the smoke question must find these two versions.
+        db.execute("""
+            UPDATE campus_versions SET department=%s
+            WHERE id = ANY(%s) AND department <> %s
+        """, (department, versions, department))
     deadline = time.monotonic() + 300
     while time.monotonic() < deadline:
         with connect() as db:

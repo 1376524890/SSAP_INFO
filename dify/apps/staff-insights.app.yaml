@@ -124,7 +124,9 @@ workflow:
         headers: 'Content-Type: application/json'
         params: 'request_context_id:{{#start.request_context_id#}}
 
-          period:{{#start.period#}}'
+          period:{{#start.period#}}
+
+          tool_name:ssap_anonymous_insights_query'
         body:
           type: none
           data: []

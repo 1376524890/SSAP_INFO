@@ -43,6 +43,7 @@ def profile(db, user, *, insights=False):
 VISIBLE_VERSION_SQL = """
         FROM campus_versions v JOIN campus_documents d ON v.document = d.key
         JOIN campus_sources s ON d.source = s.key
+        LEFT JOIN campus_attachments a ON a.version_id = v.id
         WHERE s.active AND (s.department = '' OR s.department = %(department)s)
           AND v.state = 'published' AND v.effective_on <= %(today)s
           AND (v.expires_on IS NULL OR v.expires_on >= %(today)s)
@@ -85,7 +86,9 @@ def materials(db, scope, *, category="", document="", search="", version_id=0, v
     rows = db.execute("""
         SELECT v.id, v.document, v.title, v.category, v.keywords, v.publisher, v.audience,
                v.version, v.effective_on, v.expires_on,
-               COALESCE(NULLIF(v.original_url, ''), '/api/citations/' || v.id) AS original_url, v.official_url,
+               CASE WHEN a.version_id IS NOT NULL THEN '/api/citations/' || v.id
+                    ELSE COALESCE(NULLIF(v.original_url, ''), '/api/citations/' || v.id) END AS original_url,
+               v.official_url,
                v.body, v.activity_at, v.activity_end_at, v.location, s.name AS source
     """ + VISIBLE_VERSION_SQL + """
           AND (%(category)s = '' OR v.category = %(category)s)
