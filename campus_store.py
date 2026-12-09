@@ -75,7 +75,7 @@ def authorized_candidates(db, scope, ids):
         return []
     query = """
         SELECT v.id, v.title, v.category, v.keywords, v.search_summary, v.publisher, v.audience,
-               v.version, v.effective_on, v.expires_on, v.body
+               v.version, v.effective_on, v.expires_on, v.body, v.document
     """ + VISIBLE_VERSION_SQL + " AND v.id = ANY(%(ids)s) ORDER BY v.id"
     cursor = db.execute(query, dict(scope, today=today(), ids=ids))
     columns = [column.name for column in cursor.description]
@@ -101,6 +101,60 @@ def materials(db, scope, *, category="", document="", search="", version_id=0, v
     """, dict(scope, today=today(), category=category, document=document, search=search, version_id=version_id, ids=version_ids))
     columns = [column.name for column in rows.description]
     return [dict(zip(columns, row)) for row in rows]
+
+
+def replacement_history(db, scope, current_ids):
+    """Return only dates and version names for history within the caller's scope."""
+    if not current_ids:
+        return {}
+    rows = db.execute("""
+        SELECT current.id, prior.version, prior.superseded_on,
+               replacement.version, replacement.title, prior.title
+        FROM campus_versions current
+        JOIN campus_documents d ON d.key=current.document
+        JOIN campus_sources s ON s.key=d.source
+        JOIN campus_versions prior ON prior.document=current.document AND prior.state='superseded'
+        JOIN campus_versions replacement ON replacement.id=prior.superseded_by
+        WHERE current.id=ANY(%(ids)s) AND current.state='published' AND s.active
+          AND current.effective_on<=%(today)s AND (current.expires_on IS NULL OR current.expires_on>=%(today)s)
+          AND (s.department='' OR s.department=%(department)s)
+          AND %(role)s=ANY(current.audience_roles) AND %(role)s=ANY(prior.audience_roles)
+          AND %(role)s=ANY(replacement.audience_roles)
+          AND (current.department='' OR current.department=%(department)s)
+          AND (prior.department='' OR prior.department=%(department)s)
+          AND (replacement.department='' OR replacement.department=%(department)s)
+          AND (current.position='' OR current.position=%(position)s)
+          AND (prior.position='' OR prior.position=%(position)s)
+          AND (replacement.position='' OR replacement.position=%(position)s)
+        ORDER BY prior.superseded_on DESC, prior.id DESC
+    """, dict(scope, ids=list(current_ids), today=today())).fetchall()
+    result = {}
+    for current_id, version, day, replacement, title, prior_title in rows:
+        history = result.setdefault(current_id, [])
+        if len(history) < 12:
+            history.append({"version": version, "superseded_on": day.isoformat(),
+                            "replaced_by": replacement, "replacement_title": title, "title": prior_title})
+    return result
+
+
+def answer_validity(answer, question, sources, history):
+    """Include authoritative citation dates in the answer text."""
+    notices = []
+    for source in sources:
+        version, starts, expires = source["version"], source["effective_on"], source["expires_on"]
+        notice = f"《{source['title']}》 · 版本 {version} · {starts.isoformat()} 生效"
+        if expires and 0 <= (expires - today()).days <= 14:
+            notice += f"，将于 {expires.isoformat()} 失效"
+        notices.append(notice + "。")
+        asks_history = any(marker in question for marker in ("旧版", "旧规定", "废止", "取代", "原规定"))
+        for old in history.get(source["id"], []):
+            version_mentioned = re.search(r"(?<![A-Za-z0-9])" + re.escape(old["version"]) + r"(?![A-Za-z0-9])", question)
+            if version_mentioned or asks_history:
+                notices.append(f"《{old['title']}》版本 {old['version']} 已于 {old['superseded_on']} "
+                               f"被《{old['replacement_title']}》版本 {old['replaced_by']} 取代。")
+                if asks_history and not version_mentioned:
+                    break
+    return answer + ("\n\n" + "\n".join(dict.fromkeys(notices)) if notices else "")
 
 
 def official_entry_url(row):

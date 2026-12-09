@@ -2,6 +2,7 @@
 import json
 import math
 import os
+from datetime import date
 from dataclasses import dataclass, field
 from functools import lru_cache
 from itertools import batched
@@ -11,9 +12,20 @@ from urllib.request import Request
 from uuid import UUID
 
 from campus_dify_chat import opener
+from campus_store import today
 
 METADATA = "ssap_version"
 VERSION_ID_METADATA = "ssap_version_id"
+EFFECTIVE_DAY = "ssap_effective_day"
+EXPIRES_DAY = "ssap_expires_day"
+NEVER_EXPIRES = date.max.toordinal()
+
+
+def date_conditions(day):
+    return [
+        {"name": EFFECTIVE_DAY, "comparison_operator": "≤", "value": day},
+        {"name": EXPIRES_DAY, "comparison_operator": "≥", "value": day},
+    ]
 INDEXABLE = ("政策", "办事指引", "活动", "就业实习", "工作资料")
 INDEX_LOCK = 0x5353415044494659
 MAX_REPLY = 4 * 1024 * 1024
@@ -119,16 +131,7 @@ class Knowledge:
         })
         return UUID(result["document"]["id"])
 
-    def _metadata_field(self, dataset, name):
-        fields = self.request("GET", "/metadata", dataset=dataset)["doc_metadata"]
-        field = next((item for item in fields if item["name"] == name), None)
-        if field is None:
-            field = self.request("POST", "/metadata", dataset=dataset, payload={"name": name, "type": "string"})
-        if field["type"] != "string":
-            raise KnowledgeError(f"Dify 的 {name} 元数据字段必须为文本")
-        return field
-
-    def set_marker(self, document, marker, *, dataset=None, version_id=None, metadata=None):
+    def set_marker(self, document, marker, *, dataset=None, version_id=None, metadata=None, existing=()):
         """Tag a Dify document with the platform version marker and (optionally) the platform version id.
 
         ``ssap_version`` is the opaque marker used for permission-scoped retrieval;
@@ -139,8 +142,17 @@ class Knowledge:
         values = dict(metadata or {}, **{METADATA: str(marker)})
         if version_id is not None:
             values[VERSION_ID_METADATA] = str(version_id)
-        entries = [{"id": self._metadata_field(dataset, name)["id"], "name": name, "value": value}
-                   for name, value in values.items()]
+        fields = {field["name"]: field for field in self.request("GET", "/metadata", dataset=dataset)["doc_metadata"]}
+        entries = [{key: entry[key] for key in ("id", "name", "value")} for entry in existing
+                   if entry["id"] != "built-in" and entry["name"] not in values]
+        for name, value in values.items():
+            kind = "number" if type(value) is int else "string"
+            field = fields.get(name)
+            if field is None:
+                field = self.request("POST", "/metadata", dataset=dataset, payload={"name": name, "type": kind})
+            if field["type"] != kind:
+                raise KnowledgeError(f"Dify 的 {name} 元数据字段类型应为 {kind}")
+            entries.append({"id": field["id"], "name": name, "value": value})
         self.request("POST", "/documents/metadata", dataset=dataset, payload={"operation_data": [{
             "document_id": str(document), "metadata_list": entries,
         }]})
@@ -165,7 +177,16 @@ class Knowledge:
                                "embedding_model_name": model},
             "keyword_setting": {"keyword_weight": 0.3}}}
 
-    def retrieve(self, question, markers, *, dataset=None):
+    def retrieve(self, question, markers, *, dataset=None, on_day=None, scope=None, legacy=False):
+        if not markers:
+            return []
+        conditions = [{"name": METADATA, "comparison_operator": "is", "value": str(markers[0])}] if len(markers) == 1 else [
+            {"name": METADATA, "comparison_operator": "in", "value": [str(marker) for marker in markers]},
+        ]
+        conditions.extend({"name": name, "comparison_operator": "is", "value": value}
+                          for name, value in (scope or {}).items())
+        if not legacy:
+            conditions.extend(date_conditions((on_day or today()).toordinal()))
         return self.request("POST", "/retrieve", dataset=dataset, payload={
             "query": question,
             "retrieval_model": {
@@ -174,11 +195,8 @@ class Knowledge:
                 "top_k": 12,
                 "score_threshold_enabled": False,
                 "metadata_filtering_conditions": {
-                    "logical_operator": "or",
-                    "conditions": [
-                        {"name": METADATA, "comparison_operator": "is", "value": str(marker)}
-                        for marker in markers
-                    ],
+                    "logical_operator": "and",
+                    "conditions": conditions,
                 },
             },
         })["records"]

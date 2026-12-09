@@ -1,20 +1,24 @@
 """Publish and retire indexed versions without making Dify a source of authorization."""
 import asyncio
 import logging
+from datetime import datetime, time
 
 from psycopg import OperationalError
 from psycopg.rows import dict_row
 
-from campus_dify import DIFY_ERRORS, INDEXABLE, INDEX_LOCK, KnowledgeError, matched_segments, review_index_category
+from campus_dify import (
+    DIFY_ERRORS, EFFECTIVE_DAY, EXPIRES_DAY, INDEXABLE, INDEX_LOCK, NEVER_EXPIRES,
+    KnowledgeError, matched_segments, review_index_category,
+)
 from campus_operations import activate_version, audit, queue_index
-from campus_store import today
+from campus_store import CAMPUS_TIME, today
 from identity import connect
 
 logger = logging.getLogger(__name__)
 
 
 def wanted(job):
-    return (job["active"] and job["valid"] and review_index_category(job["category"]) in INDEXABLE
+    return (job["active"] and (job["valid"] or job.get("scheduled", False)) and review_index_category(job["category"]) in INDEXABLE
             and (job["state"] == "published" or (
                 job["state"] in ("pending", "superseded") and job["requested_by"] is not None
             )))
@@ -29,10 +33,9 @@ def queue_approved_review(db, knowledge, categories):
             FROM material_review_tickets t JOIN campus_versions v ON v.id=t.version_id
             JOIN campus_sources s ON s.key=t.source_id
             WHERE NOT t.index_requested AND v.state='pending' AND s.active
-              AND v.category=ANY(%s) AND v.effective_on<=%s AND (v.expires_on IS NULL OR v.expires_on>=%s)
-              AND NOT EXISTS (SELECT 1 FROM material_review_tickets newer
-                  WHERE newer.document=t.document AND newer.id>t.id AND newer.status='approved')
-            ORDER BY t.reviewed_at,t.id LIMIT 1
+              AND v.category=ANY(%s) AND (v.effective_on<=%s OR t.publication_mode='scheduled')
+              AND (v.expires_on IS NULL OR v.expires_on>=%s)
+            ORDER BY v.effective_on,t.id LIMIT 1
         """, (review_categories, today(), today())).fetchone()
         if not ticket:
             return
@@ -41,13 +44,11 @@ def queue_approved_review(db, knowledge, categories):
         db.execute("SELECT 1 FROM campus_documents WHERE key=%s FOR UPDATE", (document,))
         if not db.execute("""
             UPDATE material_review_tickets t SET index_requested=true
-            WHERE t.id=%s AND NOT t.index_requested AND NOT EXISTS (
-                SELECT 1 FROM material_review_tickets newer
-                WHERE newer.document=t.document AND newer.id>t.id AND newer.status='approved')
+            WHERE t.id=%s AND NOT t.index_requested AND t.status='approved'
         """, (ticket_id,)).rowcount:
             return
         queue_index(db, knowledge.dataset_for(review_index_category(category)),
-                    version_id, document, version, str(reviewer))
+                    version_id, document, version, str(reviewer), cancel_others=False)
 
 
 def next_job(db, knowledge):
@@ -69,9 +70,11 @@ def next_job(db, knowledge):
         return cursor.execute("""
             SELECT i.*, v.document, v.version, v.category, v.state, v.title, v.body, v.audience_roles, v.department, v.position,
                    v.keywords, v.search_summary, v.effective_on, v.expires_on, s.active,
-                   v.effective_on <= %(day)s AND (v.expires_on IS NULL OR v.expires_on >= %(day)s) AS valid
+                   v.effective_on <= %(day)s AND (v.expires_on IS NULL OR v.expires_on >= %(day)s) AS valid,
+                   COALESCE(t.publication_mode='scheduled' AND v.effective_on>%(day)s AND v.state='pending',false) AS scheduled
             FROM campus_dify_index i JOIN campus_versions v ON v.id = i.version_id
             JOIN campus_documents d ON d.key = v.document JOIN campus_sources s ON s.key = d.source
+            LEFT JOIN material_review_tickets t ON t.version_id=v.id
             WHERE i.dataset_id = ANY(%(datasets)s) AND i.next_attempt <= now()
             ORDER BY (i.ready AND i.requested_by IS NULL AND s.active AND v.state = 'published'
                       AND (v.expires_on IS NULL OR v.expires_on >= %(day)s)),
@@ -81,10 +84,27 @@ def next_job(db, knowledge):
 
 def update_index(db, job, document_id, ready, delay, error=None):
     db.execute("""
-        UPDATE campus_dify_index SET document_id = %s, ready = %s,
+        UPDATE campus_dify_index SET document_id = %s, ready = %s, validity_tagged = validity_tagged AND %s,
             next_attempt = now() + make_interval(secs => %s), last_error = %s
         WHERE dataset_id = %s AND version_id = %s
-    """, (document_id, ready, delay, error, job["dataset_id"], job["version_id"]))
+    """, (document_id, ready, ready, delay, error, job["dataset_id"], job["version_id"]))
+
+
+def version_metadata(job):
+    role = "teacher" if job["audience_roles"] == ["teacher"] else "student"
+    return {
+        "role": role, "publish_status": "published", "department": job["department"] or "public",
+        "position": job["position"] or "public", "category": job["category"],
+        "effective_on": job["effective_on"].isoformat(), "expires_on": job["expires_on"].isoformat() if job["expires_on"] else "",
+        EFFECTIVE_DAY: job["effective_on"].toordinal(),
+        EXPIRES_DAY: job["expires_on"].toordinal() if job["expires_on"] else NEVER_EXPIRES,
+    }
+
+
+def version_retrievable(knowledge, job, document_id, *, day, scope=None, legacy=False):
+    marker = str(job["marker"])
+    records = knowledge.retrieve(job["title"], [marker], dataset=job["dataset_id"], on_day=day, scope=scope, legacy=legacy)
+    return any(matched_segments(records, {str(document_id): (job["version_id"], marker)}))
 
 
 def synchronize(db, knowledge, job):
@@ -139,23 +159,10 @@ def synchronize(db, knowledge, job):
         update_index(db, job, document_id, False, 60, "Dify 文档已停用或归档")
         return
 
-    if not job["ready"]:
-        # Metadata the retrieval tool filters on. ``role`` and the scope fields come
-        # from the platform row, never from a model; dates are strings because every
-        # Dify document metadata field here is created as text.
-        audience = job["audience_roles"] or []
-        metadata = {
-            "role": "teacher" if "teacher" in audience and "student" not in audience else "student",
-            "publish_status": "published",
-            "department": job["department"] or "public",
-            "position": job["position"] or "public",
-            "category": job["category"],
-            "effective_on": job["effective_on"].isoformat() if job["effective_on"] else "",
-            "expires_on": job["expires_on"].isoformat() if job["expires_on"] else "",
-        }
-        knowledge.set_marker(document_id, marker, dataset=dataset, version_id=job["version_id"], metadata=metadata)
-        records = knowledge.retrieve(job["title"], [marker], dataset=dataset)
-        if not list(matched_segments(records, {str(document_id): (job["version_id"], str(marker))})):
+    if not job["ready"] or not job["validity_tagged"] or (job["requested_by"] and job["valid"]):
+        knowledge.set_marker(document_id, marker, dataset=dataset, version_id=job["version_id"],
+                             metadata=version_metadata(job), existing=remote.get("doc_metadata") or ())
+        if not version_retrievable(knowledge, job, document_id, day=max(today(), job["effective_on"])):
             raise KnowledgeError("Dify 已生成索引，但未通过带权限条件的混合检索验证")
 
     with db.transaction(), db.cursor(row_factory=dict_row) as cursor:
@@ -166,21 +173,34 @@ def synchronize(db, knowledge, job):
         """, (job["document"],))
         active = cursor.fetchone()["active"]
         current = cursor.execute("""
-            SELECT i.requested_by, v.state, v.category,
-                   v.effective_on <= %s AND (v.expires_on IS NULL OR v.expires_on >= %s) AS valid
+            SELECT i.requested_by, v.state, v.category, v.effective_on,
+                   v.effective_on <= %(day)s AND (v.expires_on IS NULL OR v.expires_on >= %(day)s) AS valid,
+                   COALESCE(t.publication_mode='scheduled' AND v.effective_on>%(day)s AND v.state='pending',false) AS scheduled
             FROM campus_dify_index i JOIN campus_versions v ON v.id = i.version_id
-            WHERE i.dataset_id = %s AND i.version_id = %s
-        """, (today(), today(), job["dataset_id"], job["version_id"])).fetchone()
+            LEFT JOIN material_review_tickets t ON t.version_id=v.id
+            WHERE i.dataset_id=%(dataset)s AND i.version_id=%(version_id)s
+        """, dict(day=today(), dataset=job["dataset_id"], version_id=job["version_id"])).fetchone()
         if not wanted(dict(current, active=active)):
             update_index(db, job, document_id, False, 0)
             return
-        if current["requested_by"]:
-            activate_version(db, job["document"], job["version_id"])
+        db.execute("UPDATE campus_dify_index SET validity_tagged=true WHERE dataset_id=%s AND version_id=%s",
+                   (dataset, job["version_id"]))
+        if current["scheduled"]:
+            db.execute("""
+                UPDATE campus_dify_index SET ready=true, document_id=%s, last_error=NULL, next_attempt=%s
+                WHERE dataset_id=%s AND version_id=%s
+            """, (document_id, datetime.combine(current["effective_on"], time.min, CAMPUS_TIME), dataset, job["version_id"]))
+            return
+        if current["requested_by"] and activate_version(db, job["document"], job["version_id"]):
             audit(db, "publish", f'{job["document"]}:{job["version"]}', current["requested_by"])
             db.execute("""
-                UPDATE campus_dify_index SET requested_by = NULL, next_attempt = now()
-                WHERE version_id IN (SELECT id FROM campus_versions WHERE document = %s)
-            """, (job["document"],))
+                UPDATE campus_dify_index SET requested_by=NULL, next_attempt=now()
+                WHERE dataset_id=%s AND version_id=%s
+            """, (dataset, job["version_id"]))
+            db.execute("""
+                UPDATE campus_dify_index i SET next_attempt=now()
+                FROM campus_versions v WHERE v.id=i.version_id AND v.superseded_by=%s
+            """, (job["version_id"],))
         update_index(db, job, document_id, True, 300)
 
 

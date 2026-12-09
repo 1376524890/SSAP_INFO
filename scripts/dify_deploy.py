@@ -11,7 +11,7 @@ is read from the repository.
 """
 import argparse
 from base64 import b64encode
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from hashlib import sha256
 from http.cookiejar import CookieJar
 from io import BytesIO
@@ -324,18 +324,20 @@ class Deployment:
         return dataset_id
 
     def metadata(self, knowledge_key):
-        """Make sure every metadata field the retrieval filters on exists, as text."""
+        """Ensure each retrieval field has its expected type before any app is published."""
         knowledge = Http(self.console.base)
         auth = {"Authorization": f"Bearer {knowledge_key}"}
+        expected_fields = dict.fromkeys(self.spec["metadata_fields"], "string")
+        expected_fields.update(dict.fromkeys(self.spec["metadata_numeric_fields"], "number"))
         for ident in self.datasets.values():
             path = f"/v1/datasets/{ident}/metadata"
             _, _, fields = knowledge.request("GET", path, headers=auth)
             field_types = {field["name"]: field["type"] for field in fields["doc_metadata"]}
-            for name in self.spec["metadata_fields"]:
+            for name, field_type in expected_fields.items():
                 if name not in field_types:
-                    knowledge.request("POST", path, {"name": name, "type": "string"}, headers=auth)
-                elif field_types[name] != "string":
-                    raise DeploymentError(f"知识库元数据 {name} 必须是文本")
+                    knowledge.request("POST", path, {"name": name, "type": field_type}, headers=auth)
+                elif field_types[name] != field_type:
+                    raise DeploymentError(f"知识库元数据 {name} 的字段类型必须为 {field_type}")
 
     def api_key(self, logical, endpoint, create_options, *, revision):
         listed = self.request("GET", endpoint)["data"]
@@ -637,7 +639,7 @@ class Deployment:
         return f"/triggers/webhook/{webhook_id}"
 
     # ------------------------------------------------------------------ the whole pipeline
-    def provision(self):
+    def provision(self, index_cutover):
         self.preflight()
         print("Dify 工作区、版本和模型检查通过", flush=True)
         # 1. Five knowledge bases and the metadata the retrieval filters on.
@@ -648,6 +650,16 @@ class Deployment:
         knowledge_key = self.api_key("knowledge", "/datasets/api-keys",
                                      {"dataset_ids": sorted(self.datasets.values())}, revision=digest(self.datasets))
         self.metadata(knowledge_key)
+        knowledge_env = {
+            "DIFY_KNOWLEDGE_BASE_URL": runtime_base, "DIFY_KNOWLEDGE_KEY": knowledge_key,
+            "DIFY_DATASET_ID": self.datasets["policy"],
+            "DIFY_DATASETS": ",".join(f"{spec['category']}={self.datasets[slug]}"
+                                      for slug, spec in self.spec["datasets"].items()),
+            "DIFY_RERANK_PROVIDER": self.spec["models"]["rerank"]["provider"],
+            "DIFY_RERANK_MODEL": self.spec["models"]["rerank"]["name"],
+            "SSAP_STUDENT_DEPLOYMENT": "1",
+        }
+        index_cutover(knowledge_env)
         # 2. All Skills, published with a content digest so a changed SKILL.md is re-published.
         for entry in self.spec["skills"]:
             self.skill(entry["name"], entry["path"])
@@ -696,12 +708,7 @@ class Deployment:
             "DIFY_TEACHER_CHAT_KEY": self.keys["teacher-chat"]["token"],
             "DIFY_STUDENT_CHAT_APP_ID": self.apps["student-qa"],
             "DIFY_TEACHER_CHAT_APP_ID": self.apps["staff-assistant"],
-            "DIFY_KNOWLEDGE_BASE_URL": runtime_base, "DIFY_KNOWLEDGE_KEY": knowledge_key,
-            "DIFY_DATASET_ID": self.datasets["policy"],
-            "DIFY_DATASETS": ",".join(f"{spec['category']}={self.datasets[slug]}"
-                                      for slug, spec in self.spec["datasets"].items()),
-            "DIFY_RERANK_PROVIDER": self.spec["models"]["rerank"]["provider"],
-            "DIFY_RERANK_MODEL": self.spec["models"]["rerank"]["name"],
+            **knowledge_env,
             # The workspace's own workflow key, so 工作资料库 can hand an uploaded document to the
             # information Agent without anyone opening the Studio or running a local command.
             "DIFY_INGEST_WORKFLOW_KEY": self.keys["ingest-workflow"]["token"],
@@ -711,7 +718,6 @@ class Deployment:
             # The host as seen from the containers: a teacher may submit a URL they opened on the
             # host itself, which is a different address from inside the platform container.
             "SSAP_HOST_GATEWAY": urlsplit(self.platform_url).hostname or "",
-            "SSAP_STUDENT_DEPLOYMENT": "1",
         }, f"{token}:*"
 
     def report(self):
@@ -738,6 +744,35 @@ def compose(command, *args, env, capture=False):
     if result.returncode:
         raise DeploymentError(f"Docker Compose {args[0]} 执行失败（退出码 {result.returncode}）")
     return result.stdout
+
+
+@contextmanager
+def hold_index_cutover(command, env):
+    """Keep the old app online while the maintenance container verifies the indexes."""
+    compose(command, "up", "-d", "--wait", "db", env=env)
+    compose(command, "build", "validity-check", env=env)
+    process = subprocess.Popen(
+        [*command, "run", "--rm", "--no-deps", "--interactive", "-T", "validity-check"],
+        cwd=ROOT, env=env, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    )
+    try:
+        for line in process.stdout:
+            if line.strip() == "SSAP_VALIDITY_READY":
+                break
+            print(line, end="", flush=True)
+        else:
+            raise DeploymentError("存量索引检查失败，检索工作流保持原发布版本。请查看检查输出并修复失败资料。")
+        yield
+    finally:
+        process.stdin.close()
+        process.stdout.close()
+        try:
+            process.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            process.terminate()
+            process.wait(timeout=10)
+    if process.returncode:
+        raise DeploymentError("存量索引检查进程异常终止，请检查部署日志")
 
 
 def smoke(command, env, spec, *, password):
@@ -789,30 +824,35 @@ def main():
                 address = str(IPv4Address(network["ipv4_address"])) if network.get("ipv4_address") else None
                 override = state_path.with_name(state_path.name + ".compose.json")
                 save_private(override, {
-                    "services": {"app": {"networks": {
-                        "default": {}, "ssap_dify": {"ipv4_address": address} if address else {},
-                    }}},
+                    "services": {
+                        "app": {"networks": {"default": {}, "ssap_dify": {"ipv4_address": address} if address else {}}},
+                        "validity-check": {"networks": {"default": {}, "ssap_dify": {}}},
+                    },
                     "networks": {"ssap_dify": {"external": True, "name": name}},
                 })
                 command.extend(["-f", str(ROOT / "compose.yaml"), "-f", str(override)])
             deployment = Deployment(config, spec, state, state_path, docker=args.docker)
-            platform_env, platform_token = deployment.provision()
-            # The committed DSLs stay workspace-neutral; record the real bindings privately for the next render.
-            save_private(config_path.with_name("agent-binding.json"),
-                         {slug: {"binding_type": entry["binding_type"], "agent_id": entry["agent_id"],
-                         "current_snapshot_id": entry["current_snapshot_id"]}
-                   for slug, entry in deployment.agents.items()})
-            if args.report:
-                save_private(args.report, deployment.report())
-            env.update(platform_env)
-            env["DIFY_INGEST_TOKENS"] = ",".join(filter(None, [
-                variables.get("DIFY_INGEST_TOKENS", ""), f"{state['ingest_token']}:*",
-            ]))
-            # Keep any operator-configured department tokens; add this deployment's workspace token.
-            env["DIFY_INSIGHTS_TOKENS"] = ",".join(filter(None, [
-                entry.strip() for entry in variables.get("DIFY_INSIGHTS_TOKENS", "").split(",")
-            ] + [platform_token]))
-            compose(command, "up", "--build", "--wait", env=env)
+            with ExitStack() as cutover:
+                def begin_index_cutover(knowledge_env):
+                    cutover.enter_context(hold_index_cutover(command, env | knowledge_env))
+
+                platform_env, platform_token = deployment.provision(begin_index_cutover)
+                # The committed DSLs stay workspace-neutral; record the real bindings privately for the next render.
+                save_private(config_path.with_name("agent-binding.json"),
+                             {slug: {"binding_type": entry["binding_type"], "agent_id": entry["agent_id"],
+                             "current_snapshot_id": entry["current_snapshot_id"]}
+                       for slug, entry in deployment.agents.items()})
+                if args.report:
+                    save_private(args.report, deployment.report())
+                env.update(platform_env)
+                env["DIFY_INGEST_TOKENS"] = ",".join(filter(None, [
+                    variables.get("DIFY_INGEST_TOKENS", ""), f"{state['ingest_token']}:*",
+                ]))
+                # Keep any operator-configured department tokens; add this deployment's workspace token.
+                env["DIFY_INSIGHTS_TOKENS"] = ",".join(filter(None, [
+                    entry.strip() for entry in variables.get("DIFY_INSIGHTS_TOKENS", "").split(",")
+                ] + [platform_token]))
+                compose(command, "up", "--build", "--wait", env=env)
             smoke_config = dict(spec["smoke"], platform_test_url=config.get("platform_test_url", "http://localhost:8080"))
             smoke(command, env, smoke_config, password=variables["STUDENT_DEMO_PASSWORD"])
     except (DeploymentError, KeyError, ValueError, OSError) as error:

@@ -342,10 +342,11 @@ def ask_via_dify(item, request, user, question):
             db.execute("INSERT INTO campus_audit(action, target, operator) VALUES ('tool_result_used', %s, %s)",
                        (json.dumps({"context": context_hash, "metrics": metrics[:20]}, ensure_ascii=False),
                         "dify-audit"))
-        result["sources"] = [
-            campus_store.source_metadata(row) for row in
-            (campus_store.materials(db, scope, version_ids=sorted(dependencies)) if dependencies else [])
-        ]
+        sources = campus_store.materials(db, scope, version_ids=sorted(dependencies)) if dependencies else []
+        result["sources"] = [campus_store.source_metadata(row) for row in sources]
+        if user["role"] == "student" and sources:
+            history = campus_store.replacement_history(db, scope, dependencies)
+            result["answer"] = campus_store.answer_validity(result["answer"], question, sources, history)
         # Result log per turn: inputs (role, route) + outcome (status, agent node, latency). No question text.
         logger.info("dify_turn role=%s route=%s status=%s mode=%s agent=%s reason=%s elapsed=%.3f ttft=%s versions=%d tools=%s",
                     user["role"], result.get("route", ""), result["status"], result["mode"],
@@ -480,6 +481,7 @@ def dify_retrieval_authorize(item: AuthorizeRequest, request: Request):
                                   app=app, tool_name=item.tool_name, sys=item.sys)
         candidates = _candidate_ids(item.candidate_version_ids)
         rows = campus_store.authorized_candidates(db, scope, candidates)
+        history = campus_store.replacement_history(db, scope, {row["id"] for row in rows})
         campus_audit.record_completion(db, context_hash=context_hash, tool_name=item.tool_name,
                                        result_count=len(rows), version_ids=[row["id"] for row in rows], sys=item.sys)
         return {"authorized": [{
@@ -488,7 +490,7 @@ def dify_retrieval_authorize(item: AuthorizeRequest, request: Request):
             "keywords": row["keywords"], "search_summary": row["search_summary"],
             "publisher": row["publisher"], "audience": row["audience"], "version": row["version"],
             "effective_on": row["effective_on"], "expires_on": row["expires_on"],
-            "body": row["body"][:MAX_EXCERPT],
+            "superseded_versions": history.get(row["id"], []), "body": row["body"][:MAX_EXCERPT],
         } for row in rows], "rejected": sorted(set(candidates) - {row["id"] for row in rows})}
 
 
@@ -566,26 +568,20 @@ def ingest_scopes(request):
 @app.get("/api/dify/ingest/check")
 def dify_ingest_check(request: Request, source_id: str = Query(min_length=1, max_length=64),
                       document: str = Query(pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$"),
-                      version: str = Query(min_length=1, max_length=60)):
+                      version: str = Query(min_length=1, max_length=60), position: str = Query("", max_length=120)):
     scopes = ingest_scopes(request)
     with connect() as db:
-        name, kind, owner, homepage, department, active = material_review.registered_source(db, source_id, scopes)
-        known = db.execute("""
-            SELECT v.version, v.title, v.effective_on, md5(v.body) AS body_hash
-            FROM campus_versions v JOIN campus_documents d ON d.key=v.document
-            WHERE d.source=%s AND v.document=%s AND v.state='published'
-            ORDER BY v.id DESC LIMIT 1
-        """, (source_id, document)).fetchone()
-        ticket = db.execute("""
-            SELECT id, version FROM material_review_tickets
-            WHERE source_id=%s AND document=%s ORDER BY (version=%s) DESC, id DESC LIMIT 1
-        """, (source_id, document, version)).fetchone()
-    return {
-        "source": {"name": name, "kind": kind, "owner": owner, "homepage": homepage, "department": department,
-                   "active": active},
-        "published": dict(zip(("version", "title", "effective_on", "body_hash"), known)) if known else None,
-        "existing_ticket": {"id": str(ticket[0]), "version": ticket[1]} if ticket else None,
-    }
+        source = material_review.registered_source(db, source_id, scopes)
+        return material_review.lookup_versions(db, source_id, document, source, position=position)
+
+
+@app.post("/api/dify/ingest/check")
+def dify_ingest_compare_candidates(item: material_review.LineageRequest, request: Request):
+    scopes = ingest_scopes(request)
+    with connect() as db:
+        source = material_review.registered_source(db, item.source_id, scopes)
+        return material_review.lookup_versions(db, item.source_id, item.document, source,
+                                               position=item.position, body=item.document_text)
 
 
 @app.post("/api/dify/ingest/tickets")
@@ -593,6 +589,19 @@ def dify_ingest_ticket(item: material_review.Submission, request: Request):
     scopes = ingest_scopes(request)
     with connect() as db:
         return material_review.submit(db, item, scopes)
+
+
+@app.post("/api/dify/ingest/tickets/{ticket_id}/runtime")
+def dify_ingest_runtime(item: material_review.RuntimeReceipt, request: Request,
+                        ticket_id: int = Path(ge=1, le=material_review.MAX_ID)):
+    scopes = ingest_scopes(request)
+    with connect() as db:
+        material_review.registered_source(db, item.source_id, scopes)
+        row = material_review.record_runtime(db, ticket_id, item.source_id, item.document,
+                                             item.version, item.run_id, item.metrics)
+        if row is None:
+            raise HTTPException(404, "未找到本次运行创建的工单")
+        return {"extraction_ok": row[0]}
 
 
 @app.post("/api/dify/ingest/review", status_code=410)

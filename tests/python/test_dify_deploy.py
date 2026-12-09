@@ -75,6 +75,16 @@ class ManagedDatasetsTest(unittest.TestCase):
         # Roster Agent ids are never baked into the graph builders either.
         self.assertEqual(set(build_graphs.AGENTS.values()), {""})
 
+    def test_retrieval_date_works_with_the_previous_platform_response(self):
+        from campus_store import today
+        from dify.apps import build_graphs
+
+        scope = {}
+        exec(build_graphs.CONTEXT_RESOLVE, scope)
+        result = scope["main"]('{"valid":true,"role":"student"}', 200)
+        self.assertTrue(result["context_valid"])
+        self.assertEqual(result["campus_day"], today().toordinal())
+
     def test_load_dsl_substitutes_this_deployments_libraries_and_binding(self):
         from dify.apps import build_graphs
         student = next(n for n in build_graphs.student_retrieval_graph()["nodes"] if n["id"] == "kr_student")

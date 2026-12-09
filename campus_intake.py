@@ -5,39 +5,54 @@ is; the information Agent decides what the material is — its source, category,
 and the teacher can correct any of that in the review ticket. Nothing here publishes material: the
 workflow opens a review ticket and a teacher decides it, so a teacher never needs the Studio.
 """
+import asyncio
 import json
 import logging
 import os
 import re
 import secrets
+from time import monotonic
 from hashlib import sha256
 from urllib.error import HTTPError, URLError
 from urllib.request import Request as UrlRequest, build_opener
 
 from fastapi import HTTPException
+import httpx
+
+import campus_material_review as review
+from campus_version_governance import comparison, ticket_decision
+from campus_version_payload import ticket_payload
 
 from campus_files import MAX_FILE, extract
 
 logger = logging.getLogger(__name__)
-MAX_REPLY = 512 * 1024
+MAX_REPLY = 12 * 1024 * 1024
 MAX_TEXT = 50000
-RUN_TIMEOUT = 300
+RUN_TIMEOUT = 110
+STOP_TIMEOUT = 4
+WORKFLOW_USER = "ssap-material-submit"
 # Route the platform serves a submitted original on; see demo.material_original.
 ORIGINAL_ROUTE = "/api/materials/originals/"
-VERSION_SUFFIX = re.compile(r"-v\d+$")
+VERSION_SUFFIX = re.compile(r"(?:[-_\s]v\s*\d+|[（(]v\s*\d+[）)]|第\s*\d+\s*版)$", re.I)
 KEY_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 
 
 class IntakeUnavailable(RuntimeError):
-    """The deployed information workflow could not be reached or did not finish."""
+    """The deployed information workflow could not be reached or failed operationally."""
 
 
-class IntakeRejected(IntakeUnavailable):
-    """The workflow ran and refused the material: the document needs changing, not the service."""
-
-    def __init__(self, run_id, reason):
+class IntakeRejected(RuntimeError):
+    def __init__(self, code, reason, run_id):
         super().__init__(reason)
+        self.code = code
         self.run_id = run_id
+
+
+class IntakeTimedOut(RuntimeError):
+    def __init__(self, run_id, metrics):
+        super().__init__("资料整理运行超时")
+        self.run_id = run_id
+        self.metrics = metrics
 
 
 def configured():
@@ -91,49 +106,92 @@ def next_version(day, used):
     return f"{day}-{index}"
 
 
-def refusal(error):
-    """The reason the deployed workflow recorded, without its traceback."""
-    for line in reversed(str(error or "").splitlines()):
-        if line.startswith("ValueError:"):
-            return line.partition(":")[2].strip()[:200]
-    return "资料未通过信息 Agent 的校验，请核对正文与来源后重试。"
+def failure(error, run_id, metrics):
+    message = str(error or "")
+    lower = message.lower()
+    if any(term in lower for term in ("timeout", "timed out", "max execution time", "maximum execution time",
+                                      "time limit", "执行超时", "execution exceeded")):
+        raise IntakeTimedOut(run_id, dict(metrics, timed_out=True))
+    for code in ("duplicate_material", "material_rejected"):
+        if code + ":" in message:
+            raise IntakeRejected(code, message.rsplit(code + ":", 1)[1].splitlines()[0].strip()[:200], run_id)
+    raise IntakeUnavailable("资料整理服务未能完成工作流")
 
 
-def run_workflow(intake):
-    """Run the deployed 资料入库审核 workflow once and return its receipt."""
-    payload = json.dumps({"inputs": {"intake": json.dumps(intake, ensure_ascii=False)},
-                          "response_mode": "blocking", "user": "ssap-material-submit"},
-                         ensure_ascii=False).encode()
-    request = UrlRequest(
-        os.getenv("DIFY_CHAT_BASE_URL", "").rstrip("/") + "/workflows/run", data=payload,
-        headers={"Authorization": "Bearer " + os.getenv("DIFY_INGEST_WORKFLOW_KEY", ""),
-                 "Content-Type": "application/json", "Accept": "application/json"},
-        method="POST",
-    )
-    try:
-        with build_opener().open(request, timeout=RUN_TIMEOUT) as response:
-            body = response.read(MAX_REPLY + 1)
-    except HTTPError as error:
-        error.close()
-        raise IntakeUnavailable(f"资料整理服务返回 HTTP {error.code}") from None
-    except (URLError, TimeoutError, OSError):
-        raise IntakeUnavailable("资料整理服务连接失败或超时") from None
-    if len(body) > MAX_REPLY:
-        raise IntakeUnavailable("资料整理服务返回超过大小限制")
-    try:
-        result = json.loads(body)
-        receipt = result["data"]
-        run_id = result.get("workflow_run_id") or receipt["id"]
-    except (ValueError, KeyError, TypeError):
-        raise IntakeUnavailable("资料整理服务返回的数据格式不正确") from None
-    if receipt.get("status") != "succeeded":
-        # The workflow refuses material it cannot verify; surface the reason it recorded rather than
-        # a generic service failure, so the teacher knows what to change.
-        raise IntakeRejected(run_id, refusal(receipt.get("error")))
-    outputs = receipt.get("outputs") or {}
-    if not isinstance(outputs.get("ticket_id"), str) or type(outputs.get("created")) is not bool:
-        raise IntakeUnavailable("资料整理服务返回的工单格式不正确")
-    return outputs["ticket_id"], outputs["created"], run_id
+def record_agent(metrics, event):
+    data = event.get("data") or {}
+    if event.get("event") != "node_finished" or data.get("node_id") != "ssap_material_information":
+        return
+    metadata = data.get("metadata") or data.get("execution_metadata") or {}
+    log = metadata.get("agent_log") or metadata.get("AGENT_LOG") or {}
+    backend = log.get("agent_backend") or metadata.get("agent_backend") or {}
+    usage = backend.get("usage") or {}
+    error = str(data.get("error") or backend.get("error") or "").lower()
+    metrics.update(rounds=usage.get("model_rounds"), llm_calls=usage.get("llm_calls"),
+                   limit_reached=any(term in error for term in ("request_limit", "request limit", "iteration limit",
+                                                                "max iterations", "usage limit")),
+                   timed_out="configured limit" in error and "seconds" in error)
+
+
+def run_workflow(intake, *, service_url=None, api_key=None):
+    return asyncio.run(stream_workflow(intake, service_url=service_url, api_key=api_key))
+
+
+async def stream_workflow(intake, *, service_url=None, api_key=None):
+    """Use an elapsed-time deadline, collect real Agent telemetry and stop abandoned work."""
+    base = (service_url or os.getenv("DIFY_CHAT_BASE_URL", "")).rstrip("/")
+    headers = {"Authorization": "Bearer " + (api_key or os.getenv("DIFY_INGEST_WORKFLOW_KEY", ""))}
+    payload = {"inputs": {"intake": json.dumps(intake, ensure_ascii=False)}, "response_mode": "streaming",
+               "user": WORKFLOW_USER}
+    started = monotonic()
+    task_id, run_id, total = "", "", 0
+    metrics = {}
+    async with httpx.AsyncClient(headers=headers, timeout=httpx.Timeout(RUN_TIMEOUT, connect=5),
+                                 trust_env=False) as client:
+        try:
+            async with asyncio.timeout(RUN_TIMEOUT):
+                async with client.stream("POST", base + "/workflows/run", json=payload,
+                                         headers={"Accept": "text/event-stream"}) as response:
+                    if response.status_code in (408, 504):
+                        raise IntakeTimedOut(run_id, {"timed_out": True, "elapsed_seconds": monotonic() - started})
+                    response.raise_for_status()
+                    async for line in response.aiter_lines():
+                        total += len(line.encode("utf-8"))
+                        if total > MAX_REPLY:
+                            raise IntakeUnavailable("资料整理服务返回超过大小限制")
+                        if not line.startswith("data:"):
+                            continue
+                        event = json.loads(line[5:])
+                        task_id = event.get("task_id") or task_id
+                        run_id = event.get("workflow_run_id") or run_id
+                        record_agent(metrics, event)
+                        if event.get("event") == "error":
+                            failure(event.get("message") or event.get("error"), run_id, metrics)
+                        if event.get("event") != "workflow_finished":
+                            continue
+                        receipt = event.get("data") or {}
+                        run_id = run_id or receipt.get("id") or ""
+                        metrics["elapsed_seconds"] = monotonic() - started
+                        if receipt.get("status") not in ("succeeded", "partial-succeeded", "partial_succeeded"):
+                            failure(receipt.get("error"), run_id, metrics)
+                        outputs = receipt.get("outputs") or {}
+                        if outputs.get("code") in ("duplicate_material", "material_rejected"):
+                            raise IntakeRejected(outputs["code"], str(outputs.get("message") or "资料未通过检查"), run_id)
+                        if not str(outputs.get("ticket_id", "")).isdigit() or type(outputs.get("created")) is not bool:
+                            raise IntakeUnavailable("资料整理服务返回的工单格式不正确")
+                        return outputs["ticket_id"], outputs["created"], run_id, review.RunMetrics.model_validate(metrics)
+                    raise IntakeUnavailable("资料整理服务提前关闭了响应")
+        except (TimeoutError, httpx.ReadTimeout) as error:
+            if task_id:
+                try:
+                    response = await client.post(base + f"/workflows/tasks/{task_id}/stop",
+                                                 json={"user": WORKFLOW_USER}, timeout=STOP_TIMEOUT)
+                    response.raise_for_status()
+                except httpx.HTTPError:
+                    logger.warning("Dify 未确认停止资料整理运行 %s", run_id)
+            raise IntakeTimedOut(run_id, dict(metrics, timed_out=True, elapsed_seconds=monotonic() - started)) from error
+        except (httpx.HTTPError, ValueError, TypeError, AttributeError) as error:
+            raise IntakeUnavailable("资料整理服务连接失败或返回格式无效") from error
 
 
 def read_upload(upload):
@@ -220,7 +278,7 @@ def submit(db, account_id, *, source_id, version, document, origin, upload=None,
            version_explicit=False):
     """Store the submitted original, then open a review ticket through the real workflow."""
     if not configured():
-        raise HTTPException(503, "未配置资料整理服务，请联系管理员完成 Dify 部署")
+        raise review.intake_error(503, "service_unreachable", "未配置资料整理服务", "请联系管理员")
     if upload is not None:
         filename, content, body = read_upload(upload)
     elif url:
@@ -269,15 +327,45 @@ def submit(db, account_id, *, source_id, version, document, origin, upload=None,
         "document_text": body,
         "is_synthetic": False,
     }
+    timed_out = False
     try:
-        ticket_id, created, run_id = run_workflow(intake)
+        ticket_id, created, run_id, metrics = run_workflow(intake)
     except IntakeRejected as rejection:
-        logger.info("资料提交被信息 Agent 退回，Dify 运行 %s：%s", rejection.run_id, rejection)
-        raise HTTPException(422, str(rejection)) from None
+        logger.info("资料提交被信息 Agent 退回，Dify 运行 %s，类别 %s", rejection.run_id, rejection.code)
+        duplicate = rejection.code == "duplicate_material"
+        raise review.intake_error(409 if duplicate else 422, rejection.code, str(rejection),
+                                  "请查看已有版本" if duplicate else "请按提示修改资料") from None
+    except IntakeTimedOut as timeout:
+        timed_out = True
+        run_id = timeout.run_id or f"timeout:{key}"
+        metrics = review.RunMetrics.model_validate(timeout.metrics)
+        source = review.registered_source(db, source_id, {"*"})
+        lookup = review.lookup_versions(db, source_id, document, source, body=body)
+        evidence = comparison(intake, lookup)
+        submission = review.Submission.model_validate(ticket_payload(
+            intake, ticket_decision(evidence, lookup["today"]), {}, run_id,
+            failure="信息 Agent 运行超时，请核对并补充资料字段",
+        ))
+        receipt = review.submit(db, submission, {"*"})
+        ticket_id, created = receipt["ticket_id"], receipt["created"]
     except IntakeUnavailable as error:
         logger.warning("资料提交提单失败：%s", error)
-        raise HTTPException(503, f"智能体整理未完成：{error}") from None
+        raise review.intake_error(503, "service_unreachable", str(error), "请联系管理员") from None
+    ticket = review.record_runtime(db, ticket_id, source_id, document, version, run_id, metrics)
+    if not ticket:
+        ticket = db.execute("""
+            SELECT extraction_ok FROM material_review_tickets WHERE id=%s AND source_id=%s AND document=%s AND version=%s
+        """, (ticket_id, source_id, document, version)).fetchone()
+    if not ticket:
+        raise review.intake_error(503, "service_unreachable", "无法核对工单回执", "请联系管理员")
+    if timed_out or metrics.timed_out:
+        db.commit()
+        raise HTTPException(504, {"code": "workflow_timeout", "message": "资料整理运行超时，已保留审核工单",
+                                  "suggestion": "请打开工单核对并补充资料。需要重新整理时可稍后重试。",
+                                  "ticket_id": ticket_id})
     db.execute("INSERT INTO campus_audit(action, target, operator) VALUES ('material-submit', %s, %s)",
                (f"{document}:{version}", str(account_id)))
     return {"ticket_id": ticket_id, "created": created, "run_id": run_id, "document": document,
-            "version": version, "original_key": key, "characters": len(body)}
+            "version": version, "original_key": key, "characters": len(body),
+            "code": "accepted" if ticket[0] else "extraction_incomplete",
+            "suggestion": "" if ticket[0] else "请打开工单核对并手动补充资料。"}

@@ -25,6 +25,9 @@ metadata_fields:
   - ssap_version_id
   - effective_on
   - expires_on
+metadata_numeric_fields:
+  - ssap_effective_day
+  - ssap_expires_day
 skills:
   - {name: policy-interpretation, path: dify/skills/policy-interpretation/SKILL.md}
   - {name: activity-info-extraction, path: dify/skills/activity-info-extraction/SKILL.md}
@@ -64,7 +67,7 @@ agents:
     enable_site: false
   info:
     name: 智汇学工-信息 Agent（自动部署）
-    description: 资料处理：来源核验、字段提取、元数据规范化、检索增强、质量审核、版本变化识别
+    description: 资料处理：依据代码节点提供的字段和版本证据核验来源、判断关系与影响、整理检索信息并提出审核建议
     role: 资料处理
     icon: "\U0001F4E5"
     prompt: info

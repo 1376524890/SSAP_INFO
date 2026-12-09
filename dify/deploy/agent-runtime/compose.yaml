@@ -1,0 +1,22 @@
+x-ssap-api: &ssap-api
+  image: ssap/dify-api:1.20.0
+  build:
+    context: ${SSAP_DIFY_RUNTIME_DIR:?Set SSAP_DIFY_RUNTIME_DIR to the absolute agent-runtime directory}
+    args:
+      DIFY_IMAGE: langgenius/dify-api:1.20.0
+      COMPONENT: api
+  environment:
+    HTTP_REQUEST_NODE_MAX_TEXT_SIZE: "12582912"
+
+services:
+  api: *ssap-api
+  worker: *ssap-api
+  agent_backend:
+    image: ssap/dify-agent-backend:1.20.0
+    build:
+      context: ${SSAP_DIFY_RUNTIME_DIR:?Set SSAP_DIFY_RUNTIME_DIR to the absolute agent-runtime directory}
+      args:
+        DIFY_IMAGE: langgenius/dify-agent-backend:1.20.0
+        COMPONENT: backend
+    environment:
+      SSAP_AGENT_MAX_ROUNDS: ${SSAP_AGENT_MAX_ROUNDS:-12}

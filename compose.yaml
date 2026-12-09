@@ -1,3 +1,13 @@
+x-index-environment: &index-environment
+  DIFY_KNOWLEDGE_BASE_URL: ${DIFY_KNOWLEDGE_BASE_URL:-}
+  DIFY_KNOWLEDGE_KEY: ${DIFY_KNOWLEDGE_KEY:-}
+  DIFY_DATASET_ID: ${DIFY_DATASET_ID:-}
+  SSAP_STUDENT_DEPLOYMENT: ${SSAP_STUDENT_DEPLOYMENT:-0}
+  DIFY_RERANK_PROVIDER: ${DIFY_RERANK_PROVIDER:-}
+  DIFY_RERANK_MODEL: ${DIFY_RERANK_MODEL:-}
+  DIFY_DATASETS: ${DIFY_DATASETS:-}
+  DATABASE_URL: postgresql://demo:local-demo@db/demo
+
 services:
   db:
     image: postgres:16-alpine
@@ -19,14 +29,8 @@ services:
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
       STUDENT_DEMO_PASSWORD: ${STUDENT_DEMO_PASSWORD:?请先运行 python3 scripts/init_accounts.py}
       TEACHER_DEMO_PASSWORD: ${TEACHER_DEMO_PASSWORD:?请先运行 python3 scripts/init_accounts.py}
-      DIFY_KNOWLEDGE_BASE_URL: ${DIFY_KNOWLEDGE_BASE_URL:-}
-      DIFY_KNOWLEDGE_KEY: ${DIFY_KNOWLEDGE_KEY:-}
-      DIFY_DATASET_ID: ${DIFY_DATASET_ID:-}
-      SSAP_STUDENT_DEPLOYMENT: ${SSAP_STUDENT_DEPLOYMENT:-0}
+      <<: *index-environment
       SSAP_SMOKE_DEPARTMENT: ${SSAP_SMOKE_DEPARTMENT:-信息学院}
-      DIFY_RERANK_PROVIDER: ${DIFY_RERANK_PROVIDER:-}
-      DIFY_RERANK_MODEL: ${DIFY_RERANK_MODEL:-}
-      DIFY_DATASETS: ${DIFY_DATASETS:-}
       DIFY_CHAT_BASE_URL: ${DIFY_CHAT_BASE_URL:-}
       DIFY_STUDENT_CHAT_KEY: ${DIFY_STUDENT_CHAT_KEY:-}
       DIFY_TEACHER_CHAT_KEY: ${DIFY_TEACHER_CHAT_KEY:-}
@@ -35,9 +39,10 @@ services:
       DIFY_INSIGHTS_TOKENS: ${DIFY_INSIGHTS_TOKENS:-}
       DIFY_INGEST_TOKENS: ${DIFY_INGEST_TOKENS:-}
       DIFY_INGEST_WORKFLOW_KEY: ${DIFY_INGEST_WORKFLOW_KEY:-}
+      SSAP_MATERIAL_DUPLICATE_SIMILARITY: ${SSAP_MATERIAL_DUPLICATE_SIMILARITY:-0.98}
+      SSAP_MATERIAL_RELATED_SIMILARITY: ${SSAP_MATERIAL_RELATED_SIMILARITY:-0.70}
       SSAP_PLATFORM_URL: ${SSAP_PLATFORM_URL:-}
       SSAP_HOST_GATEWAY: ${SSAP_HOST_GATEWAY:-}
-      DATABASE_URL: postgresql://demo:local-demo@db/demo
     ports:
       - "127.0.0.1:8080:8080"
     depends_on:
@@ -48,5 +53,12 @@ services:
       interval: 3s
       timeout: 3s
       retries: 30
+  validity-check:
+    profiles: ["maintenance"]
+    build: .
+    command: ["python", "-m", "campus_validity_migration"]
+    environment:
+      <<: *index-environment
+      DEMO_ACCOUNTS_ENABLED: "false"
 volumes:
   feedback:

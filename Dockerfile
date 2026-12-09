@@ -15,5 +15,6 @@ COPY dify/knowledge/fixtures dify/knowledge/fixtures
 COPY dify/apps dify/apps
 COPY dify/skills dify/skills
 COPY dify/deploy dify/deploy
+COPY dify/reports/ingest_runtime.py dify/reports/ingest_runtime.py
 COPY --from=client /build/dist static
 CMD ["uvicorn","demo:app","--host","0.0.0.0","--port","8080"]

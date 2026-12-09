@@ -159,7 +159,7 @@ workflow:
         desc: ''
         selected: false
         code_language: python3
-        code: "import json\n\ndef main(body: str, status_code: int) -> dict:\n    data = {}\n    try:\n        data = json.loads(body) if body and body.strip().startswith(\"{\") else {}\n    except Exception:\n        data = {}\n    if not isinstance(data, dict) or int(status_code or 0) != 200:\n        data = {}\n    role = data.get(\"role\")\n    department = str(data.get(\"department\") or \"\")\n    ok = int(status_code or 0) == 200 and data.get(\"valid\") is True and (\n        role == \"student\" or (role == \"teacher\" and bool(department))\n    )\n    return {\"department\": department if ok else \"\",\n            \"position\": str(data.get(\"position\") or \"\") if ok else \"\",\n            \"role\": role if ok else \"\", \"context_valid\": ok}\n"
+        code: "from datetime import datetime, timedelta, timezone\nimport json\n\ndef main(body: str, status_code: int) -> dict:\n    data = {}\n    try:\n        data = json.loads(body) if body and body.strip().startswith(\"{\") else {}\n    except Exception:\n        data = {}\n    if not isinstance(data, dict) or int(status_code or 0) != 200:\n        data = {}\n    role = data.get(\"role\")\n    department = str(data.get(\"department\") or \"\")\n    ok = int(status_code or 0) == 200 and data.get(\"valid\") is True and (\n        role == \"student\" or (role == \"teacher\" and bool(department))\n    )\n    return {\"department\": department if ok else \"\",\n            \"position\": str(data.get(\"position\") or \"\") if ok else \"\",\n            \"role\": role if ok else \"\", \"context_valid\": ok, \"campus_day\": datetime.now(timezone(timedelta(hours=8))).date().toordinal()}\n"
         variables:
         - variable: body
           value_selector:
@@ -178,6 +178,8 @@ workflow:
             type: string
           context_valid:
             type: boolean
+          campus_day:
+            type: number
     - id: route
       type: custom
       width: 244
@@ -278,6 +280,12 @@ workflow:
           - name: publish_status
             comparison_operator: is
             value: published
+          - name: ssap_effective_day
+            comparison_operator: ≤
+            value: '{{#scope.campus_day#}}'
+          - name: ssap_expires_day
+            comparison_operator: ≥
+            value: '{{#scope.campus_day#}}'
           - name: department
             comparison_operator: is
             value: '{{#scope.department#}}'
@@ -541,7 +549,7 @@ workflow:
         selected: false
         code_language: python3
         code: "import json\n\nTOOL_NAME = \"ssap_staff_material_retrieval\"\n\ndef main(body: str, status_code: int) -> dict:\n    try:\n        data = json.loads(body) if body and body.strip().startswith(\"{\") else {}\n    except Exception:\n        data = {}\n    code = int(status_code or 0)\n    out = {\"items\": [], \"count\": 0, \"tool_name\": TOOL_NAME, \"access\": \"granted\" if code == 200 else \"denied\",\n           \"rejected\": [], \"note\": \"\"}\n    if code != 200 or not isinstance(data, dict):\n        out[\"access\"] = \"error\"\n        out[\"note\"] = \"platform_authorize_failed: 平台未完成候选资料授权\"\n        return {\"items\": json.dumps(out, ensure_ascii=False), \"count\": 0}\n    authorized = data.get(\"authorized\") or []\n    # Keep the platform's real category; never overwrite it with the Agent's category guess.\n    out[\"items\"] = [{\"version_id\": str(a.get(\"version_id\")), \"title\": str(a.get(\"title\") or \"\")[:200],\n                     \"category\": str(a.get(\"\
-          category\") or \"\"), \"department\": str(a.get(\"department\") or \"\"),\n                     \"publisher\": str(a.get(\"publisher\") or \"\"), \"audience\": str(a.get(\"audience\") or \"\"),\n                     \"version\": str(a.get(\"version\") or \"\"), \"effective_on\": str(a.get(\"effective_on\") or \"\"),\n                     \"expires_on\": str(a.get(\"expires_on\") or \"\"), \"search_summary\": str(a.get(\"search_summary\") or \"\")[:400],\n                     \"content\": str(a.get(\"body\") or \"\")[:1500]} for a in authorized if isinstance(a, dict)]\n    out[\"count\"] = len(out[\"items\"])\n    out[\"rejected\"] = [str(x) for x in (data.get(\"rejected\") or [])]\n    return {\"items\": json.dumps(out, ensure_ascii=False), \"count\": out[\"count\"]}\n"
+          category\") or \"\"), \"department\": str(a.get(\"department\") or \"\"),\n                     \"publisher\": str(a.get(\"publisher\") or \"\"), \"audience\": str(a.get(\"audience\") or \"\"),\n                     \"version\": str(a.get(\"version\") or \"\"), \"effective_on\": str(a.get(\"effective_on\") or \"\"),\n                     \"expires_on\": str(a.get(\"expires_on\") or \"\"), \"superseded_versions\": a.get(\"superseded_versions\") or [],\n                     \"search_summary\": str(a.get(\"search_summary\") or \"\")[:400],\n                     \"content\": str(a.get(\"body\") or \"\")[:1500]} for a in authorized if isinstance(a, dict)]\n    out[\"count\"] = len(out[\"items\"])\n    out[\"rejected\"] = [str(x) for x in (data.get(\"rejected\") or [])]\n    return {\"items\": json.dumps(out, ensure_ascii=False), \"count\": out[\"count\"]}\n"
         variables:
         - variable: body
           value_selector:

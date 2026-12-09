@@ -2,10 +2,18 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import Icon from './Icon.vue'
 import { dateTime } from './api'
-import { decideReview, getReview, listReviews, ReviewError, type ReviewDecision, type ReviewRow, type ReviewStatus, type ReviewTicket } from './materialReview'
+import { decideReview, getReview, listReviews, ReviewError, type ReviewDecision, type ReviewRow, type ReviewStatus, type ReviewTicket, type ReviewUpdate, type MaterialRelation } from './materialReview'
 
 const label: Record<ReviewStatus, string> = {pending: '待审核', approved: '已同意', needs_edit: '已退回', rejected: '已拒绝'}
-const publication = {not_published: '未发布', indexing: '正在同步索引', published: '已发布并可检索', index_failed: '索引同步失败'}
+const publication = {not_published: '未发布', indexing: '正在同步索引', published: '已发布并可检索', index_failed: '索引同步失败', scheduled: '已安排定时生效'}
+const relationNames: Record<MaterialRelation, string> = {
+  new_material: '首次收录', new_version: '新版本', duplicate: '重复投递', supersede_pending: '新版本，待生效或已有待审版本',
+}
+const confidenceNames = {high: '高', medium: '中', low: '低'}
+const paragraphNames = {unchanged: '不变', added: '新增', removed: '删除', modified: '修改'}
+const categories = ['政策', '办事指引', '活动', '就业实习', '工作资料', '官方入口']
+const choices = [{id: 'student', text: '学生'}, {id: 'teacher', text: '教师'}, {id: 'all', text: '在校师生'}] as const
+const relations = ['new_material', 'new_version', 'supersede_pending'] as const
 const actions: {id: ReviewDecision; title: string}[] = [
   {id: 'approved', title: '同意入库'}, {id: 'needs_edit', title: '退回修改'}, {id: 'rejected', title: '拒绝入库'},
 ]
@@ -24,6 +32,22 @@ const decisionError = ref('')
 const result = ref('')
 const action = ref<ReviewDecision>()
 const note = ref('')
+const relation = ref<ReviewUpdate['relation'] | ''>('')
+const correctedDocument = ref('')
+const mode = ref<ReviewUpdate['publication_mode']>('immediate')
+const confirmed = ref(false)
+const effectiveOn = ref('')
+const category = ref('')
+const audience = ref<ReviewUpdate['audience']>()
+const activityAt = ref('')
+const locationText = ref('')
+const reviewTitle = ref('')
+const searchSummary = ref('')
+const keywords = ref('')
+const effective = computed(() => effectiveOn.value || ticket.value?.effective_on || '')
+const isFuture = computed(() => effective.value > new Date().toLocaleDateString('sv-SE', {timeZone: 'Asia/Shanghai'}))
+const currentVersion = computed(() => correctedDocument.value.trim() && correctedDocument.value.trim() !== ticket.value?.document
+  ? undefined : ticket.value?.current_version)
 let queueRequest: AbortController | undefined
 let detailRequest: AbortController | undefined
 let writeRequest: AbortController | undefined
@@ -77,6 +101,15 @@ function clearDetail(id = '') {
   loadingDetail.value = false
   action.value = undefined
   note.value = ''
+  relation.value = ''
+  correctedDocument.value = ''
+  mode.value = 'immediate'
+  confirmed.value = false
+  effectiveOn.value = ''
+  category.value = ''
+  audience.value = undefined
+  activityAt.value = locationText.value = ''
+  reviewTitle.value = searchSummary.value = keywords.value = ''
   detailError.value = decisionError.value = ''
   refreshRequired.value = false
 }
@@ -87,7 +120,21 @@ async function open(id: string) {
   loadingDetail.value = true
   try {
     const data = await getReview(id, controller.signal)
-    if (!controller.signal.aborted) ticket.value = data
+    if (!controller.signal.aborted) {
+      ticket.value = data
+      if (data.extraction_ok === false) {
+        effectiveOn.value = data.effective_on || ''
+        category.value = data.category
+        audience.value = choices.find(option => option.text === data.audience)?.id
+        locationText.value = data.location || ''
+        reviewTitle.value = data.title
+        searchSummary.value = data.search_summary || ''
+        keywords.value = (data.keywords || []).join('、')
+        if (data.activity_at) activityAt.value = new Date(data.activity_at).toLocaleString('sv-SE', {
+          timeZone: 'Asia/Shanghai', hourCycle: 'h23',
+        }).replace(' ', 'T').slice(0, 16)
+      }
+    }
   } catch (error) {
     if (!controller.signal.aborted) detailError.value = message(error)
   } finally {
@@ -98,15 +145,35 @@ async function submit() {
   const current = ticket.value
   const decision = action.value
   if (!current?.can_decide || current.status !== 'pending' || !decision || busy.value || refreshRequired.value) return
-  if (decision !== 'approved' && !note.value.trim()) {
-    decisionError.value = '退回或拒绝时，请填写具体原因。'
+  if ((decision !== 'approved' || relation.value) && !note.value.trim()) {
+    decisionError.value = '请填写审核意见或关系修正依据。'
     return
   }
   busy.value = true
   decisionError.value = ''
   const controller = writeRequest = new AbortController()
   try {
-    const updated = await decideReview(current, decision, note.value.trim(), controller.signal)
+    const update: ReviewUpdate = {publication_mode: isFuture.value ? mode.value : 'immediate',
+      expected_current_version: current.current_version?.id ?? ''}
+    if (relation.value) {
+      update.relation = relation.value
+      if (correctedDocument.value.trim()) update.corrected_document = correctedDocument.value.trim()
+    }
+    if (current.extraction_ok === false) {
+      update.confirm_incomplete = confirmed.value
+      update.effective_on = effectiveOn.value
+      update.category = category.value
+      update.audience = audience.value
+      update.title = reviewTitle.value.trim()
+      update.search_summary = searchSummary.value.trim()
+      update.keywords = keywords.value.split(/[、，,]/).map(word => word.trim()).filter(Boolean)
+      if (category.value === '活动') {
+        update.activity_at = activityAt.value ? activityAt.value + ':00+08:00' : undefined
+        update.location = locationText.value
+      }
+    }
+    const updated = await decideReview(current, decision, note.value.trim(), controller.signal,
+      decision === 'approved' ? update : undefined)
     if (controller.signal.aborted) return
     if (updated.id !== current.id || updated.status !== decision || updated.revision <= current.revision) {
       refreshRequired.value = true
@@ -127,7 +194,11 @@ async function submit() {
     busy.value = false
   }
 }
-onMounted(() => { void load() })
+onMounted(async () => {
+  await load()
+  const requested = new URLSearchParams(window.location.search).get('ticket')
+  if (requested && /^\d+$/.test(requested)) await open(requested)
+})
 onBeforeUnmount(() => { queueRequest?.abort(); detailRequest?.abort(); writeRequest?.abort() })
 </script>
 
@@ -166,20 +237,101 @@ onBeforeUnmount(() => { queueRequest?.abort(); detailRequest?.abort(); writeRequ
           <dt>资料来源</dt><dd>{{ ticket.source_name }} <a v-if="sourceLink" :href="sourceLink" target="_blank" rel="noopener noreferrer">打开原文 ↗</a></dd>
           <dt>适用对象</dt><dd>{{ ticket.audience || '待确认' }}</dd>
           <dt>有效期</dt><dd>{{ ticket.effective_on || '待确认' }}{{ ticket.expires_on ? ' 至 ' + ticket.expires_on : '' }}</dd>
-          <dt>版本变化</dt><dd>{{ ticket.version_note || '暂无说明' }}</dd>
+          <dt>资料编号及版本</dt><dd>{{ ticket.document }} · {{ ticket.version }}</dd>
+          <dt>比对版本</dt><dd>{{ ticket.version_note || '暂无说明' }}</dd>
+          <template v-if="ticket.version_evidence?.relation">
+            <dt>{{ ticket.version_evidence.relation_origin === 'agent' ? 'Agent 判定' : '代码初判' }}</dt>
+            <dd>{{ relationNames[ticket.version_evidence.relation] }}<template v-if="ticket.version_evidence.relation_confidence">
+              · 置信度{{ confidenceNames[ticket.version_evidence.relation_confidence] }}
+            </template></dd>
+          </template>
+          <template v-if="ticket.runtime_metrics">
+            <dt>运行记录</dt><dd>轮次数 {{ ticket.runtime_metrics.rounds ?? '未报告' }} · 模型调用 {{ ticket.runtime_metrics.llm_calls ?? '未报告' }} 次
+              <template v-if="ticket.runtime_metrics.elapsed_seconds != null"> · {{ ticket.runtime_metrics.elapsed_seconds.toFixed(1) }} 秒</template>
+              <template v-if="ticket.runtime_metrics.limit_reached"> · 达到轮次上限</template>
+              <template v-if="ticket.runtime_metrics.timed_out"> · 运行超时</template>
+            </dd>
+          </template>
         </dl>
         <section class="review-evidence"><h3>信息 Agent 摘要</h3><p class="preserve">{{ ticket.summary || '暂无摘要' }}</p>
           <template v-if="ticket.quality_flags.length"><h3>需核对</h3><ul><li v-for="(flag, i) in ticket.quality_flags" :key="i">{{ flag }}</li></ul></template>
+        </section>
+        <section v-if="ticket.version_evidence?.relation" class="review-evidence">
+          <h3>代码计算的版本变化</h3>
+          <p v-if="ticket.version_evidence.relation_reason" class="preserve">{{ ticket.version_evidence.relation_reason }}</p>
+          <p v-if="ticket.version_evidence.effective_conflict?.present" class="review-message">
+            {{ ticket.version_evidence.effective_conflict.reasons.join('、') }}
+          </p>
+          <details v-for="change in ticket.version_evidence.changes" :key="change.field" class="review-source">
+            <summary>相对 {{ ticket.version_evidence.compared_version }}：{{ change.field }}
+              {{ change.before || '未提供' }} → {{ change.after || '未提供' }}<template v-if="change.impact === 'high'">（影响高）</template>
+            </summary>
+            <dl class="ticket-meta"><dt>旧版原文</dt><dd class="preserve">{{ change.old_evidence || '未提供' }}</dd>
+              <dt>新版原文</dt><dd class="preserve">{{ change.new_evidence || '未提供' }}</dd></dl>
+          </details>
+          <details v-if="ticket.version_evidence.compared_version && ticket.version_evidence.paragraphs?.length" class="review-source">
+            <summary>查看正文段落比对</summary>
+            <details v-for="(part, index) in ticket.version_evidence.paragraphs" :key="index" class="review-source">
+              <summary>{{ paragraphNames[part.kind] }} · {{ Math.max(part.old.length, part.new.length) }} 段</summary>
+              <p v-if="part.old.length" class="preserve">{{ part.old.join('\n') }}</p>
+              <p v-if="part.new.length" class="preserve">{{ part.new.join('\n') }}</p>
+            </details>
+          </details>
+          <details v-if="ticket.version_evidence.scores?.length" class="review-source">
+            <summary>查看相似度与匹配字段</summary>
+            <ul><li v-for="score in ticket.version_evidence.scores" :key="score.version_id">
+              {{ score.document }} · {{ score.version }} · 正文 {{ (score.body * 100).toFixed(1) }}% · 标题 {{ (score.title * 100).toFixed(1) }}%
+              <template v-if="score.number != null"> · 文号{{ score.number ? '相同' : '不同' }}</template>
+              <template v-if="score.hash_equal"> · 正文哈希一致</template>
+              <template v-if="score.matched_fields?.length"> · 字段一致 {{ score.matched_fields.join('、') }}</template>
+              <template v-if="score.changed_fields?.length"> · 字段变化 {{ score.changed_fields.join('、') }}</template>
+            </li></ul>
+          </details>
         </section>
         <details class="review-source"><summary>展开资料正文</summary><p class="preserve">{{ ticket.document_text || '暂无提取正文，请核对原文。' }}</p></details>
         <form v-if="ticket.can_decide && ticket.status === 'pending'" class="review-form" @submit.prevent="submit">
           <fieldset :disabled="busy || refreshRequired">
             <legend>审核决定</legend>
             <div class="review-decisions"><label v-for="choice in actions" :key="choice.id"><input v-model="action" type="radio" name="decision" :value="choice.id"> {{ choice.title }}</label></div>
-            <label class="review-note">审核意见 <span>{{ action && action !== 'approved' ? '（必填）' : '（选填）' }}</span>
+            <template v-if="action === 'approved'">
+              <div class="review-fields">
+                <label>修正资料关系
+                  <select v-model="relation"><option value="">沿用 Agent 判定</option>
+                    <option v-for="item in relations" :key="item" :value="item">{{ relationNames[item] }}</option>
+                  </select>
+                </label>
+                <label v-if="relation">目标资料编号
+                  <input v-model="correctedDocument" maxlength="64" pattern="[a-z0-9][a-z0-9_-]{0,63}" :placeholder="ticket.document">
+                </label>
+              </div>
+              <div v-if="ticket.extraction_ok === false" class="review-fields">
+                <label>资料标题 <input v-model="reviewTitle" maxlength="180" required></label>
+                <label>生效日期 <input v-model="effectiveOn" type="date" required></label>
+                <label>资料类别 <select v-model="category" required><option v-for="item in categories" :key="item">{{ item }}</option></select></label>
+                <label>适用对象 <select v-model="audience" required><option v-for="item in choices" :key="item.id" :value="item.id">{{ item.text }}</option></select></label>
+                <template v-if="category === '活动'">
+                  <label>开始时间（北京时间） <input v-model="activityAt" type="datetime-local" required></label>
+                  <label>活动地点 <input v-model="locationText" maxlength="300" required></label>
+                </template>
+                <label>检索摘要 <textarea v-model="searchSummary" maxlength="400" rows="2"></textarea></label>
+                <label>检索关键词 <input v-model="keywords" placeholder="以顿号分隔" required></label>
+                <label><input v-model="confirmed" type="checkbox" required> 已核对并补充整理不完整的资料</label>
+              </div>
+              <label v-if="isFuture" class="review-note">生效方式
+                <select v-model="mode" required><option value="immediate" disabled>请选择</option><option value="scheduled">定时生效（{{ effective }}）</option></select>
+              </label>
+              <p v-if="currentVersion" class="review-message">
+                {{ isFuture ? `截至 ${effective} 生效切换前，版本 ${currentVersion.version} 按原有效期继续提供检索。` : '' }}
+                同意后，新版本生效并完成索引验证时，版本 {{ currentVersion.version }} 将不再被学生检索到。
+              </p>
+              <p v-else-if="correctedDocument.trim() && relation !== 'new_material'" class="review-message">
+                新版本生效并完成索引验证时，目标资料的现行版本将停止供学生检索。
+              </p>
+            </template>
+            <label class="review-note">审核意见 <span>{{ action && (action !== 'approved' || relation) ? '（必填）' : '（选填）' }}</span>
               <textarea v-model="note" rows="3" maxlength="2000" placeholder="写明需要核对或修改的内容"></textarea>
             </label>
-            <button class="button" type="submit" :disabled="!action">{{ busy ? '提交中…' : '确认提交' }}</button>
+            <button class="button" type="submit" :disabled="!action || (action === 'approved' && isFuture && mode !== 'scheduled')">{{ busy ? '提交中…' : '确认提交' }}</button>
           </fieldset>
           <p v-if="decisionError" class="review-message" role="alert">{{ decisionError }}</p>
           <button v-if="refreshRequired" class="button secondary" type="button" @click="open(selectedId)">刷新工单状态</button>
@@ -188,6 +340,8 @@ onBeforeUnmount(() => { queueRequest?.abort(); detailRequest?.abort(); writeRequ
         <section v-else class="review-evidence">
           <h3>处理结果</h3>
           <p>{{ label[ticket.status] }} · {{ publication[ticket.publication_status] }}</p>
+          <p v-if="ticket.reviewer_relation">教师修正为{{ relationNames[ticket.reviewer_relation.relation] }} · 资料 {{ ticket.reviewer_relation.document }}
+            <template v-if="ticket.reviewer_relation.compared_version"> · 目标版本 {{ ticket.reviewer_relation.compared_version }}</template></p>
           <p v-if="ticket.reviewer_note" class="preserve">{{ ticket.reviewer_note }}</p>
           <button v-if="ticket.status === 'approved'" class="button secondary" type="button"
                   @click="open(selectedId)">刷新发布状态</button>
@@ -220,6 +374,9 @@ onBeforeUnmount(() => { queueRequest?.abort(); detailRequest?.abort(); writeRequ
 .review-source summary { cursor:pointer; font-weight:650; color:#244e76; }
 .review-form fieldset { min-inline-size:0; border:0; margin:12px 0 0; padding:0; }
 .review-form legend { font-weight:700; font-size:.9rem; }
+.review-fields { display:flex; gap:10px; flex-wrap:wrap; margin:10px 0; }
+.review-fields label { display:grid; gap:4px; }
+.review-fields select,.review-fields input,.review-note select { max-width:100%; padding:6px; }
 .review-decisions { display:flex; flex-wrap:wrap; gap:6px; margin:7px 0; }
 .review-decisions label { display:inline-flex; align-items:center; gap:3px; font-size:.85rem; padding:6px 8px; background:#f3f7fc; border-radius:6px; }
 .review-note { display:grid; gap:4px; font-size:.83rem; margin:9px 0; }.review-note textarea { width:100%; resize:vertical; }
