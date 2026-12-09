@@ -217,7 +217,6 @@ class Deployment:
         self.agents = {}         # logical key -> {binding, snapshot}
         self.apps = {}           # logical key -> app id
         self.tools = {}          # logical key -> workflow tool provider record
-        self._reviewer = ""      # workspace reviewer contact id for Human Input
 
     def save(self):
         save_private(self.state_path, self.state)
@@ -446,10 +445,6 @@ class Deployment:
         for variable in workflow.get("environment_variables") or []:
             if variable["name"] in env:
                 variable["value"] = env[variable["name"]]
-        text = json.dumps(dsl, ensure_ascii=False)
-        if "__REVIEWER_CONTACT__" in text:
-            text = text.replace("__REVIEWER_CONTACT__", self.reviewer_contact())
-            dsl = json.loads(text)
         return dsl
 
     def application(self, kind, binding=None, env=None):
@@ -603,22 +598,6 @@ class Deployment:
                              "skill_ids": skill_ids, "tools": [t["tool_name"] for t in tools]}
         return self.agents[slug]
 
-    def reviewer_contact(self):
-        """The workspace contact that receives Human Input review requests.
-
-        Read from the target workspace, never committed. A contact whose subject is the
-        workspace account authenticates through the console, so review works without an
-        email channel; ``all_workspace_contacts`` would need one for every member.
-        """
-        if self._reviewer:
-            return self._reviewer
-        contacts = self.request("GET", "/workspaces/current/human-input/v2/contacts?page=1&limit=50")
-        items = contacts.get("data") or contacts.get("items") or []
-        if not items:
-            raise DeploymentError("工作区没有可用的 Human Input 审核联系人，请先在 Dify 中创建")
-        self._reviewer = str(items[0].get("id") or items[0].get("contact_id"))
-        return self._reviewer
-
     # ------------------------------------------------------------------ webhook path
     def webhook_path(self, app_id):
         """The in-cluster callback path of the scheduled-insights Webhook, and the schedule enabled.
@@ -676,7 +655,11 @@ class Deployment:
             self.agent(slug)
         print("Roster Agent 就绪：student / staff / info / insights", flush=True)
         # 7. Apps that embed an Agent node.
-        self.application("ingest-review", binding=self.agents["info"], env=env)
+        ingest_token = self.state.setdefault("ingest_token", secrets.token_urlsafe(32))
+        self.save()
+        ingest_app = self.application("ingest-review", binding=self.agents["info"],
+                                      env=dict(env, SSAP_INGEST_TOKEN=ingest_token))
+        self.api_key("ingest-workflow", f"/apps/{ingest_app}/api-keys", {}, revision=ingest_app)
         self.application("student-qa", binding=self.agents["student"], env=env)
         self.application("staff-assistant", binding=self.agents["staff"], env=env)
         # 6. Scheduled insights fans out to its own webhook: publish once, read the webhook path,
@@ -800,6 +783,9 @@ def main():
             if args.report:
                 save_private(args.report, deployment.report())
             env.update(platform_env)
+            env["DIFY_INGEST_TOKENS"] = ",".join(filter(None, [
+                variables.get("DIFY_INGEST_TOKENS", ""), f"{state['ingest_token']}:*",
+            ]))
             # Keep any operator-configured department tokens; add this deployment's workspace token.
             env["DIFY_INSIGHTS_TOKENS"] = ",".join(filter(None, [
                 entry.strip() for entry in variables.get("DIFY_INSIGHTS_TOKENS", "").split(",")

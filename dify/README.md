@@ -14,7 +14,7 @@
 | `topic-analysis.app.yaml` | 专题研判工具，绑定态势研判 Agent，发布为 `topic_insights_analysis` |
 | `student-qa.app.yaml` | 学生问答 Chatflow，绑定学生问答 Agent |
 | `staff-assistant.app.yaml` | 教师问答 Chatflow，绑定教师问答 Agent |
-| `ingest-review.app.yaml` | 资料入库审核，绑定信息 Agent，检查人工审核接收人 |
+| `ingest-review.app.yaml` | 整理资料并建立平台审核工单，绑定信息 Agent |
 | `scheduled-insights.app.yaml` | 定期态势研判，绑定态势研判 Agent，检查定时触发器 |
 
 教师与研判 Agent 在仓库绑定表中尚无实际 ID，导入后在工作室选择目标 Agent。学生与信息 Agent 引用的是原 QA 工作空间 ID，跨工作空间导入时重新绑定。四个 Agent 的系统提示词见 [Agent 配置](apps/agent-prompts.md)，七个可上传 Skill 位于 `skills/*.skill`。在 Dify 配置 `deepseek-flash`、嵌入模型 `bge-m3` 和排序模型 `bge-reranker-base`。
@@ -50,7 +50,7 @@ git pull && ./start.sh
 
 部署脚本先确认工作区、版本与模型，再准备四个学生知识库和四个 Skill，发布检索工具和学生 Agent，绑定并发布学生 Chatflow。应用、Agent、知识库、Skill 及 Key 的部署记录保存在私有 JSON 旁边的 `*.state.json`。升级保留这份记录；重复启动复用远端对象和 Key。工作区已有的全局知识库 Key 或其他授权范围的 Key 不会影响初始化。已有一个仅绑定本次四个知识库的 Key 时，脚本使用私有部署记录中的原凭据。同名 Skill 的已发布内容一致时直接复用；内容不同或尚未发布时，学生端使用 `ssap-student-` 开头的独立 Skill。检测到其他同名资源冲突或工作室草稿外部修改时暂停并报告。启动流程不删除旧对象。
 
-平台启动后自动发布两份合成资料并等待索引，再验证学生端实际工具调用、两项答复和引用附件。脚本遇到任何阶段失败时返回非零状态。教师、入库与定期研判的 DSL 仍可按上述方式导入；自动部署的验收范围为学生端。未设置 `DIFY_DEPLOY_CONFIG` 时沿用现有平台启动配置。
+平台启动后自动发布两份合成资料并等待索引，再验证学生端实际工具调用、两项答复和引用附件。脚本遇到任何阶段失败时返回非零状态。部署同时发布资料整理工作流；自动启动验收仍覆盖学生端。资料审核的部署和操作见 [教师资料审核联调说明](../docs/teacher-material-review-contract.md)。未设置 `DIFY_DEPLOY_CONFIG` 时沿用现有平台启动配置。
 
 ## 生成和核对 DSL
 

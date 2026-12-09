@@ -33,6 +33,7 @@ services:
       DIFY_STUDENT_CHAT_APP_ID: ${DIFY_STUDENT_CHAT_APP_ID:-}
       DIFY_TEACHER_CHAT_APP_ID: ${DIFY_TEACHER_CHAT_APP_ID:-}
       DIFY_INSIGHTS_TOKENS: ${DIFY_INSIGHTS_TOKENS:-}
+      DIFY_INGEST_TOKENS: ${DIFY_INGEST_TOKENS:-}
       DATABASE_URL: postgresql://demo:local-demo@db/demo
     ports:
       - "127.0.0.1:8080:8080"

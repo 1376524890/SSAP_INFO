@@ -2,7 +2,6 @@ import asyncio
 import json
 import logging
 import os
-import time
 from contextlib import asynccontextmanager
 from secrets import compare_digest
 from uuid import UUID
@@ -14,10 +13,11 @@ import campus_context
 import campus_dify_chat
 import campus_files
 import campus_indexing
+import campus_material_review as material_review
 import campus_history
 import campus_insights
 import campus_store
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Path, Query, Request, Response
 from fastapi.responses import FileResponse, RedirectResponse
 import identity
 from fastapi.staticfiles import StaticFiles
@@ -31,6 +31,7 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(app):
     app.state.dify_insights_tokens = configured_insights_tokens()
+    app.state.dify_ingest_tokens = configured_insights_tokens("DIFY_INGEST_TOKENS")
     knowledge = campus_dify.configuration()
     app.state.knowledge = knowledge
     if knowledge and not (knowledge.provider and knowledge.model):
@@ -350,13 +351,13 @@ def ask_via_dify(item, request, user, question):
 
 
 
-def configured_insights_tokens():
-    entries = (entry.strip() for entry in os.getenv("DIFY_INSIGHTS_TOKENS", "").split(","))
+def configured_insights_tokens(variable="DIFY_INSIGHTS_TOKENS"):
+    entries = (entry.strip() for entry in os.getenv(variable, "").split(","))
     tokens = []
     for entry in filter(None, entries):
         token, separator, department = entry.partition(":")
         if not separator or not token or not department:
-            raise ValueError("DIFY_INSIGHTS_TOKENS 须按 token:院系 配置")
+            raise ValueError(f"{variable} 须按 token:院系 配置")
         tokens.append((token.encode(), department))
     return tuple(tokens)
 
@@ -531,130 +532,76 @@ def dify_insights(request: Request, department: str = "", request_context_id: st
         }
 
 
+def ingest_scopes(request):
+    scheme, _, token = request.headers.get("Authorization", "").partition(" ")
+    scopes = {scope for secret, scope in request.app.state.dify_ingest_tokens
+              if scheme.lower() == "bearer" and token and compare_digest(secret, token.encode())}
+    if not scopes:
+        raise HTTPException(401, "无效的资料整理服务凭据")
+    return scopes
+
+
 @app.get("/api/dify/ingest/check")
-def dify_ingest_check(request: Request, source_id: str = "", request_context_id: str = ""):
-    """Duplicate and version-change check for the ingest Workflow, before the Agent runs.
-
-    Returns the registered source, the current published version (if any) and a
-    duplicate verdict based on identical title + body hash. Read-only.
-    """
-    scopes = _dify_scopes(request)
-    if not source_id:
-        raise HTTPException(422, "source_id 必填")
+def dify_ingest_check(request: Request, source_id: str = Query(min_length=1, max_length=64),
+                      document: str = Query(pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$"),
+                      version: str = Query(min_length=1, max_length=60)):
+    scopes = ingest_scopes(request)
     with connect() as db:
-        if request_context_id:
-            scope = campus_context.resolve(db, context_id=request_context_id, app="ingest", token_scopes=scopes)
-            if not scope.get("valid"):
-                raise HTTPException(403, "请求上下文无效")
-        source = db.execute("SELECT key, name, kind, department, active FROM campus_sources WHERE key=%s", (source_id,)).fetchone()
-        if not source:
-            raise HTTPException(404, "来源未登记")
-        published = db.execute("""
-            SELECT v.id, v.title, v.version, v.effective_on, v.category, md5(v.body) AS body_hash
-            FROM campus_versions v JOIN campus_documents d ON v.document = d.key
-            WHERE d.source = %s AND v.state = 'published' ORDER BY v.effective_on DESC, v.id DESC
-        """, (source_id,)).fetchall()
-        pending = db.execute("""
-            SELECT v.id, v.title, v.version FROM campus_versions v JOIN campus_documents d ON v.document = d.key
-            WHERE d.source = %s AND v.state = 'pending'
-        """, (source_id,)).fetchall()
-        return {
-            "source": {"key": source[0], "name": source[1], "kind": source[2], "department": source[3], "active": source[4]},
-            "published": [{"version_id": r[0], "title": r[1], "version": r[2], "effective_on": r[3].isoformat() if r[3] else "",
-                           "category": r[4], "body_hash": r[5]} for r in published],
-            "pending": [{"version_id": r[0], "title": r[1], "version": r[2]} for r in pending],
-            "has_published": bool(published),
-            "is_duplicate": False,
-            "version_changed": bool(published),
-            "note": "is_duplicate 需结合提交正文哈希比对；平台在保存审核结果时再次校验",
-        }
+        name, kind, owner, homepage, department, _ = material_review.registered_source(db, source_id, scopes)
+        known = db.execute("""
+            SELECT v.version, v.title, v.effective_on, md5(v.body) AS body_hash
+            FROM campus_versions v JOIN campus_documents d ON d.key=v.document
+            WHERE d.source=%s AND v.document=%s AND v.state='published'
+            ORDER BY v.id DESC LIMIT 1
+        """, (source_id, document)).fetchone()
+        ticket = db.execute("""
+            SELECT id, version FROM material_review_tickets
+            WHERE source_id=%s AND document=%s ORDER BY (version=%s) DESC, id DESC LIMIT 1
+        """, (source_id, document, version)).fetchone()
+    return {
+        "source": {"name": name, "kind": kind, "owner": owner, "homepage": homepage, "department": department},
+        "published": dict(zip(("version", "title", "effective_on", "body_hash"), known)) if known else None,
+        "existing_ticket": {"id": str(ticket[0]), "version": ticket[1]} if ticket else None,
+    }
 
 
-class IngestReviewRecord(BaseModel):
-    """Review outcome the ingest Workflow posts back after Human Input.
-
-    The decision is final only because a reviewer pressed a button in Dify; the
-    platform still re-validates the recorded fields, writes the audit row and
-    only an ``approved`` decision stages a version for publication.
-    """
-    source_id: str = Field(min_length=1, max_length=64)
-    dify_run_id: str = Field(default="", max_length=64)
-    decision: str = Field(pattern=r"^(approved|needs_edit|rejected)$")
-    reviewer_note: str = Field(default="", max_length=2000)
-    problems: list[str] = Field(default_factory=list, max_length=40)
-    quality_flags: list[str] = Field(default_factory=list, max_length=40)
-    source_verification: str = Field(default="", max_length=400)
-    extraction_notes: str = Field(default="", max_length=1000)
-    category: str = Field(default="", max_length=32)
-    title: str = Field(default="", max_length=180)
-    summary: str = Field(default="", max_length=400)
-    search_summary: str = Field(default="", max_length=400)
-    keywords: list[str] = Field(default_factory=list, max_length=20)
-    aliases: list[str] = Field(default_factory=list, max_length=20)
-    entities: list[dict] = Field(default_factory=list, max_length=40)
-    extraction_confidence: str = Field(default="", pattern=r"^(high|medium|low)?$")
-    department: str = Field(default="", max_length=120)
-    audience: str = Field(default="", max_length=32)
-    effective_on: str = Field(default="", max_length=10)
-    expires_on: str = Field(default="", max_length=10)
-    is_synthetic: bool = False
-    is_duplicate: bool = False
-    has_version_change: bool = False
-    document_text: str = Field(default="", max_length=50000)
+@app.post("/api/dify/ingest/tickets")
+def dify_ingest_ticket(item: material_review.Submission, request: Request):
+    scopes = ingest_scopes(request)
+    with connect() as db:
+        return material_review.submit(db, item, scopes)
 
 
-@app.post("/api/dify/ingest/review")
-def dify_ingest_review(item: IngestReviewRecord, request: Request, user=Depends(teacher)):
-    """Save the human review decision of an ingest run and stage approved material.
+@app.post("/api/dify/ingest/review", status_code=410)
+def legacy_dify_ingest_review():
+    raise HTTPException(410, "请在智汇学工工作资料库处理审核工单")
 
-    Called by the teacher account through the platform (session cookie), never by
-    Dify itself: the Dify Human Input node records the reviewer's Dify identity,
-    and the platform identity system re-checks that a teacher is signed in here.
-    An ``approved`` decision stages the version with the Agent-proposed
-    ``search_summary`` / keywords; rejected material never reaches the knowledge
-    base. Publication itself still goes through ``campus_operations.publish`` so
-    indexing and version retirement stay consistent.
-    """
+
+@app.get("/api/staff/material-reviews")
+def staff_material_review_queue(request: Request, status: material_review.Status = "pending",
+                                limit: int = Query(30, ge=1, le=100),
+                                cursor: int | None = Query(None, ge=1, le=material_review.MAX_ID),
+                                user=Depends(teacher)):
     with connect() as db:
         locked_session(db, request, user)
-        campus_store.profile(db, user, insights=False)
-        source = db.execute("SELECT active, department FROM campus_sources WHERE key=%s", (item.source_id,)).fetchone()
-        if not source or not source[0]:
-            raise HTTPException(404, "来源未登记或已停用")
-        if item.decision == "approved" and (item.is_duplicate or not item.title or not item.category):
-            raise HTTPException(422, "资料重复或缺少标题、类别，不能批准入库")
-        db.execute("""
-            INSERT INTO ingest_reviews(source_id, dify_run_id, decision, reviewer_note, problems, quality_flags,
-                source_verification, extraction_notes, category, title, summary, keywords, department, audience,
-                effective_on, expires_on, is_synthetic, is_duplicate, has_version_change, reviewed_by)
-            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id
-        """, (item.source_id, item.dify_run_id, item.decision, item.reviewer_note, item.problems, item.quality_flags,
-              item.source_verification, item.extraction_notes, item.category, item.title, item.summary, item.keywords,
-              item.department, item.audience, item.effective_on, item.expires_on, item.is_synthetic, item.is_duplicate,
-              item.has_version_change, user["account_id"]))
-        review_id = db.fetchone()[0]
-        db.execute("INSERT INTO campus_audit(action, target, operator) VALUES ('ingest_review', %s, %s)",
-                   (json.dumps({"source_id": item.source_id, "decision": item.decision, "review": review_id,
-                                "run_id": item.dify_run_id}, ensure_ascii=False), str(user["account_id"])))
-        if item.decision != "approved" or not item.document_text.strip():
-            return {"review_id": review_id, "staged": False, "decision": item.decision}
-        import campus_operations
-        category = item.category if item.category in ("政策", "办事指引", "活动", "就业实习", "工作资料", "官方入口") else ""
-        if not category:
-            raise HTTPException(422, "类别不在平台枚举内")
-        material = campus_operations.Material(
-            document="ingest-" + review_id.__str__(), source=item.source_id,
-            version=time.strftime("v%Y%m%d%H%M%S"), title=item.title[:180], category=category,
-            keywords=item.keywords or [item.title[:40]], publisher=item.department or source[1] or "平台登记",
-            audience=item.audience or "在校师生", department=item.department or source[1] or "",
-            audience_roles=["teacher"] if category == "工作资料" else ["student", "teacher"],
-            body=item.document_text, effective_on=item.effective_on or campus_store.today().isoformat(),
-            expires_on=item.expires_on or None, search_summary=item.search_summary, aliases=item.aliases,
-            entities=item.entities, extraction_confidence=item.extraction_confidence,
-        )
-        campus_operations.stage(db, material)
-        return {"review_id": review_id, "staged": True, "document": material.document, "version": material.version,
-                "decision": item.decision}
+        return material_review.list_tickets(db, user["account_id"], status, limit, cursor)
+
+
+@app.get("/api/staff/material-reviews/{ticket_id}")
+def staff_material_review_detail(request: Request, ticket_id: int = Path(ge=1, le=material_review.MAX_ID),
+                                 user=Depends(teacher)):
+    with connect() as db:
+        locked_session(db, request, user)
+        return material_review.detail(db, user["account_id"], ticket_id, request.app.state.knowledge)
+
+
+@app.post("/api/staff/material-reviews/{ticket_id}/decision")
+def staff_material_review_decision(item: material_review.Decision, request: Request,
+                                   ticket_id: int = Path(ge=1, le=material_review.MAX_ID), user=Depends(teacher)):
+    material_review.check_origin(request)
+    with connect() as db:
+        locked_session(db, request, user)
+        return material_review.decide(db, user["account_id"], ticket_id, item, request.app.state.knowledge)
 
 
 class InsightDraft(BaseModel):

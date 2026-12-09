@@ -12,7 +12,7 @@ Dify 是 AI 调度中心：问题分类、参数提取、向量检索、重排�
 | FastAPI | 登录认证、身份空间、院系岗位权限、会话归属映射、资料版本与审核发布、个人业务状态授权查询、统计匿名化、Dify API 安全代理、**最终引用与权限复核**、审计记录 | 分类、检索、重排、生成、Agent 循环 |
 | PostgreSQL | 账号、权限、会话（含 Dify conversation 映射）、资料版本、来源、审核记录、匿名统计事件 | 知识向量 |
 | Dify Chatflow | 学生问答、教师问答：多轮对话上下文、分类、检索、生成 | 身份、授权、资料发布 |
-| Dify Workflow | 定时态势研判、资料入库审核（含 Human Input） | 直接写知识库、直接发布 |
+| Dify Workflow | 定时态势研判、资料整理和提单 | 直接写知识库、直接发布 |
 | Dify Agent | 校园信息整理与审核建议（受控内部任务） | 对外服务 |
 | Dify Knowledge Base | 5 个分类知识库，元数据过滤，hybrid + rerank | 平台授权判定 |
 
@@ -35,7 +35,7 @@ Dify 是 AI 调度中心：问题分类、参数提取、向量检索、重排�
 | 智汇学工-学生复杂问题 Agent | Agent (roster) + 4 Skills + 1 Workflow Tool | Chatflow `agent` 节点的任务与 `sub_questions` | text（JSON：answer / status / pending_fields / evidence_refs） | `01a2500b` |
 | 智汇学工-教师工作助手 | Chatflow (advanced-chat) | `sys.query` | answer + status / citations / metrics / evidence | `6c0acf4e` |
 | 智汇学工-定期态势研判 | Workflow，schedule + webhook trigger | 平台匿名统计（HTTP） | report_md / trends / to_verify / suggestions / metrics_used | `df1653ab` |
-| 智汇学工-资料入库审核 | Workflow，webhook trigger + Human Input v2 | document_text / source_id | decision / reviewer_note / 元数据建议 | `6f31a960` |
+| 智汇学工-资料入库审核 | Workflow，受控 Service API | intake JSON | ticket_id / created | `6f31a960` |
 | 智汇学工-校园信息 Agent | Agent (roster) + 7 Skills + 5 KB | 资料正文（内部） | 整理 / 核验 / 审核建议 | `01a24fc3` |
 
 知识库（Classic，bge-m3 + bge-reranker-base，hybrid_search，top_k 8）：学校政策、校园活动、校园办事、就业实习、教师工作资料。每库 10 个元数据字段：`source_id` `document_id` `version_id` `department` `audience` `role` `effective_on` `expires_on` `publish_status` `ssap_version`。
@@ -134,15 +134,11 @@ QC 四类：policy（检索政策库）、staff（检索教师工作资料，元
 
 ## 7. 资料入库审核 Workflow
 
-Webhook（平台提交 `document_text` + `source_id`）→ Parameter Extractor（10 个入库字段）→ Code 字段校验（必填 / 日期格式 / 摘要长度 / 敏感信息）→ If-Else → Human Input v2（表单 + 三动作：同意入库 / 需修改 / 不通过，3 天超时，发给 workspace contacts）→ Code 归一结论 → Output。
-
-**边界**：只输出审核建议。平台消费输出后写 PostgreSQL 审核记录，通过后才索引和发布。Dify 不直接写知识库。
+平台通过 Dify Service API 提交资料 → 工作流核验登记来源及版本 → 信息 Agent 整理 → 工作流校验资料质量 → 平台保存待审核工单 → Dify 返回工单编号。教师在工作资料库提交决定。平台授权、登记决定并在索引成功后发布。
 
 ## 8. 校园信息 Agent
 
-Agent roster 实例，Agent Soul 配置：受控 system_prompt、7 个 Skill（`dify/skills/`）、5 个知识库绑定（hybrid + rerank）。策略插件 `langgenius/agent@0.0.52`（FunctionCalling / ReAct）。
-
-`enable_api: false`，`enable_site: false`。仅供内部资料管理员在受控任务中使用；不向学生或教师开放。
+信息 Agent 绑定来源核验、版本变化检查、质量检查、检索信息补充、元数据规范化五个 Skill。输入包含登记来源、已有版本和正文，输出结构化审核材料。平台通过独立的工作流凭据调用，教师和学生在平台使用业务功能。
 
 ## 9. 身份标识与 Key
 
@@ -152,6 +148,7 @@ Agent roster 实例，Agent Soul 配置：受控 system_prompt、7 个 Skill（`
 | `DIFY_STUDENT_CHAT_KEY` / `DIFY_TEACHER_CHAT_KEY` | 两个 Chatflow 的 API Key（Studio 手动创建） |
 | `DIFY_STUDENT_CHAT_APP_ID` / `DIFY_TEACHER_CHAT_APP_ID` | 逻辑应用标识，换 Key 不换值 |
 | `DIFY_INSIGHTS_TOKENS` | Dify 调平台统计接口的 token，`token:院系` 限院系 |
+| `DIFY_INGEST_TOKENS` | Dify 调平台来源查询和资料建单接口的独立凭据 |
 | `DIFY_KNOWLEDGE_BASE_URL` / `_KEY` / `DIFY_DATASET_ID` | 平台发布 → 索引同步链路 |
 
 **没有本地 AI 回退**：缺少 Chat 配置时问答返回 `unavailable`。分类、检索、生成只在 Dify 里做。

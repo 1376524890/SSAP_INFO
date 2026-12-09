@@ -224,3 +224,37 @@ CREATE INDEX IF NOT EXISTS dify_tool_invocations_context
     ON dify_tool_invocations(request_context_hash, invoked_at);
 CREATE INDEX IF NOT EXISTS dify_tool_invocations_run
     ON dify_tool_invocations(parent_workflow_run_id);
+
+CREATE TABLE IF NOT EXISTS material_review_grants (
+    account_id bigint NOT NULL REFERENCES accounts(id),
+    department text NOT NULL DEFAULT '',
+    position text NOT NULL DEFAULT '',
+    PRIMARY KEY (account_id, department, position),
+    CHECK (department <> '' OR position = '')
+);
+
+CREATE TABLE IF NOT EXISTS material_review_tickets (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    source_id text NOT NULL REFERENCES campus_sources(key),
+    document text NOT NULL,
+    version text NOT NULL,
+    material jsonb NOT NULL,
+    payload_hash text NOT NULL,
+    run_id text NOT NULL,
+    summary text NOT NULL,
+    quality_flags text[] NOT NULL,
+    version_note text NOT NULL,
+    is_synthetic boolean NOT NULL,
+    status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','needs_edit','rejected')),
+    revision integer NOT NULL DEFAULT 1,
+    submitted_at timestamptz NOT NULL DEFAULT now(),
+    reviewed_at timestamptz,
+    reviewed_by bigint REFERENCES accounts(id),
+    reviewer_note text,
+    version_id bigint UNIQUE REFERENCES campus_versions(id),
+    index_requested boolean NOT NULL DEFAULT false,
+    UNIQUE (document, version),
+    CHECK ((status = 'approved') = (version_id IS NOT NULL)),
+    CHECK (NOT index_requested OR version_id IS NOT NULL)
+);
+CREATE INDEX IF NOT EXISTS material_review_queue ON material_review_tickets(submitted_at DESC, id DESC);

@@ -1,6 +1,6 @@
 # 教师端资料审核联调
 
-入口：教师工作台 → 工作资料库 → 待审核（`/staff/materials?view=review`）。本次交付 Vue 页面和 API 客户端，后端路由**尚未实现**，不改变 PR #12 现有的 Dify DSL、鉴权、部署或数据库。未接入时页面会说明，不注入演示工单、不模拟提交成功。页面不保存 Dify 凭据、不链接 Studio。
+入口为教师工作台 → 工作资料库 → 待审核（`/staff/materials?view=review`）。页面使用智汇学工会话。Dify 工作流整理资料并提交工单，教师在平台提交审核决定。
 
 ## 平台接口
 
@@ -16,18 +16,30 @@
 
 401 会话过期；403 不具备权限；404 工单不可见或不存在；409 版本过期或已被处理；422 审核输入无效。会话、权限、记录归属、审批状态和修订号在同一事务锁内核对，校验同源请求并防止重复审核。不要采信浏览器提交的资料正文、院系、来源、Agent 结论或审阅人标识。
 
-## 后端本地 Agent：接入顺序
+## 部署、授权与提单
 
-1. 从本前端分支继续开发。复用 PR #12 的资料准备、来源去重及审计能力；将原来 Dify Human Input 暂停之前的输出改为 Dify 调用平台内部工单创建接口。按稳定资料版本/运行标识幂等创建，保留来源、校验结果、版本差异和运行 ID。平台验证服务身份与资料来源。Dify 完成整理即结束，不等待 Studio 人工输入；凭据与跟踪数据不下发浏览器。
-2. 实现列表、详情和决策。授权教师在平台提交，同意后原子登记审批记录并进入既有发布流程；退回或拒绝保留意见且不发布。待审批或被拒版本不可检索。不要让浏览器直接调用现有 `POST /api/dify/ingest/review`：它不是工单状态机，也不提供详情/并发控制。
-3. 将审核状态与发布/索引状态分开：`not_published`、`indexing`、`published`、`index_failed`。只有正式发布且同步成功才返回 published；失败可由平台后台重试，不重复创建版本。若学校要求审批与发布分权，由另有权限的老师在 WebUI 发布，补平台入口；不要把待发布任务留给 Studio。生产启用这条替代链路后，旧 Human Input 不再是用户操作步骤。
-4. 用一份标记为合成的资料做验收：Agent 提单 → 教师 WebUI 看到待审 → 退回/拒绝不会进入检索；用新版本再提并审批 → 核对发布及索引状态 → 学生问答确认只能引用有权查看的已发布版本并可打开原文。再测跨院系读写 403/404、双人审批 409、索引错误和重复投递。全程不用 Studio 完成业务操作；Studio 可选看 Trace。若基线 CI 仍报 `No module named 'yaml'`，补测试容器依赖，不跳过原回归。
+1. 在隔离环境配置 `DIFY_DEPLOY_CONFIG`，执行 `./start.sh`。部署脚本发布信息 Agent 和资料整理 Workflow，在私有部署状态文件保存工作流 API Key。Dify 回调使用独立的 `SSAP_INGEST_TOKEN`，平台端读取 `DIFY_INGEST_TOKENS`。格式为 `token:院系`；`token:*` 允许工作区处理已登记的全校来源。
+2. 使用平台运维命令为教师授权。指定 `--department` 限制院系，再指定 `--position` 可限制岗位。省略两项表示全校审核。权限变更记录执行人的审计标识。
+
+   ```bash
+   docker compose exec -T app python campus_operations.py --operator QA grant-material-review teacher01 --department 信息学院
+   ```
+
+3. 使用既有 `register-source` 命令登记合成资料的来源。准备一个 JSON 文件，填写 `source_id`、`document`、`version`、`source_url`、`document_text`。合成资料填写 `"is_synthetic": true`；活动还须提交 `activity_at`、`location`，可填写 `activity_end_at`。如资料仅允许指定岗位查阅，填写 `position`。原文路径须位于登记的来源域名下。资料正文由采集方提供并保留在工单中。
+4. 执行 `.venv/bin/python scripts/submit_material_review.py --config "$DIFY_DEPLOY_CONFIG" "$INTAKE_JSON"`。命令调用部署后的 Dify Workflow，成功时输出工单编号、创建标记和运行 ID。工作流查询已登记来源和已发布版本，调用信息 Agent 整理，校验结果，再通过 `POST /api/dify/ingest/tickets` 建立工单。旧 `POST /api/dify/ingest/review` 返回 410，历史记录留存。
+5. 同一资料和版本以原文和登记信息验证重复提交。相同投递返回已有编号；原文、来源或其他受控输入发生变化时返回冲突。退回后使用同一资料编号和新的版本编号再提交。
+
+## 审核与索引验证
+
+教师在平台同意、退回或拒绝。通过后在同一个数据库事务登记决定、审计记录及待发布的资料版本。索引服务从该记录接手，在匹配的知识库中同步并验证检索，再把版本切换为已发布。新版本完成前，原有效版本继续可用。未配置匹配的知识库或索引出错时，详情显示索引同步失败；修复配置或服务后，平台恢复同步。教师可以在工单详情刷新发布状态。退回或拒绝保留意见，不写入待发布资料表。
+
+`tests/teacher-review-live.spec.cjs` 通过真实平台接口和 PostgreSQL 创建测试工单，经 Chromium 操作退回和同意，并验证缺少索引配置时不能发布。真实 Dify 验收需使用独立工作区，验证连续两次部署、真实 Agent 提单、同意后发布、拒绝和退回不检索、两位教师同时审核、跨院系工单权限、索引中断后恢复，以及学生问答引用和原文访问。使用独有关键词、有效的测试来源 URL 和能打开的合成原文；记录工单 ID、Dify 运行 ID、版本 ID 与索引状态。
 
 ## 看板数据
 
 现用 `GET /api/staff/insights`，不新增统计接口。同期图取本期已展示事件数，且仅在后端提供 `change` 时用 `count - change` 显示可比的上周同期；空值不是 0。「展示占比」分母是当前窗口纳入展示的事件总数，不是人数、不含隐藏小样本。跨周折线留在「周报与趋势」，不连缺失点。
 
-## 仅前端回归
+## 历史前端用例
 
 前端构建或预览启动后，设置 `SSAP_UI_URL` 为本地 URL，从仓库根运行：
 `npx playwright test tests/teacher-review-ui.spec.cjs --workers=1`。

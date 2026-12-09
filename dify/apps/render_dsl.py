@@ -38,6 +38,12 @@ def render(key, bindings=None):
     meta = {"name": name, "mode": mode, "icon": icon, "icon_background": background,
             "description": name + "（Agent 调度联调）", "env_vars": STAFF_ENV_VARS if mode == "workflow" else []}
     entry = (bindings or {}).get(binding_key)
+    if key == "ingest-review":
+        meta["env_vars"] = [
+            STAFF_ENV_VARS[0],
+            {"name": "SSAP_INGEST_TOKEN", "value_type": "secret", "value": "",
+             "description": "平台资料整理服务凭据"},
+        ]
     graph = builder(entry) if binding_key else builder()
     for node in graph["nodes"]:
         data = node["data"]

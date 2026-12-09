@@ -185,7 +185,13 @@ onBeforeUnmount(() => { queueRequest?.abort(); detailRequest?.abort(); writeRequ
           <button v-if="refreshRequired" class="button secondary" type="button" @click="open(selectedId)">刷新工单状态</button>
         </form>
         <p v-else-if="ticket.status === 'pending'" class="review-message" role="status">当前工单仅可查看。</p>
-        <section v-else class="review-evidence"><h3>处理结果</h3><p>{{ label[ticket.status] }} · {{ publication[ticket.publication_status] }}</p><p v-if="ticket.reviewer_note" class="preserve">{{ ticket.reviewer_note }}</p></section>
+        <section v-else class="review-evidence">
+          <h3>处理结果</h3>
+          <p>{{ label[ticket.status] }} · {{ publication[ticket.publication_status] }}</p>
+          <p v-if="ticket.reviewer_note" class="preserve">{{ ticket.reviewer_note }}</p>
+          <button v-if="ticket.status === 'approved'" class="button secondary" type="button"
+                  @click="open(selectedId)">刷新发布状态</button>
+        </section>
       </template>
       <div v-else class="review-empty"><Icon name="guide" /><h2>审核详情</h2><p>从左侧选择工单，查看来源、正文和审阅建议。</p></div>
     </article>

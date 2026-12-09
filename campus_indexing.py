@@ -6,7 +6,7 @@ from psycopg import OperationalError
 from psycopg.rows import dict_row
 
 from campus_dify import DIFY_ERRORS, INDEXABLE, INDEX_LOCK, KnowledgeError, matched_segments
-from campus_operations import activate_version, audit
+from campus_operations import activate_version, audit, queue_index
 from campus_store import today
 from identity import connect
 
@@ -20,10 +20,39 @@ def wanted(job):
             )))
 
 
+def queue_approved_review(db, knowledge, categories):
+    """Recover pending publication requests after startup or a configuration change."""
+    with db.transaction():
+        ticket = db.execute("""
+            SELECT t.id, t.version_id, t.document, t.version, t.reviewed_by, v.category
+            FROM material_review_tickets t JOIN campus_versions v ON v.id=t.version_id
+            JOIN campus_sources s ON s.key=t.source_id
+            WHERE NOT t.index_requested AND v.state='pending' AND s.active
+              AND v.category=ANY(%s) AND v.effective_on<=%s AND (v.expires_on IS NULL OR v.expires_on>=%s)
+              AND NOT EXISTS (SELECT 1 FROM material_review_tickets newer
+                  WHERE newer.document=t.document AND newer.id>t.id AND newer.status='approved')
+            ORDER BY t.reviewed_at,t.id LIMIT 1
+        """, (categories, today(), today())).fetchone()
+        if not ticket:
+            return
+        ticket_id, version_id, document, version, reviewer, category = ticket
+        db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 318622))", (document,))
+        db.execute("SELECT 1 FROM campus_documents WHERE key=%s FOR UPDATE", (document,))
+        if not db.execute("""
+            UPDATE material_review_tickets t SET index_requested=true
+            WHERE t.id=%s AND NOT t.index_requested AND NOT EXISTS (
+                SELECT 1 FROM material_review_tickets newer
+                WHERE newer.document=t.document AND newer.id>t.id AND newer.status='approved')
+        """, (ticket_id,)).rowcount:
+            return
+        queue_index(db, knowledge.dataset_for(category), version_id, document, version, str(reviewer))
+
+
 def next_job(db, knowledge):
     """Register every published, currently valid version in its category's dataset, then take one due job."""
     categories = [category for category in INDEXABLE if knowledge.manages(category)]
     datasets = sorted({knowledge.dataset_for(category) for category in categories})
+    queue_approved_review(db, knowledge, categories)
     for category in categories:
         dataset = knowledge.dataset_for(category)
         db.execute("""
