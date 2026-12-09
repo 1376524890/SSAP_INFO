@@ -296,6 +296,7 @@ test('真实问答事件按同意入库、去重，教师在看板和 Agent 查�
   await expect(teacher.getByText('按事件计数，按来源分别去重。', {exact: false})).toBeVisible()
   await teacher.getByRole('navigation').getByRole('link', {name: '周报与趋势'}).click()
   await expect(teacher.getByRole('heading', {name: '最近四个统计周'})).toBeVisible()
+  await teacher.getByLabel('趋势议题').selectOption('total')
   const periods = teacher.getByRole('term').filter({hasText: /\d\d-\d\d/})
   await expect(periods).toHaveCount(4)
   await expect(teacher.locator('.trend-periods')).toContainText('10 个事件')

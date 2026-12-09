@@ -184,8 +184,8 @@ test('工作资料库：手机选中即到正文、可回列表，子页状态�
 const reportsUrl = (process.env.SSAP_UI_PREVIEW_URL || base) + '/staff/reports'
 const reportTopic = (topic, count, work) => ({topic,count,work,change:null,unanswered:null,sources:[]})
 const reportGrid = {threshold:5, definitions:[['学生问答','共性议题','按来源去重']], reports:[
-  {start:'2026-12-07',end:'2026-12-09',total:24,topics:[reportTopic('实习就业',16,'核对实习证明的适用范围与办理入口。'),reportTopic('学生服务',8,'梳理预约办理的常见问题。')]},
-  {start:'2026-11-30',end:'2026-12-06',total:18,topics:[reportTopic('学生服务',18,'复查上周业务处理指引。')]},
+  {start:'2026-12-07',end:'2026-12-09',total:29,topics:[reportTopic('实习就业',16,'核对实习证明的适用范围与办理入口。'),reportTopic('学生服务',8,'梳理预约办理的常见问题。'),reportTopic('校园活动',5,'核对活动报名入口。')]},
+  {start:'2026-11-30',end:'2026-12-06',total:28,topics:[reportTopic('学生服务',18,'复查上周业务处理指引。'),reportTopic('实习就业',10,'梳理往期办理材料。')]},
   {start:'2026-11-23',end:'2026-11-29',total:0,topics:[]},
   {start:'2026-11-16',end:'2026-11-22',total:11,topics:[reportTopic('学生服务',11,'整理常见咨询主题。')]},
 ]}
@@ -207,21 +207,40 @@ test('周报与趋势：跨周图为首屏、过滤与简报切换相互独立',
     await expect(brief).toBeVisible()
     expect((await plot.boundingBox()).y).toBeLessThan((await brief.boundingBox()).y)
     expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
-    const values = page.locator('.trend-periods dd')
-    await expect(values).toHaveText(['11 个事件','暂无可展示','18 个事件','24 个事件'])
+    const legend = page.getByRole('group',{name:'显示或隐藏议题'})
+    await expect(legend.getByRole('button')).toHaveCount(3)
+    const marks = await legend.locator('.legend-mark').evaluateAll(elements=>
+      elements.map(element=>[getComputedStyle(element).borderTopColor,element.dataset.point].join(':')))
+    expect(new Set(marks).size).toBe(3)
     if(process.env.SSAP_UI_PREVIEW_URL && [390,1440].includes(width)){
-      await page.screenshot({path:'/tmp/ssap-trends-'+width+'.png'})
+      await page.screenshot({path:'/tmp/ssap-multi-'+width+'.png'})
     }
-    await page.getByLabel('趋势议题').selectOption('实习就业')
-    await expect(values).toHaveText(['暂无可展示','暂无可展示','暂无可展示','16 个事件'])
+    await page.getByText('查看各周数值',{exact:true}).click()
+    const table = page.getByRole('region',{name:'各议题每周事件数'})
+    await expect(table.getByRole('row').filter({hasText:'实习就业'}).getByRole('cell')).toHaveText(['暂无可展示','暂无可展示','10 个事件','16 个事件'])
+    const toggle = legend.getByRole('button',{name:'学生服务'})
+    await toggle.click()
+    await expect(toggle).toHaveAttribute('aria-pressed','false')
+    await expect(table.getByRole('rowheader',{name:'学生服务'})).toHaveCount(0)
+    await toggle.press('Space')
+    await expect(table.getByRole('rowheader',{name:'学生服务'})).toBeVisible()
+    for (const item of ['学生服务','实习就业','校园活动']) await legend.getByRole('button',{name:item}).click()
+    await expect(page.getByText('已隐藏所有议题，请点击上方图例重新显示。')).toBeVisible()
+    await legend.getByRole('button',{name:'校园活动'}).click()
+    await expect(plot).toBeVisible()
     await expect(page.getByText('当前仅一期有可展示数据，暂不比较趋势。')).toBeVisible()
+    const values = page.locator('.trend-periods dd')
+    await page.getByLabel('趋势议题').selectOption('total')
+    await expect(values).toHaveText(['11 个事件','暂无可展示','28 个事件','29 个事件'])
+    await page.getByLabel('趋势议题').selectOption({label:'实习就业'})
+    await expect(values).toHaveText(['暂无可展示','暂无可展示','10 个事件','16 个事件'])
     await expect(brief).toBeVisible()
     await page.getByRole('button',{name:/2026-11-30 起/}).click()
     const historical = page.getByRole('heading',{name:'历史工作参考'})
     await expect(historical).toBeVisible()
     if(width<=850) await expect(historical).toBeFocused()
     await expect(page.getByText('复查上周业务处理指引。')).toBeVisible()
-    await expect(page.getByLabel('趋势议题')).toHaveValue('实习就业')
+    await expect(page.getByLabel('趋势议题')).toHaveValue('topic:实习就业')
   }
   await page.goto(reportsUrl+'?view=method#statistical-method')
   await expect(page.getByRole('columnheader',{name:'来源类型'})).toBeVisible()

@@ -75,6 +75,7 @@ async function selectReport(index: number) {
   reportBrief.value?.scrollIntoView({block: 'start'})
 }
 const topicFilter = ref('')
+const trendView = ref('topics')
 const activeReport = computed(() => insights.value?.reports[period.value])
 const selectedTopic = computed(() => activeReport.value?.topics.find(topic => topic.topic === params.get('name')))
 const preview = computed(() => topicFilter.value
@@ -107,8 +108,6 @@ const timeRange = (report: {start: string; end: string}) => report.start + ' 至
 const formatChange = (topic: Topic) => topic.change === null ? '暂无可比数据' : topic.change > 0 ? '+' + topic.change : String(topic.change)
 const chartReports = computed(() => [...(insights.value?.reports ?? [])].reverse())
 const labels = computed(() => chartReports.value.map(report => report.start.slice(5)))
-const values = computed(() => chartReports.value.map(report =>
-  topicFilter.value ? report.topics.find(topic => topic.topic === topicFilter.value)?.count ?? null : report.total || null))
 const visibleTopics = computed(() => [...(activeReport.value?.topics ?? [])].sort((a, b) => b.count - a.count))
 const comparison = computed(() => {
   const item = preview.value
@@ -121,6 +120,15 @@ const comparison = computed(() => {
 const comparisonMax = computed(() => Math.max(1, ...comparison.value.map(bar => bar.value ?? 0)))
 const share = (count: number) => activeReport.value?.total ? count / activeReport.value.total * 100 : 0
 const topicOptions = computed(() => [...new Set(insights.value?.reports.flatMap(report => report.topics.map(topic => topic.topic)))])
+const trendSeries = computed(() => {
+  if (trendView.value === 'total') {
+    return [{name: '全部议题合计', style: 0, values: chartReports.value.map(report => report.total || null)}]
+  }
+  return [...topicOptions.value].sort((a, b) => a.localeCompare(b, 'zh-CN'))
+    .map((name, style) => ({name, style, values: chartReports.value.map(report =>
+      report.topics.find(topic => topic.topic === name)?.count ?? null)}))
+    .filter(item => trendView.value === 'topics' || trendView.value === 'topic:' + item.name)
+})
 const detailUrl = (name: string) => route('/staff/topic', {name})
 const askUrl = (q: string) => route('/staff/ask', {q})
 
@@ -291,7 +299,7 @@ onMounted(async () => {
           <header class="report-chart-header">
             <div><p class="eyebrow">跨周观察 · {{ profile.department || '当前授权范围' }}</p><h2 id="report-chart-title">最近四个统计周</h2></div>
             <label v-if="insights && chartReports.length" class="report-filter" for="weekly-topic">
-              <span>趋势议题</span><select id="weekly-topic" v-model="topicFilter"><option value="">全部议题</option><option v-for="name in topicOptions" :key="name">{{ name }}</option></select>
+              <span>趋势议题</span><select id="weekly-topic" v-model="trendView"><option value="topics">按议题对比</option><option value="total">全部议题合计</option><option v-for="name in topicOptions" :key="name" :value="'topic:' + name">{{ name }}</option></select>
             </label>
           </header>
           <template v-if="error">
@@ -304,7 +312,7 @@ onMounted(async () => {
           </template>
           <template v-else>
             <p class="trend-subtitle">单位：事件。未达到门槛的周期留空，不当作零；本周为截至统计日的累计。</p>
-            <Trend v-if="values.some(value => value !== null)" :labels="labels" :values="values" />
+            <Trend v-if="trendSeries.some(item => item.values.some(value => value !== null))" :key="trendView" :labels="labels" :series="trendSeries" />
             <div v-else class="empty-trend"><div class="empty-trend-plot" aria-hidden="true"></div><p class="empty-trend-label" role="status">{{ chartReports.length ? '暂无可展示的周趋势。' : '当前没有可显示的统计周期。' }}</p></div>
           </template>
         </section>
@@ -647,7 +655,7 @@ onMounted(async () => {
 .report-filter { display: flex; align-items: center; gap: 6px; font-size: .81rem; color: #405f79; min-width: 0; }
 .report-filter select { width: min(10rem, 47vw); font-size: .84rem; }
 .report-chart .trend-subtitle { margin: 8px 0 0; font-size: .82rem; }
-.report-chart :deep(.trend) { width: 100%; min-width: 0; overflow: hidden; height: clamp(178px, 27dvh, 274px); }
+.report-chart :deep(.trend) { width: 100%; min-width: 0; overflow: hidden; height: clamp(185px, 28dvh, 285px); }
 .report-chart :deep(.trend-periods) { gap: 7px; }
 .report-chart :deep(.trend-periods > div) { display: grid; gap: 3px; padding: 8px 10px; background: #f4f7fb; }
 .report-chart :deep(.trend-periods > div:last-child) { background: #e9f1fb; box-shadow: inset 0 2px #7ca4d0; }
