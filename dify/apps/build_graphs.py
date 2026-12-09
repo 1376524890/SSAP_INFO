@@ -1450,7 +1450,7 @@ INFO_AGENT_TASK = (
     "待入库资料：\n来源 URL：{{#trigger_webhook.source_url#}}\n"
     "登记的来源名称：{{#trigger_webhook.source_name#}}\n"
     "平台已有版本：{{#trigger_webhook.existing_versions#}}\n"
-    "平台查重结果：{{#dedupe.lookup#}}\n"
+    "平台查重结果：{{#dedupe_norm.lookup#}}\n"
     "平台建议标题：{{#trigger_webhook.proposed_title#}}\n"
     "正文（平台已预提取，可能为空）：{{#trigger_webhook.document_text#}}\n\n"
     "按照你的工作方法处理这份资料。正文为空或明显不完整时调用「网页抓取工具」重新获取（url=来源 URL）；"
@@ -1542,12 +1542,17 @@ def ingest_review_graph(agent_binding=None):
                                  {"variable": "summary", "value_selector": A("summary")},
                                  {"variable": "quality_flags", "value_selector": A("quality_flags")},
                                  {"variable": "extraction_ok", "value_selector": A("extraction_ok")},
-                                 {"variable": "is_duplicate", "value_selector": ["dedupe_norm", "is_duplicate"]}],
+                                 {"variable": "is_duplicate", "value_selector": ["dedupe_norm", "is_duplicate"]},
+                                 {"variable": "search_summary", "value_selector": A("search_summary")},
+                                 {"variable": "keywords", "value_selector": A("keywords")},
+                                 {"variable": "extraction_confidence", "value_selector": A("extraction_confidence")}],
                       outputs={"valid": {"type": "boolean"}, "problems": {"type": "array[string]"}, "problem_count": {"type": "number"},
                                "decision_hint": {"type": "string"}}))
-    # Only one inbound edge is needed to schedule validate after the Agent branch
-    # settles; the aggregator outputs carry whichever branch executed.
-    edges.append(edge("agg_summary", "validate", stype="variable-aggregator", dtype="code"))
+    # Every aggregator the validate node reads must be scheduled before it. Dify executes a
+    # node once its *own* inbound edges settle, so a single edge leaves the others free to run
+    # late and the Code node then sees empty values.
+    for o in INFO_DECLARED_OUTPUTS:
+        edges.append(edge(f"agg_{o['name']}", "validate", stype="variable-aggregator", dtype="code"))
 
     # Human review: every submission reaches the reviewer; validation problems and the
     # Agent's quality flags are shown in the form. The reviewer makes the final call.
@@ -1556,9 +1561,12 @@ def ingest_review_graph(agent_binding=None):
         "position": {"x": 1800, "y": 300}, "positionAbsolute": {"x": 1800, "y": 300},
         "sourcePosition": "right", "targetPosition": "left", "selected": False,
         "data": {"type": "human-input", "title": "人工审核", "desc": "", "selected": False, "version": "2",
-                 "recipients_spec": [{"type": "all_workspace_contacts"}],
+                 # One named reviewer contact: it authenticates through the console
+                 # (SubmissionAuthType.CONSOLE), so review works without an email channel.
+                 "recipients_spec": [{"type": "initiator"},
+                                     {"type": "contact", "contact_id": "__REVIEWER_CONTACT__"}],
                  "message_template": {"subject": "【智汇学工】资料入库审核：{{#agg_title.output#}}",
-                                      "body": "请审核以下资料是否可进入平台正式发布流程。\n\n标题：{{#agg_title.output#}}\n类别：{{#agg_category.output#}}\n院系：{{#agg_department.output#}}\n生效：{{#agg_effective_on.output#}}\n\n摘要：{{#agg_summary.output#}}\n\n质量问题：{{#validate.problems#}}\n\n正文见下方表单。"},
+                                      "body": "请审核以下资料是否可进入平台正式发布流程。\n\n标题：{{#agg_title.output#}}\n类别：{{#agg_category.output#}}\n院系：{{#agg_department.output#}}\n生效：{{#agg_effective_on.output#}}\n\n摘要：{{#agg_summary.output#}}\n\n质量问题：{{#validate.problems#}}\n\n审核并提交：{{#url#}}"},
                  "form_content": "## 待审核资料\n\n**来源**：{{#trigger_webhook.source_url#}}（{{#trigger_webhook.source_name#}}）\n**来源核验**：{{#agg_source_verification.output#}}\n**提取说明**：{{#agg_extraction_notes.output#}}\n\n**标题**：{{#agg_title.output#}}\n**类别**：{{#agg_category.output#}}\n**发布院系**：{{#agg_department.output#}}\n**适用对象**：{{#agg_audience.output#}}\n**生效日期**：{{#agg_effective_on.output#}}\n**失效日期**：{{#agg_expires_on.output#}}\n**摘要**：{{#agg_summary.output#}}\n**检索摘要**：{{#agg_search_summary.output#}}\n**关键词**：{{#agg_keywords.output#}}\n**提取置信度**：{{#agg_extraction_confidence.output#}}\n\n### 平台查重与版本\n{{#dedupe_norm.lookup#}}\n\n### 质量问题（信息 Agent）\n{{#agg_quality_flags.output#}}\n\n### 字段校验\n{{#validate.problems#}}\n\n### 资料正文\n{{#trigger_webhook.document_text#}}\n\n> 本审核结果为平台发布前的建议，正式发布仍需平台登记审核记录。",
                  "inputs": [
                      {"type": "paragraph", "output_variable_name": "reviewer_note", "default": {"type": "constant", "value": ""}},

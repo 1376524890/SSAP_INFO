@@ -218,7 +218,7 @@ workflow:
 
           平台已有版本：{{#trigger_webhook.existing_versions#}}
 
-          平台查重结果：{{#dedupe.lookup#}}
+          平台查重结果：{{#dedupe_norm.lookup#}}
 
           平台建议标题：{{#trigger_webhook.proposed_title#}}
 
@@ -1110,6 +1110,18 @@ workflow:
           value_selector:
           - dedupe_norm
           - is_duplicate
+        - variable: search_summary
+          value_selector:
+          - agg_search_summary
+          - output
+        - variable: keywords
+          value_selector:
+          - agg_keywords
+          - output
+        - variable: extraction_confidence
+          value_selector:
+          - agg_extraction_confidence
+          - output
         outputs:
           valid:
             type: boolean
@@ -1139,7 +1151,9 @@ workflow:
         selected: false
         version: '2'
         recipients_spec:
-        - type: all_workspace_contacts
+        - type: initiator
+        - type: contact
+          contact_id: __REVIEWER_CONTACT__
         message_template:
           subject: 【智汇学工】资料入库审核：{{#agg_title.output#}}
           body: '请审核以下资料是否可进入平台正式发布流程。
@@ -1160,7 +1174,7 @@ workflow:
             质量问题：{{#validate.problems#}}
 
 
-            正文见下方表单。'
+            审核并提交：{{#url#}}'
         form_content: '## 待审核资料
 
 
@@ -1869,8 +1883,200 @@ workflow:
         isInLoop: false
         sourceType: code
         targetType: variable-aggregator
+    - id: agg_extraction_ok-source-validate
+      source: agg_extraction_ok
+      sourceHandle: source
+      target: validate
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: variable-aggregator
+        targetType: code
+    - id: agg_title-source-validate
+      source: agg_title
+      sourceHandle: source
+      target: validate
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: variable-aggregator
+        targetType: code
+    - id: agg_category-source-validate
+      source: agg_category
+      sourceHandle: source
+      target: validate
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: variable-aggregator
+        targetType: code
+    - id: agg_department-source-validate
+      source: agg_department
+      sourceHandle: source
+      target: validate
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: variable-aggregator
+        targetType: code
+    - id: agg_audience-source-validate
+      source: agg_audience
+      sourceHandle: source
+      target: validate
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: variable-aggregator
+        targetType: code
+    - id: agg_effective_on-source-validate
+      source: agg_effective_on
+      sourceHandle: source
+      target: validate
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: variable-aggregator
+        targetType: code
+    - id: agg_expires_on-source-validate
+      source: agg_expires_on
+      sourceHandle: source
+      target: validate
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: variable-aggregator
+        targetType: code
     - id: agg_summary-source-validate
       source: agg_summary
+      sourceHandle: source
+      target: validate
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: variable-aggregator
+        targetType: code
+    - id: agg_search_summary-source-validate
+      source: agg_search_summary
+      sourceHandle: source
+      target: validate
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: variable-aggregator
+        targetType: code
+    - id: agg_keywords-source-validate
+      source: agg_keywords
+      sourceHandle: source
+      target: validate
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: variable-aggregator
+        targetType: code
+    - id: agg_aliases-source-validate
+      source: agg_aliases
+      sourceHandle: source
+      target: validate
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: variable-aggregator
+        targetType: code
+    - id: agg_entities-source-validate
+      source: agg_entities
+      sourceHandle: source
+      target: validate
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: variable-aggregator
+        targetType: code
+    - id: agg_quality_flags-source-validate
+      source: agg_quality_flags
+      sourceHandle: source
+      target: validate
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: variable-aggregator
+        targetType: code
+    - id: agg_source_verification-source-validate
+      source: agg_source_verification
+      sourceHandle: source
+      target: validate
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: variable-aggregator
+        targetType: code
+    - id: agg_extraction_notes-source-validate
+      source: agg_extraction_notes
+      sourceHandle: source
+      target: validate
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: variable-aggregator
+        targetType: code
+    - id: agg_is_synthetic-source-validate
+      source: agg_is_synthetic
+      sourceHandle: source
+      target: validate
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: variable-aggregator
+        targetType: code
+    - id: agg_extraction_confidence-source-validate
+      source: agg_extraction_confidence
       sourceHandle: source
       target: validate
       targetHandle: target

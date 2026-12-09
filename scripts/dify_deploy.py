@@ -217,6 +217,7 @@ class Deployment:
         self.agents = {}         # logical key -> {binding, snapshot}
         self.apps = {}           # logical key -> app id
         self.tools = {}          # logical key -> workflow tool provider record
+        self._reviewer = ""      # workspace reviewer contact id for Human Input
 
     def save(self):
         save_private(self.state_path, self.state)
@@ -445,6 +446,10 @@ class Deployment:
         for variable in workflow.get("environment_variables") or []:
             if variable["name"] in env:
                 variable["value"] = env[variable["name"]]
+        text = json.dumps(dsl, ensure_ascii=False)
+        if "__REVIEWER_CONTACT__" in text:
+            text = text.replace("__REVIEWER_CONTACT__", self.reviewer_contact())
+            dsl = json.loads(text)
         return dsl
 
     def application(self, kind, binding=None, env=None):
@@ -598,15 +603,29 @@ class Deployment:
                              "skill_ids": skill_ids, "tools": [t["tool_name"] for t in tools]}
         return self.agents[slug]
 
+    def reviewer_contact(self):
+        """The workspace contact that receives Human Input review requests.
+
+        Read from the target workspace, never committed. A contact whose subject is the
+        workspace account authenticates through the console, so review works without an
+        email channel; ``all_workspace_contacts`` would need one for every member.
+        """
+        if self._reviewer:
+            return self._reviewer
+        contacts = self.request("GET", "/workspaces/current/human-input/v2/contacts?page=1&limit=50")
+        items = contacts.get("data") or contacts.get("items") or []
+        if not items:
+            raise DeploymentError("工作区没有可用的 Human Input 审核联系人，请先在 Dify 中创建")
+        self._reviewer = str(items[0].get("id") or items[0].get("contact_id"))
+        return self._reviewer
+
     # ------------------------------------------------------------------ webhook path
     def webhook_path(self, app_id):
-        """The in-cluster path of the scheduled-insights Webhook trigger, and the schedule enabled.
+        """The in-cluster callback path of the scheduled-insights Webhook, and the schedule enabled.
 
-        The Schedule lane posts to this app's own webhook once per department. The
-        public route is ``/triggers/<webhook id>`` (controllers/trigger), reachable
-        from the workflow through the Dify API container. The schedule trigger is
-        enabled so the weekly run actually fires; the webhook stays enabled for
-        both the fan-out and manual acceptance calls.
+        The console trigger listing returns the *trigger record* id; the public route uses a
+        separate ``webhook_id`` and the shape ``/triggers/webhook/<webhook_id>``. Both triggers
+        are enabled here so the weekly schedule actually fires and the fan-out can call back.
         """
         triggers = self.request("GET", f"/apps/{app_id}/triggers")["data"]
         webhook = next((item for item in triggers if item.get("trigger_type") == "trigger-webhook"), None)
@@ -617,7 +636,11 @@ class Deployment:
             if item and item.get("status") != "enabled":
                 self.request("POST", f"/apps/{app_id}/trigger-enable",
                              {"trigger_id": item["id"], "enable_trigger": True})
-        return f"/triggers/{webhook['id']}"
+        detail = self.request("GET", f"/apps/{app_id}/workflows/triggers/webhook?node_id=" + webhook["node_id"])
+        webhook_id = detail.get("webhook_id")
+        if not webhook_id:
+            raise DeploymentError("定期态势研判应用没有可用的 Webhook 标识")
+        return f"/triggers/webhook/{webhook_id}"
 
     # ------------------------------------------------------------------ the whole pipeline
     def provision(self):
