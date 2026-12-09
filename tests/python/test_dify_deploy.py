@@ -65,6 +65,19 @@ class DraftEditTest(unittest.TestCase):
         published["graph"]["nodes"].append(dict(inner, parentId="iter", zIndex=1001))
         self.assertFalse(self.edited(draft, published=published, record={"id": "app-1", "draft_hash": "published-x"}))
 
+    def test_the_canvas_viewport_is_layout_not_content(self):
+        # Panning or zooming the canvas in the Studio saves the view on the graph. Seen on 2026-12-09:
+        # the next start reported "草稿在部署后被修改" although only graph.viewport differed.
+        published = copy.deepcopy(PUBLISHED)
+        published["graph"]["viewport"] = {"x": 0, "y": 0, "zoom": 0.5}
+        record = {"id": "app-1", "draft_hash": "published-x"}
+        draft = copy.deepcopy(published)
+        draft["hash"] = "rewritten"
+        draft["graph"]["viewport"] = {"x": -655.2, "y": 51.388, "zoom": 0.864}
+        self.assertFalse(self.edited(draft, published=published, record=record))
+        draft["graph"]["nodes"][0]["data"]["title"] = "改过的标题"
+        self.assertTrue(self.edited(draft, published=published, record=record))
+
 
 
 class ManagedDatasetsTest(unittest.TestCase):

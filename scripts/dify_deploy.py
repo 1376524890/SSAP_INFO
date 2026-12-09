@@ -76,6 +76,10 @@ def skill_matches(files, markdown):
 # What the Studio writes back when a workflow is merely opened: node sizes and positions, and
 # empty defaults. They change the draft hash without anybody editing the workflow.
 LAYOUT_KEYS = frozenset({"position", "positionAbsolute", "width", "height", "zIndex", "selected", "parentId", "extent"})
+# The Studio also keeps the canvas view (pan and zoom) on the graph itself and saves it whenever
+# somebody moves the view, so it is layout too. Without this a start stopped with "草稿在部署后被修改"
+# after the workflow had merely been opened and panned (2026-12-09).
+GRAPH_LAYOUT_KEYS = frozenset({"viewport"})
 # The Studio renders a bound roster Agent's Skills and tools onto the node, then drops them again on
 # the next save, and fills in an HTTP node's default retry policy. They mirror the Agent and the
 # node schema rather than describe an edit, so comparing them only reports that somebody opened the
@@ -102,6 +106,7 @@ def workflow_content(workflow):
             return [strip(item) for item in value]
         return value
     content = {name: workflow.get(name) for name in ("graph", "features")}
+    content["graph"] = {key: item for key, item in (content["graph"] or {}).items() if key not in GRAPH_LAYOUT_KEYS}
     content["variables"] = sorted((item.get("id"), item.get("name"), item.get("value_type"))
                                   for item in workflow.get("environment_variables") or [])
     return strip(content)
