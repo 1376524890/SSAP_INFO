@@ -58,19 +58,24 @@ def access_scope(profile):
 
 def checked_turns(db, user, conversation_id, profile):
     rows = db.execute("""
-        SELECT t.question,t.answer,t.version_ids,t.insights_department,t.access_scope
+        SELECT t.question,t.answer,t.version_ids,t.insights_department,t.access_scope,
+          (NOT (t.answer ? 'analysis') OR EXISTS (
+              SELECT 1 FROM campus_analysis_results r WHERE r.id::text=t.answer->'analysis'->>'id'
+                AND r.account_id=c.account_id AND r.department=%s
+                AND NOT EXISTS (SELECT 1 FROM campus_data_versions v WHERE v.id=ANY(r.version_ids) AND v.revoked)
+          )) as data_visible
         FROM conversation_turns t JOIN conversations c ON c.id=t.conversation_id
         WHERE c.id=%s AND c.account_id=%s AND c.role=%s ORDER BY t.id
-    """, owner(user, conversation_id)).fetchall()
+    """, (profile["department"], *owner(user, conversation_id))).fetchall()
     current = access_scope(profile)
-    ids = {i for _, _, items, _, _ in rows for i in items}
+    ids = {i for _, _, items, _, _, _ in rows for i in items}
     allowed = campus_store.allowed_ids(db, profile, ids, lock=True)
     return [
-        (question, answer, set(deps) <= allowed
+        (question, answer, data_visible and set(deps) <= allowed
          and (prior == current or (prior is None and user["role"] == "student"))
          and (not department or (profile["insights"] and profile["department"] == department)),
          prior is not None)
-        for question, answer, deps, department, prior in rows
+        for question, answer, deps, department, prior, data_visible in rows
     ]
 
 

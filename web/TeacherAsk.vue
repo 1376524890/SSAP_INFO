@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import {computed, nextTick, onBeforeUnmount, onMounted, ref} from 'vue'
-import {api, params, type Answer, type Profile} from './api'
+import {api, params, type AnalysisQuery, type Answer, type Profile} from './api'
 import Icon from './Icon.vue'
 import ConversationHistory from './ConversationHistory.vue'
+import AnalysisOptions from './AnalysisOptions.vue'
+import AnalysisResult from './AnalysisResult.vue'
 import TeacherAnswerText from './TeacherAnswerText.vue'
 
 defineProps<{profile: Profile}>()
@@ -34,6 +36,8 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', dismissScope))
 const files = ref<Attachment[]>([])
 const turns = ref<Turn[]>([])
 const conversation = ref('')
+const analysis = ref<AnalysisQuery>()
+const analysisPanel = ref<InstanceType<typeof AnalysisOptions>>()
 const historyPanel = ref<InstanceType<typeof ConversationHistory>>()
 const pending = ref('')
 const submitError = ref('')
@@ -127,7 +131,7 @@ function restoreConversation(saved: {question: string; answer: Answer}[]) {
 
 async function send() {
   const question = draft.value.trim()
-  if (question.length < 2 || historyPanel.value?.historyBusy || pending.value || loadingFiles.value || files.value.some(file => file.state === 'failed')) return
+  if (question.length < 2 || analysisPanel.value?.valid === false || historyPanel.value?.historyBusy || pending.value || loadingFiles.value || files.value.some(file => file.state === 'failed')) return
   const submitted = files.value.filter(file => file.state === 'ready')
   closeScope()
   pending.value = question
@@ -138,7 +142,7 @@ async function send() {
     const answer = await api<Answer>('/api/questions', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({text: question, document: useDocument.value ? documentKey : '',
-        save_history: true, conversation_id: conversation.value || undefined}),
+        save_history: true, conversation_id: conversation.value || undefined, analysis: analysis.value}),
     })
     turns.value.push({question, answer, excerpts: submitted.map(file => excerpt(file, question))})
     files.value = []
@@ -197,6 +201,7 @@ function answerTitle(answer: Answer) { return (answer.status && outcomeTitles[an
           <div v-if="turn.answer" class="teacher-answer" :class="{warning: ['unavailable','unanswered'].includes(turn.answer.mode) || turn.answer.status === 'conflict'}">
             <h2>{{ answerTitle(turn.answer) }}</h2>
             <TeacherAnswerText :text="turn.answer.answer" />
+            <AnalysisResult v-if="turn.answer.analysis" :result="turn.answer.analysis" :answer="turn.answer.answer" />
             <p v-if="turn.answer.pending_fields?.length" class="answer-to-verify">待核：{{ turn.answer.pending_fields.join('、') }}</p>
             <details v-if="turn.answer.sources.length" class="teacher-sources" open><summary>依据与出处 · {{ turn.answer.sources.length }} 项</summary>
               <ol><li v-for="source in turn.answer.sources" :key="source.title + source.version">
@@ -219,6 +224,7 @@ function answerTitle(answer: Answer) { return (answer.status && outcomeTitles[an
     </div>
 
     <form class="teacher-composer" @submit.prevent="send">
+      <AnalysisOptions v-if="profile.insights" ref="analysisPanel" v-model="analysis" />
       <p v-if="submitError" class="composer-error" role="alert">{{ submitError }} 可保留问题后重试。</p>
       <p v-if="selectError" class="composer-error" role="alert">{{ selectError }}</p>
       <div v-if="useDocument" class="document-context">已带入工作资料 <button type="button" :disabled="Boolean(pending)" @click="useDocument = false">移除</button></div>
@@ -235,7 +241,7 @@ function answerTitle(answer: Answer) { return (answer.status && outcomeTitles[an
         <button type="button" class="attach" aria-label="添加附件" title="添加附件" :disabled="Boolean(pending)" @click="picker?.click()">+</button>
         <label class="sr-only" for="teacher-question">输入问题</label>
         <input id="teacher-question" ref="input" v-model="draft" maxlength="600" minlength="2" placeholder="输入问题" required>
-        <button class="button send" :disabled="Boolean(pending) || historyPanel?.historyBusy || loadingFiles || files.some(file => file.state === 'failed')">{{ pending ? '查询中' : '发送' }}</button>
+        <button class="button send" :disabled="Boolean(pending) || analysisPanel?.valid === false || historyPanel?.historyBusy || loadingFiles || files.some(file => file.state === 'failed')">{{ pending ? '查询中' : '发送' }}</button>
       </div>
       <div class="composer-foot">
         <p class="composer-hint">附件仅用于当前会话摘录，不发给模型。</p>

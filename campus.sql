@@ -311,3 +311,29 @@ CREATE TABLE IF NOT EXISTS campus_wall_batches (
     UNIQUE (department,period_start,revision),
     CHECK (period_end BETWEEN period_start AND period_start + 6)
 );
+
+CREATE TABLE IF NOT EXISTS campus_data_versions (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    department text NOT NULL,
+    kind text NOT NULL CHECK (kind IN ('roster','activities','registrations','attendance')),
+    period date NOT NULL,
+    filename text NOT NULL,
+    fingerprint text NOT NULL,
+    source jsonb NOT NULL,
+    entries jsonb NOT NULL,
+    uploaded_by bigint NOT NULL REFERENCES accounts(id),
+    revoked boolean NOT NULL DEFAULT false,
+    uploaded_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS campus_data_version_lookup ON campus_data_versions(department,kind,period,id DESC);
+
+CREATE TABLE IF NOT EXISTS campus_analysis_results (
+    id uuid PRIMARY KEY,
+    account_id bigint NOT NULL REFERENCES accounts(id),
+    department text NOT NULL,
+    version_ids bigint[] NOT NULL,
+    result jsonb NOT NULL,
+    report text NOT NULL DEFAULT '',
+    report_revision integer NOT NULL DEFAULT 0,
+    created_at timestamptz NOT NULL DEFAULT now()
+);

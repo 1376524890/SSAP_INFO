@@ -63,7 +63,7 @@ class RequestContextTest(unittest.TestCase):
     def test_expired_handle_is_rejected(self):
         db = self.db
         handle = campus_context.issue(db, user=self.student, app="student_chat")
-        key = next(iter(db.rows))
+        key = campus_context.hash_of(handle)
         db.execute("UPDATE request_contexts SET expires_at=now() - interval '1 second' WHERE id=%s", (key,))
         self.assertEqual(campus_context.resolve(db, context_id=handle, app="student_chat", token_scopes=None)["reason"], "expired")
 

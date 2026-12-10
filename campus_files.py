@@ -12,6 +12,14 @@ FORMATS = {".txt", ".md", ".csv", ".json", ".docx", ".xlsx", ".pptx", ".pdf"}
 OOXML = {".docx", ".xlsx", ".pptx"}
 
 
+def check_office_size(data):
+    with ZipFile(data) as archive:
+        members = archive.infolist()
+        if len(members) > 2000 or sum(item.file_size for item in members) > 32 * 1024 * 1024:
+            raise ValueError("Office 文件解压后过大")
+    data.seek(0)
+
+
 def extract(filename, content):
     kind = Path(filename).suffix.lower()
     if kind not in FORMATS:
@@ -20,11 +28,7 @@ def extract(filename, content):
         raise ValueError("文件须大于 0 且不超过 8 MiB")
     data = io.BytesIO(content)
     if kind in OOXML:
-        with ZipFile(data) as archive:
-            members = archive.infolist()
-            if len(members) > 2000 or sum(item.file_size for item in members) > 32 * 1024 * 1024:
-                raise ValueError("Office 文件解压后过大")
-        data.seek(0)
+        check_office_size(data)
 
     def read():
         if kind in (".txt", ".md", ".csv", ".json"):

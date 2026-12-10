@@ -10,6 +10,7 @@ from urllib.parse import quote, unquote
 
 import campus_dify
 import campus_audit
+import campus_analysis
 import campus_context
 import campus_dify_chat
 import campus_files
@@ -26,7 +27,7 @@ from fastapi.responses import FileResponse, RedirectResponse
 import identity
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, HttpUrl
-from typing import Literal
+from typing import Annotated, Literal
 from starlette.concurrency import run_in_threadpool
 
 connect = identity.connect
@@ -337,12 +338,106 @@ def official_entry(version_id: int, user=Depends(signed_in)):
     return RedirectResponse(url, status_code=303, headers={"Cache-Control": "no-store"})
 
 
+class AnalysisRequest(BaseModel):
+    metric: Literal["students", "activities", "registrations", "attendance", "attendance_rate"]
+    months: list[Annotated[str, Field(pattern="^" + campus_analysis.MONTH + "$")]] = Field(min_length=1, max_length=12)
+    category: str = Field(default="", max_length=80)
+
+
+@app.post("/api/staff/data/versions")
+def import_data_version(request: Request,
+                        kind: Literal["roster", "activities", "registrations", "attendance"] = Form(),
+                        month: str = Form(pattern="^" + campus_analysis.MONTH + "$"),
+                        mapping: str = Form(max_length=2000), sheet: str = Form(default="", max_length=100),
+                        file: UploadFile = File(), user=Depends(teacher)):
+    material_review.check_origin(request)
+    with connect() as db:
+        locked_session(db, request, user)
+        scope = campus_store.profile(db, user, insights=True)
+        filename = file.filename or ""
+        if not filename or len(filename) > 180 or not filename.isprintable() or "/" in filename or chr(92) in filename:
+            raise HTTPException(422, "文件名称无效")
+        content = file.file.read(campus_files.MAX_FILE + 1)
+        try:
+            fields = json.loads(mapping)
+            if not isinstance(fields, dict) or not all(isinstance(value, str) and value for value in fields.values()):
+                raise ValueError("请填写字段对应的表头")
+            title, rows = campus_analysis.parse(filename, content, kind, fields, sheet)
+        except (ValueError, OSError) as exc:
+            raise HTTPException(422, str(exc)) from None
+        except (campus_analysis.BadZipFile, campus_analysis.InvalidFileException):
+            raise HTTPException(422, "无法打开工作簿") from None
+        locked_session(db, request, user)
+        if campus_store.profile(db, user, insights=True)["department"] != scope["department"]:
+            raise HTTPException(409, "学院权限已变化，请重新上传")
+        return campus_analysis.publish(db, scope, kind, month, filename, content, title, fields, rows)
+
+
+@app.delete("/api/staff/data/versions/{version_id}")
+def revoke_data_version(version_id: int, request: Request, user=Depends(teacher)):
+    material_review.check_origin(request)
+    with connect() as db:
+        locked_session(db, request, user)
+        scope = campus_store.profile(db, user, insights=True)
+        row = db.execute("""
+            UPDATE campus_data_versions SET revoked=true
+            WHERE id=%s AND department=%s AND uploaded_by=%s AND NOT revoked RETURNING id
+        """, (version_id, scope["department"], scope["account_id"])).fetchone()
+        if not row:
+            raise HTTPException(404, "数据版本不可撤回")
+    return {"revoked": True}
+
+
+@app.get("/api/staff/data/results/{result_id}/excel")
+def export_data_result(result_id: UUID, request: Request, user=Depends(teacher)):
+    with connect() as db:
+        locked_session(db, request, user)
+        scope = campus_store.profile(db, user, insights=True)
+        content = campus_analysis.excel(campus_analysis.result(db, scope, result_id))
+    return Response(content, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": 'attachment; filename="analysis.xlsx"'})
+
+
+class ReportEdit(BaseModel):
+    text: str = Field(max_length=20000)
+    revision: int = Field(ge=0)
+
+
+@app.get("/api/staff/data/results/{result_id}/report")
+def read_analysis_report(result_id: UUID, request: Request, user=Depends(teacher)):
+    with connect() as db:
+        locked_session(db, request, user)
+        scope = campus_store.profile(db, user, insights=True)
+        campus_analysis.result(db, scope, result_id)
+        text, revision = db.execute("""
+            SELECT report,report_revision FROM campus_analysis_results WHERE id=%s
+        """, (result_id,)).fetchone()
+    return {"text": text, "revision": revision}
+
+
+@app.put("/api/staff/data/results/{result_id}/report")
+def save_analysis_report(result_id: UUID, item: ReportEdit, request: Request, user=Depends(teacher)):
+    material_review.check_origin(request)
+    with connect() as db:
+        locked_session(db, request, user)
+        scope = campus_store.profile(db, user, insights=True)
+        campus_analysis.result(db, scope, result_id)
+        row = db.execute("""
+            UPDATE campus_analysis_results SET report=%s,report_revision=report_revision+1
+            WHERE id=%s AND report_revision=%s RETURNING report_revision
+        """, (item.text, result_id, item.revision)).fetchone()
+        if not row:
+            raise HTTPException(409, "报告已更新，请重新打开后编辑")
+    return {"text": item.text, "revision": row[0]}
+
+
 class Question(BaseModel):
     text: str = Field(min_length=2, max_length=600, pattern=r"\S")
     event_id: UUID | None = None
     conversation_id: UUID | None = None
     save_history: bool = False
     document: str = Field(default="", max_length=64)
+    analysis: AnalysisRequest | None = None
 
 
 def ask_via_dify(item, request, user, question):
@@ -966,7 +1061,52 @@ def ask(item: Question, request: Request, user=Depends(signed_in)):
     question = item.text.strip()
     if len(question) < 2:
         raise HTTPException(422, "请输入至少两个字符")
+    if item.analysis is not None:
+        return ask_about_data(item, request, user, question)
+    if "【平台统计结果】" in question or "【本轮附件摘录】" in question:
+        raise HTTPException(422, "问题使用了平台保留标记")
     return ask_via_dify(item, request, user, question)
+
+
+def ask_about_data(item, request, user, question):
+    material_review.check_origin(request)
+    with connect() as db:
+        locked_session(db, request, user)
+        scope = campus_store.profile(db, user, insights=True)
+        if item.conversation_id:
+            campus_history.require(db, user, item.conversation_id, lock=True)
+        settings = item.analysis
+        result = campus_analysis.calculate(db, scope, settings.metric, sorted(set(settings.months)),
+                                           settings.category.strip())
+        coverage, total = result["coverage"], len(result["periods"])
+        text = f'{result["label"]}已计算 {coverage} 个期间，共选择 {total} 个期间。统计口径：{result["definition"]}。'
+        if coverage < total:
+            text += "缺少可用数据或分母的期间留空。"
+        details = {key: result[key] for key in ("metric", "label", "definition", "periods", "comparison")}
+        client = request.app.state.dify_chat
+        if client is not None and client.keys.get("teacher") and coverage:
+            message = item.model_copy(update={"text": "【平台统计结果】" + json.dumps(
+                {"question": question, "result": details}, ensure_ascii=False)})
+            try:
+                explanation = campus_dify_chat.chat(db, request, user, message)
+            except campus_dify_chat.ChatError:
+                explanation = {}
+            # Numerical displays are built only from the immutable analysis result.
+            prose = explanation.get("answer", "")
+            if (explanation.get("status") in ("answered", "partial")
+                    and explanation.get("metrics_used") == ["platform_analysis"]
+                    and not re.search(r"[0-9０-９百分‰%]", prose)):
+                text += "\n\n" + prose
+        locked_session(db, request, user)
+        if campus_history.access_scope(campus_store.profile(db, user, insights=True)) != campus_history.access_scope(scope):
+            raise HTTPException(409, "访问权限已变化，请重新提问")
+        campus_analysis.result(db, scope, result["id"])
+        answer = {"mode": "statistics", "status": "answered" if coverage == total else (
+            "partial" if coverage else "no_evidence"), "answer": text, "analysis": result, "sources": []}
+        if item.save_history or item.conversation_id:
+            answer["conversation_id"] = campus_history.append(
+                db, user, item.conversation_id, question, answer, set(), scope["department"], scope=scope)
+    return answer
 
 
 app.mount("/assets", StaticFiles(directory="static/assets"), name="assets")
