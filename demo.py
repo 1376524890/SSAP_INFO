@@ -4,8 +4,9 @@ import logging
 import os
 import re
 from contextlib import asynccontextmanager
+from hashlib import sha256
 from secrets import compare_digest
-from uuid import UUID
+from uuid import UUID, uuid4
 from urllib.parse import quote, unquote
 
 import campus_dify
@@ -27,7 +28,8 @@ from fastapi import (Depends, FastAPI, File, Form, HTTPException, Path, Query, R
 from fastapi.responses import FileResponse, RedirectResponse
 import identity
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field, HttpUrl
+from psycopg.types.json import Jsonb
+from pydantic import BaseModel, Field, HttpUrl, model_validator
 from typing import Annotated, Literal
 from starlette.concurrency import run_in_threadpool
 
@@ -362,30 +364,101 @@ def official_entry(version_id: int, user=Depends(signed_in)):
 
 
 class AnalysisRequest(BaseModel):
-    metric: Literal["students", "activities", "registrations", "attendance", "attendance_rate"]
-    months: list[Annotated[str, Field(pattern="^" + campus_analysis.MONTH + "$")]] = Field(min_length=1, max_length=12)
+    metric: Literal["students", "activities", "registrations", "attendance", "attendance_rate",
+                    "scholarship_records", "scholarship_amount", "scholarship_approved_records",
+                    "scholarship_approved_amount", "scholarship_students"]
+    months: list[Annotated[str, Field(pattern="^" + campus_analysis.MONTH + "$")]] = Field(max_length=12)
     category: str = Field(default="", max_length=80)
+    major: str = Field(default="", max_length=80)
+    review_status: Literal["", "草稿", "待辅导员审核", "待学院审核", "待学校审核", "审核中", "已通过", "未通过", "已退回"] = ""
+
+    @model_validator(mode="after")
+    def require_period(self):
+        if not self.months and self.metric not in campus_analysis.SCHOLARSHIP_METRICS:
+            raise ValueError("请选择至少一个统计月份")
+        return self
 
 
-@app.post("/api/staff/data/versions")
-def import_data_version(request: Request,
-                        kind: Literal["roster", "activities", "registrations", "attendance"] = Form(),
-                        month: str = Form(pattern="^" + campus_analysis.MONTH + "$"),
-                        mapping: str = Form(max_length=2000), sheet: str = Form(default="", max_length=100),
-                        file: UploadFile = File(), user=Depends(teacher)):
+def read_table_upload(file):
+    filename = file.filename or ""
+    if not filename or len(filename) > 180 or not filename.isprintable() or "/" in filename or chr(92) in filename:
+        raise HTTPException(422, "文件名称无效")
+    return filename, file.file.read(campus_files.MAX_FILE + 1)
+
+
+@app.post("/api/staff/data/recognize")
+def recognize_data_version(request: Request, sheet: str = Form(default="", max_length=100),
+                           file: UploadFile = File(), user=Depends(teacher)):
     material_review.check_origin(request)
     with connect() as db:
         locked_session(db, request, user)
         scope = campus_store.profile(db, user, insights=True)
-        filename = file.filename or ""
-        if not filename or len(filename) > 180 or not filename.isprintable() or "/" in filename or chr(92) in filename:
-            raise HTTPException(422, "文件名称无效")
-        content = file.file.read(campus_files.MAX_FILE + 1)
+    filename, content = read_table_upload(file)
+    try:
+        title, headers = campus_analysis.describe(filename, content, sheet)
+    except (ValueError, OSError) as exc:
+        raise HTTPException(422, str(exc)) from None
+    except (campus_analysis.BadZipFile, campus_analysis.InvalidFileException):
+        raise HTTPException(422, "无法打开工作簿") from None
+    key = os.getenv("DIFY_TABLE_SCHEMA_KEY")
+    if not key or not os.getenv("DIFY_CHAT_BASE_URL"):
+        raise HTTPException(503, "信息 Agent 的表格识别工作流尚未部署")
+    schema = {"headers": headers, "types": {
+        kind: {"name": campus_analysis.KIND_LABELS[kind],
+               "required": {field: campus_analysis.FIELD_LABELS[field] for field in required},
+               "optional": {field: campus_analysis.FIELD_LABELS[field] for field in campus_analysis.OPTIONAL_FIELDS.get(kind, ())}}
+        for kind, required in campus_analysis.FIELDS.items()}}
+    try:
+        proposal, run_ref = campus_intake.run_workflow(schema, api_key=key, schema_only=True)
+    except campus_intake.IntakeTimedOut:
+        raise HTTPException(504, "表格识别超时") from None
+    except (campus_intake.IntakeUnavailable, campus_intake.IntakeRejected):
+        raise HTTPException(502, "信息 Agent 未返回可核对的映射") from None
+    if not isinstance(proposal, dict) or set(proposal) != {"kind", "mapping"}:
+        raise HTTPException(502, "信息 Agent 返回格式有误")
+    kind, mapping = proposal["kind"], proposal["mapping"]
+    if kind == "unknown" and mapping == {}:
+        return {"kind": kind, "mapping": mapping, "headers": headers}
+    if (not isinstance(kind, str) or kind not in campus_analysis.FIELDS or not isinstance(mapping, dict)
+            or not all(isinstance(value, str) for value in mapping.values())):
+        raise HTTPException(502, "信息 Agent 返回的表型或字段不受支持")
+    try:
+        campus_analysis.mapped_fields(headers, kind, mapping)
+    except ValueError:
+        raise HTTPException(502, "信息 Agent 建议的表头无法通过核验") from None
+    proposal_id = uuid4()
+    with connect() as db:
+        locked_session(db, request, user)
+        if campus_store.profile(db, user, insights=True)["department"] != scope["department"]:
+            raise HTTPException(409, "学院权限已变化，请重新识别")
+        db.execute("DELETE FROM campus_table_schema_runs WHERE created_at <= now() - interval '1 day'")
+        db.execute("""
+            INSERT INTO campus_table_schema_runs(id,account_id,department,fingerprint,sheet,proposal,run_ref)
+            VALUES (%s,%s,%s,%s,%s,%s,%s)
+        """, (proposal_id, scope["account_id"], scope["department"], sha256(content).hexdigest(), title,
+              Jsonb(proposal), run_ref))
+    return dict(proposal, proposal_id=proposal_id, headers=headers)
+
+
+@app.post("/api/staff/data/versions")
+def import_data_version(request: Request,
+                        kind: Literal["roster", "activities", "registrations", "attendance", "scholarships"] = Form(),
+                        month: str = Form(default="", pattern="^(?:" + campus_analysis.MONTH + ")?$"),
+                        mapping: str = Form(max_length=4000), sheet: str = Form(default="", max_length=100),
+                        proposal_id: UUID | None = Form(default=None),
+                        file: UploadFile = File(), user=Depends(teacher)):
+    material_review.check_origin(request)
+    if not month and kind != "scholarships":
+        raise HTTPException(422, "请选择表格的统计月份")
+    with connect() as db:
+        locked_session(db, request, user)
+        scope = campus_store.profile(db, user, insights=True)
+        filename, content = read_table_upload(file)
         try:
             fields = json.loads(mapping)
             if not isinstance(fields, dict) or not all(isinstance(value, str) and value for value in fields.values()):
                 raise ValueError("请填写字段对应的表头")
-            title, rows = campus_analysis.parse(filename, content, kind, fields, sheet)
+            title, rows = campus_analysis.parse(filename, content, kind, fields, sheet, scope["department"])
         except (ValueError, OSError) as exc:
             raise HTTPException(422, str(exc)) from None
         except (campus_analysis.BadZipFile, campus_analysis.InvalidFileException):
@@ -393,7 +466,18 @@ def import_data_version(request: Request,
         locked_session(db, request, user)
         if campus_store.profile(db, user, insights=True)["department"] != scope["department"]:
             raise HTTPException(409, "学院权限已变化，请重新上传")
-        return campus_analysis.publish(db, scope, kind, month, filename, content, title, fields, rows)
+        try:
+            return campus_analysis.publish(db, scope, kind, month, filename, content, title, fields, rows, proposal_id)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+
+
+@app.get("/api/staff/data/versions/{version_id}/reference")
+def data_version_reference(version_id: int, request: Request, user=Depends(teacher)):
+    with connect() as db:
+        locked_session(db, request, user)
+        scope = campus_store.profile(db, user, insights=True)
+        return campus_analysis.reference(db, scope, version_id)
 
 
 @app.delete("/api/staff/data/versions/{version_id}")
@@ -402,12 +486,7 @@ def revoke_data_version(version_id: int, request: Request, user=Depends(teacher)
     with connect() as db:
         locked_session(db, request, user)
         scope = campus_store.profile(db, user, insights=True)
-        row = db.execute("""
-            UPDATE campus_data_versions SET revoked=true
-            WHERE id=%s AND department=%s AND uploaded_by=%s AND NOT revoked RETURNING id
-        """, (version_id, scope["department"], scope["account_id"])).fetchone()
-        if not row:
-            raise HTTPException(404, "数据版本不可撤回")
+        campus_analysis.revoke(db, scope, version_id)
     return {"revoked": True}
 
 
@@ -689,6 +768,8 @@ def dify_retrieval_authorize(item: AuthorizeRequest, request: Request):
         if not scope.get("valid"):
             raise HTTPException(403, "请求上下文无效或无权访问")
         app = scope["app"]
+        current = campus_store.profile(db, scope)
+        scope["insights"] = current["insights"] and current["department"] == scope["department"]
         campus_audit.record_start(db, context_hash=context_hash, account_id=scope["account_id"],
                                   app=app, tool_name=item.tool_name, sys=item.sys)
         candidates = _candidate_ids(item.candidate_version_ids)
@@ -939,6 +1020,8 @@ def staff_material_submit(request: Request,
     of that in the review ticket. Nothing is published here.
     """
     material_review.check_origin(request)
+    if file and (file.filename or "").lower().endswith((".xlsx", ".csv")):
+        raise HTTPException(422, "请在教师对话的「表格分析与导入」提交业务表格")
     with connect() as db:
         locked_session(db, request, user)
         material_review.grants(db, user["account_id"])
@@ -1110,6 +1193,9 @@ def ask(item: Question, request: Request, user=Depends(signed_in)):
         raise HTTPException(403, "当前入口仅接受学生对话附件")
     if item.analysis is not None:
         return ask_about_data(item, request, user, question)
+    if user["role"] == "teacher" and "奖学金" in question and any(
+            word in question for word in ("金额", "人数", "多少", "条数", "记录数", "跨期", "对比")):
+        return ask_about_scholarships(item, request, user, question)
     if user["role"] == "teacher" and any(word in question for word in ("表格", "数据表", "名册", "报名表", "签到表")):
         months = sorted({f"{year}-{int(month):02d}" for year, month in
                          re.findall(r"(20[0-9]{2})(?:-|年)(1[0-2]|0?[1-9])(?=月|\D|$)", question)})
@@ -1127,6 +1213,59 @@ def ask(item: Question, request: Request, user=Depends(signed_in)):
     return ask_via_dify(item, request, user, question)
 
 
+def ask_about_scholarships(item, request, user, question):
+    with connect() as db:
+        locked_session(db, request, user)
+        campus_store.profile(db, user, insights=True)
+
+    def notice(status, answer, fields=()):
+        return {"mode": "unanswered", "status": status, "answer": answer, "sources": [], "pending_fields": list(fields)}
+
+    if any(term in question for term in ("实发", "实际发放", "发放金额", "到账", "已打款")):
+        return notice("no_evidence", "奖学金评定表提供记录金额，核验实际发放需要财务发放记录。")
+    if any(term in question for term in ("分布", "分别", "分组", "分学院", "按学院", "每类", "各类", "排名",
+                                        "通过率", "平均", "人均", "最高", "最低", "比例")):
+        return notice("clarify", "请选择一个奖学金类别和所需指标进行核验。", ("奖学金类别", "统计指标"))
+    months = sorted({f"{year}-{int(month):02d}" for year, month in
+                     re.findall(r"(20[0-9]{2})(?:-|年)(1[0-2]|0?[1-9])(?=月|\D|$)", question)})
+    if len(months) > 12 or (len(months) < 2 and any(word in question for word in ("跨期", "对比", "同比", "环比"))):
+        return notice("clarify", "跨期核验需给出 2 至 12 个完整的统计月份。", ("统计月份",))
+    if not months and (re.search(r"20[0-9]{2}|[0-9一二三四五六七八九十]+月", question)
+                       or any(word in question for word in ("上月", "本月", "今年", "去年", "学期"))):
+        return notice("clarify", "请明确统计月份，例如 2026-10。", ("统计月份",))
+    money = any(word in question for word in ("金额", "多少钱", "多少元", "总额"))
+    people = any(word in question for word in ("人数", "多少人", "几个人", "几人"))
+    records = any(word in question for word in ("记录", "几条", "条数", "多少条"))
+    if sum((money, people, records)) > 1:
+        return notice("clarify", "请选择一项指标，记录数、金额和人数分别核验。", ("统计指标",))
+    if people and any(word in question for word in ("申请人数", "申请了", "提交", "待审核")):
+        return notice("no_evidence", "目前去重人数按审核通过且评定获奖的记录核验。", ("统计口径",))
+    filters = [state for state in campus_analysis.REVIEW_STATES if state in question]
+    if len(filters) > 1:
+        return notice("clarify", "请选择一个审核状态。", ("审核状态",))
+    review_status = next(iter(filters), "")
+    if not review_status and any(word in question for word in ("审核通过", "通过审核", "审批通过")):
+        review_status = "已通过"
+    major = re.search(r'专业[：:\s]*[「“《]([^」”》]{1,80})[」”》]', question)
+    category = re.search(r'(?:类别[：:\s]*|[「“《])([^」”》：:，。？?]{2,75}奖学金)(?:[」”》]|[，。？?]|$)', question)
+    with connect() as db:
+        locked_session(db, request, user)
+        scope = campus_store.profile(db, user, insights=True)
+        names = campus_analysis.mentioned_awards(db, scope, question, months)
+    if not category and len(names) > 1:
+        return notice("clarify", "请指定一个奖学金名称进行核验。", ("奖学金名称",))
+    award = category.group(1).strip() if category else next(iter(names), "")
+    if people:
+        metric = "scholarship_students"
+    elif money:
+        metric = "scholarship_approved_amount" if review_status == "已通过" else "scholarship_amount"
+    else:
+        metric = "scholarship_approved_records" if review_status == "已通过" else "scholarship_records"
+    analysis = AnalysisRequest(metric=metric, months=months, category=award, review_status=review_status,
+                               major=major.group(1) if major else "")
+    return ask_about_data(item.model_copy(update={"analysis": analysis}), request, user, question)
+
+
 def ask_about_data(item, request, user, question):
     material_review.check_origin(request)
     with connect() as db:
@@ -1135,33 +1274,43 @@ def ask_about_data(item, request, user, question):
         continuation = (campus_history.dify_conversation(db, user, item.conversation_id, scope)
                         if item.conversation_id else "")
         settings = item.analysis
-        result = campus_analysis.calculate(db, scope, settings.metric, sorted(set(settings.months)),
-                                           settings.category.strip())
+        result = campus_analysis.calculate(db, scope, settings.metric, sorted(set(settings.months)) or [""],
+                                           settings.category.strip(), settings.review_status, settings.major.strip())
         coverage, total = result["coverage"], len(result["periods"])
         text = f'{result["label"]}已计算 {coverage} 个期间，共选择 {total} 个期间。统计口径：{result["definition"]}。'
         if coverage < total:
             text += "缺少可用数据或分母的期间留空。"
-        details = {key: result[key] for key in ("metric", "label", "definition", "periods", "comparison")}
-        client = request.app.state.dify_chat
-        if client is not None and client.keys.get("teacher") and coverage:
-            message = item.model_copy(update={"text": "【平台统计结果】" + json.dumps(
-                {"question": question, "result": details}, ensure_ascii=False)})
-            try:
-                explanation = campus_dify_chat.chat(db, request, user, message)
-            except campus_dify_chat.ChatError:
-                explanation = {}
-            # Numerical displays are built only from the immutable analysis result.
-            prose = explanation.get("answer", "")
-            if (explanation.get("status") in ("answered", "partial")
-                    and explanation.get("metrics_used") == ["platform_analysis"]
-                    and not re.search(r"[0-9０-９百分‰%]", prose)):
-                text += "\n\n" + prose
+        if not settings.months:
+            text += " 仅核验未标注统计期间的奖学金表，无法用于跨期比较。"
+        reasons = sorted({entry["reason"] for entry in result["periods"] if entry["reason"]})
+        if reasons:
+            text += " " + "。".join(reasons) + "。"
+        if settings.metric in ("scholarship_amount", "scholarship_approved_amount"):
+            text += " 金额为来源表中的记录金额，表格缺少实际发放凭证。"
+        comparison = result["comparison"]
+        if comparison is not None:
+            details = {key: result[key] for key in ("metric", "label", "periods", "comparison")}
+            client = request.app.state.dify_chat
+            if client is not None and client.keys.get("teacher"):
+                message = item.model_copy(update={"text": "【平台统计结果】" + json.dumps(
+                    {"question": question, "result": details}, ensure_ascii=False)})
+                try:
+                    explanation = campus_dify_chat.chat(db, request, user, message)
+                except campus_dify_chat.ChatError:
+                    explanation = {}
+                direction = "上升" if comparison > 0 else "下降" if comparison < 0 else "持平"
+                if (explanation.get("status") == "answered" and explanation.get("metrics_used") == ["platform_analysis"]
+                        and explanation.get("answer", "").strip() == direction):
+                    text += f" 首期至末期的变化方向为{direction}，已用同一份计算结果核验。"
         locked_session(db, request, user)
         if campus_history.access_scope(campus_store.profile(db, user, insights=True)) != campus_history.access_scope(scope):
             raise HTTPException(409, "访问权限已变化，请重新提问")
         campus_analysis.result(db, scope, result["id"])
+        catalog_ids = {source["catalog_id"] for source in result["sources"] if source.get("catalog_id")}
+        catalog = campus_store.materials(db, scope, version_ids=sorted(catalog_ids)) if catalog_ids else []
         answer = {"mode": "statistics", "status": "answered" if coverage == total else (
-            "partial" if coverage else "no_evidence"), "answer": text, "analysis": result, "sources": []}
+            "partial" if coverage else "no_evidence"), "answer": text, "analysis": result,
+                  "sources": [campus_store.source_metadata(row) for row in catalog]}
         if item.save_history or item.conversation_id:
             answer["conversation_id"] = campus_history.append(
                 db, user, item.conversation_id, question, answer, set(), scope["department"],

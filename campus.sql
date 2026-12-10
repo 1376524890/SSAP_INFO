@@ -315,8 +315,8 @@ CREATE TABLE IF NOT EXISTS campus_wall_batches (
 CREATE TABLE IF NOT EXISTS campus_data_versions (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     department text NOT NULL,
-    kind text NOT NULL CHECK (kind IN ('roster','activities','registrations','attendance')),
-    period date NOT NULL,
+    kind text NOT NULL CHECK (kind IN ('roster','activities','registrations','attendance','scholarships')),
+    period date,
     filename text NOT NULL,
     fingerprint text NOT NULL,
     source jsonb NOT NULL,
@@ -325,7 +325,35 @@ CREATE TABLE IF NOT EXISTS campus_data_versions (
     revoked boolean NOT NULL DEFAULT false,
     uploaded_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE campus_data_versions ALTER COLUMN period DROP NOT NULL;
+ALTER TABLE campus_data_versions ADD COLUMN IF NOT EXISTS catalog_id bigint REFERENCES campus_versions(id);
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'campus_data_versions'::regclass AND conname = 'campus_data_versions_kind_check'
+          AND strpos(pg_get_constraintdef(oid), 'scholarships') = 0
+    ) THEN
+        ALTER TABLE campus_data_versions DROP CONSTRAINT campus_data_versions_kind_check;
+        ALTER TABLE campus_data_versions ADD CONSTRAINT campus_data_versions_kind_check
+            CHECK (kind IN ('roster','activities','registrations','attendance','scholarships'));
+    END IF;
+END $$;
 CREATE INDEX IF NOT EXISTS campus_data_version_lookup ON campus_data_versions(department,kind,period,id DESC);
+
+CREATE UNIQUE INDEX IF NOT EXISTS campus_data_catalog_link ON campus_data_versions(catalog_id)
+WHERE catalog_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS campus_table_schema_runs (
+    id uuid PRIMARY KEY,
+    account_id bigint NOT NULL REFERENCES accounts(id),
+    department text NOT NULL,
+    fingerprint text NOT NULL,
+    sheet text NOT NULL,
+    proposal jsonb NOT NULL,
+    run_ref text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
 
 CREATE TABLE IF NOT EXISTS campus_analysis_results (
     id uuid PRIMARY KEY,

@@ -692,6 +692,8 @@ class Deployment:
         ingest_app = self.application("ingest-review", binding=self.agents["info"],
                                       env=dict(env, SSAP_INGEST_TOKEN=ingest_token))
         self.api_key("ingest-workflow", f"/apps/{ingest_app}/api-keys", {}, revision=ingest_app)
+        schema_app = self.application("table-schema", binding=self.agents["info"])
+        self.api_key("table-schema", f"/apps/{schema_app}/api-keys", {}, revision=schema_app)
         self.application("student-qa", binding=self.agents["student"], env=env)
         self.application("staff-assistant", binding=self.agents["staff"], env=env)
         # 6. Scheduled insights fans out to its own webhook: publish once, read the webhook path,
@@ -701,7 +703,7 @@ class Deployment:
         # The webhook lives under /triggers/<id>, not under the Service API prefix: use the bare origin.
         self.application("scheduled-insights", env=dict(env, SSAP_DIFY_PUBLIC_BASE_URL=self.service_url,
                                                         SSAP_INSIGHTS_WEBHOOK_PATH=webhook))
-        print("应用发布完成：8 个", flush=True)
+        print(f"应用发布完成：{len(self.spec['applications'])} 个", flush=True)
         # 7. One Service API key per Chatflow role.
         for kind, spec in self.spec["applications"].items():
             if spec.get("service_api") and spec.get("chat_role"):
@@ -717,6 +719,7 @@ class Deployment:
             # The workspace's own workflow key, so 工作资料库 can hand an uploaded document to the
             # information Agent without anyone opening the Studio or running a local command.
             "DIFY_INGEST_WORKFLOW_KEY": self.keys["ingest-workflow"]["token"],
+            "DIFY_TABLE_SCHEMA_KEY": self.keys["table-schema"]["token"],
             # The address Dify containers reach the platform on; an uploaded original is served
             # there so the information Agent can read it back.
             "SSAP_PLATFORM_URL": self.platform_url,

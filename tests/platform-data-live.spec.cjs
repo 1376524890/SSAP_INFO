@@ -79,3 +79,71 @@ test('学生加号实际上传 TXT 并显示处理状态', async ({page}) => {
   await expect(page.getByText('已读取文件', {exact:true})).toBeVisible()
   await expect(page.getByText('办事通知.txt', {exact:true})).toBeVisible()
 })
+
+test('教师导入脱敏奖学金，按审核状态核验金额与知识库目录', async ({page, browser}) => {
+  await signIn(page, 'teacher01')
+  async function upload(name, text, kind, month, mapping) {
+    return page.request.post(base + '/api/staff/data/versions', {headers:origin, multipart:{
+      kind, month, mapping:JSON.stringify(mapping), file:{name,mimeType:'text/csv',buffer:Buffer.from(text)},
+    }})
+  }
+  const empty = await upload('脱敏名册.csv', '学号,姓名\n,\n', 'roster', '2026-05', {student_id:'学号'})
+  expect(empty.status()).toBe(422)
+  expect((await empty.json()).detail).toContain('缺少业务记录')
+  const mapping = {award_name:'奖学金名称', award_level:'评定等级', amount:'金额', review_status:'审核状态', student_id:'学号'}
+  const csv = [
+    '学号,学院,审核状态,奖学金名称,评定等级,金额',
+    ',信息学院,已通过,学业奖学金,一等奖,123.45',
+    ',信息学院,待辅导员审核,学业奖学金,一等奖,200.00',
+  ].join('\n')
+  const receipt = await upload('奖学金.csv', csv, 'scholarships', '', mapping)
+  expect(receipt.ok()).toBeTruthy()
+  const {version, catalog_id:catalogId} = await receipt.json()
+  const response = await page.request.post(base + '/api/questions', {headers:origin,
+    data:{text:'已通过的奖学金金额有多少？', save_history:true}})
+  expect(response.ok()).toBeTruthy()
+  const answer = await response.json()
+  expect(answer.analysis.periods[0]).toMatchObject({month:'',value:123.45})
+  expect(answer.analysis.sources[0]).toMatchObject({version,catalog_id:catalogId})
+  expect(answer.sources[0].original_url).toBe('/api/staff/data/versions/' + version + '/reference')
+  const read = await page.request.get(base + answer.sources[0].citation_url)
+  expect((await read.json()).catalog_id).toBe(catalogId)
+  const people = await page.request.post(base + '/api/questions', {headers:origin, data:{text:'获奖奖学金人数有多少？'}})
+  expect((await people.json()).analysis.periods[0].value).toBeNull()
+  const periods = await page.request.post(base + '/api/questions', {headers:origin,
+    data:{text:'对比 2026-05 和 2026-06 的奖学金金额'}})
+  expect((await periods.json()).analysis.comparison).toBeNull()
+  const student = await browser.newPage()
+  try {
+    await signIn(student, 'student01')
+    expect((await student.request.get(base + answer.sources[0].citation_url)).status()).toBe(404)
+  } finally { await student.close() }
+  expect((await page.request.delete(base + '/api/staff/data/versions/' + version, {headers:origin})).ok()).toBeTruthy()
+  expect((await page.request.get(base + answer.analysis.sources[0].reference_url)).status()).toBe(404)
+})
+
+test('Dify 信息 Agent 提议映射后，实际导入并关联目录', async ({page}) => {
+  test.skip(process.env.SSAP_TEST_DIFY_TABLE_SCHEMA !== '1', '需要已部署的 Dify 表格识别工作流')
+  test.setTimeout(150000)
+  await signIn(page, 'teacher01')
+  const csv = Buffer.from('学号,专业名称\nDEMO-001,软件工程\nDEMO-002,计算机科学\n')
+  const file = {name:'合成名册.csv',mimeType:'text/csv',buffer:csv}
+  const recognized = await page.request.post(base + '/api/staff/data/recognize', {headers:origin,multipart:{file}})
+  expect(recognized.ok()).toBeTruthy()
+  const plan = await recognized.json()
+  expect(plan).toMatchObject({kind:'roster',mapping:{student_id:'学号'},proposal_id:expect.any(String)})
+  const imported = await page.request.post(base + '/api/staff/data/versions', {headers:origin,multipart:{
+    file, kind:plan.kind, mapping:JSON.stringify(plan.mapping), month:'2026-05', proposal_id:plan.proposal_id,
+  }})
+  expect(imported.ok()).toBeTruthy()
+  const receipt = await imported.json()
+  expect(receipt.rows).toBe(2)
+  const referenceUrl = base + '/api/staff/data/versions/' + receipt.version + '/reference'
+  const read = async () => (await page.request.get(referenceUrl)).json()
+  expect(await read()).toMatchObject({agent_run:expect.any(String),mapping_changed:false,catalog_id:receipt.catalog_id})
+  await expect.poll(async () => (await read()).indexed, {timeout:90000}).toBe(true)
+  const question = await page.request.post(base + '/api/questions', {headers:origin, data:{text:'2026-05 的名册学生人数'}})
+  expect((await question.json()).analysis).toMatchObject({
+    periods:[{month:'2026-05',value:2}], sources:[{version:receipt.version,catalog_id:receipt.catalog_id,indexed:true}],
+  })
+})

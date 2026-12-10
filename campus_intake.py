@@ -133,15 +133,16 @@ def record_agent(metrics, event):
                    timed_out="configured limit" in error and "seconds" in error)
 
 
-def run_workflow(intake, *, service_url=None, api_key=None):
-    return asyncio.run(stream_workflow(intake, service_url=service_url, api_key=api_key))
+def run_workflow(intake, *, service_url=None, api_key=None, schema_only=False):
+    return asyncio.run(stream_workflow(intake, service_url=service_url, api_key=api_key, schema_only=schema_only))
 
 
-async def stream_workflow(intake, *, service_url=None, api_key=None):
+async def stream_workflow(intake, *, service_url=None, api_key=None, schema_only=False):
     """Use an elapsed-time deadline, collect real Agent telemetry and stop abandoned work."""
     base = (service_url or os.getenv("DIFY_CHAT_BASE_URL", "")).rstrip("/")
     headers = {"Authorization": "Bearer " + (api_key or os.getenv("DIFY_INGEST_WORKFLOW_KEY", ""))}
-    payload = {"inputs": {"intake": json.dumps(intake, ensure_ascii=False)}, "response_mode": "streaming",
+    input_key = "schema" if schema_only else "intake"
+    payload = {"inputs": {input_key: json.dumps(intake, ensure_ascii=False)}, "response_mode": "streaming",
                "user": WORKFLOW_USER}
     started = monotonic()
     task_id, run_id, total = "", "", 0
@@ -175,6 +176,11 @@ async def stream_workflow(intake, *, service_url=None, api_key=None):
                         if receipt.get("status") not in ("succeeded", "partial-succeeded", "partial_succeeded"):
                             failure(receipt.get("error"), run_id, metrics)
                         outputs = receipt.get("outputs") or {}
+                        if schema_only:
+                            proposal = outputs.get("proposal")
+                            if not isinstance(proposal, str) or not proposal or len(proposal) > 10000 or not run_id:
+                                raise IntakeUnavailable("表格 Agent 未返回可核对的映射")
+                            return json.loads(proposal), run_id
                         if outputs.get("code") in ("duplicate_material", "material_rejected"):
                             raise IntakeRejected(outputs["code"], str(outputs.get("message") or "资料未通过检查"), run_id)
                         if not str(outputs.get("ticket_id", "")).isdigit() or type(outputs.get("created")) is not bool:

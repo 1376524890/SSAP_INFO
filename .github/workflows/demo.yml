@@ -28,7 +28,7 @@ jobs:
       - name: Check generated Dify Code nodes
         run: |
           docker compose cp tests app:/app/tests
-          docker compose exec -T app python dify/apps/render_dsl.py --check staff-assistant student-qa
+          docker compose exec -T app python dify/apps/render_dsl.py --check staff-assistant student-qa table-schema
           docker compose exec -T app python -m unittest discover -s tests/python
       - name: Run campus browser tests
         run: |

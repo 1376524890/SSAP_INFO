@@ -92,6 +92,7 @@ applications:
   topic-analysis: {name: 智汇学工-专题研判工具, file: topic-analysis.app.yaml, mode: workflow, agent: insights, service_api: false}
   student-qa: {name: 智汇学工-学生统一问答, file: student-qa.app.yaml, mode: advanced-chat, agent: student, service_api: true, chat_role: student}
   staff-assistant: {name: 智汇学工-教师工作助手, file: staff-assistant.app.yaml, mode: advanced-chat, agent: staff, service_api: true, chat_role: teacher}
+  table-schema: {name: 智汇学工-表格字段识别, file: table-schema.app.yaml, mode: workflow, agent: info, service_api: true}
   ingest-review: {name: 智汇学工-资料入库审核, file: ingest-review.app.yaml, mode: workflow, agent: info, service_api: true}
   scheduled-insights: {name: 智汇学工-定期态势研判, file: scheduled-insights.app.yaml, mode: workflow, agent: insights, service_api: false, webhook: true}
 tools:

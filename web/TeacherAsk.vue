@@ -207,7 +207,7 @@ function answerTitle(answer: Answer) { return (answer.status && outcomeTitles[an
               <ol><li v-for="source in turn.answer.sources" :key="source.title + source.version">
                 <strong>{{ source.title }}</strong><span>{{ source.publisher }} · {{ source.version }} · {{ source.audience }}</span>
                 <p v-if="source.excerpt">{{ source.excerpt }}</p>
-                <a :href="source.citation_url || source.original_url" :target="source.original_url.startsWith('/') ? undefined : '_blank'" rel="noopener noreferrer">{{ source.original_url.startsWith('/staff/reports') ? '查看统计口径' : '查看原文' }}</a>
+                <a :href="source.citation_url || source.original_url" :target="source.original_url.startsWith('/') ? undefined : '_blank'" rel="noopener noreferrer">{{ (source.original_url.startsWith('/staff/reports') || source.original_url.startsWith('/api/staff/data/')) ? '查看统计口径' : '查看原文' }}</a>
               </li></ol>
             </details>
           </div>

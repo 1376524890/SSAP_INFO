@@ -66,13 +66,14 @@ export interface Analysis {
   definition: string
   department: string
   category: string
+  major?: string
   coverage: number
   comparison: number | null
-  periods: {month: string; value: number | null; numerator: number | null; denominator: number | null; missing: string[]}[]
-  sources: {file: string; sheet: string; version: number; month: string; kind: string}[]
+  periods: {month: string; value: number | null; numerator: number | null; denominator: number | null; missing: string[]; reason?: string}[]
+  sources: {file: string; sheet: string; version: number; month: string; kind: string; catalog_id?: number; indexed?: boolean; reference_url?: string}[]
 }
 
-export interface AnalysisQuery {metric: string; months: string[]; category: string}
+export interface AnalysisQuery {metric: string; months: string[]; category: string; review_status?: string; major?: string}
 
 export interface Answer {
   analysis?: Analysis

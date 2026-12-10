@@ -18,7 +18,7 @@ const format = (value: number | null) => value === null ? '暂无可用数据' :
 const series = computed(() => [{name: props.result.label, style: 0, values: props.result.periods.map(row =>
   row.value === null ? null : isRate.value ? row.value * 100 : row.value)}])
 const url = computed(() => '/api/staff/data/results/' + props.result.id)
-const kinds: Record<string, string> = {roster: '学生名册', activities: '活动清单', registrations: '报名明细', attendance: '签到明细'}
+const kinds: Record<string, string> = {roster: '学生名册', activities: '活动清单', registrations: '报名明细', attendance: '签到明细', scholarships: '奖学金评定'}
 
 async function openReport() {
   if (reportOpen.value) { reportOpen.value = false; return }
@@ -50,12 +50,13 @@ async function save() {
 <template>
   <section class="analysis-result" aria-label="表格分析结果">
     <p>{{ result.department }} · {{ result.definition }} · 覆盖 {{ result.coverage }}/{{ result.periods.length }} 个期间</p>
-    <p v-if="result.category">活动类别 {{ result.category }}</p>
+    <p v-if="result.major">专业 {{ result.major }}</p>
+    <p v-if="result.category">类别 {{ result.category }}</p>
     <table>
       <caption>{{ result.label }}</caption>
       <thead><tr><th scope="col">月份</th><th scope="col">统计值</th><th v-if="isRate" scope="col">到场报名 / 报名</th></tr></thead>
-      <tbody><tr v-for="row in result.periods" :key="row.month"><th scope="row">{{ row.month }}</th>
-        <td>{{ format(row.value) }}<small v-if="row.missing.length"> · 缺{{ row.missing.map(kind => kinds[kind]).join('、') }}</small></td>
+      <tbody><tr v-for="row in result.periods" :key="row.month"><th scope="row">{{ row.month || '期间未标注' }}</th>
+        <td>{{ format(row.value) }}<small v-if="row.missing.length"> · 缺{{ row.missing.map(kind => kinds[kind]).join('、') }}</small><small v-if="row.reason"> · {{ row.reason }}</small></td>
         <td v-if="isRate">{{ row.numerator ?? '—' }} / {{ row.denominator ?? '—' }}</td>
       </tr></tbody>
     </table>
@@ -66,8 +67,11 @@ async function save() {
       <Trend :type="chartType" :title="result.label" :unit="isRate ? '%' : ''" :labels="result.periods.map(row => row.month)" :series="series" hide-values />
     </details>
     <details v-if="result.sources.length"><summary>数据来源及版本</summary>
-      <ul><li v-for="source in result.sources" :key="source.version">{{ source.month }} · {{ kinds[source.kind] }}
-        · {{ source.file }} / {{ source.sheet }} · 版本 {{ source.version }}</li></ul>
+      <ul><li v-for="source in result.sources" :key="source.version">{{ source.month || '期间未标注' }} · {{ kinds[source.kind] }}
+        · {{ source.file }} / {{ source.sheet }} · 版本 {{ source.version }}
+        <a v-if="source.reference_url" :href="source.reference_url">查看数据依据</a>
+        <span v-if="source.catalog_id"> · 知识库目录 {{ source.catalog_id }}{{ source.indexed ? '（已索引）' : '（等待索引）' }}</span>
+      </li></ul>
     </details>
     <a class="button secondary" :href="url + '/excel'" download>下载 Excel</a>
     <button type="button" class="button secondary" :disabled="busy" @click="openReport">{{ reportOpen ? '收起报告' : '编辑报告' }}</button>

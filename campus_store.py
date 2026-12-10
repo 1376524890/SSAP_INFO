@@ -50,6 +50,9 @@ VISIBLE_VERSION_SQL = """
           AND %(role)s = ANY(v.audience_roles)
           AND (v.department = '' OR v.department = %(department)s)
           AND (v.position = '' OR v.position = %(position)s)
+          AND (%(insights)s OR NOT EXISTS (
+              SELECT 1 FROM campus_data_versions t WHERE t.catalog_id=v.id
+          ))
 """
 
 
@@ -59,7 +62,7 @@ def allowed_ids(db, scope, ids, *, lock=False):
     query = "SELECT v.id " + VISIBLE_VERSION_SQL + " AND v.id = ANY(%(ids)s) ORDER BY v.id"
     if lock:
         query += " FOR SHARE OF v,s"
-    return {r[0] for r in db.execute(query, dict(scope, today=today(), ids=list(ids))).fetchall()}
+    return {r[0] for r in db.execute(query, dict(scope, today=today(), insights=scope.get("insights", False), ids=list(ids))).fetchall()}
 
 
 def authorized_candidates(db, scope, ids):
@@ -77,7 +80,7 @@ def authorized_candidates(db, scope, ids):
         SELECT v.id, v.title, v.category, v.keywords, v.search_summary, v.publisher, v.audience,
                v.version, v.effective_on, v.expires_on, v.body, v.document
     """ + VISIBLE_VERSION_SQL + " AND v.id = ANY(%(ids)s) ORDER BY v.id"
-    cursor = db.execute(query, dict(scope, today=today(), ids=ids))
+    cursor = db.execute(query, dict(scope, today=today(), insights=scope.get("insights", False), ids=ids))
     columns = [column.name for column in cursor.description]
     return [dict(zip(columns, row)) for row in cursor.fetchall()]
 
@@ -98,7 +101,7 @@ def materials(db, scope, *, category="", document="", search="", version_id=0, v
           AND (%(search)s = '' OR strpos(lower(concat_ws(' ', v.title, v.publisher,
                array_to_string(v.keywords, ' '))), lower(%(search)s)) > 0)
         ORDER BY v.effective_on DESC, v.id DESC
-    """, dict(scope, today=today(), category=category, document=document, search=search, version_id=version_id, ids=version_ids))
+    """, dict(scope, today=today(), insights=scope.get("insights", False), category=category, document=document, search=search, version_id=version_id, ids=version_ids))
     columns = [column.name for column in rows.description]
     return [dict(zip(columns, row)) for row in rows]
 
