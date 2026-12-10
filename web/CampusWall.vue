@@ -22,7 +22,13 @@ const labels: Record<Period['status'], string> = {
 const data = ref<{source: string; threshold: number; periods: Period[]}>()
 const error = ref('')
 const current = computed(() => data.value?.periods.at(-1))
-const trend = computed(() => (data.value?.periods ?? []).map(period => period.displayed_count))
+const trend = computed(() => {
+  const periods = data.value?.periods ?? []
+  const names = [...new Set(periods.flatMap(period => period.topics.map(topic => topic.name)))]
+  return [{name: '纳入展示的去重事件', style: 0, values: periods.map(period => period.displayed_count)},
+    ...names.map((name, index) => ({name, style: index + 1, values: periods.map(period =>
+      period.topics.find(topic => topic.name === name)?.count ?? (period.status === 'empty' ? 0 : null))}))]
+})
 async function load() {
   error.value = ''
   try { data.value = await api('/api/staff/campus-wall') }
@@ -41,8 +47,8 @@ onMounted(load)
       <p v-if="current.received_at">批次收到时间 {{ dateTime(current.received_at) }}</p>
       <p>来源 {{ data?.source }} · 每个议题至少 {{ data?.threshold }} 个去重事件才展示。</p>
       <ul v-if="current.topics.length"><li v-for="topic in current.topics" :key="topic.name">{{ topic.name }} · {{ topic.count }} 个事件</li></ul>
-      <Trend v-if="trend.some(value => value !== null)" :labels="data?.periods.map(period => period.start.slice(5)) ?? []"
-        :series="[{name: '纳入展示的去重事件', style: 0, values: trend}]" />
+      <Trend v-if="trend.some(item => item.values.some(value => value !== null))" :labels="data?.periods.map(period => period.start.slice(5)) ?? []"
+        :series="trend" hide-values />
       <table v-if="data">
         <caption>最近四周的批次和展示数量</caption>
         <thead><tr><th scope="col">统计窗口</th><th scope="col">批次情况</th><th scope="col">展示事件数</th></tr></thead>

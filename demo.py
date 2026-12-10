@@ -1132,8 +1132,8 @@ def ask_about_data(item, request, user, question):
     with connect() as db:
         locked_session(db, request, user)
         scope = campus_store.profile(db, user, insights=True)
-        if item.conversation_id:
-            campus_history.require(db, user, item.conversation_id, lock=True)
+        continuation = (campus_history.dify_conversation(db, user, item.conversation_id, scope)
+                        if item.conversation_id else "")
         settings = item.analysis
         result = campus_analysis.calculate(db, scope, settings.metric, sorted(set(settings.months)),
                                            settings.category.strip())
@@ -1164,7 +1164,8 @@ def ask_about_data(item, request, user, question):
             "partial" if coverage else "no_evidence"), "answer": text, "analysis": result, "sources": []}
         if item.save_history or item.conversation_id:
             answer["conversation_id"] = campus_history.append(
-                db, user, item.conversation_id, question, answer, set(), scope["department"], scope=scope)
+                db, user, item.conversation_id, question, answer, set(), scope["department"],
+                dify_conversation_id=continuation, scope=scope)
     return answer
 
 
