@@ -13,8 +13,9 @@ jobs:
     env:
       DIFY_INGEST_TOKENS: ci-isolated-material-review:信息学院
       SSAP_TEST_INGEST_TOKEN: ci-isolated-material-review
-      CAMPUS_WALL_TOKENS: ci-isolated-campus-wall:信息学院
+      CAMPUS_WALL_TOKENS: ci-isolated-campus-wall:信息学院,ci-wall-school:全校
       SSAP_TEST_WALL_TOKEN: ci-isolated-campus-wall
+      SSAP_TEST_WALL_SCHOOL_TOKEN: ci-wall-school
     steps:
       - name: Download commit
         env:
@@ -28,7 +29,7 @@ jobs:
       - name: Check generated Dify Code nodes
         run: |
           docker compose cp tests app:/app/tests
-          docker compose exec -T app python dify/apps/render_dsl.py --check staff-assistant student-qa table-schema
+          docker compose exec -T app python dify/apps/render_dsl.py --check staff-assistant student-qa table-schema wall-information wall-analysis
           docker compose exec -T app python -m unittest discover -s tests/python
       - name: Run campus browser tests
         run: |
@@ -53,7 +54,7 @@ jobs:
           set -a
           source .env
           set +a
-          npx playwright test tests/platform-data-live.spec.cjs --workers=1
+          npx playwright test tests/platform-data-live.spec.cjs tests/campus-wall-ui.spec.cjs --workers=1
       - if: failure()
         run: docker compose logs
       - if: always()

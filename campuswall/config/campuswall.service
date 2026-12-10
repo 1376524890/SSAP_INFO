@@ -1,0 +1,18 @@
+[Unit]
+Description=云上校友圈榜单采集：看护微信桌面并定时采集今日、本周榜单
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=@HOME@
+Environment=CAMPUSWALL_HOME=@HOME@
+ExecStart=@HOME@/runtime/venv/bin/python -m recovery.daemon
+# Only the supervisor itself is ended on stop. The WeChat desktop it tends runs as units of
+# its own, and a collection in progress is ended by the supervisor when it is asked to stop.
+KillMode=process
+Restart=always
+RestartSec=15
+
+[Install]
+WantedBy=default.target

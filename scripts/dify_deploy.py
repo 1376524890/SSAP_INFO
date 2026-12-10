@@ -694,6 +694,9 @@ class Deployment:
         self.api_key("ingest-workflow", f"/apps/{ingest_app}/api-keys", {}, revision=ingest_app)
         schema_app = self.application("table-schema", binding=self.agents["info"])
         self.api_key("table-schema", f"/apps/{schema_app}/api-keys", {}, revision=schema_app)
+        for application, agent in (("wall-information", "info"), ("wall-analysis", "insights")):
+            app_id = self.application(application, binding=self.agents[agent])
+            self.api_key(application, f"/apps/{app_id}/api-keys", {}, revision=app_id)
         self.application("student-qa", binding=self.agents["student"], env=env)
         self.application("staff-assistant", binding=self.agents["staff"], env=env)
         # 6. Scheduled insights fans out to its own webhook: publish once, read the webhook path,
@@ -719,6 +722,8 @@ class Deployment:
             # The workspace's own workflow key, so 工作资料库 can hand an uploaded document to the
             # information Agent without anyone opening the Studio or running a local command.
             "DIFY_INGEST_WORKFLOW_KEY": self.keys["ingest-workflow"]["token"],
+            "DIFY_WALL_INFO_KEY": self.keys["wall-information"]["token"],
+            "DIFY_WALL_ANALYSIS_KEY": self.keys["wall-analysis"]["token"],
             "DIFY_TABLE_SCHEMA_KEY": self.keys["table-schema"]["token"],
             # The address Dify containers reach the platform on; an uploaded original is served
             # there so the information Agent can read it back.

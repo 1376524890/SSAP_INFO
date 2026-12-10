@@ -50,8 +50,9 @@ VISIBLE_VERSION_SQL = """
           AND %(role)s = ANY(v.audience_roles)
           AND (v.department = '' OR v.department = %(department)s)
           AND (v.position = '' OR v.position = %(position)s)
-          AND (%(insights)s OR NOT EXISTS (
-              SELECT 1 FROM campus_data_versions t WHERE t.catalog_id=v.id
+          AND (%(insights)s OR (
+              NOT EXISTS (SELECT 1 FROM campus_data_versions t WHERE t.catalog_id=v.id)
+              AND NOT EXISTS (SELECT 1 FROM campus_wall_observations w WHERE w.catalog_id=v.id)
           ))
 """
 

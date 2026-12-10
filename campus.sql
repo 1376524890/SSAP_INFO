@@ -365,3 +365,28 @@ CREATE TABLE IF NOT EXISTS campus_analysis_results (
     report_revision integer NOT NULL DEFAULT 0,
     created_at timestamptz NOT NULL DEFAULT now()
 );
+
+CREATE TABLE IF NOT EXISTS campus_wall_observations (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    scope text NOT NULL,
+    board text NOT NULL CHECK (board IN ('today','week')),
+    run_id uuid NOT NULL,
+    observed_at timestamptz NOT NULL,
+    sample_limit integer NOT NULL CHECK (sample_limit BETWEEN 1 AND 2000),
+    status text NOT NULL CHECK (status IN ('complete','partial','failed')),
+    digest text NOT NULL,
+    entries jsonb NOT NULL,
+    info jsonb,
+    result jsonb,
+    attempts integer NOT NULL DEFAULT 0,
+    next_attempt timestamptz NOT NULL DEFAULT now(),
+    failed boolean NOT NULL DEFAULT false,
+    catalog_id bigint REFERENCES campus_versions(id),
+    published_at timestamptz,
+    UNIQUE (scope,board,run_id)
+);
+CREATE INDEX IF NOT EXISTS campus_wall_observations_recent ON campus_wall_observations(scope,board,observed_at DESC,id DESC);
+CREATE INDEX IF NOT EXISTS campus_wall_observations_due ON campus_wall_observations(next_attempt)
+    WHERE status='complete' AND result IS NULL AND NOT failed;
+CREATE UNIQUE INDEX IF NOT EXISTS campus_wall_catalog_id ON campus_wall_observations(catalog_id)
+    WHERE catalog_id IS NOT NULL;

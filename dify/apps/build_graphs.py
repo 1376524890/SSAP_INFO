@@ -1617,6 +1617,44 @@ def table_schema_graph(agent_binding=None):
     ], "viewport": {"x": 0, "y": 0, "zoom": 0.5}}
 
 
+def wall_information_graph(agent_binding=None):
+    return wall_agent_graph("info", agent_binding, "整理校园墙议题证据",
+        "输入是已脱敏的榜单统计和固定议题。按证据重要程度排列所有已有议题，"
+        "不得增加、删除或更名。结合榜单覆盖写一段摘要，最多240字。"
+        '输出 JSON 字符串，键为 topics（议题名称数组）和 summary（连续正文）。')
+
+
+def wall_analysis_graph(agent_binding=None):
+    return wall_agent_graph("insights", agent_binding, "研判校园墙榜单",
+        "输入包含经过信息 Agent 整理的议题和平台固定统计。"
+        "结合可比观测解释走势和限制。空值是缺测、未上榜或样本不足，不能补零。"
+        "只描述授权榜单，不推断个人或学院归属；不要写数字、标题、列表、引用编号或猜测原因。"
+        '输出 JSON 字符串，键为 summary（总览连续正文）与 details（以每个议题名为键的连续正文）。'
+        "summary 最多400字；每个已给议题各输出一个段落，不添加额外议题。")
+
+
+def wall_agent_graph(role, agent_binding, title, instructions):
+    start = node("start", "start", 30, 300, title="授权校园墙证据", variables=[
+        {"variable": "schema", "label": "平台统计 JSON", "type": "paragraph",
+         "required": True, "max_length": 48000, "options": []},
+    ])
+    agent = agent_node(
+        "wall_agent", 310, 300, title, binding=agent_binding or load_binding(role),
+        task=("当前任务是校园墙榜单，使用本节点指定的输出结构，不套用资料工单或周报格式。"
+              + instructions + "正文均不得写数字，平台另行展示固定统计。"
+              "\n{{#start.schema#}}"),
+        outputs=[declared_output("proposal", "string", "仅输出所要求的 JSON 字符串")])
+    end = node("end", "end", 610, 300, title="返回核验材料", outputs=[
+        {"variable": "proposal", "value_selector": ["wall_agent", "proposal"], "value_type": "string"},
+    ])
+    failure_end = node("unavailable", "end", 610, 550, title="处理失败", outputs=[])
+    return {"nodes": [start, agent, end, failure_end], "edges": [
+        edge("start", "wall_agent", stype="start", dtype="agent"),
+        edge("wall_agent", "end", stype="agent", dtype="end"),
+        edge("wall_agent", "unavailable", handle="fail-branch", stype="agent", dtype="end"),
+    ], "viewport": {"x": 0, "y": 0, "zoom": 0.5}}
+
+
 if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser(description="Render one graph as JSON")

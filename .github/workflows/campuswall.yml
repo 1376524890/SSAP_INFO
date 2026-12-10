@@ -1,0 +1,47 @@
+name: Campus wall collector
+# The collector runs on a host with WeChat and a virtual display, which CI does not have. What is
+# checked here is the part that needs neither: the record parsing, the ranked observation bookkeeping
+# against the platform's contract, and that every module still compiles.
+on:
+  pull_request:
+    branches: [main]
+    paths: ["campuswall/**", ".github/workflows/campuswall.yml"]
+  push:
+    branches: [main]
+    paths: ["campuswall/**", ".github/workflows/campuswall.yml"]
+permissions:
+  contents: read
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/tarball/$GITHUB_SHA" | tar -xz --strip-components=1
+      - name: Install collector runtime imports
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-gi python3-pil at-spi2-core dbus-x11 xvfb xauth
+      - name: Compile every module of the service
+        run: python3 -m compileall -q campuswall/collector campuswall/recovery campuswall/vision
+      - name: Run the collector's unit tests
+        run: |
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/campuswall-runtime"
+          install -d -m 700 "$XDG_RUNTIME_DIR"
+          xvfb-run -a dbus-run-session -- bash -eu -c '
+            address=$(gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus --method org.a11y.Bus.GetAddress)
+            bus_dir="$XDG_RUNTIME_DIR/at-spi"
+            display_number="${DISPLAY#:}"
+            path="$bus_dir/bus_${display_number%%.*}"
+            if [ ! -e "$path" ]; then
+              mkdir -p "$bus_dir"
+              /usr/bin/python3 -c "from ast import literal_eval; import sys; print(literal_eval(sys.argv[1])[0])" "$address" > "$path"
+            fi
+            /usr/bin/python3 -m unittest discover -s campuswall/tests -t campuswall
+          '
+      - name: Check the control and install scripts
+        run: bash -n campuswall/scripts/campuswallctl campuswall/scripts/install.sh

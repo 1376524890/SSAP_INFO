@@ -23,6 +23,7 @@ import campus_history
 import campus_insights
 import campus_store
 import campus_wall
+import campus_wall_pipeline
 from fastapi import (Depends, FastAPI, File, Form, HTTPException, Path, Query, Request,
                      Response, UploadFile)
 from fastapi.responses import FileResponse, RedirectResponse
@@ -55,12 +56,13 @@ async def lifespan(app):
     if dify_chat is None:
         logger.warning("DIFY_CHAT_BASE_URL 与 DIFY_*_CHAT_KEY 未配置：问答接口将返回 unavailable")
     app.state.dify_chat = dify_chat
-    if knowledge is None:
-        yield
-        return
+    wall_keys = campus_wall_pipeline.configuration()
     stopped = asyncio.Event()
     async with asyncio.TaskGroup() as tasks:
-        tasks.create_task(campus_indexing.run(knowledge, stopped))
+        if knowledge is not None:
+            tasks.create_task(campus_indexing.run(knowledge, stopped))
+        if wall_keys:
+            tasks.create_task(campus_wall_pipeline.run(wall_keys, stopped))
         try:
             yield
         finally:
@@ -250,6 +252,7 @@ def staff_insights(user=Depends(teacher)):
 
 
 @app.post("/api/intake/campus-wall/batches")
+@app.post("/api/intake/campus-wall/observations")
 async def receive_campus_wall(request: Request):
     from pydantic import ValidationError
 
@@ -265,19 +268,21 @@ async def receive_campus_wall(request: Request):
         if len(data) + len(chunk) > campus_wall.MAX_BODY:
             raise HTTPException(413, "校园墙批次最大 4 MiB")
         data.extend(chunk)
+    ranked = request.url.path.endswith("/observations")
+    schema = campus_wall_pipeline.Observation if ranked else campus_wall.Batch
     try:
-        batch = campus_wall.Batch.model_validate_json(data)
+        batch = schema.model_validate_json(data)
     except ValidationError as exc:
         raise HTTPException(422, [
             {"field": list(error["loc"]), "message": error["msg"]}
             for error in exc.errors(include_input=False, include_context=False, include_url=False)
         ]) from None
-    if batch.department not in departments:
+    if (batch.scope if ranked else batch.department) not in departments:
         raise HTTPException(403, "接收凭据无权提交该学院的批次")
 
     def persist():
         with connect() as db:
-            return campus_wall.receive(db, batch)
+            return (campus_wall_pipeline.receive if ranked else campus_wall.receive)(db, batch)
 
     return await run_in_threadpool(persist)
 
@@ -288,6 +293,18 @@ def staff_campus_wall(request: Request, user=Depends(teacher)):
         locked_session(db, request, user)
         scope = campus_store.profile(db, user, insights=True)
         return campus_wall.overview(db, scope["department"])
+
+
+@app.get("/api/staff/campus-wall/dashboard")
+def staff_wall_dashboard(request: Request, board: Literal["today", "week"] = "today",
+                         topic: str = Query("", max_length=80), scope: str = Query("全校", max_length=100),
+                         user=Depends(teacher)):
+    with connect() as db:
+        locked_session(db, request, user)
+        profile = campus_store.profile(db, user, insights=True)
+        if scope not in (campus_wall_pipeline.SCHOOL, profile["department"]):
+            raise HTTPException(403, "当前账号无权查看此校园墙范围")
+        return campus_wall_pipeline.dashboard(db, scope, board, topic)
 
 
 @app.get("/api/citations/{version_id}")
