@@ -6,6 +6,7 @@ import { api, params, route, type Insights, type Material, type Profile, type To
 
 const Trend = defineAsyncComponent(() => import('./Trend.vue'))
 const MaterialReview = defineAsyncComponent(() => import('./MaterialReview.vue'))
+const CampusWallDashboard = defineAsyncComponent(() => import('./CampusWallDashboard.vue'))
 const MaterialSubmit = defineAsyncComponent(() => import('./MaterialSubmit.vue'))
 
 const props = defineProps<{profile: Profile}>()
@@ -40,20 +41,22 @@ onBeforeUnmount(() => {
 })
 
 const path = location.pathname
+const campusWallPage = path === '/staff/' && params.get('view') === 'campus-wall'
 const menu = [
   {path: '/staff/', title: '议题看板', icon: 'topics', detail: '快速查看本周议题分布与需要跟进的事项。'},
+  ...(props.profile.insights ? [{path: '/staff/?view=campus-wall', title: '校园议题观察', icon: 'trend', detail: '查看榜单样本的议题变化与研判依据。'}] : []),
   {path: '/staff/ask', title: '教师 Agent 问答', icon: 'ask', detail: '查询本院聚合数据、现行政策与岗位授权资料。'},
   {path: '/staff/materials', title: '工作资料库', icon: 'guide', detail: '按标题、发布部门或主题查找当前岗位可见资料。'},
   {path: '/staff/reports', title: '周报与趋势', icon: 'trend', detail: '在同一口径下比较近期变化，并回看各周简报。'},
 ]
-const page = menu.find(item => item.path === path)
+const page = menu.find(item => item.path === (campusWallPage ? '/staff/?view=campus-wall' : path))
 const methodLink = '/staff/reports?view=method#statistical-method'
-const isDashboard = path === '/staff/'
+const isDashboard = path === '/staff/' && !campusWallPage
 const reportsPage = path === '/staff/reports'
 const askPage = path === '/staff/ask'
 const reviewPage = path === '/staff/materials' && params.get('view') === 'review'
 const uploadPage = path === '/staff/materials' && params.get('view') === 'submit'
-const desktopWorkspace = askPage || path === '/staff/materials' || path === '/staff/reports'
+const desktopWorkspace = campusWallPage || askPage || path === '/staff/materials' || path === '/staff/reports'
 const insights = ref<Insights>()
 const boardLoading = ref(false)
 const library = ref<Material[]>()
@@ -191,7 +194,7 @@ onMounted(async () => {
       <div class="side-title"><strong>教师工作台</strong><p>{{ profile.department || '部门待授权' }}</p></div>
       <nav aria-label="教师工作台导航">
         <a v-for="item in menu" :key="item.path" :href="item.path"
-          :aria-current="path === item.path || path === '/staff/topic' && item.path === '/staff/' ? 'page' : undefined"><Icon :name="item.icon" />{{ item.title }}</a>
+          :aria-current="(campusWallPage ? item.path === '/staff/?view=campus-wall' : path === item.path || path === '/staff/topic' && item.path === '/staff/') ? 'page' : undefined"><Icon :name="item.icon" />{{ item.title }}</a>
       </nav>
       <div class="workspace-clock">
         <div class="clock-heading"><Icon name="calendar" /><span>北京时间</span></div>
@@ -204,7 +207,8 @@ onMounted(async () => {
         <p>{{ page?.detail || '查看议题证据、统计范围与工作参考。' }}</p>
       </div>
       <p v-if="error && !isDashboard && !reportsPage" role="alert" class="notice">{{ error }}</p>
-      <TeacherAsk v-if="askPage" :profile="profile" />
+      <CampusWallDashboard v-if="campusWallPage" :authorized="profile.insights" />
+      <TeacherAsk v-else-if="askPage" :profile="profile" />
       <section v-else-if="path === '/staff/materials'" class="document-workspace">
         <nav class="material-tabs" aria-label="工作资料库视图">
           <a href="/staff/materials" :aria-current="!reviewPage && !uploadPage ? 'page' : undefined">已发布资料</a>
