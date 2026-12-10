@@ -6,7 +6,7 @@ import { GridComponent, TooltipComponent } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
 
 use([BarChart, LineChart, ScatterChart, GridComponent, TooltipComponent, CanvasRenderer])
-const props = defineProps<{type?: 'bar' | 'line'; title?: string; unit?: string; showValues?: boolean; labels: string[]; series: {name: string; style: number; values: (number | null)[]}[]}>()
+const props = defineProps<{type?: 'bar' | 'line'; title?: string; unit?: string; hideValues?: boolean; labels: string[]; series: {name: string; style: number; values: (number | null)[]}[]}>()
 const colors = ['#1556af','#a34717','#0a736b','#7046a7','#a52d5f','#505f75','#38671d','#945200']
 const symbols = ['circle','diamond','triangle','rect','roundRect','circle','diamond','triangle']
 const strokes = ['solid','dashed','dotted'] as const
@@ -76,12 +76,12 @@ watch(() => [props.labels, shown.value, props.type, props.unit], draw)
   <div v-show="shown.length" class="trend" ref="root" role="img" :aria-label="title || '按周统计的事件数，具体数值见下方'" />
   <div v-if="!shown.length" class="trend-legend-empty" role="status">已隐藏所有议题，请点击上方图例重新显示。</div>
   <p v-if="singlePeriod" class="muted chart-note">当前仅一期有可展示数据，暂不比较趋势。</p>
-  <dl v-if="showValues !== false && !multi && single" class="trend-periods" aria-label="各周期数据">
+  <dl v-if="!hideValues && !multi && single" class="trend-periods" aria-label="各周期数据">
     <div v-for="(label, index) in labels" :key="label">
       <dt>{{ label }}</dt><dd>{{ single.values[index] === null ? '暂无可展示' : single.values[index] + ' 个事件' }}</dd>
     </div>
   </dl>
-  <details v-if="showValues !== false && multi && shown.length" class="trend-values">
+  <details v-if="!hideValues && multi && shown.length" class="trend-values">
     <summary>查看各周数值</summary>
     <div class="trend-table" tabindex="0" role="region" aria-label="各议题每周事件数">
       <table>

@@ -98,7 +98,7 @@ def resolve(db, *, context_id, app, token_scopes):
     # to read the caller's department, so a teacher cannot resolve a handle
     # scoped to another department. Student retrieval reads only public student
     # libraries, so it is not restricted by the credential's department list.
-    if app != "student_chat" and token_scopes is not None and department and department not in token_scopes:
+    if bound_app != "student_chat" and token_scopes is not None and department and department not in token_scopes:
         return {"valid": False, "reason": "department_not_in_token_scope"}
     member = db.execute("""
         SELECT 1 FROM accounts WHERE id=%s AND active AND

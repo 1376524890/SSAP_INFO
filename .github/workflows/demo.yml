@@ -13,6 +13,8 @@ jobs:
     env:
       DIFY_INGEST_TOKENS: ci-isolated-material-review:信息学院
       SSAP_TEST_INGEST_TOKEN: ci-isolated-material-review
+      CAMPUS_WALL_TOKENS: ci-isolated-campus-wall:信息学院
+      SSAP_TEST_WALL_TOKEN: ci-isolated-campus-wall
     steps:
       - name: Download commit
         env:
@@ -45,6 +47,12 @@ jobs:
           source .env
           set +a
           npx playwright test tests/teacher-review-live.spec.cjs --workers=1
+      - name: Run live department data and attachment checks
+        run: |
+          set -a
+          source .env
+          set +a
+          npx playwright test tests/platform-data-live.spec.cjs --workers=1
       - if: failure()
         run: docker compose logs
       - if: always()

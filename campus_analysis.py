@@ -146,10 +146,9 @@ def calculate(db, scope, metric, months, category):
         missing = [kind for kind in needed if kind not in tables]
         numerator = denominator = value = None
         if not missing:
-            lookup = lambda kind: set(tables[kind])
-            if category:
-                activity_ids = {key for key, group in tables["activities"].items() if group == category}
-                lookup = lambda kind: {key for key in tables[kind] if key.split("/", 1)[0] in activity_ids}
+            activity_ids = {key for key, group in tables.get("activities", {}).items() if group == category}
+            def lookup(kind):
+                return {key for key in tables[kind] if not category or key.partition("/")[0] in activity_ids}
             if metric == "attendance_rate":
                 enrolled, attended = lookup("registrations"), lookup("attendance")
                 numerator, denominator = len(enrolled & attended), len(enrolled)

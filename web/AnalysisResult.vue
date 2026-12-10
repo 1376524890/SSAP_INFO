@@ -63,7 +63,7 @@ async function save() {
     <details v-if="result.coverage">
       <summary>查看图表</summary>
       <label>图表类型 <select v-model="chartType"><option value="bar">柱形图</option><option value="line">折线图</option></select></label>
-      <Trend :type="chartType" :title="result.label" :unit="isRate ? '%' : ''" :labels="result.periods.map(row => row.month)" :series="series" :show-values="false" />
+      <Trend :type="chartType" :title="result.label" :unit="isRate ? '%' : ''" :labels="result.periods.map(row => row.month)" :series="series" hide-values />
     </details>
     <details v-if="result.sources.length"><summary>数据来源及版本</summary>
       <ul><li v-for="source in result.sources" :key="source.version">{{ source.month }} · {{ kinds[source.kind] }}
