@@ -19,6 +19,7 @@ import campus_material_review as material_review
 import campus_history
 import campus_insights
 import campus_store
+import campus_wall
 from fastapi import (Depends, FastAPI, File, Form, HTTPException, Path, Query, Request,
                      Response, UploadFile)
 from fastapi.responses import FileResponse, RedirectResponse
@@ -35,6 +36,7 @@ logger = logging.getLogger(__name__)
 async def lifespan(app):
     app.state.dify_insights_tokens = configured_insights_tokens()
     app.state.dify_ingest_tokens = configured_insights_tokens("DIFY_INGEST_TOKENS")
+    app.state.campus_wall_tokens = configured_insights_tokens("CAMPUS_WALL_TOKENS")
     knowledge = campus_dify.configuration()
     app.state.knowledge = knowledge
     if knowledge and not (knowledge.provider and knowledge.model):
@@ -219,6 +221,47 @@ def staff_insights(user=Depends(teacher)):
             "threshold": campus_insights.MIN_EVENTS,
             "definitions": campus_insights.DEFINITIONS,
         }
+
+
+@app.post("/api/intake/campus-wall/batches")
+async def receive_campus_wall(request: Request):
+    from pydantic import ValidationError
+
+    scheme, _, value = request.headers.get("Authorization", "").partition(" ")
+    departments = {department for token, department in request.app.state.campus_wall_tokens
+                   if compare_digest(token, value.encode())}
+    if scheme.lower() != "bearer" or not value or not departments:
+        raise HTTPException(401, "无效的校园墙接收凭据")
+    if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
+        raise HTTPException(415, "批次须以 JSON 提交")
+    data = bytearray()
+    async for chunk in request.stream():
+        if len(data) + len(chunk) > campus_wall.MAX_BODY:
+            raise HTTPException(413, "校园墙批次最大 4 MiB")
+        data.extend(chunk)
+    try:
+        batch = campus_wall.Batch.model_validate_json(data)
+    except ValidationError as exc:
+        raise HTTPException(422, [
+            {"field": list(error["loc"]), "message": error["msg"]}
+            for error in exc.errors(include_input=False, include_context=False, include_url=False)
+        ]) from None
+    if batch.department not in departments:
+        raise HTTPException(403, "接收凭据无权提交该学院的批次")
+
+    def persist():
+        with connect() as db:
+            return campus_wall.receive(db, batch)
+
+    return await run_in_threadpool(persist)
+
+
+@app.get("/api/staff/campus-wall")
+def staff_campus_wall(request: Request, user=Depends(teacher)):
+    with connect() as db:
+        locked_session(db, request, user)
+        scope = campus_store.profile(db, user, insights=True)
+        return campus_wall.overview(db, scope["department"])
 
 
 @app.get("/api/citations/{version_id}")

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import TeacherAsk from './TeacherAsk.vue'
+import CampusWall from './CampusWall.vue'
 import Icon from './Icon.vue'
 import { api, params, route, type Insights, type Material, type Profile, type Topic } from './api'
 
@@ -293,6 +294,7 @@ onMounted(async () => {
             <div class="placeholder-rows" aria-hidden="true"><i v-for="index in 3" :key="index"></i></div>
           </template>
         </div>
+        <CampusWall />
       </section>
       <section v-else-if="reportsPage" class="archive-workspace" aria-label="周报与趋势内容">
         <section class="card report-chart" aria-labelledby="report-chart-title" :aria-busy="boardLoading">
@@ -415,6 +417,7 @@ onMounted(async () => {
               </div>
             </aside>
           </div>
+          <CampusWall />
         </section>
         <section v-else-if="path === '/staff/topic'">
           <template v-if="selectedTopic">

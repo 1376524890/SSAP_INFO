@@ -295,3 +295,18 @@ CREATE TABLE IF NOT EXISTS material_originals (
     content bytea NOT NULL CHECK (octet_length(content) BETWEEN 1 AND 8388608),
     created_at timestamptz NOT NULL DEFAULT now()
 );
+
+CREATE TABLE IF NOT EXISTS campus_wall_batches (
+    department text NOT NULL,
+    batch_id uuid NOT NULL,
+    period_start date NOT NULL,
+    period_end date NOT NULL,
+    revision integer NOT NULL CHECK (revision > 0),
+    status text NOT NULL CHECK (status IN ('complete','partial','failed')),
+    digest text NOT NULL,
+    counts jsonb NOT NULL,
+    received_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (department,batch_id),
+    UNIQUE (department,period_start,revision),
+    CHECK (period_end BETWEEN period_start AND period_start + 6)
+);
