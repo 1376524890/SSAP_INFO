@@ -534,8 +534,10 @@ def ask_via_dify(item, request, user, question):
                                    for invocation in audit.get("invocations", []))
         statistics_department = scope["department"] if used_statistics_tool and scope["insights"] else ""
         statistical = bool(metrics and statistics_department and user["role"] == "teacher")
+        attachment_only = bool(attachments and metrics == ["student_attachment"] and result["status"] == "partial"
+                               and not dependencies)
         if audit.get("succeeded", 0) == 0 or (
-                not dependencies and not statistical
+                not dependencies and not statistical and not attachment_only
                 and result["status"] in ("answered", "partial", "conflict")):
             dependencies.clear()
             result = {"mode": "unanswered", "status": "no_evidence",
@@ -565,6 +567,8 @@ def ask_via_dify(item, request, user, question):
                                 "nodes": {key: {"status": value.get("status"), "elapsed_time": value.get("elapsed_time")}
                                           for key, value in (run.get("nodes") or {}).items()},
                                 "agent": agent_status}, ensure_ascii=False), str(user["account_id"])))
+        if attachment_only and result["status"] == "partial":
+            result["answer"] = "以下内容来自本轮附件，知识库尚未核实。\n\n" + result["answer"]
         if attachments:
             result["attachment_names"] = [attachment.name for attachment in attachments]
         if (item.save_history or item.conversation_id) and not attachments:
@@ -1100,12 +1104,26 @@ def ask(item: Question, request: Request, user=Depends(signed_in)):
     question = item.text.strip()
     if len(question) < 2:
         raise HTTPException(422, "请输入至少两个字符")
+    if "【平台统计结果】" in question or "【本轮附件摘录】" in question:
+        raise HTTPException(422, "问题使用了平台保留标记")
     if item.attachments and user["role"] != "student":
         raise HTTPException(403, "当前入口仅接受学生对话附件")
     if item.analysis is not None:
         return ask_about_data(item, request, user, question)
-    if "【平台统计结果】" in question or "【本轮附件摘录】" in question:
-        raise HTTPException(422, "问题使用了平台保留标记")
+    if user["role"] == "teacher" and any(word in question for word in ("表格", "数据表", "名册", "报名表", "签到表")):
+        months = sorted({f"{year}-{int(month):02d}" for year, month in
+                         re.findall(r"(20[0-9]{2})(?:-|年)(1[0-2]|0?[1-9])(?=月|\D|$)", question)})
+        metric = next((key for name, key in (
+            ("到场率", "attendance_rate"), ("签到率", "attendance_rate"),
+            ("到场人次", "attendance"), ("签到人次", "attendance"), ("报名人次", "registrations"),
+            ("活动场次", "activities"), ("学生人数", "students"),
+        ) if name in question), None)
+        if metric is not None:
+            if 1 <= len(months) <= 12:
+                query = AnalysisRequest(metric=metric, months=months)
+                return ask_about_data(item.model_copy(update={"analysis": query}), request, user, question)
+            return {"mode": "unanswered", "status": "clarify", "sources": [],
+                    "pending_fields": ["统计月份"], "answer": "请提供完整的统计月份，例如 2026-10 和 2026-11。"}
     return ask_via_dify(item, request, user, question)
 
 

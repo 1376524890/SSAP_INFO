@@ -2,6 +2,7 @@ const {test, expect} = require('@playwright/test')
 const {randomUUID} = require('node:crypto')
 
 const base = 'http://localhost:8080'
+const origin = {Origin: base}
 const password = {student01: process.env.STUDENT_DEMO_PASSWORD, teacher01: process.env.TEACHER_DEMO_PASSWORD}
 async function signIn(page, login) {
   await page.goto(base + '/login')
@@ -29,30 +30,30 @@ test('校园墙真实批次在教师看板区分未到数、成功空批次和�
   expect(await (await request.post(url, {headers, data:batch})).json()).toMatchObject({duplicate:true})
   await page.reload()
   await expect(card.getByText(/本期无热点/).first()).toBeVisible()
-  const posts = Array.from({length:8}, (_,i) => ({external_id:String(i), event_day:today, text:'活动报名事项' + i}))
+  const posts = Array.from({length:12}, (_,i) => ({external_id:String(i), event_day:today, text:'活动报名事项' + i}))
   expect((await request.post(url, {headers, data:{...batch, batch_id:randomUUID(), revision:2, posts}})).ok()).toBeTruthy()
   await page.reload()
-  await expect(card.getByText('学院活动 · 8 个事件')).toBeVisible()
+  await expect(card.getByText('学院活动 · 12 个事件')).toBeVisible()
   await expect(card.getByText(/活动报名事项/)).toHaveCount(0)
 })
 
 test('教师跨期对话保留同一个计算快照，撤回后历史和导出不可读', async ({page,browser}) => {
   await signIn(page, 'teacher01')
   const csv = Buffer.from('学号\n01\n02\n02\n')
-  const upload = await page.request.post(base + '/api/staff/data/versions', {multipart:{
+  const upload = await page.request.post(base + '/api/staff/data/versions', {headers:origin, multipart:{
     kind:'roster', month:'2026-10', mapping:JSON.stringify({student_id:'学号'}),
     file:{name:'名册.csv', mimeType:'text/csv', buffer:csv},
   }})
   expect(upload.ok()).toBeTruthy()
   const {version} = await upload.json()
-  const answer = await page.request.post(base + '/api/questions', {data:{text:'分析十月和十一月人数',
+  const answer = await page.request.post(base + '/api/questions', {headers:origin, data:{text:'分析十月和十一月人数',
     save_history:true, analysis:{metric:'students', months:['2026-10','2026-11']}}})
   expect(answer.ok()).toBeTruthy()
   const {analysis, conversation_id: conversationId} = await answer.json()
   expect(analysis.periods.map(row => row.value)).toEqual([2,null])
   const result = base + '/api/staff/data/results/' + analysis.id
   expect((await page.request.get(result + '/excel')).headers()['content-type']).toContain('spreadsheetml')
-  const report = await page.request.put(result + '/report', {data:{text:'## 每月登记人数', revision:0}})
+  const report = await page.request.put(result + '/report', {headers:origin, data:{text:'## 每月登记人数', revision:0}})
   expect(await report.json()).toMatchObject({revision:1})
   await page.goto(base + '/staff/ask')
   await page.locator('[data-conversation-id="' + conversationId + '"]').click()
@@ -63,7 +64,7 @@ test('教师跨期对话保留同一个计算快照，撤回后历史和导出�
     expect((await student.request.get(result + '/excel')).status()).toBe(403)
     expect((await student.request.get(base + '/api/conversations/' + conversationId)).status()).toBe(404)
   } finally { await student.close() }
-  expect((await page.request.delete(base + '/api/staff/data/versions/' + version)).ok()).toBeTruthy()
+  expect((await page.request.delete(base + '/api/staff/data/versions/' + version, {headers:origin})).ok()).toBeTruthy()
   expect((await page.request.get(result + '/excel')).status()).toBe(404)
   const history = await page.request.get(base + '/api/conversations/' + conversationId)
   expect((await history.json()).turns[0].answer.analysis).toBeUndefined()
