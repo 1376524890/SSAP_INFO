@@ -81,7 +81,7 @@ class Collector:
     def new_state(self, boards, trigger):
         now = datetime.now(CAMPUS_TIME).isoformat(timespec="seconds")
         return {"run_id": str(uuid.uuid4()), "started_at": now, "trigger": trigger, "status": "running",
-                "finished": False, "error": "", "delivery": None,
+                "finished": False, "error": "", "ended_at": "",
                 "boards": {board: {"status": "pending", "read": 0, "rendered": 0, "limit_reached": False,
                                    "verified": 0, "mismatch": 0, "interruptions": 0, "error": "", "posts": []}
                            for board in boards}}
@@ -133,7 +133,11 @@ class Collector:
 
     def collect(self, trigger, boards, deliver):
         boards = tuple(boards or self.config.boards)
-        state = self.resume_state(boards, trigger) or self.new_state(boards, trigger)
+        state = self.resume_state(boards, trigger)
+        if state is None:
+            # A run that cannot be resumed is ended and reported before a new one starts.
+            self.abandon("上一次运行未能完成，已被新的采集任务取代", locked=True)
+            state = self.new_state(boards, trigger)
         run_id = state["run_id"]
         resumed = any(entry["status"] != "pending" for entry in state["boards"].values())
         logger.info("运行 %s 开始（%s，%s）", run_id, trigger, "续作" if resumed else "新任务")
@@ -175,6 +179,7 @@ class Collector:
             self.save_state(state)
             raise
         state["finished"] = True
+        state["ended_at"] = datetime.now(CAMPUS_TIME).isoformat(timespec="seconds")
         # What went wrong along the way is on each board; the run itself got to its end.
         state["error"] = ""
         state["status"] = ("succeeded" if all(entry["status"] == "complete" for entry in state["boards"].values())
@@ -189,15 +194,52 @@ class Collector:
         return state
 
     def deliver(self, state):
-        """Fold the run into its week and send the batch. A failed send stays pending and is
-        retried by the daemon, so the run itself is not repeated for it."""
+        """Report the run, one report per board, and send what the platform takes now.
+
+        What it cannot take stays waiting and is sent again by the daemon; the run itself is
+        not repeated for it.
+        """
+        state.pop("delivery", None)
         if self.delivery is None:
             return
+        reports, dropped = self.delivery.report_run(state)
+        if dropped:
+            logger.warning("等待上报的记录过多，丢弃了最早的 %d 条", dropped)
         try:
-            state["delivery"] = self.delivery.record_run(state)
-        except PlatformError as error:
-            state["delivery"] = {"sent": "pending", "error": str(error)[:300]}
-            logger.error("批次未能提交，稍后重试：%s", error)
+            sent, error = self.delivery.flush()
+        except PlatformError as error:  # a report the platform refuses for good
+            sent, error = [], error
+        state["delivery"] = {"reported": len(reports), "sent": len(sent), "pending": len(self.delivery.pending)}
+        if error is not None:
+            state["delivery"]["error"] = str(error)[:300]
+            logger.error("上报未全部送达（待发 %d 条）：%s", len(self.delivery.pending), error)
+
+    def abandon(self, reason, locked=False):
+        """End a run that will not be finished, so that the platform hears how it ended.
+
+        Called when the daemon has spent its attempts, or when a new run starts and the old one
+        is too old to be resumed. Boards read in part are reported as partial, the rest as failed.
+        """
+        state = self.load_state()
+        if not state or state.get("finished"):
+            return None
+        lock = None if locked else self.exclusive()
+        try:
+            for entry in state["boards"].values():
+                if entry["status"] not in ("complete", "partial", "failed"):
+                    entry["status"] = "partial" if entry["posts"] else "failed"
+            state.update(finished=True, ended_at=datetime.now(CAMPUS_TIME).isoformat(timespec="seconds"),
+                         status="partial" if any(entry["status"] != "failed" for entry in state["boards"].values())
+                         else "failed", error=reason[:400])
+            self.save_state(state)
+            self.deliver(state)
+            self.save_state(state)
+            self.archive(state)
+            logger.info("运行 %s 已结束：%s（%s）", state["run_id"], state["status"], reason)
+            return state
+        finally:
+            if lock is not None:
+                lock.close()
 
     def log_login_state(self, state, detail):
         logger.warning("微信未就绪（%s）：%s", state, detail)

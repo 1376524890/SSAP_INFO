@@ -26,7 +26,7 @@ from recovery.schedule import BACKOFF, MAX_ATTEMPTS, is_due
 from recovery.session import Session
 
 logger = logging.getLogger("campuswall.daemon")
-EXIT_OK, EXIT_ERROR, EXIT_INTERRUPTED, EXIT_LOGIN = 0, 1, 2, 3
+EXIT_OK, EXIT_ERROR, EXIT_INTERRUPTED, EXIT_LOGIN, EXIT_REFUSED = 0, 1, 2, 3, 4
 DELIVERY_RETRY = timedelta(minutes=10)
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -159,8 +159,10 @@ class Daemon:
         if now - self.last_delivery_retry >= DELIVERY_RETRY:
             self.last_delivery_retry = now
             code = self.collector("flush")
-            if code not in (EXIT_OK,):
-                logger.warning("待提交批次仍未送达")
+            if code == EXIT_REFUSED:
+                self.notify("平台拒绝了采集服务的凭据", "请核对 config/campuswall.toml 的 token 与范围")
+            elif code != EXIT_OK:
+                logger.warning("待发的上报仍未送达")
         # 3. A run that was interrupted is finished first; otherwise the day's run when due.
         state = self.read(self.config.runtime / "current_run.json")
         schedule = self.read(self.schedule_file)
@@ -201,6 +203,9 @@ class Daemon:
             self.notify("采集运行失败", f"退出码 {code}，已尝试 {schedule['attempts']} 次")
         if schedule.get("attempts", 0) >= MAX_ATTEMPTS:
             self.notify("今日多次采集未成功", "已停止重试，请检查日志")
+            # The run will not be finished today: end it, so that the platform hears that.
+            if not self.read(self.config.runtime / "current_run.json").get("finished"):
+                self.collector("abandon", "--reason", "当日重试次数用尽")
         self.write(self.schedule_file, schedule)
 
     def health(self, now, actions=()):

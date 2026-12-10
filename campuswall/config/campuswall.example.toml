@@ -7,7 +7,7 @@ base_url = "http://127.0.0.1:8080"
 # 平台 CAMPUS_WALL_TOKENS 里「token:范围」的 token，以及它绑定的范围名称。
 # 校友圈是全校的数据，范围填「全校」，不要填某一个学院；平台需为「全校」登记凭据和目录项。
 token = "replace-with-the-service-token"
-department = "全校"
+scope = "全校"
 
 [collect]
 boards = ["today", "week"]

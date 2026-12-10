@@ -1,56 +1,68 @@
-"""Weekly batch delivery: what goes to the platform, and when.
+"""Reporting runs to the platform: what a report carries, and when one goes out.
 
-The platform here is a recorder: it only notes what would have been posted and can answer the
-way the real endpoint does (taken, duplicate, conflict, unreachable). These tests are about the
-collector's own bookkeeping; the real endpoint is exercised on the server, against the platform.
+The platform here is a recorder: it notes what would have been posted and can answer the way
+the real endpoint does (taken, duplicate, refused, not deployed, unreachable). These tests are
+about the collector's own bookkeeping; the contract itself is in CONTRACT.md.
 """
 import copy
+import json
 import tempfile
 import unittest
+import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
 
 from collector.client import PlatformError
 from collector.config import Config
-from collector.delivery import Delivery, Week, redact, today, week_start
+from collector.delivery import (Delivery, ENTRY_FIELDS, REPORT_FIELDS, build_report, entries_of, redact)
 from collector.posts import CAMPUS_TIME, SOURCE, Post
 
-DEPARTMENT = "测试学院"
-CONTRACT_FIELDS = {"schema_version", "batch_id", "department", "start", "end", "revision", "status", "posts"}
-POST_FIELDS = {"external_id", "event_day", "text"}
+SCOPE = "全校"
 
 
 class Recorder:
+    """Answers like the endpoint of CONTRACT.md, including "the same report again is only a
+    duplicate"."""
+
     def __init__(self, *answers):
-        self.batches = []
+        self.reports = []
+        self.taken = set()
         self.answers = list(answers)
 
-    def submit_batch(self, batch):
-        self.batches.append(copy.deepcopy(batch))
+    def submit(self, report):
+        self.reports.append(copy.deepcopy(report))
         answer = self.answers.pop(0) if self.answers else "ok"
         if answer == "down":
             raise PlatformError(0, "平台无法访问")
-        if answer == "conflict":
-            raise PlatformError(409, "批次编号或周次修订号已被不同数据使用")
-        return {"batch_id": batch["batch_id"], "status": batch["status"],
-                "duplicate": answer == "duplicate"}, 200
+        if answer == "missing":
+            raise PlatformError(404, "Not Found")
+        if answer.startswith("refuse"):
+            raise PlatformError(int(answer.split(":")[1]), "字段校验失败")
+        key = (report["run_id"], report["board"], json.dumps(report, ensure_ascii=False, sort_keys=True))
+        duplicate = key in self.taken or answer == "duplicate"
+        self.taken.add(key)
+        return {"run_id": report["run_id"], "board": report["board"], "status": report["status"],
+                "duplicate": duplicate}
 
 
-def post(text="求问图书馆周末开门时间", days_ago=0, dated=True, **overrides):
-    """A record whose publication moment is placed ``days_ago`` days back, at noon."""
-    published = (datetime.now(CAMPUS_TIME) - timedelta(days=days_ago)).replace(hour=12, minute=0) \
-        if dated else None
-    fields = dict(source=SOURCE, board_type="today", rank=1, collected_at=datetime.now(CAMPUS_TIME),
+def post(text="求问图书馆周末开门时间", rank=1, published=True, **overrides):
+    """A record as the collector produces one, read a moment ago and published today at noon."""
+    read = datetime.now(CAMPUS_TIME) - timedelta(minutes=5, seconds=rank)
+    fields = dict(source=SOURCE, board_type="today", rank=rank, collected_at=read,
                   content=text, published_text="2026-01-01 12:00")
     fields.update(overrides)
     record = Post(**fields)
-    record.published_at = published
-    record.flags = list(overrides.get("flags", [])) or (["empty_content"] if not text.strip() else [])
+    record.published_at = datetime.now(CAMPUS_TIME).replace(hour=12, minute=0) if published else None
+    record.flags = list(overrides.get("flags", []))
     return record.to_dict()
 
 
-def run_state(status, posts):
-    return {"run_id": "run-1", "status": status, "boards": {"today": {"posts": posts}}}
+def run_state(status, boards, run_id=None, started=None):
+    """An ended run: each board with its status and the posts it read."""
+    return {"run_id": run_id or str(uuid.uuid4()), "status": status, "finished": True,
+            "started_at": started or (datetime.now(CAMPUS_TIME) - timedelta(minutes=3)).isoformat(timespec="seconds"),
+            "ended_at": datetime.now(CAMPUS_TIME).isoformat(timespec="seconds"),
+            "boards": {board: {"status": entry[0], "posts": entry[1]} for board, entry in boards.items()}}
 
 
 class RedactionTest(unittest.TestCase):
@@ -64,99 +76,131 @@ class RedactionTest(unittest.TestCase):
         self.assertNotIn("98765432", redact("QQ号 98765432"))
 
 
-class WeekTest(unittest.TestCase):
-    def test_week_starts_on_monday(self):
-        self.assertEqual(week_start(datetime(2026, 12, 10)).weekday(), 0)       # Thursday
-        self.assertEqual(week_start(datetime(2026, 12, 13)).weekday(), 0)       # Sunday
-        self.assertEqual(week_start(datetime(2026, 12, 14)), datetime(2026, 12, 14))
+class ReportTest(unittest.TestCase):
+    def test_a_report_carries_what_the_contract_lists(self):
+        state = run_state("succeeded", {"today": ("complete", [post(rank=2), post(rank=1)])})
+        report = build_report(state, "today", SCOPE, 150)
+        self.assertEqual(tuple(report), REPORT_FIELDS)
+        self.assertEqual(tuple(report["entries"][0]), ENTRY_FIELDS)
+        self.assertEqual((report["schema_version"], report["run_id"], report["scope"], report["board"]), (2, state["run_id"], SCOPE, "today"))
+        self.assertEqual((report["limit"], report["status"]), (150, "complete"))
+        self.assertEqual([entry["rank"] for entry in report["entries"]], [1, 2], "按名次升序")
+        self.assertEqual(report["observed_at"], max(post["collected_at"] for post in state["boards"]["today"]["posts"]),
+                         "观测时间是最后读到的帖子的时间")
+        self.assertEqual(report["entries"][0]["external_id"], state["boards"]["today"]["posts"][1]["post_key"])
 
-    def test_only_certain_posts_of_the_week_are_kept(self):
-        with tempfile.TemporaryDirectory() as folder:
-            week = Week(Path(folder), DEPARTMENT, week_start(today()))
-            self.assertTrue(week.add(post()))
-            self.assertFalse(week.add(post(days_ago=today().weekday() + 1)), "上周的帖子不属于本周")
-            self.assertFalse(week.add(post(flags=["unreadable_time"])), "读不准的帖子不作为数据上交")
-            self.assertFalse(week.add(post(dated=False)), "没有发布日期的帖子无处安放")
-            self.assertFalse(week.add(post(text="   ")), "空正文不上交")
-            self.assertEqual(len(week.posts), 1)
+    def test_an_entry_is_the_post_under_its_stable_identifier(self):
+        record = post()
+        state = run_state("succeeded", {"today": ("complete", [record])})
+        entry = build_report(state, "today", SCOPE, 150)["entries"][0]
+        self.assertEqual(entry["external_id"], record["post_key"])
+        self.assertEqual(entry["event_day"], datetime.now(CAMPUS_TIME).date().isoformat())
+        self.assertEqual(entry["text"], record["content"])
+
+    def test_only_posts_read_with_certainty_are_entries(self):
+        posts = [post(rank=1), post(rank=2, flags=["unreadable_time"]), post(rank=3, published=False),
+                 post(rank=4, content="  "), post("第二", rank=5)]
+        keys = [entry["rank"] for entry in entries_of({"posts": posts})]
+        self.assertEqual(keys, [1, 5], "读不准、没有发布日期或空正文的帖子不上报")
+
+    def test_a_board_that_ended_with_nothing_read_is_failed(self):
+        state = run_state("failed", {"today": ("failed", []), "week": ("pending", [])})
+        for board in ("today", "week"):
+            report = build_report(state, board, SCOPE, 150)
+            self.assertEqual((report["status"], report["entries"]), ("failed", []))
+            self.assertEqual(report["observed_at"], state["ended_at"], "没有帖子时以运行结束时间为观测时间")
+
+    def test_a_board_cut_short_reports_what_was_read(self):
+        state = run_state("partial", {"today": ("interrupted", [post(rank=1), post(rank=2)])})
+        report = build_report(state, "today", SCOPE, 150)
+        self.assertEqual((report["status"], len(report["entries"])), ("partial", 2))
 
 
 class DeliveryTest(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()
         self.addCleanup(self.folder.cleanup)
-        self.config = Config(directory=Path(self.folder.name), department=DEPARTMENT)
+        self.config = Config(directory=Path(self.folder.name), scope=SCOPE, boards=("today", "week"))
 
     def delivery(self, *answers):
         self.recorder = Recorder(*answers)
         return Delivery(self.config, self.recorder)
 
-    def test_a_finished_run_delivers_the_week_as_the_contract_describes(self):
-        outcome = self.delivery().record_run(run_state("succeeded", [post(), post("second")]))
-        batch = self.recorder.batches[0]
-        self.assertEqual(outcome["sent"], "complete")
-        self.assertEqual(set(batch), CONTRACT_FIELDS)
-        self.assertEqual(set(batch["posts"][0]), POST_FIELDS, "契约不带排名与互动数")
-        self.assertEqual((batch["schema_version"], batch["department"], batch["revision"]), (1, DEPARTMENT, 1))
-        self.assertEqual(batch["start"], week_start(today()).isoformat())
-        self.assertEqual((batch["end"], batch["status"]), (today().isoformat(), "complete"))
-        self.assertEqual(len(batch["posts"]), 2)
-
-    def test_an_unchanged_week_is_not_delivered_again(self):
+    def test_every_run_is_reported_for_every_board_even_when_nothing_changed(self):
         delivery = self.delivery()
-        delivery.record_run(run_state("succeeded", [post()]))
-        outcome = delivery.record_run(run_state("succeeded", [post()]))
-        self.assertEqual(outcome["sent"], "unchanged")
-        self.assertEqual(len(self.recorder.batches), 1)
+        boards = {"today": ("complete", [post()]), "week": ("complete", [post("本周", rank=1)])}
+        first = run_state("succeeded", boards)
+        second = run_state("succeeded", boards)
+        delivery.report_run(first)
+        delivery.report_run(second)
+        sent, error = delivery.flush()
+        self.assertIsNone(error)
+        self.assertEqual(len(sent), 4, "两次运行、两个榜单，各上报一次")
+        self.assertEqual([report["run_id"] for report in self.recorder.reports],
+                         [first["run_id"], first["run_id"], second["run_id"], second["run_id"]])
+        self.assertEqual(self.recorder.reports[1]["board"], "week")
 
-    def test_new_posts_of_the_week_raise_the_revision(self):
+    def test_a_failed_run_is_reported_and_carries_nothing(self):
         delivery = self.delivery()
-        delivery.record_run(run_state("succeeded", [post()]))
-        delivery.record_run(run_state("succeeded", [post(), post("second")]))
-        first, second = self.recorder.batches
-        self.assertEqual((first["revision"], second["revision"]), (1, 2))
-        self.assertNotEqual(first["batch_id"], second["batch_id"])
-        self.assertEqual(len(second["posts"]), 2, "批次是本周的完整快照")
+        delivery.report_run(run_state("succeeded", {"today": ("complete", [post()]), "week": ("complete", [])}))
+        delivery.report_run(run_state("failed", {"today": ("pending", []), "week": ("pending", [])}))
+        sent, error = delivery.flush()
+        self.assertIsNone(error)
+        self.assertEqual([item["status"] for item in sent], ["complete", "complete", "failed", "failed"])
+        failed = [report for report in self.recorder.reports if report["status"] == "failed"]
+        self.assertEqual([report["entries"] for report in failed], [[], []], "失败的上报不带条目")
 
-    def test_a_failed_run_does_not_replace_a_delivered_week(self):
-        delivery = self.delivery()
-        delivery.record_run(run_state("succeeded", [post()]))
-        outcome = delivery.record_run(run_state("failed", []))
-        self.assertEqual(outcome["sent"], "withheld")
-        self.assertEqual(len(self.recorder.batches), 1)
-
-    def test_a_failed_run_is_reported_when_the_week_has_delivered_nothing(self):
-        outcome = self.delivery().record_run(run_state("failed", []))
-        batch = self.recorder.batches[0]
-        self.assertEqual((outcome["sent"], batch["status"], batch["posts"]), ("failed", "failed", []))
-
-    def test_a_partial_run_is_marked_partial(self):
-        outcome = self.delivery().record_run(run_state("partial", [post()]))
-        self.assertEqual((outcome["sent"], self.recorder.batches[0]["status"]), ("partial", "partial"))
-
-    def test_a_lost_local_record_steps_over_a_taken_revision(self):
-        outcome = self.delivery("conflict").record_run(run_state("succeeded", [post()]))
-        self.assertEqual(self.recorder.batches[0]["revision"], 1)
-        self.assertEqual((outcome["sent"], outcome["revision"]), ("complete", 2))
-
-    def test_an_unreachable_platform_leaves_the_batch_to_be_resent_as_it_was(self):
+    def test_a_report_is_resent_exactly_as_it_was(self):
         delivery = self.delivery("down")
-        with self.assertRaises(PlatformError):
-            delivery.record_run(run_state("succeeded", [post()]))
-        week = Week.of(delivery.directory, DEPARTMENT, today())
-        self.assertIsNotNone(week.pending, "未送达的批次留待重试")
-        sent = delivery.retry_pending()
-        self.assertEqual(sent[0]["sent"], "complete")
-        self.assertEqual(self.recorder.batches[0]["batch_id"], self.recorder.batches[1]["batch_id"],
-                         "重试保持批次编号")
+        state = run_state("succeeded", {"today": ("complete", [post()]), "week": ("complete", [post("本周")])})
+        delivery.report_run(state)
+        sent, error = delivery.flush()
+        self.assertEqual((sent, error.status), ([], 0))
+        self.assertEqual(len(delivery.pending), 2)
+        sent, error = delivery.flush()
+        self.assertIsNone(error)
+        self.assertEqual(len(sent), 2)
+        self.assertEqual(self.recorder.reports[0], self.recorder.reports[1], "重发保持运行编号与全部内容")
+        self.assertEqual(delivery.pending, [])
 
-    def test_the_same_batch_sent_again_is_only_a_duplicate(self):
-        delivery = self.delivery("ok", "duplicate")
-        delivery.record_run(run_state("succeeded", [post()]))
-        week = Week.of(delivery.directory, DEPARTMENT, today())
-        again = delivery.flush(week, self.recorder.batches[0])
-        self.assertTrue(again["duplicate"])
-        self.assertEqual(week.delivered["revision"], 1)
+    def test_an_endpoint_that_is_not_deployed_yet_keeps_the_report(self):
+        delivery = self.delivery("missing")
+        delivery.report_run(run_state("succeeded", {"today": ("complete", [post()]), "week": ("complete", [])}))
+        _, error = delivery.flush()
+        self.assertEqual(error.status, 404)
+        self.assertEqual(len(delivery.pending), 2)
+
+    def test_a_refused_credential_keeps_the_reports_for_when_it_is_put_right(self):
+        delivery = self.delivery("refuse:403")
+        delivery.report_run(run_state("succeeded", {"today": ("complete", [post()]), "week": ("complete", [])}))
+        _, error = delivery.flush()
+        self.assertEqual(error.status, 403)
+        self.assertEqual(len(delivery.pending), 2, "凭据问题修好后还能重发，不丢弃")
+        sent, error = delivery.flush()
+        self.assertEqual((len(sent), error), (2, None))
+
+    def test_a_report_the_platform_refuses_is_dropped_and_the_rest_goes_on(self):
+        delivery = self.delivery("refuse:422", "ok")
+        delivery.report_run(run_state("succeeded", {"today": ("complete", [post()]), "week": ("complete", [])}))
+        sent, error = delivery.flush()
+        self.assertEqual((error.status, [item["board"] for item in sent]), (422, ["week"]))
+        self.assertEqual(delivery.pending, [])
+
+    def test_a_report_sent_twice_is_only_a_duplicate(self):
+        delivery = self.delivery()
+        state = run_state("succeeded", {"today": ("complete", [post()]), "week": ("complete", [])})
+        delivery.report_run(state)
+        delivery.flush()
+        delivery.report_run(state)
+        sent, error = delivery.flush()
+        self.assertEqual([item["duplicate"] for item in sent], [True, True])
+
+    def test_a_run_reported_again_replaces_its_own_waiting_reports(self):
+        delivery = self.delivery("down")
+        state = run_state("succeeded", {"today": ("complete", [post()]), "week": ("complete", [])})
+        delivery.report_run(state)
+        delivery.report_run(state)
+        self.assertEqual(len(delivery.pending), 2, "同一运行只留一份")
 
 
 if __name__ == "__main__":

@@ -1,28 +1,34 @@
-"""Hand what the collector read to the platform, in the platform's own batch contract.
+"""Report every run to the platform: one report per board, whatever happened.
 
-The platform takes one batch per department and statistics week (Monday to the cut-off day), and
-a batch is a full snapshot of that week: every post the collector has seen whose publication day
-falls in the week, from all the week's runs so far. The posts of a week therefore accumulate
-here, and every run delivers what the week looks like now.
+The platform is told how each run went even when nothing changed and even when the run failed.
+A report carries what the platform needs in order to show a board — the scope and the board it
+describes, when the board was observed, up to how many posts were read, how the reading went,
+and the posts that were read with certainty, each under the identifier it keeps across boards
+and runs, at its rank, with contact details taken out. A failed report carries no posts, so a
+failed run can never replace what the platform last read.
 
-A changed week is a new batch with a higher revision, and the platform keeps the highest. So a
-run that fails after its week already has a delivered batch sends nothing: a transient failure
-must not replace good data with an empty one. ``failed`` is delivered only for a week that has
-delivered nothing yet, which shows the trend a broken delivery rather than silence.
+A report is written down before it is sent and removed once the platform has taken it, so a
+report that could not be delivered goes out again exactly as it was: same run, same content.
+The fields and the platform's side of the bargain are in CONTRACT.md.
 """
 import json
 import os
 import re
 import uuid
-from datetime import date, datetime, timedelta
-from hashlib import sha256
+from datetime import datetime
 from pathlib import Path
 
 from collector.client import PlatformError
 from collector.posts import CAMPUS_TIME
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 MAX_TEXT = 2000
+# Reports kept waiting for the platform; older ones are dropped first.
+MAX_PENDING = 300
+# Answers that mean the report itself will never be taken: sending it again cannot help. A
+# refused credential (401, 403) is not among them: that is a configuration to put right, after
+# which the same reports can still go out, so they are kept.
+REFUSED = (409, 413, 415, 422)
 REDACTION = "（联系方式已移除）"
 # Phone numbers, mail boxes, and the way a post names a messaging account. The wall already
 # shows every author as 某同学; these remove what a post itself says about how to reach somebody.
@@ -33,6 +39,8 @@ CONTACT = re.compile(
     r"|(?:微信|vx|wx|weixin|v信|威信|公?众号)\s*[:：号是]?\s*[A-Za-z][A-Za-z0-9_-]{5,19}"  # account name
     r"|qq\s*[:：号是]?\s*[1-9][0-9]{4,11}",                                          # QQ account
     re.I)
+REPORT_FIELDS = ("schema_version", "run_id", "scope", "board", "observed_at", "limit", "status", "entries")
+ENTRY_FIELDS = ("external_id", "rank", "event_day", "text")
 
 
 def redact(text):
@@ -40,183 +48,120 @@ def redact(text):
     return CONTACT.sub(REDACTION, text)
 
 
-def week_start(day):
-    """The Monday of the statistics week ``day`` belongs to."""
-    return day - timedelta(days=day.weekday())
+def board_status(entry):
+    """complete, partial or failed, for a board of a run that has ended.
+
+    A board that was cut short but read something is partial; one that ended with nothing
+    read — not reached, or failed before the first post — is failed.
+    """
+    status = entry.get("status", "pending")
+    if status == "complete":
+        return "complete"
+    return "partial" if entry.get("posts") else "failed"
 
 
-def today():
-    return datetime.now(CAMPUS_TIME).date()
+def entries_of(entry):
+    """The posts of a board as the contract lists them, by rank.
 
-
-def digest(posts):
-    canonical = sorted(posts, key=lambda post: (post["event_day"], post["external_id"]))
-    return sha256(json.dumps(canonical, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
-
-
-class Week:
-    """One statistics week: the posts seen in it and what the platform has acknowledged."""
-
-    def __init__(self, directory, department, start):
-        self.department = department
-        self.start = start
-        self.path = Path(directory) / f"{start.isoformat()}.json"
-        self.data = {"department": department, "start": start.isoformat(), "posts": {},
-                     "delivered": None, "pending": None}
-        if self.path.is_file():
-            with self.path.open(encoding="utf-8") as handle:
-                stored = json.load(handle)
-            # A stored week is only this week's record for the same department.
-            if stored.get("department") == department and stored.get("start") == start.isoformat():
-                self.data = stored
-
-    @classmethod
-    def of(cls, directory, department, day):
-        return cls(directory, department, week_start(day))
-
-    @classmethod
-    def held(cls, directory):
-        """The Mondays of the weeks the collector holds a record of."""
-        return sorted(date.fromisoformat(path.stem) for path in Path(directory).glob("*.json")) if \
-            Path(directory).is_dir() else []
-
-    def add(self, post):
-        """Keep a post of this week under the identity it keeps across boards and runs."""
+    Only posts read with certainty go in: one without a publication day has no place in a
+    report, and one with a field that could not be read is not handed on as data.
+    """
+    entries = []
+    for post in entry.get("posts", []):
         published = post.get("published_at")
         if not published or post.get("flags"):
-            # Without a publication day a post has no place in a weekly batch; one that could not
-            # be read with certainty is not handed on as data.
-            return False
-        day = datetime.fromisoformat(published).astimezone(CAMPUS_TIME).date()
-        if not self.start <= day <= self.start + timedelta(days=6):
-            return False
+            continue
         text = redact(post.get("content", "")).strip()[:MAX_TEXT]
         if not text:
-            return False
-        self.posts[post["post_key"]] = {"event_day": day.isoformat(), "text": text}
-        return True
+            continue
+        day = datetime.fromisoformat(published).astimezone(CAMPUS_TIME).date()
+        entries.append({"external_id": post["post_key"], "rank": post["rank"],
+                        "event_day": day.isoformat(), "text": text})
+    return sorted(entries, key=lambda entry: entry["rank"])
 
-    @property
-    def posts(self):
-        return self.data["posts"]
 
-    @property
-    def delivered(self):
-        return self.data["delivered"]
+def observed_at(state, entry):
+    """When the board was observed: the last of its posts, or the end of the run if none."""
+    moments = [datetime.fromisoformat(post["collected_at"]) for post in entry.get("posts", [])]
+    if moments:
+        return max(moments).isoformat(timespec="seconds")
+    return state.get("ended_at") or state["started_at"]
 
-    @property
-    def pending(self):
-        return self.data["pending"]
 
-    def fingerprint(self):
-        return digest([dict(external_id=key, **value) for key, value in self.posts.items()])
-
-    def save(self):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = self.path.with_suffix(".tmp")
-        with temporary.open("w", encoding="utf-8") as handle:
-            json.dump(self.data, handle, ensure_ascii=False)
-        os.replace(temporary, self.path)
-
-    def batch(self, status, revision, batch_id=None, end=None):
-        """The week as a batch. Only the days up to the cut-off are included."""
-        end = end or min(today(), self.start + timedelta(days=6))
-        posts = [dict(external_id=key, **value) for key, value in self.posts.items()
-                 if self.start.isoformat() <= value["event_day"] <= end.isoformat()]
-        return {"schema_version": SCHEMA_VERSION, "batch_id": str(batch_id or uuid.uuid4()),
-                "department": self.department, "start": self.start.isoformat(), "end": end.isoformat(),
-                "revision": revision, "status": status, "posts": [] if status == "failed" else posts}
+def build_report(state, board, scope, limit):
+    """One report, as the contract defines it, for one board of an ended run."""
+    entry = state["boards"].get(board, {})
+    return {"schema_version": SCHEMA_VERSION, "run_id": state["run_id"], "scope": scope, "board": board,
+            "observed_at": observed_at(state, entry), "limit": limit, "status": board_status(entry),
+            "entries": entries_of(entry)}
 
 
 class Delivery:
     def __init__(self, config, platform):
         self.config = config
         self.platform = platform
-        self.directory = config.storage / "weeks"
+        self.outbox = config.runtime / "outbox.json"
 
-    def flush(self, week, batch, attempts=12):
-        """Send one batch until the platform takes it.
+    # ---- what is waiting -----------------------------------------------------------------------
+    def load(self):
+        try:
+            with self.outbox.open(encoding="utf-8") as handle:
+                return json.load(handle)
+        except (OSError, ValueError):
+            return []
 
-        The batch is written down before it is sent and cleared after, so an interrupted delivery
-        is sent again as it was: same id, same content, which the platform answers as a duplicate.
+    def save(self, reports):
+        self.outbox.parent.mkdir(parents=True, exist_ok=True)
+        temporary = self.outbox.with_suffix(".tmp")
+        with temporary.open("w", encoding="utf-8") as handle:
+            json.dump(reports, handle, ensure_ascii=False)
+        os.replace(temporary, self.outbox)
+
+    @property
+    def pending(self):
+        return self.load()
+
+    # ---- reporting a run -----------------------------------------------------------------------
+    def report_run(self, state):
+        """Write down one report per board of an ended run. Returns (reports, dropped)."""
+        reports = [report for report in self.load()
+                   if report["run_id"] != state["run_id"]]
+        fresh = [build_report(state, board, self.config.scope, self.config.limit)
+                 for board in state["boards"]]
+        reports.extend(fresh)
+        # A platform that has not taken reports for a long time must not hold them without end.
+        # A platform that has not taken reports for a long time must not hold them without end.
+        dropped = max(0, len(reports) - MAX_PENDING)
+        self.save(reports[len(reports) - MAX_PENDING:] if dropped else reports)
+        return fresh, dropped
+
+    def flush(self):
+        """Send the waiting reports in order. Returns (sent, error).
+
+        Sending stops at the first report the platform cannot take yet: that one and the rest
+        stay as they are. A report the platform refuses for good is taken out and the next ones
+        go on, since sending it again cannot help; the refusal is returned to be reported.
         """
-        for _ in range(attempts):
-            week.data["pending"] = batch
-            week.save()
+        sent, refusal = [], None
+        while True:
+            reports = self.load()
+            if not reports:
+                return sent, refusal
+            report = reports[0]
             try:
-                answer, _ = self.platform.submit_batch(batch)
+                answer = self.platform.submit(report)
             except PlatformError as error:
-                if error.status != 409:
-                    # Left as pending, so it is sent again exactly as it was.
-                    week.save()
-                    raise
-                # The id or the revision is taken by other content (a lost local record): the
-                # same posts go out again under the next revision.
-                batch = dict(batch, batch_id=str(uuid.uuid4()), revision=batch["revision"] + 1)
-                continue
-            week.data["pending"] = None
-            week.data["delivered"] = {"batch_id": batch["batch_id"], "revision": batch["revision"],
-                                      "status": batch["status"], "fingerprint": digest(batch["posts"]),
-                                      "posts": len(batch["posts"])}
-            week.save()
-            return {"sent": batch["status"], "revision": batch["revision"], "batch_id": batch["batch_id"],
-                    "batch_posts": len(batch["posts"]), "duplicate": bool(answer.get("duplicate"))}
-        raise PlatformError(409, "修订号连续冲突，本周批次未能提交") from None
-
-    def send(self, week, status, revision):
-        return self.flush(week, week.batch(status, revision))
-
-    def resend(self, week):
-        """Deliver a batch an earlier run prepared but could not get through."""
-        return self.flush(week, week.pending)
-
-    def record_run(self, state):
-        """Fold a finished run into its week and deliver what changed."""
-        week = Week.of(self.directory, self.config.department, today())
-        outcome = {"week": week.start.isoformat(), "posts": len(week.posts)}
-        if state is not None:
-            outcome["kept"] = sum(week.add(post) for entry in state["boards"].values()
-                                  for post in entry["posts"])
-            outcome["posts"] = len(week.posts)
-            week.data["last_run"] = {"run_id": state["run_id"], "status": state["status"],
-                                     "at": datetime.now(CAMPUS_TIME).isoformat(timespec="seconds")}
-            week.save()
-        # A week that still owes a batch is dealt with first, oldest first.
-        for start in Week.held(self.directory):
-            if start != week.start:
-                older = Week(self.directory, self.config.department, start)
-                if older.pending:
-                    self.resend(older)
-        if week.pending:
-            return dict(outcome, **self.resend(week))
-        if state is None:
-            return outcome
-        wanted = "complete" if state["status"] == "succeeded" else "partial"
-        if state["status"] == "failed":
-            if week.delivered and week.delivered["status"] != "failed":
-                return dict(outcome, sent="withheld", reason="本周已有有效批次，失败不覆盖")
-            return dict(outcome, **self.send(week, "failed", (week.delivered or {"revision": 0})["revision"] + 1))
-        delivered = week.delivered
-        if (delivered and delivered["status"] == wanted
-                and delivered["fingerprint"] == week.fingerprint()):
-            return dict(outcome, sent="unchanged", revision=delivered["revision"])
-        revision = (delivered["revision"] if delivered else 0) + 1
-        return dict(outcome, **self.send(week, wanted, revision))
-
-    def retry_pending(self):
-        """Deliver what earlier runs left pending, without collecting anything."""
-        sent = []
-        for start in Week.held(self.directory):
-            week = Week(self.directory, self.config.department, start)
-            if week.pending:
-                sent.append(dict(week=start.isoformat(), **self.resend(week)))
-        return sent
+                if error.status in REFUSED:
+                    self.save(reports[1:])
+                    refusal = refusal or error
+                    continue
+                return sent, error
+            self.save(reports[1:])
+            sent.append({"run_id": report["run_id"], "board": report["board"], "status": report["status"],
+                         "entries": len(report["entries"]), "duplicate": bool(answer.get("duplicate"))})
 
     def status(self):
-        """The weeks the collector holds, newest first, and what the platform has of each."""
-        rows = []
-        for start in reversed(Week.held(self.directory)[-6:]):
-            data = Week(self.directory, self.config.department, start).data
-            rows.append({"week": data["start"], "posts": len(data["posts"]), "delivered": data["delivered"],
-                         "pending": data["pending"] is not None, "last_run": data.get("last_run")})
-        return rows
+        """What is waiting and what was last sent, for the status command."""
+        reports = self.load()
+        return {"pending": len(reports), "oldest": reports[0]["observed_at"] if reports else None,
+                "newest": reports[-1]["observed_at"] if reports else None}

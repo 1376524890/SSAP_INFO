@@ -1,10 +1,8 @@
 """The platform's campus wall intake as the collector calls it.
 
-The collector never opens the database: it holds a service token and posts one batch per
-statistics week to the endpoint the platform already provides for the campus wall
-(``POST /api/intake/campus-wall/batches``). The contract is the platform's: a batch is a complete
-snapshot of one week for one department, a retry keeps its id and its content, and a changed
-week is a new batch with a higher revision.
+The collector never opens the database: it holds a service token and posts one report per run
+and board to the platform (``POST /api/intake/campus-wall/observations``). What a report carries
+is set out in CONTRACT.md next to the service README.
 """
 import json
 import socket
@@ -12,7 +10,7 @@ import time
 import urllib.error
 import urllib.request
 
-BATCHES = "/api/intake/campus-wall/batches"
+OBSERVATIONS = "/api/intake/campus-wall/observations"
 
 
 class PlatformError(RuntimeError):
@@ -31,17 +29,19 @@ class Platform:
         self.timeout = timeout
         self.retries = retries
 
-    def submit_batch(self, batch):
-        """Post one batch. Returns the platform's answer: batch id, status and whether it was a
-        duplicate. A 4xx answer is final and raised at once; an unreachable platform is retried
-        with growing gaps, since the same batch may always be sent again."""
-        data = json.dumps(batch, ensure_ascii=False).encode("utf-8")
-        request = urllib.request.Request(self.base_url + BATCHES, data=data, method="POST", headers={
+    def submit(self, report):
+        """Post one report and return the platform's answer.
+
+        A 4xx or 5xx answer is final for this attempt and raised at once. An unreachable platform
+        is retried with growing gaps: the report may always be sent again as it is.
+        """
+        data = json.dumps(report, ensure_ascii=False).encode("utf-8")
+        request = urllib.request.Request(self.base_url + OBSERVATIONS, data=data, method="POST", headers={
             "Authorization": "Bearer " + self.token, "Content-Type": "application/json"})
         for attempt in range(self.retries + 1):
             try:
                 with urllib.request.urlopen(request, timeout=self.timeout) as response:
-                    return json.loads(response.read() or b"{}"), response.status
+                    return json.loads(response.read() or b"{}")
             except urllib.error.HTTPError as error:
                 body = error.read()
                 try:

@@ -5,7 +5,7 @@
     python3 -m collector health      Xvfb, Openbox, WeChat, the accessibility bus, the mini-program
 
 Exit status: 0 the run finished, 2 it was interrupted and can be resumed, 3 WeChat needs a person
-to sign in, 1 anything else.
+to sign in, 4 the platform refused the service credential, 1 anything else.
 """
 import argparse
 import logging
@@ -19,7 +19,7 @@ from collector.posts import CAMPUS_TIME
 from collector.runner import Collector, Interrupted
 from collector.wechat import LoginRequired
 
-EXIT_OK, EXIT_ERROR, EXIT_INTERRUPTED, EXIT_LOGIN = 0, 1, 2, 3
+EXIT_OK, EXIT_ERROR, EXIT_INTERRUPTED, EXIT_LOGIN, EXIT_REFUSED = 0, 1, 2, 3, 4
 
 
 def configure_logging(directory):
@@ -53,24 +53,33 @@ def command_run(config, args):
         print(f"  {board}: {entry['status']}，读取 {len(entry['posts'])} 条，截图核对 {entry['verified']} 条，"
               f"不一致 {entry['mismatch']} 条")
     if state.get("delivery"):
-        print(f"  平台批次：{state['delivery']}")
+        print(f"  上报：{state['delivery']}")
     return EXIT_OK
 
 
 def command_flush(config, args):
-    """Send batches earlier runs prepared but could not get through."""
+    """Send the reports earlier runs left waiting."""
     collector = Collector(config)
     if collector.delivery is None:
         print("未配置平台凭据")
         return EXIT_OK
-    try:
-        sent = collector.delivery.retry_pending()
-    except PlatformError as error:
-        print(f"批次仍未提交：{error}", file=sys.stderr)
-        return EXIT_INTERRUPTED
+    sent, error = collector.delivery.flush()
     for item in sent:
-        print(f"{item['week']}：已提交 {item['sent']}，修订号 {item['revision']}，{item['batch_posts']} 条")
-    print("没有待重试的批次" if not sent else "")
+        print(f"{item['board']}：{item['status']}，{item['entries']} 条"
+              + ("（平台已有同一条上报）" if item["duplicate"] else ""))
+    pending = collector.delivery.pending
+    if error is not None:
+        print(f"还有 {len(pending)} 条上报待发：{error}", file=sys.stderr)
+        return EXIT_REFUSED if error.status in (401, 403) else EXIT_INTERRUPTED
+    print(f"待发 {len(pending)} 条" if pending else "没有待发的上报")
+    return EXIT_OK
+
+
+def command_abandon(config, args):
+    """End a run that will not be finished and report it."""
+    state = Collector(config).abandon(args.reason)
+    if state is None:
+        print("没有未结束的运行")
     return EXIT_OK
 
 
@@ -84,13 +93,12 @@ def command_status(config, args):
                   f"错误：{entry['error'] or '无'}")
     else:
         print("还没有运行记录")
+    if state and state.get("delivery"):
+        print(f"  上报：{state['delivery']}")
     if collector.delivery is not None:
-        for week in collector.delivery.status():
-            delivered = week["delivered"]
-            print(f"  {week['week']} 周：本地 {week['posts']} 条，"
-                  + (f"平台已收修订号 {delivered['revision']}（{delivered['status']}，{delivered['posts']} 条）"
-                     if delivered else "平台尚未收到批次")
-                  + ("，有待重试的批次" if week["pending"] else ""))
+        waiting = collector.delivery.status()
+        if waiting["pending"]:
+            print(f"  待发上报 {waiting['pending']} 条（{waiting['oldest']} 至 {waiting['newest']}）")
 
 
 def command_health(config, args):
@@ -107,9 +115,11 @@ def main(argv=None):
     run.add_argument("--limit", type=int, help="每个榜单最多读取的条数")
     run.add_argument("--verify-cards", type=int, help="每个榜单开头做截图核对的条数")
     run.add_argument("--trigger", default="manual", choices=("manual", "scheduled", "recovery"))
-    run.add_argument("--no-deliver", action="store_true", help="只采集并保存本地结果，不向平台提交批次")
-    commands.add_parser("status", help="上次运行状态与各周批次的提交情况")
-    commands.add_parser("flush", help="重试此前未能提交的批次")
+    run.add_argument("--no-deliver", action="store_true", help="只采集并保存本地结果，不向平台上报")
+    commands.add_parser("status", help="上次运行状态与上报的送达情况")
+    commands.add_parser("flush", help="重发此前未能送达的上报")
+    abandon = commands.add_parser("abandon", help="结束未完成的运行并上报")
+    abandon.add_argument("--reason", default="运行未能完成")
     commands.add_parser("health", help="运行环境检查")
     args = parser.parse_args(argv)
     try:
@@ -119,7 +129,7 @@ def main(argv=None):
     os.environ["DISPLAY"] = config.display
     configure_logging(config.logs)
     return {"run": command_run, "status": command_status, "health": command_health,
-            "flush": command_flush}[args.command](config, args)
+            "flush": command_flush, "abandon": command_abandon}[args.command](config, args)
 
 
 if __name__ == "__main__":

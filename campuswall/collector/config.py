@@ -23,9 +23,9 @@ class ConfigError(RuntimeError):
 class Config:
     base_url: str = "http://127.0.0.1:8080"
     token: str = ""
-    # The scope the platform's campus wall credential is bound to, and the name a batch carries.
+    # The scope the platform's campus wall credential is bound to, and the scope of a report.
     # The wall is the whole school's: "全校", not one department.
-    department: str = ""
+    scope: str = ""
     boards: tuple = ("today", "week")
     # A board is read from its top down to this many posts. The today board alone runs to
     # several hundred; the head of a ranking is what the later analysis works with.
@@ -69,7 +69,7 @@ class Config:
         config = cls(
             base_url=data.get("platform", {}).get("base_url", cls.base_url).rstrip("/"),
             token=data.get("platform", {}).get("token", "").strip(),
-            department=data.get("platform", {}).get("department", "").strip(),
+            scope=data.get("platform", {}).get("scope", "").strip(),
             boards=boards,
             limit=int(data.get("collect", {}).get("limit", cls.limit)),
             verify_cards=int(data.get("collect", {}).get("verify_cards", cls.verify_cards)),
