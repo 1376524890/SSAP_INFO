@@ -1,0 +1,30 @@
+name: Campus wall collector
+# The collector runs on a host with WeChat and a virtual display, which CI does not have. What is
+# checked here is the part that needs neither: the record parsing, the weekly batch bookkeeping
+# against the platform's contract, and that every module still compiles.
+on:
+  pull_request:
+    branches: [main]
+    paths: ["campuswall/**", ".github/workflows/campuswall.yml"]
+  push:
+    branches: [main]
+    paths: ["campuswall/**", ".github/workflows/campuswall.yml"]
+permissions:
+  contents: read
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/tarball/$GITHUB_SHA" | tar -xz --strip-components=1
+      - name: Compile every module of the service
+        run: python3 -m compileall -q campuswall/collector campuswall/recovery campuswall/vision
+      - name: Run the collector's unit tests
+        run: python3 -m unittest discover -s campuswall/tests -t campuswall
+      - name: Check the control and install scripts
+        run: bash -n campuswall/scripts/campuswallctl campuswall/scripts/install.sh

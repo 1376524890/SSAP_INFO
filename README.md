@@ -48,5 +48,6 @@
 
 - [开发方案与按需选用的专题提示词](docs/development.md)
 - [单智能体启动、需求评估、开发测试及版本复核提示词](docs/agent-runbook.md)
+- [云上校友圈榜单采集服务：微信自动化、页面文字读取与守护](campuswall/README.md)
 
 文档验证使用 `python3 scripts/check_docs.py`。浏览器测试命令与依赖见 `.github/workflows/demo.yml`；测试需要已启动的应用和隔离测试数据库。

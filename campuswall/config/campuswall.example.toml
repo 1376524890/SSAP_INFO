@@ -1,0 +1,45 @@
+# 云上校友圈采集服务配置。复制为 config/campuswall.toml（仅服务账号可读，不提交仓库），
+# 把 platform.token 换成平台分配的服务凭据。
+
+[platform]
+# 智汇学工 FastAPI 地址。采集服务与平台在同一台主机时走本机端口。
+base_url = "http://127.0.0.1:8080"
+# 平台 CAMPUS_WALL_TOKENS 里「token:范围」的 token，以及它绑定的范围名称。
+# 校友圈是全校的数据，范围填「全校」，不要填某一个学院；平台需为「全校」登记凭据和目录项。
+token = "replace-with-the-service-token"
+department = "全校"
+
+[collect]
+boards = ["today", "week"]
+# 每个榜单从榜首最多读取的条数。
+limit = 150
+# OCR 只用在没有别的方式可读的地方：微信登录窗口。设为 false 后登录页只能显示为「未识别」。
+verify_pixels = true
+# 每个榜单开头用截图逐字段核对的条数。默认 0：页面文字本身即精确来源，不做截图 OCR。
+verify_cards = 0
+# 每次提交给平台的条数。
+chunk_size = 50
+
+[schedule]
+# 每天运行的时刻（timezone 所指时区）。
+daily_at = "08:00"
+timezone = "Asia/Shanghai"
+
+[session]
+# 单次采集等待管理员重新登录微信的秒数。到期后采集把控制权交回守护进程，
+# 守护进程继续看护桌面并反复重试，登录完成后自动续作。
+login_wait = 120
+# 微信桌面，与 ~/apps/wechat/start.sh 的设置一致。
+display = ":99"
+screen = "1440x900x24"
+lang = "en_US.UTF-8"
+vnc_port = 5900
+novnc_port = 6080
+
+[service]
+# 守护进程检查桌面与调度的间隔秒数。
+tick = 60
+
+# 可选：需要人工处理时，把告警以 JSON POST 到这个地址（邮件、群机器人等由管理员接入）。
+[notify]
+webhook = ""

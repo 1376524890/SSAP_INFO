@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# 云上校友圈采集服务的开关与查询。
+#
+#   campuswallctl start | stop | restart     守护进程（看护微信桌面、定时采集）
+#   campuswallctl status                     守护进程、上次运行、各周批次的提交情况
+#   campuswallctl health                     Xvfb、Openbox、微信、小程序、平台逐项检查
+#   campuswallctl run [--boards today,week] [--limit 150] [--no-deliver]
+#                                            人工启动一次采集（与定时任务互斥）
+#   campuswallctl flush                      重试此前未能提交的批次
+#   campuswallctl enable | disable           打开或暂停定时采集（人工运行不受影响）
+#   campuswallctl logs                       查看最近的采集与守护日志
+set -euo pipefail
+
+SERVICE="${CAMPUSWALL_HOME:-/home/marktom/apps/wechat/campuswall}"
+PYTHON="$SERVICE/runtime/venv/bin/python"
+UNIT="campuswall.service"
+export CAMPUSWALL_HOME="$SERVICE"
+
+if [ ! -x "$PYTHON" ]; then
+  echo "未找到 $PYTHON，请先运行 scripts/install.sh" >&2
+  exit 1
+fi
+# The packages live in the service directory, and the collector works on the display its
+# configuration names.
+cd "$SERVICE"
+export PYTHONPATH="$SERVICE"
+export DISPLAY="$("$PYTHON" -c 'from collector.config import Config; print(Config.load().display)')"
+
+managed_by_systemd() { systemctl --user cat "$UNIT" >/dev/null 2>&1; }
+daemon_pid() { cat "$SERVICE/runtime/daemon.lock" 2>/dev/null || true; }
+
+case "${1:-}" in
+  start)
+    if managed_by_systemd; then
+      systemctl --user start "$UNIT"
+    else
+      mkdir -p "$SERVICE/logs"
+      nohup "$PYTHON" -m recovery.daemon >> "$SERVICE/logs/daemon-stdout.log" 2>&1 < /dev/null &
+      echo "守护进程已启动（pid $!）"
+    fi ;;
+  stop)
+    if managed_by_systemd; then
+      systemctl --user stop "$UNIT"
+    elif [ -n "$(daemon_pid)" ] && kill -0 "$(daemon_pid)" 2>/dev/null; then
+      kill "$(daemon_pid)" && echo "守护进程已停止"
+    else
+      echo "守护进程未运行"
+    fi ;;
+  restart)
+    if managed_by_systemd; then systemctl --user restart "$UNIT"; else "$0" stop; sleep 2; "$0" start; fi ;;
+  status)
+    if managed_by_systemd; then
+      echo "守护进程（systemd 用户服务）：$(systemctl --user is-active "$UNIT")"
+    elif [ -n "$(daemon_pid)" ] && kill -0 "$(daemon_pid)" 2>/dev/null; then
+      echo "守护进程：运行中（pid $(daemon_pid)）"
+    else
+      echo "守护进程：未运行"
+    fi
+    "$PYTHON" -m collector status || true ;;
+  health|run|flush)
+    sub="$1"; shift
+    exec "$PYTHON" -m collector "$sub" "$@" ;;
+  enable) rm -f "$SERVICE/runtime/schedule.disabled"; echo "定时采集已打开" ;;
+  disable) mkdir -p "$SERVICE/runtime"; touch "$SERVICE/runtime/schedule.disabled"; echo "定时采集已暂停" ;;
+  logs) tail -n 60 "$SERVICE/logs/collector.log" "$SERVICE/logs/daemon.log" 2>/dev/null || true ;;
+  *) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+esac
