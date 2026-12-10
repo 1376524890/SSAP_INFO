@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {computed, nextTick, onBeforeUnmount, onMounted, ref} from 'vue'
-import {api, params, type AnalysisQuery, type Answer, type Profile} from './api'
+import {api, params, UPLOAD_FILE_BYTES, UPLOAD_FILE_MIB, type AnalysisQuery, type Answer, type Profile} from './api'
 import Icon from './Icon.vue'
 import ConversationHistory from './ConversationHistory.vue'
 import AnalysisOptions from './AnalysisOptions.vue'
@@ -75,7 +75,7 @@ function pick(event: Event) {
   const failures: string[] = []
   for (const file of chosen) {
     if (!/\.(txt|md|csv|json|docx)$/i.test(file.name)) failures.push(file.name + '：文件类型不支持。')
-    else if (!file.size || file.size > 2 * 1024 * 1024) failures.push(file.name + '：文件须大于 0 且不超过 2 MiB。')
+    else if (!file.size || file.size > UPLOAD_FILE_BYTES) failures.push(`${file.name}：文件须大于 0 且不超过 ${UPLOAD_FILE_MIB} MiB。`)
     else if (files.value.some(old => old.file.name === file.name && old.file.size === file.size && old.file.lastModified === file.lastModified)) continue
     else if (files.value.length >= 3) { failures.push('每次最多附 3 份文件。'); break }
     else {
@@ -245,7 +245,7 @@ function answerTitle(answer: Answer) { return (answer.status && outcomeTitles[an
       </div>
       <div class="composer-foot">
         <p class="composer-hint">附件仅用于当前会话摘录，不发给模型。</p>
-        <details class="attachment-help"><summary>附件规格</summary><p>TXT、MD、CSV、JSON、DOCX。每份不超过 2 MiB，每次最多 3 份；不入知识库。</p></details>
+        <details class="attachment-help"><summary>附件规格</summary><p>TXT、MD、CSV、JSON、DOCX。每份不超过 {{ UPLOAD_FILE_MIB }} MiB，每次最多 3 份；不入知识库。</p></details>
       </div>
     </form>
   </section>

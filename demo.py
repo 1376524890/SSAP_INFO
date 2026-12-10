@@ -184,7 +184,7 @@ def staff_materials(search: str = "", category: str = "", user=Depends(teacher))
                 for row in campus_store.materials(db, scope, category=category, search=search)]
 
 
-STAFF_ATTACHMENT_LIMIT = 2 * 1024 * 1024
+STAFF_ATTACHMENT_LIMIT = campus_files.MAX_FILE
 STAFF_ATTACHMENT_TYPES = {".txt", ".md", ".csv", ".json", ".docx"}
 
 
@@ -202,11 +202,11 @@ async def read_staff_attachment(request: Request, user=Depends(teacher)):
         raise HTTPException(415, "附件须以二进制上传。")
     length = request.headers.get("content-length")
     if length and (not length.isdecimal() or len(length) > 9 or int(length) > STAFF_ATTACHMENT_LIMIT):
-        raise HTTPException(413, "单份附件最大 2 MiB。")
+        raise HTTPException(413, f"单份附件最大 {campus_files.MAX_FILE_MIB} MiB。")
     content = bytearray()
     async for chunk in request.stream():
         if len(content) + len(chunk) > STAFF_ATTACHMENT_LIMIT:
-            raise HTTPException(413, "单份附件最大 2 MiB。")
+            raise HTTPException(413, f"单份附件最大 {campus_files.MAX_FILE_MIB} MiB。")
         content.extend(chunk)
     try:
         result = await run_in_threadpool(campus_files.extract, filename, bytes(content))
@@ -229,7 +229,7 @@ async def read_student_attachment(request: Request, user=Depends(student)):
     content = bytearray()
     async for chunk in request.stream():
         if len(content) + len(chunk) > campus_files.MAX_FILE:
-            raise HTTPException(413, "单份附件最大 8 MiB")
+            raise HTTPException(413, f"单份附件最大 {campus_files.MAX_FILE_MIB} MiB")
         content.extend(chunk)
     try:
         text, kind = await run_in_threadpool(campus_attachments.read, filename, bytes(content))
@@ -400,7 +400,10 @@ def read_table_upload(file):
     filename = file.filename or ""
     if not filename or len(filename) > 180 or not filename.isprintable() or "/" in filename or chr(92) in filename:
         raise HTTPException(422, "文件名称无效")
-    return filename, file.file.read(campus_files.MAX_FILE + 1)
+    content = file.file.read(campus_files.MAX_FILE + 1)
+    if len(content) > campus_files.MAX_FILE:
+        raise HTTPException(413, f"单份表格最大 {campus_files.MAX_FILE_MIB} MiB")
+    return filename, content
 
 
 @app.post("/api/staff/data/recognize")

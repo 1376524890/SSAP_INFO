@@ -3,7 +3,7 @@ import { nextTick, ref } from 'vue'
 import Icon from './Icon.vue'
 import ConversationHistory from './ConversationHistory.vue'
 import AnswerText from './TeacherAnswerText.vue'
-import { api, dateTime, params, type Answer, type Citation } from './api'
+import { api, dateTime, params, UPLOAD_FILE_BYTES, UPLOAD_FILE_MIB, type Answer, type Citation } from './api'
 
 const outcomeLabel = (answer: Answer) => {
   const labels = {clarify: '需要补充', partial: '部分已确认', conflict: '口径待核',
@@ -66,7 +66,7 @@ function chooseAttachments(event: Event) {
   const picker = event.target as HTMLInputElement
   error.value = ''
   for (const file of Array.from(picker.files ?? [])) {
-    if (!file.size || file.size > 8 * 1024 * 1024) { error.value = '单份文件须大于 0 且不超过 8 MiB。'; continue }
+    if (!file.size || file.size > UPLOAD_FILE_BYTES) { error.value = `单份文件须大于 0 且不超过 ${UPLOAD_FILE_MIB} MiB。`; continue }
     if (!attachmentTypes.split(',').some(ext => file.name.toLowerCase().endsWith(ext))) {
       error.value = '附件格式不受支持。'
       continue

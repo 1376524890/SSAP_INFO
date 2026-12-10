@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {computed, ref, watch} from 'vue'
-import {api, type AnalysisQuery} from './api'
+import {api, UPLOAD_FILE_BYTES, UPLOAD_FILE_MIB, type AnalysisQuery} from './api'
 
 const query = defineModel<AnalysisQuery | undefined>()
 const metric = ref('attendance_rate')
@@ -114,7 +114,17 @@ async function upload() {
   finally { uploading.value = false }
 }
 function choose(event: Event) {
-  file.value = (event.target as HTMLInputElement).files?.[0]
+  const input = event.target as HTMLInputElement
+  const selected = input.files?.[0]
+  error.value = ''
+  uploadStatus.value = ''
+  if (selected && (!selected.size || selected.size > UPLOAD_FILE_BYTES)) {
+    input.value = ''
+    file.value = undefined
+    error.value = `单份表格须大于 0 且不超过 ${UPLOAD_FILE_MIB} MiB。`
+    return
+  }
+  file.value = selected
 }
 defineExpose({valid: computed(() => !enabled.value || valid.value)})
 </script>
@@ -155,7 +165,7 @@ defineExpose({valid: computed(() => !enabled.value || valid.value)})
       <summary>导入数据版本</summary>
       <p>按类型和月份提交完整表格。新版本用于之后的计算，已经保存的结果保留原版本。</p>
       <fieldset :disabled="recognizing || uploading" class="analysis-fields">
-        <label>XLSX/CSV <input type="file" accept=".xlsx,.csv" @change="choose"></label>
+        <label>XLSX/CSV（最多 {{ UPLOAD_FILE_MIB }} MiB） <input type="file" accept=".xlsx,.csv" @change="choose"></label>
         <label>工作表名 <input v-model="sheet" placeholder="有多个工作表时填写" maxlength="100"></label>
         <button type="button" class="button secondary" :disabled="!file" @click="recognize">
           {{ recognizing ? '正在识别' : '让信息 Agent 识别字段' }}

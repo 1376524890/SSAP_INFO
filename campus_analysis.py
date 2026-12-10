@@ -17,7 +17,7 @@ from openpyxl.utils.exceptions import InvalidFileException
 from psycopg.types.json import Jsonb
 
 import campus_operations
-from campus_files import MAX_FILE, check_office_size
+from campus_files import MAX_FILE, MAX_FILE_MIB, check_office_size
 from campus_store import today
 
 MAX_ROWS = 20000
@@ -142,7 +142,7 @@ def read_rows(lines, kind, mapping, department=None):
 @contextmanager
 def source_rows(filename, content, sheet):
     if not 0 < len(content) <= MAX_FILE:
-        raise ValueError("文件须大于 0 且不超过 8 MiB")
+        raise ValueError(f"文件须大于 0 且不超过 {MAX_FILE_MIB} MiB")
     suffix = PurePath(filename).suffix.lower()
     if suffix == ".csv":
         if sheet:

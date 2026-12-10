@@ -1,3 +1,6 @@
+export const UPLOAD_FILE_MIB = 20
+export const UPLOAD_FILE_BYTES = UPLOAD_FILE_MIB * 1024 * 1024
+
 export interface Profile {
   login: string
   role: 'student' | 'teacher'

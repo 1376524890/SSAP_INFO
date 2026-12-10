@@ -12,7 +12,7 @@ from psycopg.types.json import Jsonb
 import campus_dify
 from campus_insights import reports
 from campus_store import TOPICS, today
-from campus_files import MAX_BATCH, MAX_FILE, extract
+from campus_files import MAX_BATCH, MAX_BATCH_MIB, MAX_FILE, extract
 from pathlib import Path
 from identity import connect
 
@@ -160,7 +160,7 @@ def import_files(db, manifest, operator):
                 content = reader.read(MAX_FILE + 1)
             total += len(content)
             if total > MAX_BATCH:
-                raise ValueError("整批文件超过 32 MiB")
+                raise ValueError(f"整批文件超过 {MAX_BATCH_MIB} MiB")
             metadata = {key: value for key, value in entry.items() if key != "file"}
             material = Material.model_validate(dict(metadata, body=extract(path.name, content)))
         except Exception as error:

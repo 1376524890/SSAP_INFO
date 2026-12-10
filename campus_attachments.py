@@ -16,7 +16,7 @@ OCR_SLOTS = BoundedSemaphore(2)
 
 def read(filename, content):
     if not 0 < len(content) <= campus_files.MAX_FILE:
-        raise ValueError("文件须大于 0 且不超过 8 MiB")
+        raise ValueError(f"文件须大于 0 且不超过 {campus_files.MAX_FILE_MIB} MiB")
     suffix = PurePath(filename).suffix.lower()
     if suffix not in IMAGE_FORMATS:
         return campus_files.extract(filename, content), "document"

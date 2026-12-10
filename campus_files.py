@@ -5,8 +5,10 @@ import json
 from pathlib import Path
 from zipfile import ZipFile
 
-MAX_FILE = 8 * 1024 * 1024
-MAX_BATCH = 32 * 1024 * 1024
+MAX_FILE_MIB = 20
+MAX_FILE = MAX_FILE_MIB * 1024 * 1024
+MAX_BATCH_MIB = 64
+MAX_BATCH = MAX_BATCH_MIB * 1024 * 1024
 MAX_TEXT = 50000
 FORMATS = {".txt", ".md", ".csv", ".json", ".docx", ".xlsx", ".pptx", ".pdf"}
 OOXML = {".docx", ".xlsx", ".pptx"}
@@ -25,7 +27,7 @@ def extract(filename, content):
     if kind not in FORMATS:
         raise ValueError(f"不支持的文件类型：{kind}")
     if not 0 < len(content) <= MAX_FILE:
-        raise ValueError("文件须大于 0 且不超过 8 MiB")
+        raise ValueError(f"文件须大于 0 且不超过 {MAX_FILE_MIB} MiB")
     data = io.BytesIO(content)
     if kind in OOXML:
         check_office_size(data)

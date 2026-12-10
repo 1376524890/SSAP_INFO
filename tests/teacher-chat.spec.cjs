@@ -18,7 +18,7 @@ test('教师附件上传鉴权、校验、移除和真实摘录', async ({page, 
   await student.close()
   await login(page, 'teacher01')
   expect((await page.request.post(endpoint, attachment('a.jpg', Buffer.from('img')))).status()).toBe(415)
-  expect((await page.request.post(endpoint, attachment('a.txt', Buffer.alloc(2*1024*1024+1)))).status()).toBe(413)
+  expect((await page.request.post(endpoint, attachment('a.txt', Buffer.alloc(20*1024*1024+1)))).status()).toBe(413)
   expect((await page.request.post(endpoint, attachment('a.docx', Buffer.from('not docx')))).status()).toBe(422)
   const read = await page.request.post(endpoint, file)
   expect(read.ok()).toBeTruthy()

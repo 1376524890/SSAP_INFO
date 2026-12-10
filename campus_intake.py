@@ -23,7 +23,10 @@ import campus_material_review as review
 from campus_version_governance import comparison, ticket_decision
 from campus_version_payload import ticket_payload
 
-from campus_files import MAX_FILE, extract
+from campus_files import MAX_FILE, MAX_FILE_MIB, extract
+
+# URL intake deliberately retains its tighter network response budget.
+MAX_URL_BYTES = 8 * 1024 * 1024
 
 logger = logging.getLogger(__name__)
 MAX_REPLY = 12 * 1024 * 1024
@@ -207,7 +210,7 @@ def read_upload(upload):
     if not content:
         raise HTTPException(422, "上传的文件为空")
     if len(content) > MAX_FILE:
-        raise HTTPException(422, "文件不能超过 8 MiB")
+        raise HTTPException(413, f"文件不能超过 {MAX_FILE_MIB} MiB")
     try:
         text = extract(filename, content)
     except ValueError as error:
@@ -262,13 +265,13 @@ def read_url(url):
     parts = urlsplit(url)
     try:
         with build_opener().open(UrlRequest(url, headers={"Accept": "text/*,application/json"}), timeout=15) as r:
-            content = r.read(MAX_FILE + 1)
+            content = r.read(MAX_URL_BYTES + 1)
     except HTTPError as error:
         error.close()
         raise HTTPException(422, f"网址无法读取（HTTP {error.code}）") from None
     except (URLError, TimeoutError, OSError):
         raise HTTPException(422, "网址无法读取，请确认它能从当前环境打开") from None
-    if not content or len(content) > MAX_FILE:
+    if not content or len(content) > MAX_URL_BYTES:
         raise HTTPException(422, "网址内容为空或超过 8 MiB")
     filename = os.path.basename(parts.path) or "index.md"
     if "." not in filename:

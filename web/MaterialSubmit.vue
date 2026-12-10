@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import Icon from './Icon.vue'
-import { api, ApiError } from './api'
+import { api, ApiError, UPLOAD_FILE_BYTES, UPLOAD_FILE_MIB } from './api'
 
 type Mode = 'file' | 'text' | 'url'
 interface Source { source_id: string; name: string; department: string; homepage: string }
@@ -37,15 +37,23 @@ const accept = '.md,.txt,.pdf,.docx,.xlsx,.csv,.json,.pptx'
 const size = (value: number) => value > 1024 * 1024 ? (value / 1024 / 1024).toFixed(1) + ' MiB' : Math.round(value / 1024) + ' KiB'
 const slug = (value: string) => value.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64)
 const modes: {id: Mode; title: string; hint: string}[] = [
-  {id: 'file', title: '上传附件', hint: 'Markdown、文本、PDF、Word、Excel、PowerPoint、CSV、JSON'},
+  {id: 'file', title: '上传附件', hint: 'Markdown、文本、PDF、Word、Excel、PowerPoint、CSV、JSON；单份最多 ' + UPLOAD_FILE_MIB + ' MiB'},
   {id: 'text', title: '粘贴正文', hint: '直接粘贴资料正文，保存为平台原文'},
   {id: 'url', title: '指定网址', hint: '填写能从当前环境打开的 http(s) 地址'},
 ]
 
 function pick(event: Event) {
-  file.value = (event.target as HTMLInputElement).files?.[0]
+  const input = event.target as HTMLInputElement
+  const selected = input.files?.[0]
   error.value = ''
   receipt.value = undefined
+  if (selected && (!selected.size || selected.size > UPLOAD_FILE_BYTES)) {
+    input.value = ''
+    file.value = undefined
+    error.value = `单份文件须大于 0 且不超过 ${UPLOAD_FILE_MIB} MiB。`
+    return
+  }
+  file.value = selected
 }
 
 async function load(documentKey = '') {
