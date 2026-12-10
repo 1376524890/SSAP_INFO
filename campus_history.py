@@ -59,7 +59,11 @@ def access_scope(profile):
 def checked_turns(db, user, conversation_id, profile):
     rows = db.execute("""
         SELECT t.question,t.answer,t.version_ids,t.insights_department,t.access_scope,
-          (NOT (t.answer ? 'analysis') OR EXISTS (
+          (NOT EXISTS (
+              SELECT 1 FROM unnest(t.attachment_ids) AS aid LEFT JOIN chat_attachments a
+              ON a.id=aid AND a.conversation_id=c.id AND NOT a.revoked AND a.expires_at>now()
+              WHERE a.id IS NULL
+          )) AND (NOT (t.answer ? 'analysis') OR EXISTS (
               SELECT 1 FROM campus_analysis_results r WHERE r.id::text=t.answer->'analysis'->>'id'
                 AND r.account_id=c.account_id AND r.department=%s
                 AND NOT EXISTS (SELECT 1 FROM campus_data_versions v WHERE v.id=ANY(r.version_ids) AND v.revoked)
@@ -113,7 +117,7 @@ def json_default(value):
     raise TypeError(type(value).__name__)
 
 
-def append(db, user, conversation_id, question, result, versions, insights_department, dify_conversation_id="", *, scope=None):
+def append(db, user, conversation_id, question, result, versions, insights_department, dify_conversation_id="", *, scope=None, attachment_ids=()):
     import json
 
     if conversation_id is None:
@@ -128,8 +132,8 @@ def append(db, user, conversation_id, question, result, versions, insights_depar
                   (conversation_id,)).fetchone()[0] >= MAX_TURNS:
         raise HTTPException(409, "此对话已满，请开始新对话。")
     db.execute("""
-        INSERT INTO conversation_turns(conversation_id,question,answer,version_ids,insights_department,access_scope)
-        VALUES(%s,%s,%s,%s,%s,%s)
+        INSERT INTO conversation_turns(conversation_id,question,answer,version_ids,insights_department,access_scope,attachment_ids)
+        VALUES(%s,%s,%s,%s,%s,%s,%s::uuid[])
     """, (conversation_id, question, Jsonb(result, dumps=lambda value: json.dumps(value, default=json_default)),
-          sorted(versions), insights_department, Jsonb(access_scope(scope)) if scope is not None else None))
+          sorted(versions), insights_department, Jsonb(access_scope(scope)) if scope is not None else None, list(attachment_ids)))
     return str(conversation_id)

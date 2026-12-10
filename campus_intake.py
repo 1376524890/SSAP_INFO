@@ -24,6 +24,9 @@ from campus_version_governance import comparison, ticket_decision
 from campus_version_payload import ticket_payload
 
 from campus_files import MAX_FILE, extract
+from campus_attachments import read as read_attachment
+
+MAX_URL_BYTES = 8 * 1024 * 1024
 
 logger = logging.getLogger(__name__)
 MAX_REPLY = 12 * 1024 * 1024
@@ -75,7 +78,7 @@ def document_key(name):
     return key[:64]
 
 
-def default_source(db, account_id):
+def default_source(db, account_id, *, department=None):
     """The registered source a submission is filed under when the teacher does not name one.
 
     The information Agent judges what the material is, but a ticket still belongs to a registered
@@ -85,10 +88,11 @@ def default_source(db, account_id):
     row = db.execute("""
         SELECT s.key FROM campus_sources s
         WHERE s.active AND s.kind NOT IN ('校园墙','匿名问卷','匿名反馈')
+          AND (%s::text IS NULL OR s.department IN ('',%s))
           AND EXISTS (SELECT 1 FROM material_review_grants g WHERE g.account_id=%s
                       AND (g.department='' OR g.department=s.department))
         ORDER BY (s.department = '') , s.department, s.key LIMIT 1
-    """, (account_id,)).fetchone()
+    """, (department, department, account_id)).fetchone()
     return row[0] if row else ""
 
 
@@ -207,9 +211,11 @@ def read_upload(upload):
     if not content:
         raise HTTPException(422, "上传的文件为空")
     if len(content) > MAX_FILE:
-        raise HTTPException(422, "文件不能超过 8 MiB")
+        raise HTTPException(413, "文件不能超过 20 MiB")
     try:
-        text = extract(filename, content)
+        text, kind = read_attachment(filename, content)
+        if kind == "ocr":
+            text = "图片文字识别，请审核核对原件。\n" + text
     except ValueError as error:
         raise HTTPException(422, str(error)) from None
     except Exception:
@@ -262,13 +268,13 @@ def read_url(url):
     parts = urlsplit(url)
     try:
         with build_opener().open(UrlRequest(url, headers={"Accept": "text/*,application/json"}), timeout=15) as r:
-            content = r.read(MAX_FILE + 1)
+            content = r.read(MAX_URL_BYTES + 1)
     except HTTPError as error:
         error.close()
         raise HTTPException(422, f"网址无法读取（HTTP {error.code}）") from None
     except (URLError, TimeoutError, OSError):
         raise HTTPException(422, "网址无法读取，请确认它能从当前环境打开") from None
-    if not content or len(content) > MAX_FILE:
+    if not content or len(content) > MAX_URL_BYTES:
         raise HTTPException(422, "网址内容为空或超过 8 MiB")
     filename = os.path.basename(parts.path) or "index.md"
     if "." not in filename:

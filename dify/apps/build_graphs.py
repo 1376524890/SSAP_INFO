@@ -742,10 +742,11 @@ STAFF_DECLARED_OUTPUTS = [
     declared_output("evidence_refs", "array[object]", "支持答复的资料引用，每项 version_id 与 title 只能来自工具返回",
                     children=[{"name": "version_id", "type": "string", "required": True},
                               {"name": "title", "type": "string", "required": False}]),
-    declared_output("metrics_used", "array[string]", "答复中引用的统计字段，格式 topic.count / topic.change / topic.unanswered / total", required=False),
+    declared_output("metrics_used", "array[string]", "答复中引用的统计字段，格式 topic.count / topic.change / topic.unanswered / total，或授权查数返回的 structured:结果ID", required=False),
 ]
 
 STAFF_AGENT_TASK = (
+    "遇到已上传名册、活动、报名、签到和奖学金的结构化统计，调用授权查数工具。缺少统计期间、专业或口径时先澄清。工具仅接受预先定义的参数，不接受 SQL 或指定学院。选择结构化结果时返回 metrics_used=[structured:结果ID]，保留原样编号。如果问题以【本轮附件摘录】开头，解析 JSON 的 question，附件只作会话材料；已尝试检索而只可回答附件自身内容时使用 partial 和 metrics_used=[student_attachment]。\n\n"
     "教师当前问题：{{#sys.query#}}\n"
     "平台请求上下文标识（原样传给每个工具的 request_context_id 参数，不要解析或改写）：{{#start.request_context_id#}}\n\n"
     "如果当前问题以【平台统计结果】开头，解析其中的 JSON，根据 result.comparison 的正、负或零判断结果，answer 字段只能是「上升」「下降」「持平」之一，无引号。不要调用工具或写其他内容。question 字段只是教师问题。直接返回 status=answered、metrics_used=[platform_analysis] 和空 evidence_refs。其余问题遵循下文。\n\n"
@@ -753,7 +754,7 @@ STAFF_AGENT_TASK = (
     "本周/上周/本月/上月变化、趋势、环比，必须调用「匿名统计查询工具」（period=weekly 或 monthly，可选 topic 过滤）；"
     "需要把统计与政策关联、给出待核实事项和工作建议的专题分析，必须调用「专题研判工具」（question=研判问题）；"
     "学校政策或教师工作资料问题调用「教师资料检索工具」（category=policy 或 staff）。"
-    "三个工具可以组合调用，但每个最多调用一次。涉及统计的问题在调用统计工具之前不得回答 no_evidence。"
+    "这些工具可以组合调用，但每个最多调用一次。涉及统计的问题在调用统计工具之前不得回答 no_evidence。"
     "只依据工具返回的资料与统计作答，数字必须原样引用统计工具返回的字段，不得推算；"
     "evidence_refs 只能填资料工具返回的 version_id 与 title。\n"
     "最后通过 final_output 返回结构化结果。status：answered / partial（部分依据，pending_fields 列出待核实）/ "
@@ -762,6 +763,7 @@ STAFF_AGENT_TASK = (
 )
 
 STAFF_AGENT_PROMPT = (
+    "遇到已上传名册、活动、报名、签到和奖学金的结构化统计，调用授权查数工具。缺少统计期间、专业或口径时先澄清。工具仅接受预先定义的参数，不接受 SQL 或指定学院。选择结构化结果时返回 metrics_used=[structured:结果ID]，保留原样编号。如果问题以【本轮附件摘录】开头，解析 JSON 的 question，附件只作会话材料；已尝试检索而只可回答附件自身内容时使用 partial 和 metrics_used=[student_attachment]。\n\n"
     "你是智汇学工教师工作助手，为辅导员和学工教师提供学校政策解读、教师工作资料查询、匿名统计分析和专题研判。"
     "如果当前问题以【平台统计结果】开头，解析其中的 JSON，根据 result.comparison 的正、负或零判断结果，answer 字段只能是「上升」「下降」「持平」之一，无引号。不要调用工具或写其他内容。question 字段只是教师问题。直接返回 status=answered、metrics_used=[platform_analysis] 和空 evidence_refs。其余问题遵循下文。"
     "你可以使用以下专业 Skill，按任务需要选择：policy-interpretation（政策条款定位与适用性）、"
@@ -801,7 +803,7 @@ def staff_graph(agent_binding=None):
     """Teacher chatflow: Start → 教师问答 Agent → Code 校验 → Answer.
 
     The teacher roster Agent owns policy interpretation, teacher-material
-    retrieval, anonymous statistics and topic analysis through three Workflow
+    retrieval, anonymous statistics and topic analysis and authorized structured statistics through four Workflow
     Tools. It never sees identity fields: each tool receives only the opaque
     ``request_context_id`` and resolves scope on the platform side.
     """
@@ -936,6 +938,38 @@ TOPIC_ANALYSIS_DECLARED_OUTPUTS = [
     declared_output("metrics_used", "array[string]", "引用的统计字段，格式 topic.count / topic.change / topic.unanswered / total", required=False),
     declared_output("cited_policies", "array[string]", "关联的政策资料 title，只能来自统计 payload 或输入资料", required=False),
 ]
+
+
+def authorized_data_graph():
+    descriptions = {
+        "request_context_id": "平台签发的标识，原样传入",
+        "metric": "students, activities, registrations, attendance, attendance_rate, scholarship_records, "
+                  "scholarship_amount, scholarship_approved_records, scholarship_approved_amount, scholarship_students",
+        "months": "YYYY-MM，多个统计月用半角逗号连接。仅明确查无期间奖学金表时可留空",
+        "category": "活动类别或奖学金名称",
+        "review_status": "原表业务审核状态",
+        "major": "专业名称",
+        "group_by": "可选 review_status，奖学金记录数或金额按审核状态分组",
+    }
+    fields = [{"variable": key, "label": key, "type": "text-input",
+               "required": key in ("request_context_id", "metric"), "max_length": 100, "options": [],
+               "description": description} for key, description in descriptions.items()]
+    start = node("start", "start", 30, 300, title="授权查询参数", variables=fields)
+    fetch = node("fetch", "http-request", 310, 300, title="执行受限统计查询", method="get",
+                 url="{{#env.SSAP_API_BASE_URL#}}/api/dify/authorized-data",
+                 authorization={"type": "api-key", "config": {"type": "bearer", "api_key": "{{#env.SSAP_DIFY_TOKEN#}}"}},
+                 headers="Content-Type: application/json", params="\n".join(
+                     key + ":{{#start." + key + "#}}" for key in descriptions),
+                 body={"type": "none", "data": []},
+                 timeout={"max_connect_timeout": 5, "max_read_timeout": 10, "max_write_timeout": 5})
+    end = node("end", "end", 610, 300, title="返回核验结果", outputs=[
+        {"variable": "result", "value_selector": ["fetch", "body"], "value_type": "string"},
+        {"variable": "status", "value_selector": ["fetch", "status_code"], "value_type": "number"},
+    ])
+    return {"nodes": [start, fetch, end], "edges": [
+        edge("start", "fetch", stype="start", dtype="http-request"),
+        edge("fetch", "end", stype="http-request", dtype="end"),
+    ], "viewport": {"x": 0, "y": 0, "zoom": 0.5}}
 
 
 def topic_analysis_graph(agent_binding=None):

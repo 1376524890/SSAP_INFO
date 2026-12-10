@@ -672,8 +672,8 @@ class Deployment:
         token = self.state.setdefault("platform_token", secrets.token_urlsafe(32))
         self.save()
         env = {"SSAP_API_BASE_URL": self.platform_url, "SSAP_DIFY_TOKEN": token}
-        # 3. The three tool apps that embed no Agent, then their tool providers.
-        for kind in ("student-retrieval", "staff-retrieval", "staff-insights"):
+        # 3. The tool apps that embed no Agent, then their tool providers.
+        for kind in ("student-retrieval", "staff-retrieval", "staff-insights", "authorized-data"):
             self.tool(kind, self.application(kind, env=env))
         # 4. The two Agents that own no tools (insights, info) come first: the
         #    topic-analysis tool embeds the insights Agent, and the staff Agent binds that tool.

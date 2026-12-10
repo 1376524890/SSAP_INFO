@@ -66,6 +66,18 @@ async function save() {
       <label>图表类型 <select v-model="chartType"><option value="bar">柱形图</option><option value="line">折线图</option></select></label>
       <Trend :type="chartType" :title="result.label" :unit="isRate ? '%' : ''" :labels="result.periods.map(row => row.month)" :series="series" hide-values />
     </details>
+    <table v-if="result.periods.some(period => period.groups?.length)">
+      <caption>按审核状态分组</caption>
+      <thead><tr><th>期间</th><th>状态</th><th>数值</th></tr></thead>
+      <tbody>
+        <template v-for="period in result.periods" :key="period.month">
+          <tr v-for="group in period.groups" :key="group.label">
+            <td>{{ period.month || '期间未标注' }}</td><td>{{ group.label }}</td>
+            <td>{{ group.reason || format(group.value) }}</td>
+          </tr>
+        </template>
+      </tbody>
+    </table>
     <details v-if="result.sources.length"><summary>数据来源及版本</summary>
       <ul><li v-for="source in result.sources" :key="source.version">{{ source.month || '期间未标注' }} · {{ kinds[source.kind] }}
         · {{ source.file }} / {{ source.sheet }} · 版本 {{ source.version }}

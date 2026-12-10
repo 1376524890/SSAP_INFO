@@ -5,8 +5,8 @@ import json
 from pathlib import Path
 from zipfile import ZipFile
 
-MAX_FILE = 8 * 1024 * 1024
-MAX_BATCH = 32 * 1024 * 1024
+MAX_FILE = 20 * 1024 * 1024
+MAX_BATCH = 64 * 1024 * 1024
 MAX_TEXT = 50000
 FORMATS = {".txt", ".md", ".csv", ".json", ".docx", ".xlsx", ".pptx", ".pdf"}
 OOXML = {".docx", ".xlsx", ".pptx"}
@@ -15,6 +15,8 @@ OOXML = {".docx", ".xlsx", ".pptx"}
 def check_office_size(data):
     with ZipFile(data) as archive:
         members = archive.infolist()
+        if any(item.filename.lower().endswith("/vbaproject.bin") or item.flag_bits & 1 for item in members):
+            raise ValueError("不支持含宏或加密的 Office 文件")
         if len(members) > 2000 or sum(item.file_size for item in members) > 32 * 1024 * 1024:
             raise ValueError("Office 文件解压后过大")
     data.seek(0)
@@ -25,7 +27,7 @@ def extract(filename, content):
     if kind not in FORMATS:
         raise ValueError(f"不支持的文件类型：{kind}")
     if not 0 < len(content) <= MAX_FILE:
-        raise ValueError("文件须大于 0 且不超过 8 MiB")
+        raise ValueError("文件须大于 0 且不超过 20 MiB")
     data = io.BytesIO(content)
     if kind in OOXML:
         check_office_size(data)

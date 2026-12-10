@@ -94,7 +94,7 @@ CREATE INDEX IF NOT EXISTS campus_events_window ON campus_events(department, eve
 CREATE TABLE IF NOT EXISTS campus_attachments (
     version_id bigint PRIMARY KEY REFERENCES campus_versions(id) ON DELETE CASCADE,
     filename text NOT NULL,
-    content bytea NOT NULL CHECK (octet_length(content) BETWEEN 1 AND 8388608)
+    content bytea NOT NULL CHECK (octet_length(content) BETWEEN 1 AND 20971520)
 );
 
 CREATE TABLE IF NOT EXISTS campus_dify_index (
@@ -293,7 +293,7 @@ CREATE TABLE IF NOT EXISTS material_originals (
     source_id text NOT NULL REFERENCES campus_sources(key),
     uploaded_by bigint NOT NULL REFERENCES accounts(id),
     filename text NOT NULL,
-    content bytea NOT NULL CHECK (octet_length(content) BETWEEN 1 AND 8388608),
+    content bytea NOT NULL CHECK (octet_length(content) BETWEEN 1 AND 20971520),
     created_at timestamptz NOT NULL DEFAULT now()
 );
 
@@ -390,3 +390,56 @@ CREATE INDEX IF NOT EXISTS campus_wall_observations_due ON campus_wall_observati
     WHERE status='complete' AND result IS NULL AND NOT failed;
 CREATE UNIQUE INDEX IF NOT EXISTS campus_wall_catalog_id ON campus_wall_observations(catalog_id)
     WHERE catalog_id IS NOT NULL;
+
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='campus_attachments'::regclass
+        AND conname='campus_attachments_content_check' AND strpos(pg_get_constraintdef(oid),'20971520')=0) THEN
+        ALTER TABLE campus_attachments DROP CONSTRAINT campus_attachments_content_check;
+        ALTER TABLE campus_attachments ADD CONSTRAINT campus_attachments_content_check
+            CHECK (octet_length(content) BETWEEN 1 AND 20971520);
+    END IF;
+END $$;
+
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='material_originals'::regclass
+        AND conname='material_originals_content_check' AND strpos(pg_get_constraintdef(oid),'20971520')=0) THEN
+        ALTER TABLE material_originals DROP CONSTRAINT material_originals_content_check;
+        ALTER TABLE material_originals ADD CONSTRAINT material_originals_content_check
+            CHECK (octet_length(content) BETWEEN 1 AND 20971520);
+    END IF;
+END $$;
+
+CREATE TABLE IF NOT EXISTS chat_attachments (
+    id uuid PRIMARY KEY,
+    conversation_id uuid NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    department text NOT NULL,
+    access_scope jsonb NOT NULL,
+    filename text NOT NULL,
+    fingerprint text NOT NULL,
+    kind text NOT NULL CHECK (kind IN ('document','ocr')),
+    body text NOT NULL,
+    original bytea CHECK (original IS NULL OR octet_length(original) BETWEEN 1 AND 20971520),
+    expires_at timestamptz NOT NULL DEFAULT now() + interval '24 hours',
+    revoked boolean NOT NULL DEFAULT false
+);
+ALTER TABLE chat_attachments ADD COLUMN IF NOT EXISTS archive_requested boolean NOT NULL DEFAULT false;
+ALTER TABLE chat_attachments ADD COLUMN IF NOT EXISTS data_version_id bigint REFERENCES campus_data_versions(id);
+CREATE INDEX IF NOT EXISTS chat_attachments_conversation ON chat_attachments(conversation_id, expires_at);
+CREATE INDEX IF NOT EXISTS chat_attachments_expiry ON chat_attachments(expires_at);
+
+CREATE TABLE IF NOT EXISTS chat_archive_receipts (
+    account_id bigint NOT NULL REFERENCES accounts(id),
+    department text NOT NULL,
+    fingerprint text NOT NULL,
+    document text NOT NULL,
+    ticket_id bigint REFERENCES material_review_tickets(id),
+    PRIMARY KEY (account_id, department, fingerprint)
+);
+
+ALTER TABLE conversation_turns ADD COLUMN IF NOT EXISTS attachment_ids uuid[] NOT NULL DEFAULT '{}';
+
+ALTER TABLE campus_analysis_results ADD COLUMN IF NOT EXISTS tool_context_hash text;
+CREATE INDEX IF NOT EXISTS campus_analysis_tool_context ON campus_analysis_results(tool_context_hash)
+    WHERE tool_context_hash IS NOT NULL;

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import TeacherAsk from './TeacherAsk.vue'
+import MaterialCatalog from './MaterialCatalog.vue'
 import CampusWall from './CampusWall.vue'
 import Icon from './Icon.vue'
 import { api, params, route, type Insights, type Material, type Profile, type Topic } from './api'
@@ -55,6 +56,7 @@ const methodLink = '/staff/reports?view=method#statistical-method'
 const isDashboard = path === '/staff/' && !campusWallPage
 const reportsPage = path === '/staff/reports'
 const askPage = path === '/staff/ask'
+const catalogPage = path === '/staff/materials' && params.get('view') === 'catalog'
 const reviewPage = path === '/staff/materials' && params.get('view') === 'review'
 const uploadPage = path === '/staff/materials' && params.get('view') === 'submit'
 const desktopWorkspace = campusWallPage || askPage || path === '/staff/materials' || path === '/staff/reports'
@@ -163,7 +165,7 @@ async function loadReports() {
 }
 
 onMounted(async () => {
-  if (path === '/staff/materials' && !reviewPage && !uploadPage) { await loadLibrary(); return }
+  if (path === '/staff/materials' && !reviewPage && !uploadPage && !catalogPage) { await loadLibrary(); return }
   if (isDashboard) { await loadDashboard(); return }
   if (reportsPage) { await loadReports(); return }
   if (path === '/staff/topic') await loadDashboard()
@@ -212,11 +214,13 @@ onMounted(async () => {
       <TeacherAsk v-else-if="askPage" :profile="profile" />
       <section v-else-if="path === '/staff/materials'" class="document-workspace">
         <nav class="material-tabs" aria-label="工作资料库视图">
-          <a href="/staff/materials" :aria-current="!reviewPage && !uploadPage ? 'page' : undefined">已发布资料</a>
+          <a href="/staff/materials" :aria-current="!reviewPage && !uploadPage && !catalogPage ? 'page' : undefined">已发布资料</a>
+          <a href="/staff/materials?view=catalog" :aria-current="catalogPage ? 'page' : undefined">版本与索引</a>
           <a href="/staff/materials?view=review" :aria-current="reviewPage ? 'page' : undefined">待审核</a>
           <a href="/staff/materials?view=submit" :aria-current="uploadPage ? 'page' : undefined">提交资料</a>
         </nav>
-        <MaterialReview v-if="reviewPage" />
+        <MaterialCatalog v-if="catalogPage" />
+        <MaterialReview v-else-if="reviewPage" />
         <MaterialSubmit v-else-if="uploadPage" />
         <div v-else class="document-grid">
           <section class="card document-index" aria-labelledby="document-index-title" :aria-busy="libraryLoading">

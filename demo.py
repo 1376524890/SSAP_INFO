@@ -13,6 +13,7 @@ import campus_dify
 import campus_audit
 import campus_analysis
 import campus_attachments
+import campus_chat_files
 import campus_context
 import campus_dify_chat
 import campus_files
@@ -59,6 +60,7 @@ async def lifespan(app):
     wall_keys = campus_wall_pipeline.configuration()
     stopped = asyncio.Event()
     async with asyncio.TaskGroup() as tasks:
+        tasks.create_task(campus_chat_files.cleanup(stopped))
         if knowledge is not None:
             tasks.create_task(campus_indexing.run(knowledge, stopped))
         if wall_keys:
@@ -184,7 +186,7 @@ def staff_materials(search: str = "", category: str = "", user=Depends(teacher))
                 for row in campus_store.materials(db, scope, category=category, search=search)]
 
 
-STAFF_ATTACHMENT_LIMIT = 2 * 1024 * 1024
+STAFF_ATTACHMENT_LIMIT = campus_files.MAX_FILE
 STAFF_ATTACHMENT_TYPES = {".txt", ".md", ".csv", ".json", ".docx"}
 
 
@@ -202,14 +204,16 @@ async def read_staff_attachment(request: Request, user=Depends(teacher)):
         raise HTTPException(415, "附件须以二进制上传。")
     length = request.headers.get("content-length")
     if length and (not length.isdecimal() or len(length) > 9 or int(length) > STAFF_ATTACHMENT_LIMIT):
-        raise HTTPException(413, "单份附件最大 2 MiB。")
+        raise HTTPException(413, "单份附件最大 20 MiB。")
     content = bytearray()
     async for chunk in request.stream():
         if len(content) + len(chunk) > STAFF_ATTACHMENT_LIMIT:
-            raise HTTPException(413, "单份附件最大 2 MiB。")
+            raise HTTPException(413, "单份附件最大 20 MiB。")
         content.extend(chunk)
     try:
         result = await run_in_threadpool(campus_files.extract, filename, bytes(content))
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from None
     except Exception:
         # Parser errors can contain file data or local metadata. Never return or log them.
         raise HTTPException(422, "无法提取附件正文，请确认文件可打开、含有文字且未加密。") from None
@@ -229,7 +233,7 @@ async def read_student_attachment(request: Request, user=Depends(student)):
     content = bytearray()
     async for chunk in request.stream():
         if len(content) + len(chunk) > campus_files.MAX_FILE:
-            raise HTTPException(413, "单份附件最大 8 MiB")
+            raise HTTPException(413, "单份附件最大 20 MiB")
         content.extend(chunk)
     try:
         text, kind = await run_in_threadpool(campus_attachments.read, filename, bytes(content))
@@ -249,6 +253,80 @@ def staff_insights(user=Depends(teacher)):
             "threshold": campus_insights.MIN_EVENTS,
             "definitions": campus_insights.DEFINITIONS,
         }
+
+
+@app.post("/api/conversations/attachments")
+def upload_chat_attachment(request: Request, file: UploadFile = File(), conversation_id: UUID | None = Form(None),
+                           purpose: Literal["session", "archive"] = Form("session"), user=Depends(signed_in)):
+    material_review.check_origin(request)
+    with connect() as db:
+        locked_session(db, request, user)
+        scope = campus_store.profile(db, user)
+        if purpose == "archive" and user["role"] != "teacher":
+            raise HTTPException(403, "当前身份仅可在对话中使用附件")
+        filename, content = read_table_upload(file)
+        if purpose == "archive":
+            if campus_chat_files.is_table(filename):
+                campus_store.profile(db, user, insights=True)
+            else:
+                material_review.grants(db, user["account_id"])
+        if len(content) > campus_files.MAX_FILE:
+            raise HTTPException(413, "单份附件最大 20 MiB")
+        try:
+            body, kind = campus_attachments.read(filename, content)
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from None
+        except Exception:
+            raise HTTPException(422, "文件格式异常或无法提取正文，请核对原件") from None
+        if campus_history.access_scope(campus_store.profile(db, user)) != campus_history.access_scope(scope):
+            raise HTTPException(409, "访问权限已变化，请重新上传")
+        return campus_chat_files.add(db, user, scope, conversation_id, filename, content, body, kind, purpose == "archive")
+
+
+@app.get("/api/conversations/{conversation_id}/attachments")
+def list_chat_attachments(conversation_id: UUID, request: Request, user=Depends(signed_in)):
+    with connect() as db:
+        locked_session(db, request, user)
+        scope = campus_store.profile(db, user)
+        campus_history.require(db, user, conversation_id)
+        rows = db.execute("""
+            SELECT a.id,a.filename,a.kind,a.original IS NOT NULL,t.id,t.status,
+                CASE WHEN d.revoked THEN 'withdrawn' WHEN d.id IS NOT NULL THEN 'data_imported'
+                     WHEN t.status='approved' AND v.state='pending' THEN 'approved' ELSE v.state END,
+                d.id
+            FROM chat_attachments a LEFT JOIN chat_archive_receipts r
+            ON a.archive_requested AND r.account_id=%s AND r.department=a.department AND r.fingerprint=a.fingerprint
+            LEFT JOIN material_review_tickets t ON t.id=r.ticket_id
+            LEFT JOIN campus_versions v ON v.id=t.version_id
+            LEFT JOIN campus_data_versions d ON d.id=a.data_version_id
+            WHERE a.conversation_id=%s AND a.access_scope=%s AND NOT a.revoked AND a.expires_at>now()
+            ORDER BY a.expires_at DESC,a.id LIMIT 3
+        """, (user["account_id"], conversation_id, Jsonb(campus_history.access_scope(scope)))).fetchall()
+        return [{"id": str(key), "filename": name, "kind": kind, "can_archive": pending,
+                 "ticket_id": str(ticket) if ticket else None, "archive_status": state or status, "data_version": data_version}
+                for key, name, kind, pending, ticket, status, state, data_version in rows]
+
+
+@app.delete("/api/conversations/attachments/{attachment_id}")
+def revoke_chat_attachment(attachment_id: UUID, request: Request, user=Depends(signed_in)):
+    material_review.check_origin(request)
+    with connect() as db:
+        locked_session(db, request, user)
+        scope = campus_store.profile(db, user)
+        key, _, _, _ = campus_chat_files.original(db, user, scope, attachment_id)
+        db.execute("DELETE FROM chat_attachments WHERE id=%s", (key,))
+    return {"revoked": True}
+
+
+@app.post("/api/conversations/attachments/{attachment_id}/archive")
+def archive_chat_attachment(attachment_id: UUID, request: Request, user=Depends(teacher)):
+    material_review.check_origin(request)
+    with connect() as db:
+        locked_session(db, request, user)
+        scope = campus_store.profile(db, user)
+        material_review.grants(db, user["account_id"])
+        row = campus_chat_files.original(db, user, scope, attachment_id, for_archive=True)
+        return campus_chat_files.archive(db, user, scope, row, str(request.base_url).rstrip("/"))
 
 
 @app.post("/api/intake/campus-wall/batches")
@@ -400,17 +478,34 @@ def read_table_upload(file):
     filename = file.filename or ""
     if not filename or len(filename) > 180 or not filename.isprintable() or "/" in filename or chr(92) in filename:
         raise HTTPException(422, "文件名称无效")
-    return filename, file.file.read(campus_files.MAX_FILE + 1)
+    content = file.file.read(campus_files.MAX_FILE + 1)
+    if len(content) > campus_files.MAX_FILE:
+        raise HTTPException(413, "单份文件最大 20 MiB")
+    return filename, content
+
+
+def table_input(db, user, scope, file, attachment_id):
+    if attachment_id is not None:
+        if file is not None:
+            raise HTTPException(422, "请选择一份表格")
+        _, filename, _, content = campus_chat_files.original(db, user, scope, attachment_id)
+        if content is None or not filename.lower().endswith((".xlsx", ".csv")):
+            raise HTTPException(422, "附件未授权结构化归档或格式不支持")
+        return filename, content
+    if file is None:
+        raise HTTPException(422, "请选择要处理的表格")
+    return read_table_upload(file)
 
 
 @app.post("/api/staff/data/recognize")
 def recognize_data_version(request: Request, sheet: str = Form(default="", max_length=100),
-                           file: UploadFile = File(), user=Depends(teacher)):
+                           file: UploadFile | None = File(None), attachment_id: UUID | None = Form(None),
+                           user=Depends(teacher)):
     material_review.check_origin(request)
     with connect() as db:
         locked_session(db, request, user)
         scope = campus_store.profile(db, user, insights=True)
-    filename, content = read_table_upload(file)
+        filename, content = table_input(db, user, scope, file, attachment_id)
     try:
         title, headers = campus_analysis.describe(filename, content, sheet)
     except (ValueError, OSError) as exc:
@@ -463,14 +558,15 @@ def import_data_version(request: Request,
                         month: str = Form(default="", pattern="^(?:" + campus_analysis.MONTH + ")?$"),
                         mapping: str = Form(max_length=4000), sheet: str = Form(default="", max_length=100),
                         proposal_id: UUID | None = Form(default=None),
-                        file: UploadFile = File(), user=Depends(teacher)):
+                        file: UploadFile | None = File(None), attachment_id: UUID | None = Form(None),
+                        user=Depends(teacher)):
     material_review.check_origin(request)
     if not month and kind != "scholarships":
         raise HTTPException(422, "请选择表格的统计月份")
     with connect() as db:
         locked_session(db, request, user)
         scope = campus_store.profile(db, user, insights=True)
-        filename, content = read_table_upload(file)
+        filename, content = table_input(db, user, scope, file, attachment_id)
         try:
             fields = json.loads(mapping)
             if not isinstance(fields, dict) or not all(isinstance(value, str) and value for value in fields.values()):
@@ -484,7 +580,11 @@ def import_data_version(request: Request,
         if campus_store.profile(db, user, insights=True)["department"] != scope["department"]:
             raise HTTPException(409, "学院权限已变化，请重新上传")
         try:
-            return campus_analysis.publish(db, scope, kind, month, filename, content, title, fields, rows, proposal_id)
+            receipt = campus_analysis.publish(db, scope, kind, month, filename, content, title, fields, rows, proposal_id)
+            if attachment_id:
+                db.execute("UPDATE chat_attachments SET data_version_id=%s WHERE id=%s",
+                           (receipt["version"], attachment_id))
+            return receipt
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
 
@@ -564,6 +664,7 @@ class Question(BaseModel):
     document: str = Field(default="", max_length=64)
     analysis: AnalysisRequest | None = None
     attachments: list[StudentAttachment] = Field(default_factory=list, max_length=3)
+    attachment_ids: list[UUID] = Field(default_factory=list, max_length=3)
 
 
 def ask_via_dify(item, request, user, question):
@@ -575,22 +676,31 @@ def ask_via_dify(item, request, user, question):
     dify_chat = request.app.state.dify_chat
     attachments = item.attachments
     provider_item = item
-    if attachments:
-        excerpts = [{"name": attachment.name, "method": attachment.kind,
-                     "excerpt": campus_attachments.excerpt(attachment.text, question)} for attachment in attachments]
-        provider_item = item.model_copy(update={"text": "【本轮附件摘录】" + json.dumps(
-            {"question": question, "attachments": excerpts}, ensure_ascii=False)})
+    attachment_dependencies = []
     unavailable = {"mode": "unavailable", "status": "unavailable", "answer": campus_dify_chat.UNAVAILABLE_ANSWER}
     with connect() as db:
         locked_session(db, request, user)
         initial_scope = campus_store.profile(db, user)
+        if item.attachment_ids and not item.conversation_id:
+            raise HTTPException(422, "请选择附件对应的对话")
+        if item.conversation_id:
+            session_files = campus_chat_files.active(db, user, initial_scope, item.conversation_id,
+                                                    item.attachment_ids or None)
+            if session_files and not attachments:
+                attachment_dependencies = [row["id"] for row in session_files]
+                attachments = [StudentAttachment.model_validate(row) for row in session_files]
+        if attachments:
+            excerpts = [{"name": attachment.name, "method": attachment.kind,
+                         "excerpt": campus_attachments.excerpt(attachment.text, question)} for attachment in attachments]
+            provider_item = item.model_copy(update={"text": "【本轮附件摘录】" + json.dumps(
+                {"question": question, "attachments": excerpts}, ensure_ascii=False)})
         remote_conv = (campus_history.dify_conversation(db, user, item.conversation_id, initial_scope)
                        if item.conversation_id and not attachments else "")
         if dify_chat is None or not dify_chat.keys.get(user["role"]):
             result = unavailable
         else:
             try:
-                result = campus_dify_chat.chat(db, request, user, provider_item, remote_conv)
+                result = campus_dify_chat.chat(db, request, user, provider_item, remote_conv, ephemeral=bool(attachments))
             except campus_dify_chat.ChatError as error:
                 logger.warning("Dify chat 失败：%s", error)
                 result = unavailable
@@ -607,6 +717,8 @@ def ask_via_dify(item, request, user, question):
         scope = campus_store.profile(db, user)
         if campus_history.access_scope(scope) != campus_history.access_scope(initial_scope):
             raise HTTPException(409, "访问权限已变化，请重新提问")
+        if attachment_dependencies:
+            campus_chat_files.active(db, user, scope, item.conversation_id, attachment_dependencies)
         # Three separate checks: (1) the cited version must still be visible to this
         # account under the platform's authorization rule, (2) it must have come back
         # from a retrieval tool *this* turn and been authorized by the platform, and
@@ -634,6 +746,7 @@ def ask_via_dify(item, request, user, question):
                                and not dependencies)
         if audit.get("succeeded", 0) == 0 or (
                 not dependencies and not statistical and not attachment_only
+                and not (context_hash and any(m.startswith("structured:") for m in metrics))
                 and result["status"] in ("answered", "partial", "conflict")):
             dependencies.clear()
             result = {"mode": "unanswered", "status": "no_evidence",
@@ -663,16 +776,40 @@ def ask_via_dify(item, request, user, question):
                                 "nodes": {key: {"status": value.get("status"), "elapsed_time": value.get("elapsed_time")}
                                           for key, value in (run.get("nodes") or {}).items()},
                                 "agent": agent_status}, ensure_ascii=False), str(user["account_id"])))
+        structured_requested = any(value.startswith("structured:") for value in metrics)
+        if context_hash and user["role"] == "teacher" and scope.get("insights"):
+            for marker in metrics:
+                matched = re.fullmatch(r"structured:([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})", marker)
+                if matched and db.execute("""
+                    SELECT 1 FROM campus_analysis_results WHERE id=%s AND tool_context_hash=%s
+                    AND account_id=%s AND department=%s
+                """, (UUID(matched[1]), context_hash, scope["account_id"], scope["department"])).fetchone():
+                    verified = campus_analysis.result(db, scope, matched[1])
+                    result.update(mode="statistics", status="answered" if verified["coverage"] == len(verified["periods"])
+                                  else "partial" if verified["coverage"] else "no_evidence",
+                                  analysis=verified, answer=campus_analysis.describe_result(verified))
+                    catalog_ids = [source["catalog_id"] for source in verified["sources"] if source["catalog_id"]]
+                    if catalog_ids:
+                        result["sources"] += [campus_store.source_metadata(row) for row in
+                                              campus_store.materials(db, scope, version_ids=catalog_ids)]
+                    db.execute("INSERT INTO campus_audit(action,target,operator) VALUES ('tool_result_used',%s,%s)",
+                               (json.dumps({"context": context_hash, "result_id": verified["id"]}), "dify-audit"))
+                    statistics_department = scope["department"]
+                    remote_conv = ""
+                    break
+        if structured_requested and "analysis" not in result:
+            result = dict(unavailable, sources=[])
+            remote_conv = ""
         if attachment_only and result["status"] == "partial":
             result["answer"] = "以下内容来自本轮附件，知识库尚未核实。\n\n" + result["answer"]
         if attachments:
             result["attachment_names"] = [attachment.name for attachment in attachments]
-        if (item.save_history or item.conversation_id) and not attachments:
+        if (item.save_history or item.conversation_id) and (not attachments or attachment_dependencies):
             result["conversation_id"] = campus_history.append(
                 db, user, item.conversation_id, question, result, history_dependencies, statistics_department,
                 dify_conversation_id=remote_conv if result["status"] in ("answered", "partial", "clarify") else "",
-                scope=scope)
-        if user["role"] == "student" and item.event_id and scope["department"]:
+                scope=scope, attachment_ids=attachment_dependencies)
+        if user["role"] == "student" and item.event_id and not attachments and scope["department"]:
             db.execute("""
                 INSERT INTO campus_events(department, source, external_id, topic, event_day, unanswered)
                 VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING
@@ -736,6 +873,45 @@ class AuthorizeRequest(BaseModel):
     tool_name: str = Field(min_length=1, max_length=120)
     candidate_version_ids: list[str] = Field(default_factory=list, max_length=MAX_CANDIDATES)
     sys: dict = Field(default_factory=dict)
+
+
+@app.get("/api/dify/authorized-data")
+def dify_authorized_data(request: Request,
+                         request_context_id: str = Query(..., min_length=16, max_length=64),
+                         metric: str = Query(..., max_length=80), months: str = Query("", max_length=100),
+                         category: str = Query("", max_length=80), review_status: str = Query("", max_length=30),
+                         major: str = Query("", max_length=80), group_by: Literal["", "review_status"] = ""):
+    from pydantic import ValidationError
+
+    parameters = {"request_context_id", "metric", "months", "category", "review_status", "major", "group_by"}
+    if set(request.query_params) - parameters:
+        raise HTTPException(422, "查询含有未登记参数")
+    with connect() as db:
+        context = campus_context.resolve(db, context_id=request_context_id, app="teacher_chat",
+                                         token_scopes=_dify_scopes(request))
+        if not context.get("valid") or context.get("role") != "teacher":
+            raise HTTPException(403, "查询授权已失效")
+        scope = campus_store.profile(db, context, insights=True)
+        if scope["department"] != context["department"]:
+            raise HTTPException(403, "查询范围已变化")
+        fingerprint = campus_context.hash_of(request_context_id)
+        try:
+            settings = AnalysisRequest(metric=metric, months=[m.strip() for m in months.split(",") if m.strip()],
+                                       category=category, review_status=review_status, major=major)
+        except ValidationError:
+            raise HTTPException(422, "请选择受支持的指标、明确统计期间和筛选条件") from None
+        db.execute("SET LOCAL statement_timeout = '5s'")
+        campus_audit.record_start(db, context_hash=fingerprint, account_id=scope["account_id"],
+                                  app="teacher_chat", tool_name="ssap_authorized_data")
+        result = campus_analysis.calculate(db, scope, settings.metric, sorted(set(settings.months)) or [""],
+                                           settings.category.strip(), settings.review_status, settings.major.strip(),
+                                           group_by=group_by, protected=True)
+        db.execute("UPDATE campus_analysis_results SET tool_context_hash=%s WHERE id=%s", (fingerprint, result["id"]))
+        campus_audit.record_completion(db, context_hash=fingerprint, tool_name="ssap_authorized_data",
+                                       result_count=result["coverage"], version_ids=[])
+    return {**{field: result[field] for field in ("id", "label", "unit", "definition", "definition_version",
+                 "category", "major", "review_status", "periods", "comparison", "coverage")},
+            "data_versions": [source["version"] for source in result["sources"]]}
 
 
 @app.get("/api/dify/context")
@@ -919,6 +1095,36 @@ def dify_ingest_runtime(item: material_review.RuntimeReceipt, request: Request,
 @app.post("/api/dify/ingest/review", status_code=410)
 def legacy_dify_ingest_review():
     raise HTTPException(410, "请在智汇学工工作资料库处理审核工单")
+
+
+@app.get("/api/staff/material-catalog")
+def material_catalog(request: Request, user=Depends(teacher)):
+    with connect() as db:
+        locked_session(db, request, user)
+        scope = campus_store.profile(db, user)
+        rows = db.execute("""
+            SELECT v.id,v.document,v.version,v.title,v.category,v.effective_on,v.expires_on,
+                s.name,s.owner,v.department,v.audience_roles,
+                CASE WHEN v.state='published' AND v.expires_on<%(today)s THEN 'expired' ELSE v.state END,
+                CASE WHEN EXISTS(SELECT 1 FROM campus_dify_index i WHERE i.version_id=v.id AND i.ready)
+                     THEN 'ready' WHEN EXISTS(SELECT 1 FROM campus_dify_index i WHERE i.version_id=v.id
+                                               AND coalesce(i.last_error,'')<>'')
+                     THEN 'retrying' ELSE 'pending' END,
+                t.id,d.id,d.period,d.source,t.run_id
+            FROM campus_versions v JOIN campus_documents doc ON doc.key=v.document
+            JOIN campus_sources s ON s.key=doc.source
+            LEFT JOIN material_review_tickets t ON t.version_id=v.id
+            LEFT JOIN campus_data_versions d ON d.catalog_id=v.id
+            WHERE (s.department='' OR s.department=%(department)s)
+              AND (v.department='' OR v.department=%(department)s)
+              AND %(role)s=ANY(v.audience_roles) AND (v.position='' OR v.position=%(position)s)
+              AND (%(insights)s OR (d.id IS NULL AND NOT EXISTS (
+                   SELECT 1 FROM campus_wall_observations w WHERE w.catalog_id=v.id)))
+            ORDER BY v.id DESC LIMIT 100
+        """, dict(scope, today=campus_store.today())).fetchall()
+        return [dict(zip(("id","document","version","title","category","effective_on","expires_on","source",
+                          "owner","department","roles","state","index","ticket_id","data_version","period",
+                          "data_source","run_id"), row)) for row in rows]
 
 
 @app.get("/api/staff/material-reviews")
@@ -1207,9 +1413,13 @@ def ask(item: Question, request: Request, user=Depends(signed_in)):
     if "【平台统计结果】" in question or "【本轮附件摘录】" in question:
         raise HTTPException(422, "问题使用了平台保留标记")
     if item.attachments and user["role"] != "student":
-        raise HTTPException(403, "当前入口仅接受学生对话附件")
+        raise HTTPException(403, "教师附件须使用对话上传接口")
     if item.analysis is not None:
         return ask_about_data(item, request, user, question)
+    if item.attachment_ids:
+        return ask_via_dify(item, request, user, question)
+    if user["role"] == "teacher" and request.app.state.dify_chat and request.app.state.dify_chat.keys.get("teacher"):
+        return ask_via_dify(item, request, user, question)
     if user["role"] == "teacher" and "奖学金" in question and any(
             word in question for word in ("金额", "人数", "多少", "条数", "记录数", "跨期", "对比")):
         return ask_about_scholarships(item, request, user, question)

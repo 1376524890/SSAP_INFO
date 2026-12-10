@@ -13,6 +13,8 @@ jobs:
     env:
       DIFY_INGEST_TOKENS: ci-isolated-material-review:信息学院
       SSAP_TEST_INGEST_TOKEN: ci-isolated-material-review
+      DIFY_INSIGHTS_TOKENS: ci-isolated-data-tool:信息学院
+      SSAP_TEST_DATA_TOKEN: ci-isolated-data-tool
       CAMPUS_WALL_TOKENS: ci-isolated-campus-wall:信息学院,ci-wall-school:全校
       SSAP_TEST_WALL_TOKEN: ci-isolated-campus-wall
       SSAP_TEST_WALL_SCHOOL_TOKEN: ci-wall-school
@@ -29,8 +31,8 @@ jobs:
       - name: Check generated Dify Code nodes
         run: |
           docker compose cp tests app:/app/tests
-          docker compose exec -T app python dify/apps/render_dsl.py --check staff-assistant student-qa table-schema wall-information wall-analysis
-          docker compose exec -T app python -m unittest discover -s tests/python
+          docker compose exec -T app python dify/apps/render_dsl.py --check authorized-data staff-assistant student-qa table-schema wall-information wall-analysis
+          docker compose exec -T -e SSAP_TEST_DATA_TOKEN app python -m unittest discover -s tests/python
       - name: Run campus browser tests
         run: |
           set -a

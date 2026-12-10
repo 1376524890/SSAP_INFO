@@ -62,7 +62,7 @@ agents:
     icon: "\U0001F468‍\U0001F3EB"
     prompt: staff
     skills: [policy-interpretation, staff-material-analysis, anonymous-statistics-interpretation, trend-analysis, evidence-based-answering, report-writing]
-    workflow_tools: [staff-retrieval, staff-insights, topic-analysis]
+    workflow_tools: [staff-retrieval, staff-insights, topic-analysis, authorized-data]
     enable_api: false
     enable_site: false
   info:
@@ -88,6 +88,7 @@ agents:
 applications:
   student-retrieval: {name: 智汇学工-学生资料检索工具, file: student-retrieval.app.yaml, mode: workflow, agent: null, service_api: false}
   staff-retrieval: {name: 智汇学工-教师资料检索工具, file: staff-retrieval.app.yaml, mode: workflow, agent: null, service_api: false}
+  authorized-data: {name: 智汇学工-授权查数工具, file: authorized-data.app.yaml, mode: workflow, agent: null, service_api: false}
   staff-insights: {name: 智汇学工-匿名统计查询工具, file: staff-insights.app.yaml, mode: workflow, agent: null, service_api: false}
   topic-analysis: {name: 智汇学工-专题研判工具, file: topic-analysis.app.yaml, mode: workflow, agent: insights, service_api: false}
   student-qa: {name: 智汇学工-学生统一问答, file: student-qa.app.yaml, mode: advanced-chat, agent: student, service_api: true, chat_role: student}
@@ -134,6 +135,20 @@ tools:
       request_context_id: 平台签发的请求上下文标识
       question: 研判问题
       period: weekly 或 monthly
+  authorized-data:
+    name: ssap_authorized_data
+    label: 授权查数工具
+    description: 执行已授权的名册、活动、签到或奖学金统计，返回可核验结果编号
+    icon: {content: "📊", background: "#ECFDF5"}
+    parameters:
+      request_context_id: 平台标识，原样传递
+      metric: 指标英文标识，见工作流
+      months: 统计月份，YYYY-MM，用半角逗号连接
+      category: 活动类别或奖学金名称
+      review_status: 审核状态
+      major: 专业名称
+      group_by: 可选 review_status
+
 smoke:
   question: 实习证明怎么开，还有周五宣讲会在哪？
   fixtures: [service-internship-certificate, activity-jobfair]

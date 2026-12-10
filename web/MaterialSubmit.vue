@@ -33,7 +33,7 @@ const controller = new AbortController()
 
 const ready = computed(() => Boolean(version.value.trim() && !busy.value && (
   mode.value === 'file' ? file.value : mode.value === 'text' ? pasted.value.trim() : url.value.trim())))
-const accept = '.md,.txt,.pdf,.docx,.xlsx,.csv,.json,.pptx'
+const accept = '.md,.txt,.pdf,.docx,.json,.pptx,.png,.jpg,.jpeg,.webp'
 const size = (value: number) => value > 1024 * 1024 ? (value / 1024 / 1024).toFixed(1) + ' MiB' : Math.round(value / 1024) + ' KiB'
 const slug = (value: string) => value.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64)
 const modes: {id: Mode; title: string; hint: string}[] = [

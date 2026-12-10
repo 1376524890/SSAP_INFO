@@ -18,12 +18,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from build_graphs import (  # noqa: E402
     FEATURES, STAFF_ENV_VARS, ingest_review_graph, insights_report_graph,
     staff_graph, staff_insights_graph, staff_retrieval_graph, student_graph, student_retrieval_graph, topic_analysis_graph,
-    table_schema_graph, wall_information_graph, wall_analysis_graph,
+    table_schema_graph, wall_information_graph, wall_analysis_graph, authorized_data_graph,
 )
 
 APPS = {
     "student-retrieval": ("学生资料检索工具", "workflow", "🔎", "#ECFDF5", student_retrieval_graph, None),
     "staff-retrieval": ("教师资料检索工具", "workflow", "🔎", "#ECFDF5", staff_retrieval_graph, None),
+    "authorized-data": ("授权查数工具", "workflow", "📊", "#ECFDF5", authorized_data_graph, None),
     "staff-insights": ("匿名统计查询工具", "workflow", "📊", "#DCFCE7", staff_insights_graph, None),
     "topic-analysis": ("专题研判工具", "workflow", "📈", "#DCFCE7", topic_analysis_graph, "insights"),
     "student-qa": ("学生统一问答", "advanced-chat", "🎓", "#E0F2FE", student_graph, "student"),

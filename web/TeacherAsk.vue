@@ -1,16 +1,15 @@
 <script setup lang="ts">
-import {computed, nextTick, onBeforeUnmount, onMounted, ref} from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, ref} from 'vue'
 import {api, params, type AnalysisQuery, type Answer, type Profile} from './api'
 import Icon from './Icon.vue'
+import ChatFiles from './ChatFiles.vue'
 import ConversationHistory from './ConversationHistory.vue'
 import AnalysisOptions from './AnalysisOptions.vue'
 import AnalysisResult from './AnalysisResult.vue'
 import TeacherAnswerText from './TeacherAnswerText.vue'
 
 defineProps<{profile: Profile}>()
-type Attachment = {id: number; file: File; state: 'reading' | 'ready' | 'failed'; text?: string; error?: string}
-type Excerpt = {name: string; text: string; matched: boolean}
-type Turn = {question: string; answer?: Answer; excerpts: Excerpt[]}
+type Turn = {question: string; answer?: Answer}
 const examples = [
   ['看本院议题', '本院近期有哪些实习就业议题？'],
   ['理解统计口径', '议题事件数是怎么算出来的？'],
@@ -20,7 +19,7 @@ const draft = ref((params.get('q') ?? '').slice(0, 600))
 const documentKey = params.get('document') ?? ''
 const useDocument = ref(Boolean(documentKey))
 const input = ref<HTMLInputElement>()
-const picker = ref<HTMLInputElement>()
+const files = ref<InstanceType<typeof ChatFiles>>()
 const timeline = ref<HTMLElement>()
 const scopeMenu = ref<HTMLDetailsElement>()
 function closeScope(restore = false) {
@@ -33,7 +32,6 @@ function dismissScope(event: PointerEvent) {
 }
 onMounted(() => document.addEventListener('pointerdown', dismissScope))
 onBeforeUnmount(() => document.removeEventListener('pointerdown', dismissScope))
-const files = ref<Attachment[]>([])
 const turns = ref<Turn[]>([])
 const conversation = ref('')
 const analysis = ref<AnalysisQuery>()
@@ -41,74 +39,7 @@ const analysisPanel = ref<InstanceType<typeof AnalysisOptions>>()
 const historyPanel = ref<InstanceType<typeof ConversationHistory>>()
 const pending = ref('')
 const submitError = ref('')
-const selectError = ref('')
-const fileTypes = '.txt,.md,.csv,.json,.docx'
-const loadingFiles = computed(() => files.value.some(file => file.state === 'reading'))
-let serial = 0
-
 function suggest(question: string) { draft.value = question; input.value?.focus() }
-
-async function readFile(id: number) {
-  const item = files.value.find(file => file.id === id)
-  if (!item) return
-  item.state = 'reading'
-  item.error = undefined
-  try {
-    const result = await api<{text: string}>('/api/staff/attachments/read', {
-      method: 'POST', headers: {
-        'Content-Type': 'application/octet-stream', 'X-Attachment-Name': encodeURIComponent(item.file.name),
-      }, body: item.file,
-    })
-    item.text = result.text
-    item.state = 'ready'
-  } catch (failure) {
-    item.error = (failure as Error).message
-    item.state = 'failed'
-  }
-}
-
-function pick(event: Event) {
-  const target = event.target as HTMLInputElement
-  const chosen = Array.from(target.files ?? [])
-  target.value = ''
-  selectError.value = ''
-  const failures: string[] = []
-  for (const file of chosen) {
-    if (!/\.(txt|md|csv|json|docx)$/i.test(file.name)) failures.push(file.name + '：文件类型不支持。')
-    else if (!file.size || file.size > 2 * 1024 * 1024) failures.push(file.name + '：文件须大于 0 且不超过 2 MiB。')
-    else if (files.value.some(old => old.file.name === file.name && old.file.size === file.size && old.file.lastModified === file.lastModified)) continue
-    else if (files.value.length >= 3) { failures.push('每次最多附 3 份文件。'); break }
-    else {
-      const id = ++serial
-      files.value.push({id, file, state: 'reading'})
-      void readFile(id)
-    }
-  }
-  selectError.value = failures.join(' ')
-}
-
-function remove(id: number) {
-  files.value = files.value.filter(file => file.id !== id)
-  selectError.value = ''
-}
-
-function excerpt(item: Attachment, question: string): Excerpt {
-  const normalized = question.normalize('NFKC').toLowerCase()
-  const terms = new Set(normalized.match(/[a-z0-9]{2,}/g) ?? [])
-  for (const word of normalized.match(/[\p{Script=Han}]{2,}/gu) ?? []) {
-    for (let index = 0; index < word.length - 1; index++) terms.add(word.slice(index, index + 2))
-  }
-  const parts = (item.text ?? '').split(/\r?\n+/).map(part => part.trim()).filter(Boolean)
-  const segments = parts.flatMap(part => part.match(/[\s\S]{1,350}/gu) ?? [])
-  const ranked = segments.map((text, index) => {
-    const content = text.normalize('NFKC').toLowerCase()
-    return {text, index, score: [...terms].filter(term => content.includes(term)).length}
-  }).sort((a, b) => b.score - a.score || a.index - b.index)
-  const matching = ranked.filter(part => part.score > 0).slice(0, 3)
-  return {name: item.file.name, matched: matching.length > 0,
-    text: matching.length ? matching.sort((a,b) => a.index - b.index).map(part => part.text).join('\n\n')
-      : (item.text ?? '').slice(0, 350)}
-}
 
 async function scrollLatest() {
   await nextTick()
@@ -117,22 +48,20 @@ async function scrollLatest() {
 
 function resetConversation() {
   turns.value = []
-  files.value = []
+  files.value?.clear()
   draft.value = ''
   useDocument.value = false
   submitError.value = ''
-  selectError.value = ''
 }
 
 function restoreConversation(saved: {question: string; answer: Answer}[]) {
-  turns.value = saved.map(turn => ({...turn, excerpts: []}))
+  turns.value = saved
   void scrollLatest()
 }
 
 async function send() {
   const question = draft.value.trim()
-  if (question.length < 2 || analysisPanel.value?.valid === false || historyPanel.value?.historyBusy || pending.value || loadingFiles.value || files.value.some(file => file.state === 'failed')) return
-  const submitted = files.value.filter(file => file.state === 'ready')
+  if (question.length < 2 || analysisPanel.value?.valid === false || historyPanel.value?.historyBusy || pending.value || files.value?.blocked) return
   closeScope()
   pending.value = question
   draft.value = ''
@@ -142,10 +71,10 @@ async function send() {
     const answer = await api<Answer>('/api/questions', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({text: question, document: useDocument.value ? documentKey : '',
-        save_history: true, conversation_id: conversation.value || undefined, analysis: analysis.value}),
+        save_history: true, conversation_id: conversation.value || undefined, analysis: analysis.value,
+        attachment_ids: files.value?.ids ?? []}),
     })
-    turns.value.push({question, answer, excerpts: submitted.map(file => excerpt(file, question))})
-    files.value = []
+    turns.value.push({question, answer})
     if (answer.conversation_id) {
       conversation.value = answer.conversation_id
       void historyPanel.value?.refreshHistory()
@@ -211,41 +140,23 @@ function answerTitle(answer: Answer) { return (answer.status && outcomeTitles[an
               </li></ol>
             </details>
           </div>
-          <div v-if="turn.excerpts.length" class="file-results">
-            <h2>附件摘录</h2>
-            <details v-for="(file, index) in turn.excerpts" :key="index" open>
-              <summary>{{ file.name }} · {{ file.matched ? '相关片段' : '未找到相关词，显示开头' }}</summary>
-              <p>{{ file.text }}</p>
-            </details>
-          </div>
+          <p v-if="turn.answer?.attachment_names?.length">会话材料 {{ turn.answer.attachment_names.join('、') }}</p>
         </article>
         <article v-if="pending" class="teacher-turn"><p class="teacher-question">{{ pending }}</p><p class="waiting" role="status">正在查找可用依据…</p></article>
       </div>
     </div>
 
     <form class="teacher-composer" @submit.prevent="send">
-      <AnalysisOptions v-if="profile.insights" ref="analysisPanel" v-model="analysis" />
+      <AnalysisOptions @imported="files?.refresh()" v-if="profile.insights" ref="analysisPanel" v-model="analysis" />
       <p v-if="submitError" class="composer-error" role="alert">{{ submitError }} 可保留问题后重试。</p>
-      <p v-if="selectError" class="composer-error" role="alert">{{ selectError }}</p>
       <div v-if="useDocument" class="document-context">已带入工作资料 <button type="button" :disabled="Boolean(pending)" @click="useDocument = false">移除</button></div>
-      <ul v-if="files.length" class="composer-files" aria-label="对话附件">
-        <li v-for="file in files" :key="file.id">
-          <span class="file-name">{{ file.file.name }}</span>
-          <span role="status" class="file-state" :data-state="file.state">{{ file.state === 'reading' ? '读取中' : file.state === 'ready' ? '已读取' : file.error }}</span>
-          <button v-if="file.state === 'failed'" type="button" :disabled="Boolean(pending)" @click="readFile(file.id)">重试</button>
-          <button type="button" :aria-label="'移除附件 ' + file.file.name" :disabled="Boolean(pending)" @click="remove(file.id)">×</button>
-        </li>
-      </ul>
+      <ChatFiles ref="files" v-model="conversation" teacher :disabled="Boolean(pending)"
+        @table="analysisPanel?.useAttachment($event)" />
       <div class="teacher-input-row">
-        <input ref="picker" type="file" hidden multiple :accept="fileTypes" aria-label="选择对话附件" @change="pick">
-        <button type="button" class="attach" aria-label="添加附件" title="添加附件" :disabled="Boolean(pending)" @click="picker?.click()">+</button>
+        <button type="button" class="attach" aria-label="添加附件" :disabled="Boolean(pending)" @click="files?.open()">+</button>
         <label class="sr-only" for="teacher-question">输入问题</label>
         <input id="teacher-question" ref="input" v-model="draft" maxlength="600" minlength="2" placeholder="输入问题" required>
-        <button class="button send" :disabled="Boolean(pending) || analysisPanel?.valid === false || historyPanel?.historyBusy || loadingFiles || files.some(file => file.state === 'failed')">{{ pending ? '查询中' : '发送' }}</button>
-      </div>
-      <div class="composer-foot">
-        <p class="composer-hint">附件仅用于当前会话摘录，不发给模型。</p>
-        <details class="attachment-help"><summary>附件规格</summary><p>TXT、MD、CSV、JSON、DOCX。每份不超过 2 MiB，每次最多 3 份；不入知识库。</p></details>
+        <button class="button send" :disabled="Boolean(pending) || analysisPanel?.valid === false || historyPanel?.historyBusy || files?.blocked">{{ pending ? '查询中' : '发送' }}</button>
       </div>
     </form>
   </section>

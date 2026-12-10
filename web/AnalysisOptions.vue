@@ -3,6 +3,7 @@ import {computed, ref, watch} from 'vue'
 import {api, type AnalysisQuery} from './api'
 
 const query = defineModel<AnalysisQuery | undefined>()
+const emit = defineEmits<{imported: []}>()
 const metric = ref('attendance_rate')
 const enabled = ref(false)
 const periods = ref('')
@@ -43,6 +44,10 @@ const month = ref('')
 const mapping = ref<Record<string, string>>({})
 const fields = computed(() => [...required[kind.value], ...(optional[kind.value] || [])])
 const file = ref<File>()
+const attachment = ref<{id:string; filename:string}>()
+const selected = computed(() => file.value || attachment.value)
+const importPanel = ref<HTMLDetailsElement>()
+const panel = ref<HTMLDetailsElement>()
 const sheet = ref('')
 const uploadStatus = ref('')
 const error = ref('')
@@ -57,7 +62,7 @@ function resetMapping() {
 }
 resetMapping()
 
-watch([file, sheet], () => {
+watch([file, sheet, attachment], () => {
   proposalId.value = ''
   headers.value = []
   recognition.value = ''
@@ -69,12 +74,13 @@ function changeKind() {
 }
 
 async function recognize() {
-  if (!file.value || recognizing.value || uploading.value) return
+  if (!selected.value || recognizing.value || uploading.value) return
   recognizing.value = true
   error.value = ''
   recognition.value = ''
   const form = new FormData()
-  form.set('file', file.value)
+  if (attachment.value) form.set('attachment_id', attachment.value.id)
+  else if (file.value) form.set('file', file.value)
   form.set('sheet', sheet.value.trim())
   try {
     const result = await api<{kind: keyof typeof kinds | 'unknown'; mapping: Record<string,string>;
@@ -93,12 +99,13 @@ async function recognize() {
 }
 
 async function upload() {
-  if (!file.value || (kind.value !== 'scholarships' && !month.value) || uploading.value || recognizing.value) return
+  if (!selected.value || (kind.value !== 'scholarships' && !month.value) || uploading.value || recognizing.value) return
   uploading.value = true
   uploadStatus.value = ''
   error.value = ''
   const form = new FormData()
-  form.set('file', file.value)
+  if (attachment.value) form.set('attachment_id', attachment.value.id)
+  else if (file.value) form.set('file', file.value)
   form.set('month', month.value)
   form.set('kind', kind.value)
   form.set('sheet', sheet.value.trim())
@@ -110,17 +117,25 @@ async function upload() {
     const receipt = await api<{version: number; rows: number; duplicate: boolean}>('/api/staff/data/versions',
       {method: 'POST', body: form})
     uploadStatus.value = (receipt.duplicate ? '已存在' : '已登记') + '版本 ' + receipt.version + '，有效记录 ' + receipt.rows + ' 条'
+    if (attachment.value) emit("imported")
   } catch (failure) { error.value = (failure as Error).message }
   finally { uploading.value = false }
 }
 function choose(event: Event) {
+  attachment.value = undefined
   file.value = (event.target as HTMLInputElement).files?.[0]
 }
-defineExpose({valid: computed(() => !enabled.value || valid.value)})
+function useAttachment(item: {id:string; filename:string}) {
+  attachment.value = item
+  file.value = undefined
+  if (panel.value) panel.value.open = true
+  if (importPanel.value) importPanel.value.open = true
+}
+defineExpose({valid: computed(() => !enabled.value || valid.value), useAttachment})
 </script>
 
 <template>
-  <details class="analysis-options">
+  <details ref="panel" class="analysis-options">
     <summary>表格分析与导入</summary>
     <label><input v-model="enabled" type="checkbox"> 对当前问题使用表格统计</label>
     <div v-if="enabled" class="analysis-fields">
@@ -151,8 +166,9 @@ defineExpose({valid: computed(() => !enabled.value || valid.value)})
       </label>
       <p v-if="!valid" role="status">输入 1 至 12 个 YYYY-MM 格式的月份，以逗号分隔。</p>
     </div>
-    <details>
+    <details ref="importPanel">
       <summary>导入数据版本</summary>
+      <p v-if="attachment">已选对话表格 {{ attachment.filename }}</p>
       <p>按类型和月份提交完整表格。新版本用于之后的计算，已经保存的结果保留原版本。</p>
       <fieldset :disabled="recognizing || uploading" class="analysis-fields">
         <label>XLSX/CSV <input type="file" accept=".xlsx,.csv" @change="choose"></label>
@@ -170,7 +186,7 @@ defineExpose({valid: computed(() => !enabled.value || valid.value)})
       </fieldset>
       <p v-if="recognition" role="status">{{ recognition }}</p>
       <button type="button" class="button secondary"
-        :disabled="!file || (kind !== 'scholarships' && !month) || uploading || recognizing" @click="upload">
+        :disabled="!selected || (kind !== 'scholarships' && !month) || uploading || recognizing" @click="upload">
         {{ uploading ? '正在校验并导入' : '确认映射并导入' }}
       </button>
       <p v-if="uploadStatus" role="status">{{ uploadStatus }}</p><p v-if="error" role="alert">{{ error }}</p>

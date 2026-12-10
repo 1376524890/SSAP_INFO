@@ -16,7 +16,7 @@ OCR_SLOTS = BoundedSemaphore(2)
 
 def read(filename, content):
     if not 0 < len(content) <= campus_files.MAX_FILE:
-        raise ValueError("文件须大于 0 且不超过 8 MiB")
+        raise ValueError("文件须大于 0 且不超过 20 MiB")
     suffix = PurePath(filename).suffix.lower()
     if suffix not in IMAGE_FORMATS:
         return campus_files.extract(filename, content), "document"
@@ -39,6 +39,8 @@ def read(filename, content):
     text = process.stdout.decode().strip()
     if not text:
         raise ValueError("未识别到文字，请上传含有清晰文字的图片")
+    if len(text) > campus_files.MAX_TEXT:
+        raise ValueError("识别文字超过 50,000 字符，请分档")
     return text, "ocr"
 
 

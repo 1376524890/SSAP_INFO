@@ -142,7 +142,7 @@ def read_rows(lines, kind, mapping, department=None):
 @contextmanager
 def source_rows(filename, content, sheet):
     if not 0 < len(content) <= MAX_FILE:
-        raise ValueError("文件须大于 0 且不超过 8 MiB")
+        raise ValueError("文件须大于 0 且不超过 20 MiB")
     suffix = PurePath(filename).suffix.lower()
     if suffix == ".csv":
         if sheet:
@@ -215,8 +215,7 @@ def link_catalog(db, scope, kind, month, version_id):
                             (document, str(version_id))).fetchone()[0]
     db.execute("UPDATE campus_versions SET original_url=%s WHERE id=%s",
                (f"/api/staff/data/versions/{version_id}/reference", catalog_id))
-    if not campus_operations.activate_version(db, document, catalog_id):
-        raise RuntimeError("表格目录无法发布")
+    campus_operations.publish(db, document, str(version_id), str(scope["account_id"]))
     db.execute("UPDATE campus_data_versions SET catalog_id=%s WHERE id=%s", (catalog_id, version_id))
     return catalog_id
 
@@ -291,9 +290,13 @@ def scholarship_value(entries, metric, category, status, roster=None, major=""):
     return len(records), ""
 
 
-def calculate(db, scope, metric, months, category, status="", major=""):
+def calculate(db, scope, metric, months, category, status="", major="", *, group_by="", protected=False):
     label, needed, definition = METRICS[metric]
     scholarship = metric in SCHOLARSHIP_METRICS
+    if group_by and (group_by != "review_status" or not scholarship or status):
+        raise HTTPException(422, "仅奖学金指标可按审核状态分组，分组时无需另选状态")
+    if group_by and metric in ("scholarship_approved_records", "scholarship_approved_amount", "scholarship_students"):
+        raise HTTPException(422, "该指标已限定审核通过，请使用记录数或记录金额做分组")
     if major:
         if not scholarship and metric != "students":
             raise HTTPException(422, "专业筛选适用于学生名册和奖学金")
@@ -328,11 +331,33 @@ def calculate(db, scope, metric, months, category, status="", major=""):
         tables = {kind: selected[(kind, month)][2] for kind in needed if (kind, month) in selected}
         missing = [kind for kind in needed if kind not in tables or not tables[kind]]
         reason = ""
+        groups = []
         numerator = denominator = value = None
         if not missing:
             if scholarship:
                 value, reason = scholarship_value(tables["scholarships"], metric, category, status,
                                                   tables.get("roster"), major)
+                if protected:
+                    count, _ = scholarship_value(tables["scholarships"], "scholarship_students" if
+                        metric == "scholarship_students" else "scholarship_approved_records" if
+                        metric in ("scholarship_approved_amount", "scholarship_approved_records") else
+                        "scholarship_records", category, status, tables.get("roster"), major)
+                    if count is not None and 0 < count < 5:
+                        value, reason = None, "样本少于五条，已隐藏"
+                if group_by:
+                    for state in REVIEW_STATES:
+                        count, _ = scholarship_value(tables["scholarships"], "scholarship_records",
+                                                      category, state, tables.get("roster"), major)
+                        item, note = scholarship_value(tables["scholarships"], metric, category, state,
+                                                       tables.get("roster"), major)
+                        if count == 0:
+                            continue
+                        if protected and count is not None and count < 5:
+                            item, note = None, "样本少于五条，已隐藏"
+                        groups.append({"label": state, "value": item, "reason": note})
+                    if any(group["value"] is None for group in groups) and protected:
+                        value, reason = None, "分组含受保护样本，已隐藏总计"
+
             elif metric == "students" and major:
                 roster = tables["roster"]
                 if any(not isinstance(row, dict) or not row.get("major") for row in roster.values()):
@@ -354,13 +379,21 @@ def calculate(db, scope, metric, months, category, status="", major=""):
             AND period IS NULL AND NOT revoked LIMIT 1
         """, (scope["department"],)).fetchone():
             reason = "已有奖学金表缺少统计期间，无法用于指定月份或跨期比较"
+        if protected and not scholarship:
+            count = denominator if denominator is not None else value
+            if count is not None and 0 < count < 5:
+                value = numerator = denominator = None
+                reason = "样本少于五条，已隐藏"
         periods.append({"month": month, "value": value, "numerator": numerator, "denominator": denominator,
-                        "missing": missing, "reason": reason})
+                        "missing": missing, "reason": reason, "groups": groups})
     covered = sum(row["value"] is not None for row in periods)
     comparison = periods[-1]["value"] - periods[0]["value"] if covered == len(periods) and len(periods) > 1 and all(months) else None
     result = {"metric": metric, "label": label, "definition": definition, "category": category, "periods": periods,
               "comparison": round(comparison, 8) if comparison is not None else None,
               "coverage": covered, "department": scope["department"], "major": major,
+              "unit": "比例" if metric == "attendance_rate" else "元" if metric.endswith("_amount") else
+                      "人" if metric in ("students", "scholarship_students") else "条",
+              "group_by": group_by, "review_status": status, "definition_version": 1,
               "sources": [dict(source, version=version, month=day.strftime("%Y-%m") if day else "",
                                kind=kind, catalog_id=catalog_id, indexed=indexed,
                                reference_url=f"/api/staff/data/versions/{version}/reference")
@@ -371,6 +404,27 @@ def calculate(db, scope, metric, months, category, status="", major=""):
         VALUES (%s,%s,%s,%s,%s)
     """, (result_id, scope["account_id"], scope["department"], [row[0] for row in versions], Jsonb(result)))
     return dict(result, id=str(result_id))
+
+
+def describe_result(result):
+    """Render a verified result with the same values used in its chart and Excel."""
+    unit = result["unit"]
+    periods = []
+    for row in result["periods"]:
+        month = row["month"] or "期间未标注"
+        value = row["value"]
+        if value is None:
+            periods.append(f'{month}，{row["reason"] or "缺少数据或分母"}')
+        elif unit == "比例":
+            periods.append(f'{month}到场率为 {value:.2%}（{row["numerator"]}/{row["denominator"]}）')
+        else:
+            periods.append(f"{month}为 {value:g} {unit}")
+    text = f'{result["label"]}。' + "；".join(periods) + f'。统计口径为{result["definition"]}。'
+    difference = result["comparison"]
+    if difference is not None:
+        direction = "增加" if difference > 0 else "减少" if difference < 0 else "持平"
+        text += f"首期至末期{direction}。"
+    return text
 
 
 def reference(db, scope, version_id):
@@ -439,6 +493,8 @@ def excel(result):
     totals.append(["口径", result["definition"]])
     totals.append(["有效期间数", result["coverage"]])
     totals.append(["末期与首期差值", result["comparison"]])
+    totals.append(["口径版本", result.get("definition_version", 1)])
+    totals.append(["单位", result.get("unit", "")])
     metrics = book.create_sheet("指标数据")
     metrics.append(["月份", "指标值", "分子", "分母", "缺失数据", "核验说明"])
     percentage = result["metric"] == "attendance_rate"
@@ -456,6 +512,12 @@ def excel(result):
         chart.add_data(Reference(metrics, min_col=2, min_row=1, max_row=metrics.max_row), titles_from_data=True)
         chart.set_categories(Reference(metrics, min_col=1, min_row=2, max_row=metrics.max_row))
         totals.add_chart(chart, "A8")
+    if result.get("group_by"):
+        groups = book.create_sheet("分组")
+        groups.append(["月份", "分组", "指标值", "缺失原因"])
+        for period in result["periods"]:
+            for row in period.get("groups", []):
+                groups.append([period["month"] or "期间未标注", row["label"], row["value"], row["reason"]])
     sources = book.create_sheet("口径与来源")
     sources.append(["版本编号", "统计月份", "资料类型", "文件", "工作表", "知识库目录编号"])
     for source in result["sources"]:

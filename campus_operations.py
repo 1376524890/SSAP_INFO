@@ -160,7 +160,7 @@ def import_files(db, manifest, operator):
                 content = reader.read(MAX_FILE + 1)
             total += len(content)
             if total > MAX_BATCH:
-                raise ValueError("整批文件超过 32 MiB")
+                raise ValueError("整批文件超过 64 MiB")
             metadata = {key: value for key, value in entry.items() if key != "file"}
             material = Material.model_validate(dict(metadata, body=extract(path.name, content)))
         except Exception as error:

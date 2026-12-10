@@ -76,7 +76,8 @@ test('学生加号实际上传 TXT 并显示处理状态', async ({page}) => {
     page.waitForEvent('filechooser'), page.getByRole('button',{name:'添加附件'}).click(),
   ])
   await picker.setFiles({name:'办事通知.txt', mimeType:'text/plain', buffer:Buffer.from('领取证明请携带学生证。')})
-  await expect(page.getByText('已读取文件', {exact:true})).toBeVisible()
+  await page.getByRole('button',{name:'上传并提取'}).click()
+  await expect(page.getByText('可用于问答', {exact:true})).toBeVisible()
   await expect(page.getByText('办事通知.txt', {exact:true})).toBeVisible()
 })
 
@@ -126,7 +127,7 @@ test('Dify 信息 Agent 提议映射后，实际导入并关联目录', async ({
   test.skip(process.env.SSAP_TEST_DIFY_TABLE_SCHEMA !== '1', '需要已部署的 Dify 表格识别工作流')
   test.setTimeout(150000)
   await signIn(page, 'teacher01')
-  const csv = Buffer.from('学号,专业名称\nDEMO-001,软件工程\nDEMO-002,计算机科学\n')
+  const csv = Buffer.from('学号,专业名称\n' + Array.from({length:6}, (_, index) => 'DEMO-' + index + ',软件工程').join('\n'))
   const file = {name:'合成名册.csv',mimeType:'text/csv',buffer:csv}
   const recognized = await page.request.post(base + '/api/staff/data/recognize', {headers:origin,multipart:{file}})
   expect(recognized.ok()).toBeTruthy()
@@ -137,13 +138,41 @@ test('Dify 信息 Agent 提议映射后，实际导入并关联目录', async ({
   }})
   expect(imported.ok()).toBeTruthy()
   const receipt = await imported.json()
-  expect(receipt.rows).toBe(2)
+  expect(receipt.rows).toBe(6)
   const referenceUrl = base + '/api/staff/data/versions/' + receipt.version + '/reference'
   const read = async () => (await page.request.get(referenceUrl)).json()
   expect(await read()).toMatchObject({agent_run:expect.any(String),mapping_changed:false,catalog_id:receipt.catalog_id})
   await expect.poll(async () => (await read()).indexed, {timeout:90000}).toBe(true)
   const question = await page.request.post(base + '/api/questions', {headers:origin, data:{text:'2026-05 的名册学生人数'}})
   expect((await question.json()).analysis).toMatchObject({
-    periods:[{month:'2026-05',value:2}], sources:[{version:receipt.version,catalog_id:receipt.catalog_id,indexed:true}],
+    periods:[{month:'2026-05',value:6}], sources:[{version:receipt.version,catalog_id:receipt.catalog_id,indexed:true}],
   })
+})
+
+
+test('对话表格使用原附件入库并展示版本，学生不能提交归档', async ({page, browser}) => {
+  const student = await browser.newPage()
+  const file = {name:'合成专业名册.csv',mimeType:'text/csv',
+    buffer:Buffer.from('学号,专业\nDEMO-101,软件工程\nDEMO-102,计算机科学\n')}
+  const uploadURL = base + '/api/conversations/attachments'
+  try {
+    await signIn(student, 'student01')
+    expect((await student.request.post(uploadURL, {headers:origin, multipart:{purpose:'archive',file}})).status()).toBe(403)
+  } finally { await student.close() }
+  await signIn(page, 'teacher01')
+  const original = await page.request.post(uploadURL, {headers:origin, multipart:{purpose:'archive',file}})
+  expect(original.ok()).toBeTruthy()
+  const attachment = await original.json()
+  const fields = {attachment_id:attachment.id, kind:'roster', month:'2026-08',
+    mapping:JSON.stringify({student_id:'学号',major:'专业'})}
+  const importURL = base + '/api/staff/data/versions'
+  const first = await page.request.post(importURL, {headers:origin, multipart:fields})
+  expect(first.ok()).toBeTruthy()
+  const imported = await first.json()
+  const second = await page.request.post(importURL, {headers:origin,multipart:fields})
+  expect(await second.json()).toMatchObject({version:imported.version,duplicate:true})
+  const shelf = await page.request.get(base + '/api/conversations/' + attachment.conversation_id + '/attachments')
+  expect(await shelf.json()).toMatchObject([{data_version:imported.version,archive_status:'data_imported'}])
+  const catalog = await page.request.get(base + '/api/staff/material-catalog')
+  expect(await catalog.json()).toEqual(expect.arrayContaining([expect.objectContaining({data_version:imported.version})]))
 })

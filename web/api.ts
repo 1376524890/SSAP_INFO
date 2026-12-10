@@ -69,7 +69,7 @@ export interface Analysis {
   major?: string
   coverage: number
   comparison: number | null
-  periods: {month: string; value: number | null; numerator: number | null; denominator: number | null; missing: string[]; reason?: string}[]
+  periods: {month: string; value: number | null; numerator: number | null; denominator: number | null; missing: string[]; reason?: string; groups?: {label:string; value:number|null; reason:string}[]}[]
   sources: {file: string; sheet: string; version: number; month: string; kind: string; catalog_id?: number; indexed?: boolean; reference_url?: string}[]
 }
 

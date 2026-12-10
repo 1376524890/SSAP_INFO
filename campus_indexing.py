@@ -7,7 +7,7 @@ from psycopg import OperationalError
 from psycopg.rows import dict_row
 
 from campus_dify import (
-    DIFY_ERRORS, EFFECTIVE_DAY, EXPIRES_DAY, INDEXABLE, INDEX_LOCK, NEVER_EXPIRES,
+    DIFY_ERRORS, EFFECTIVE_DAY, EXPIRES_DAY, INDEXABLE, INDEX_LOCK, METADATA, NEVER_EXPIRES, VERSION_ID_METADATA,
     KnowledgeError, matched_segments, review_index_category,
 )
 from campus_operations import activate_version, audit, queue_index
@@ -159,9 +159,15 @@ def synchronize(db, knowledge, job):
         update_index(db, job, document_id, False, 60, "Dify 文档已停用或归档")
         return
 
-    if not job["ready"] or not job["validity_tagged"] or (job["requested_by"] and job["valid"]):
+    metadata = version_metadata(job)
+    current_metadata = remote.get("doc_metadata") or ()
+    fields = {item["name"]: item["value"] for item in current_metadata}
+    expected = dict(metadata, **{METADATA: str(marker), VERSION_ID_METADATA: str(job["version_id"])})
+    changed = any(fields.get(key) != value for key, value in expected.items())
+    if changed or not job["ready"] or not job["validity_tagged"] or (job["requested_by"] and job["valid"]):
+        update_index(db, job, document_id, False, 60)
         knowledge.set_marker(document_id, marker, dataset=dataset, version_id=job["version_id"],
-                             metadata=version_metadata(job), existing=remote.get("doc_metadata") or ())
+                             metadata=metadata, existing=current_metadata)
         if not version_retrievable(knowledge, job, document_id, day=max(today(), job["effective_on"])):
             raise KnowledgeError("Dify 已生成索引，但未通过带权限条件的混合检索验证")
 
