@@ -242,7 +242,10 @@ def process_one(info_key, analysis_key):
 
 def configuration():
     keys = (os.getenv("DIFY_WALL_INFO_KEY"), os.getenv("DIFY_WALL_ANALYSIS_KEY"))
-    return keys if os.getenv("DIFY_CHAT_BASE_URL") and all(keys) and campus_dify.configuration() else None
+    if not os.getenv("DIFY_CHAT_BASE_URL") or not all(keys):
+        return None
+    knowledge = campus_dify.configuration()
+    return keys if knowledge and knowledge.manages("工作资料") else None
 
 
 async def run(keys, stopped):

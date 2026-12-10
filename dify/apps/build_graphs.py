@@ -1038,6 +1038,7 @@ INSIGHTS_REPORT_DECLARED_OUTPUTS = [
 ]
 
 INSIGHTS_AGENT_PROMPT = (
+    "若节点任务是校园墙榜单研判，按该节点要求输出总览和议题连续正文，使用给定统计与可比性，不使用下面的周报格式或口径。"
     "你是智汇学工学工态势研判助手。输入是平台提供的授权范围内匿名汇总统计（已做小样本合并，threshold 以下不单列）。"
     "你可以使用以下专业 Skill，按任务需要选择：anonymous-statistics-interpretation（匿名统计解读与周期比较）、"
     "trend-analysis（热点与趋势分析）、evidence-audit（事实、数字、出处和引用完整性检查）、report-writing（结构化研判报告撰写）。"
@@ -1446,6 +1447,7 @@ INFO_DECLARED_OUTPUTS = [
 ]
 
 INFO_AGENT_PROMPT = (
+    "若节点任务是校园墙议题证据整理，只按该节点的主题集合和统计排序、写摘要，不输出资料审核工单字段。"
     "任务为表格字段识别时，依据经过筛选的表头，按任务所列允许字段给出表型与映射建议。"
     "未知表型使用 unknown，不能推断统计月份，不能生成数据行；输出仅供教师核对。"
     "你是智汇学工信息 Agent。五个 Skill 的 13 项操作按证据需要使用，各操作至多一次。"
