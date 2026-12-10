@@ -2,6 +2,7 @@
 import {computed, nextTick, onBeforeUnmount, onMounted, ref} from 'vue'
 import {api, params, type Answer, type Profile} from './api'
 import Icon from './Icon.vue'
+import ConversationHistory from './ConversationHistory.vue'
 import TeacherAnswerText from './TeacherAnswerText.vue'
 
 defineProps<{profile: Profile}>()
@@ -32,6 +33,8 @@ onMounted(() => document.addEventListener('pointerdown', dismissScope))
 onBeforeUnmount(() => document.removeEventListener('pointerdown', dismissScope))
 const files = ref<Attachment[]>([])
 const turns = ref<Turn[]>([])
+const conversation = ref('')
+const historyPanel = ref<InstanceType<typeof ConversationHistory>>()
 const pending = ref('')
 const submitError = ref('')
 const selectError = ref('')
@@ -108,9 +111,23 @@ async function scrollLatest() {
   if (timeline.value) timeline.value.scrollTop = timeline.value.scrollHeight
 }
 
+function resetConversation() {
+  turns.value = []
+  files.value = []
+  draft.value = ''
+  useDocument.value = false
+  submitError.value = ''
+  selectError.value = ''
+}
+
+function restoreConversation(saved: {question: string; answer: Answer}[]) {
+  turns.value = saved.map(turn => ({...turn, excerpts: []}))
+  void scrollLatest()
+}
+
 async function send() {
   const question = draft.value.trim()
-  if (question.length < 2 || pending.value || loadingFiles.value || files.value.some(file => file.state === 'failed')) return
+  if (question.length < 2 || historyPanel.value?.historyBusy || pending.value || loadingFiles.value || files.value.some(file => file.state === 'failed')) return
   const submitted = files.value.filter(file => file.state === 'ready')
   closeScope()
   pending.value = question
@@ -120,10 +137,15 @@ async function send() {
   try {
     const answer = await api<Answer>('/api/questions', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({text: question, document: useDocument.value ? documentKey : ''}),
+      body: JSON.stringify({text: question, document: useDocument.value ? documentKey : '',
+        save_history: true, conversation_id: conversation.value || undefined}),
     })
     turns.value.push({question, answer, excerpts: submitted.map(file => excerpt(file, question))})
     files.value = []
+    if (answer.conversation_id) {
+      conversation.value = answer.conversation_id
+      void historyPanel.value?.refreshHistory()
+    }
   } catch (failure) {
     if (!draft.value) draft.value = question
     submitError.value = (failure as Error).message
@@ -145,6 +167,8 @@ function answerTitle(answer: Answer) { return (answer.status && outcomeTitles[an
 </script>
 
 <template>
+  <ConversationHistory ref="historyPanel" v-model="conversation" :busy="Boolean(pending)" panel-id="teacher-history-panel"
+    @reset="resetConversation" @restore="restoreConversation" @failure="submitError = $event">
   <section class="teacher-chat card" aria-label="教师工作助手">
     <header class="chat-top">
       <span class="chat-mark"><Icon name="ask" /></span>
@@ -211,7 +235,7 @@ function answerTitle(answer: Answer) { return (answer.status && outcomeTitles[an
         <button type="button" class="attach" aria-label="添加附件" title="添加附件" :disabled="Boolean(pending)" @click="picker?.click()">+</button>
         <label class="sr-only" for="teacher-question">输入问题</label>
         <input id="teacher-question" ref="input" v-model="draft" maxlength="600" minlength="2" placeholder="输入问题" required>
-        <button class="button send" :disabled="Boolean(pending) || loadingFiles || files.some(file => file.state === 'failed')">{{ pending ? '查询中' : '发送' }}</button>
+        <button class="button send" :disabled="Boolean(pending) || historyPanel?.historyBusy || loadingFiles || files.some(file => file.state === 'failed')">{{ pending ? '查询中' : '发送' }}</button>
       </div>
       <div class="composer-foot">
         <p class="composer-hint">附件仅用于当前会话摘录，不发给模型。</p>
@@ -219,6 +243,7 @@ function answerTitle(answer: Answer) { return (answer.status && outcomeTitles[an
       </div>
     </form>
   </section>
+  </ConversationHistory>
 </template>
 
 <style scoped>

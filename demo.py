@@ -288,21 +288,39 @@ def citation(version_id: int, user=Depends(signed_in)):
 
 
 @app.get("/api/materials/originals/{key}")
-def material_original(key: str = Path(pattern=r"^[a-z0-9][a-z0-9_-]{0,100}$")):
-    """An original a teacher uploaded, served as the material's 原文.
-
-    Public within the platform origin: the deployed information Agent reads it to verify a
-    submission against its registered source, and a student is sent here by a citation. The key is
-    unguessable and carries no access scope of its own — the citation route decides who may read.
-    """
+def material_original(request: Request, key: str = Path(pattern=r"^[a-z0-9][a-z0-9_-]{0,100}$"),
+                      user=Depends(signed_in)):
+    """Serve uploaded originals only under current publication or review permissions."""
     with connect() as db:
-        row = db.execute("SELECT filename, content FROM material_originals WHERE key=%s", (key,)).fetchone()
-    if not row:
-        raise HTTPException(404, "原始文件不可查看")
-    filename, content = row
+        locked_session(db, request, user)
+        scope = campus_store.profile(db, user)
+        row = db.execute("SELECT filename,content,source_id,uploaded_by FROM material_originals WHERE key=%s",
+                         (key,)).fetchone()
+        if not row:
+            raise HTTPException(404, "原始文件不可查看")
+        filename, content, source_id, uploader = row
+        url_suffix = campus_intake.ORIGINAL_ROUTE + key
+        visible = db.execute("SELECT v.id " + campus_store.VISIBLE_VERSION_SQL + """
+            AND s.key=%(source)s AND right(v.original_url, length(%(suffix)s))=%(suffix)s LIMIT 1
+        """, dict(scope, today=campus_store.today(), source=source_id, suffix=url_suffix)).fetchone()
+        if not visible and user["role"] == "teacher":
+            visible = db.execute("""
+                SELECT 1 FROM campus_sources s JOIN material_review_grants g ON g.account_id=%s
+                WHERE s.key=%s AND s.active
+                  AND (s.department = '' OR s.department = %s)
+                  AND (g.department = '' OR g.department = s.department)
+                  AND (%s = %s OR EXISTS (
+                      SELECT 1 FROM material_review_tickets t WHERE t.source_id=s.key
+                        AND right(t.material->>'original_url', length(%s))=%s
+                        AND (g.department = '' OR g.department = t.material->>'department')
+                  ))
+            """, (user["account_id"], source_id, scope["department"], uploader,
+                  user["account_id"], url_suffix, url_suffix)).fetchone()
+        if not visible:
+            raise HTTPException(404, "原始文件不可查看")
     return Response(content, media_type="application/octet-stream", headers={
         "Content-Disposition": "attachment; filename*=UTF-8''" + quote(filename, safe=""),
-        "X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=300",
+        "X-Content-Type-Options": "nosniff",
     })
 
 
@@ -337,9 +355,9 @@ def ask_via_dify(item, request, user, question):
     unavailable = {"mode": "unavailable", "status": "unavailable", "answer": campus_dify_chat.UNAVAILABLE_ANSWER}
     with connect() as db:
         locked_session(db, request, user)
-        if item.conversation_id is not None:
-            campus_history.require(db, user, item.conversation_id)
-        remote_conv = campus_history.dify_conversation(db, user, item.conversation_id) if item.conversation_id else ""
+        initial_scope = campus_store.profile(db, user)
+        remote_conv = (campus_history.dify_conversation(db, user, item.conversation_id, initial_scope)
+                       if item.conversation_id else "")
         if dify_chat is None or not dify_chat.keys.get(user["role"]):
             result = unavailable
         else:
@@ -359,6 +377,8 @@ def ask_via_dify(item, request, user, question):
         dependencies = set(result.pop("version_ids", []))
         locked_session(db, request, user)
         scope = campus_store.profile(db, user)
+        if campus_history.access_scope(scope) != campus_history.access_scope(initial_scope):
+            raise HTTPException(409, "访问权限已变化，请重新提问")
         # Three separate checks: (1) the cited version must still be visible to this
         # account under the platform's authorization rule, (2) it must have come back
         # from a retrieval tool *this* turn and been authorized by the platform, and
@@ -368,11 +388,20 @@ def ask_via_dify(item, request, user, question):
         authorized = set(audit.get("authorized_version_ids") or [])
         allowed = campus_store.allowed_ids(db, scope, dependencies, lock=True)
         dependencies &= allowed & authorized
+        history_dependencies = campus_store.allowed_ids(db, scope, authorized, lock=True)
+        if history_dependencies != authorized:
+            dependencies.clear()
+            remote_conv = ""
+            result = dict(unavailable)
         # A statistics answer is evidenced by the metrics it cites, a material answer by a
         # version this turn's tools returned and the platform authorized. Neither may stand in
         # for the other, and with no completed tool at all nothing can be cited.
         metrics = [m for m in (result.get("metrics_used") or []) if isinstance(m, str)]
-        statistical = bool(metrics) and user["role"] == "teacher"
+        used_statistics_tool = any(invocation["status"] == "succeeded"
+                                   and invocation["tool_name"] in ("ssap_anonymous_insights_query", "ssap_topic_analysis")
+                                   for invocation in audit.get("invocations", []))
+        statistics_department = scope["department"] if used_statistics_tool and scope["insights"] else ""
+        statistical = bool(metrics and statistics_department and user["role"] == "teacher")
         if audit.get("succeeded", 0) == 0 or (
                 not dependencies and not statistical
                 and result["status"] in ("answered", "partial", "conflict")):
@@ -406,7 +435,9 @@ def ask_via_dify(item, request, user, question):
                                 "agent": agent_status}, ensure_ascii=False), str(user["account_id"])))
         if item.save_history or item.conversation_id:
             result["conversation_id"] = campus_history.append(
-                db, user, item.conversation_id, question, result, dependencies, "", dify_conversation_id=remote_conv)
+                db, user, item.conversation_id, question, result, history_dependencies, statistics_department,
+                dify_conversation_id=remote_conv if result["status"] in ("answered", "partial", "clarify") else "",
+                scope=scope)
         if user["role"] == "student" and item.event_id and scope["department"]:
             db.execute("""
                 INSERT INTO campus_events(department, source, external_id, topic, event_day, unanswered)
@@ -567,8 +598,10 @@ def dify_insights(request: Request, department: str = "", request_context_id: st
             scope = campus_context.resolve(db, context_id=request_context_id, app="teacher_chat", token_scopes=scopes)
         if not scope.get("valid"):
             raise HTTPException(403, "请求上下文无效或无权访问")
-        if scope.get("role") != "teacher" or not scope.get("department"):
-            raise HTTPException(403, "当前账号没有研判数据权限")
+        with connect() as db:
+            current_scope = campus_store.profile(db, scope, insights=True)
+        if current_scope["department"] != scope["department"]:
+            raise HTTPException(403, "请求上下文已失效")
         department = scope["department"]
         audit_hash = campus_context.hash_of(request_context_id)
         audit_account, audit_app = scope.get("account_id") or 0, scope.get("app") or "teacher_chat"

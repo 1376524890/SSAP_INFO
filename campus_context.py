@@ -100,7 +100,19 @@ def resolve(db, *, context_id, app, token_scopes):
     # libraries, so it is not restricted by the credential's department list.
     if app != "student_chat" and token_scopes is not None and department and department not in token_scopes:
         return {"valid": False, "reason": "department_not_in_token_scope"}
-    db.execute("UPDATE request_contexts SET uses = uses + 1 WHERE id=%s", (_hash(context_id),))
+    member = db.execute("""
+        SELECT 1 FROM accounts WHERE id=%s AND active AND
+            (role=%s OR EXISTS (SELECT 1 FROM identity_spaces WHERE account_id=%s AND role=%s))
+    """, (account_id, role, account_id, role)).fetchone()
+    if member is None:
+        return {"valid": False, "reason": "account_inactive"}
+    current = _profile(db, {"account_id": account_id, "role": role})
+    if department != current["department"] or position != current["position"]:
+        return {"valid": False, "reason": "scope_changed"}
+    updated = db.execute("UPDATE request_contexts SET uses = uses + 1 WHERE id=%s AND uses < %s",
+                         (_hash(context_id), MAX_USES))
+    if not updated.rowcount:
+        return {"valid": False, "reason": "exhausted"}
     return {"valid": True, "account_id": account_id, "role": role, "department": department,
             "position": position, "app": bound_app, "conversation_id": str(conversation_id) if conversation_id else ""}
 

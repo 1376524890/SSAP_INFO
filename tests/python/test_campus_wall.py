@@ -15,9 +15,12 @@ class CampusWallTests(unittest.TestCase):
     def test_snapshot_delivery_idempotency_and_scope(self):
         with identity.connect() as db:
             try:
-                department = db.execute("""
-                    SELECT department FROM campus_access WHERE department <> '' LIMIT 1
-                """).fetchone()[0]
+                department = "校园墙验收学院"
+                account_id = db.execute("""
+                    INSERT INTO accounts(login,role,salt,digest) VALUES (%s,'teacher',%s,%s) RETURNING id
+                """, (str(uuid4()), *identity.credential(uuid4().hex))).fetchone()[0]
+                db.execute("INSERT INTO identity_spaces(account_id,role,department) VALUES (%s,'teacher',%s)",
+                           (account_id, department))
                 second_department = "验收用独立学院"
                 today = campus_store.today()
                 start = today - timedelta(days=today.weekday())

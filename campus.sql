@@ -130,6 +130,7 @@ CREATE TABLE IF NOT EXISTS conversation_turns (
     version_ids bigint[] NOT NULL,
     insights_department text NOT NULL DEFAULT ''
 );
+ALTER TABLE conversation_turns ADD COLUMN IF NOT EXISTS access_scope jsonb;
 CREATE INDEX IF NOT EXISTS conversation_turns_thread ON conversation_turns(conversation_id,id);
 CREATE TABLE IF NOT EXISTS dify_end_users (
     account_id bigint NOT NULL REFERENCES accounts(id),

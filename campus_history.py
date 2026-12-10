@@ -52,29 +52,45 @@ def list_conversations(db, user):
     """, (user["account_id"], user["role"])).fetchall()]
 
 
-def read(db, user, conversation_id):
-    # Ownership is repeated on the row read to prevent accidental detached queries.
-    require(db, user, conversation_id)
-    scope = campus_store.profile(db, user)
+def access_scope(profile):
+    return {key: profile[key] for key in ("department", "position", "insights")}
+
+
+def checked_turns(db, user, conversation_id, profile):
     rows = db.execute("""
-        SELECT t.question,t.answer,t.version_ids,t.insights_department FROM conversation_turns t
-        JOIN conversations c ON c.id=t.conversation_id
+        SELECT t.question,t.answer,t.version_ids,t.insights_department,t.access_scope
+        FROM conversation_turns t JOIN conversations c ON c.id=t.conversation_id
         WHERE c.id=%s AND c.account_id=%s AND c.role=%s ORDER BY t.id
     """, owner(user, conversation_id)).fetchall()
-    needs_evidence = any(ids for _, _, ids, _ in rows)
-    # Only IDs are needed: do not read every document body on each history request.
-    ids = {i for _, _, items, _ in rows for i in items}
-    allowed = campus_store.allowed_ids(db, scope, ids, lock=True) if needs_evidence else set()
+    current = access_scope(profile)
+    ids = {i for _, _, items, _, _ in rows for i in items}
+    allowed = campus_store.allowed_ids(db, profile, ids, lock=True)
+    return [
+        (question, answer, set(deps) <= allowed
+         and (prior == current or (prior is None and user["role"] == "student"))
+         and (not department or (profile["insights"] and profile["department"] == department)),
+         prior is not None)
+        for question, answer, deps, department, prior in rows
+    ]
+
+
+def read(db, user, conversation_id):
+    require(db, user, conversation_id)
+    profile = campus_store.profile(db, user)
     return {"id": str(conversation_id), "turns": [
-        {"question": q, "answer": result if set(deps) <= allowed and
-         (not department or (scope["insights"] and scope["department"] == department)) else {
-             "mode": "unavailable", "status": "unavailable", "answer": "资料或权限已变化，请重新查询。", "sources": [],
-         }}
-        for q, result, deps, department in rows
+        {"question": question, "answer": answer} if allowed else {
+            "question": "此轮对话已隐藏",
+            "answer": {"mode": "unavailable", "status": "unavailable",
+                       "answer": "资料或权限已变化，请重新查询。", "sources": []},
+        }
+        for question, answer, allowed, _ in checked_turns(db, user, conversation_id, profile)
     ]}
 
 
-def dify_conversation(db, user, conversation_id):
+def dify_conversation(db, user, conversation_id, profile):
+    require(db, user, conversation_id, lock=True)
+    if not all(allowed and bound for _, _, allowed, bound in checked_turns(db, user, conversation_id, profile)):
+        return ""
     row = db.execute("SELECT dify_conversation_id FROM conversations WHERE id=%s AND account_id=%s AND role=%s",
                      owner(user, conversation_id)).fetchone()
     return (row[0] or "") if row else ""
@@ -92,7 +108,7 @@ def json_default(value):
     raise TypeError(type(value).__name__)
 
 
-def append(db, user, conversation_id, question, result, versions, insights_department, dify_conversation_id=""):
+def append(db, user, conversation_id, question, result, versions, insights_department, dify_conversation_id="", *, scope=None):
     import json
 
     if conversation_id is None:
@@ -101,14 +117,14 @@ def append(db, user, conversation_id, question, result, versions, insights_depar
                    (*owner(user, conversation_id), dify_conversation_id or None))
     else:
         require(db, user, conversation_id, lock=True)
-        db.execute("UPDATE conversations SET updated_at=now(), dify_conversation_id=COALESCE(%s, dify_conversation_id) WHERE id=%s",
+        db.execute("UPDATE conversations SET updated_at=now(), dify_conversation_id=%s WHERE id=%s",
                    (dify_conversation_id or None, conversation_id))
     if db.execute("SELECT count(*) FROM conversation_turns WHERE conversation_id=%s",
                   (conversation_id,)).fetchone()[0] >= MAX_TURNS:
         raise HTTPException(409, "此对话已满，请开始新对话。")
     db.execute("""
-        INSERT INTO conversation_turns(conversation_id,question,answer,version_ids,insights_department)
-        VALUES(%s,%s,%s,%s,%s)
+        INSERT INTO conversation_turns(conversation_id,question,answer,version_ids,insights_department,access_scope)
+        VALUES(%s,%s,%s,%s,%s,%s)
     """, (conversation_id, question, Jsonb(result, dumps=lambda value: json.dumps(value, default=json_default)),
-          sorted(versions), insights_department))
+          sorted(versions), insights_department, Jsonb(access_scope(scope)) if scope is not None else None))
     return str(conversation_id)
