@@ -3,7 +3,7 @@ import { nextTick, ref } from 'vue'
 import Icon from './Icon.vue'
 import ConversationHistory from './ConversationHistory.vue'
 import AnswerText from './TeacherAnswerText.vue'
-import { api, params, type Answer, type Citation } from './api'
+import { api, dateTime, params, type Answer, type Citation } from './api'
 
 const outcomeLabel = (answer: Answer) => {
   const labels = {clarify: '需要补充', partial: '部分已确认', conflict: '口径待核',
