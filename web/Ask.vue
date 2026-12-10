@@ -16,6 +16,7 @@ const props = defineProps<{ student: boolean; collectStatistics?: boolean }>()
 const draft = ref((params.get('q') ?? '').slice(0, 600))
 const context = ref<{document: string; title: string}>()
 const composer = ref<HTMLInputElement>()
+const attachmentPicker = ref<HTMLInputElement>()
 
 function suggest(text: string) {
   draft.value = text
@@ -41,9 +42,48 @@ const turns = ref<Turn[]>([])
 const historyPanel = ref<InstanceType<typeof ConversationHistory>>()
 const conversation = ref('')
 const pendingQuestion = ref('')
+type Attachment = {file: File; state: 'reading' | 'ready' | 'failed'; text?: string; kind?: 'document' | 'ocr'; truncated?: boolean; error?: string}
+const attachments = ref<Attachment[]>([])
+const attachmentTypes = '.png,.jpg,.jpeg,.webp,.txt,.md,.csv,.json,.pdf,.docx,.xlsx,.pptx'
+
+async function readAttachment(file: File) {
+  const item = attachments.value.find(attachment => attachment.file === file)
+  if (!item) return
+  item.state = 'reading'
+  try {
+    const parsed = await api<{text: string; kind: 'document' | 'ocr'; truncated: boolean}>('/api/student/attachments/read', {
+      method: 'POST', headers: {'Content-Type': 'application/octet-stream', 'X-Attachment-Name': encodeURIComponent(file.name)},
+      body: file,
+    })
+    Object.assign(item, parsed, {state: 'ready', error: undefined})
+  } catch (failure) {
+    item.state = 'failed'
+    item.error = (failure as Error).message
+  }
+}
+
+function chooseAttachments(event: Event) {
+  const picker = event.target as HTMLInputElement
+  error.value = ''
+  for (const file of Array.from(picker.files ?? [])) {
+    if (!file.size || file.size > 8 * 1024 * 1024) { error.value = '单份文件须大于 0 且不超过 8 MiB。'; continue }
+    if (!attachmentTypes.split(',').some(ext => file.name.toLowerCase().endsWith(ext))) {
+      error.value = '附件格式不受支持。'
+      continue
+    }
+    if (attachments.value.some(item => item.file.name === file.name && item.file.size === file.size &&
+          item.file.lastModified === file.lastModified)) continue
+    if (attachments.value.length === 3) { error.value = '每次最多添加三份附件。'; break }
+    attachments.value.push({file, state: 'reading'})
+    void readAttachment(file)
+  }
+  picker.value = ''
+}
+
 
 function resetConversation() {
   turns.value = []
+  attachments.value = []
   draft.value = ''
   clearContext()
 }
@@ -57,7 +97,8 @@ async function restoreConversation(saved: Turn[]) {
 async function send() {
   const submittedDraft = draft.value
   const text = submittedDraft.trim()
-  if (busy.value || historyPanel.value?.historyBusy || text.length < 2) return
+  if (busy.value || historyPanel.value?.historyBusy || text.length < 2 ||
+      attachments.value.some(item => item.state !== 'ready')) return
   busy.value = true
   pendingQuestion.value = text
   draft.value = ''
@@ -70,10 +111,12 @@ async function send() {
       body: JSON.stringify({
         text, save_history: props.student, conversation_id: conversation.value || undefined,
         document: props.student ? context.value?.document : params.get('document') ?? '',
-        event_id: props.student && props.collectStatistics ? crypto.randomUUID() : undefined,
+        attachments: attachments.value.map(item => ({name: item.file.name, text: item.text, kind: item.kind})),
+        event_id: props.student && !attachments.value.length && props.collectStatistics ? crypto.randomUUID() : undefined,
       }),
     })
     turns.value.push({question: text, answer})
+    attachments.value = []
     if (answer.conversation_id) {
       conversation.value = answer.conversation_id
       // History refresh failure should not turn a successfully stored answer into a retry.
@@ -121,6 +164,7 @@ async function send() {
           <h2>{{ outcomeLabel(turn.answer) }}</h2>
           <AnswerText v-if="student" :text="turn.answer.answer" />
           <p v-else class="preserve">{{ turn.answer.answer }}</p>
+          <p v-if="turn.answer.attachment_names?.length">本轮附件 {{ turn.answer.attachment_names.join('、') }}</p>
           <section v-for="(conflict, index) in turn.answer.conflicts" :key="index" class="answer-conflict">
             <h3>{{ conflict.field }}</h3>
             <ul>
@@ -176,10 +220,24 @@ async function send() {
         <span>正在追问：{{ context.title }}</span>
         <button type="button" class="link-button" :disabled="busy" @click="clearContext">换个问题</button>
       </div>
+      <ul v-if="attachments.length" class="student-attachments" aria-label="本轮附件">
+        <li v-for="(item, index) in attachments" :key="item.file.name + index">
+          <strong>{{ item.file.name }}</strong>
+          <span role="status">{{ item.state === 'reading' ? '处理附件中' :
+            item.state === 'ready' ? (item.kind === 'ocr' ? '已识别图片文字' : '已读取文件') : item.error }}</span>
+          <span v-if="item.truncated">已截取可处理范围内的内容</span>
+          <button v-if="item.state === 'failed'" type="button" class="link-button" @click="readAttachment(item.file)">重试</button>
+          <button type="button" class="link-button" :disabled="busy" @click="attachments.splice(index, 1)">移除</button>
+        </li>
+      </ul>
+      <p v-if="attachments.length" class="muted">附件摘录随本轮问题发送给问答 Agent，本轮内容只在当前页面显示。</p>
       <label class="sr-only" for="question">输入问题</label>
       <div class="input-row">
+        <input v-if="student" ref="attachmentPicker" type="file" hidden multiple :accept="attachmentTypes" @change="chooseAttachments">
+        <button v-if="student" type="button" class="button secondary" aria-label="添加附件" :disabled="busy"
+          @click="attachmentPicker?.click()">＋</button>
         <input id="question" ref="composer" v-model="draft" maxlength="600" minlength="2" placeholder="输入问题" required>
-        <button class="button" :disabled="busy || historyPanel?.historyBusy">{{ busy ? '查询中' : '发送' }}</button>
+        <button class="button" :disabled="busy || historyPanel?.historyBusy || attachments.some(item => item.state !== 'ready')">{{ busy ? '查询中' : '发送' }}</button>
       </div>
     </form>
     </div>
@@ -187,6 +245,8 @@ async function send() {
 </template>
 
 <style scoped>
+.student-attachments { margin: 0; padding: 4px 0; list-style: none; }
+.student-attachments li { display: flex; gap: 8px; flex-wrap: wrap; overflow-wrap: anywhere; }
 .ask-mobile { min-width: 0; }
 .ask-mobile .ask-welcome { border: 0; padding: clamp(16px, 3vw, 32px); background: transparent; gap: 8px; }
 .ask-mobile .ask-welcome h2 { color: #173b60; font-size: clamp(1.22rem, 3vw, 1.7rem); }

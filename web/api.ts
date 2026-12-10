@@ -76,6 +76,7 @@ export interface AnalysisQuery {metric: string; months: string[]; category: stri
 
 export interface Answer {
   analysis?: Analysis
+  attachment_names?: string[]
   conversation_id?: string
   status?: 'answered' | 'clarify' | 'partial' | 'conflict' | 'no_evidence' | 'unavailable'
   clarification?: string

@@ -11,6 +11,7 @@ from urllib.parse import quote, unquote
 import campus_dify
 import campus_audit
 import campus_analysis
+import campus_attachments
 import campus_context
 import campus_dify_chat
 import campus_files
@@ -211,6 +212,28 @@ async def read_staff_attachment(request: Request, user=Depends(teacher)):
     if await run_in_threadpool(identity.current, request) != user:
         raise HTTPException(401, "会话已变化，请重新登录")
     return {"text": result}
+
+
+@app.post("/api/student/attachments/read")
+async def read_student_attachment(request: Request, user=Depends(student)):
+    material_review.check_origin(request)
+    filename = unquote(request.headers.get("x-attachment-name", ""))
+    if not filename or len(filename) > 180 or not filename.isprintable() or "/" in filename or chr(92) in filename:
+        raise HTTPException(422, "附件名称无效")
+    if request.headers.get("content-type") != "application/octet-stream":
+        raise HTTPException(415, "附件须以二进制上传")
+    content = bytearray()
+    async for chunk in request.stream():
+        if len(content) + len(chunk) > campus_files.MAX_FILE:
+            raise HTTPException(413, "单份附件最大 8 MiB")
+        content.extend(chunk)
+    try:
+        text, kind = await run_in_threadpool(campus_attachments.read, filename, bytes(content))
+    except Exception:
+        raise HTTPException(422, "无法读取附件。请确认文件可打开并含有可识别的文字。") from None
+    if await run_in_threadpool(identity.current, request) != user:
+        raise HTTPException(401, "会话已变化，请重新登录")
+    return {"text": text[:campus_files.MAX_TEXT], "kind": kind, "truncated": len(text) > campus_files.MAX_TEXT}
 
 
 @app.get("/api/staff/insights")
@@ -431,6 +454,12 @@ def save_analysis_report(result_id: UUID, item: ReportEdit, request: Request, us
     return {"text": item.text, "revision": row[0]}
 
 
+class StudentAttachment(BaseModel):
+    name: str = Field(min_length=1, max_length=180)
+    text: str = Field(min_length=1, max_length=campus_files.MAX_TEXT)
+    kind: Literal["document", "ocr"]
+
+
 class Question(BaseModel):
     text: str = Field(min_length=2, max_length=600, pattern=r"\S")
     event_id: UUID | None = None
@@ -438,6 +467,7 @@ class Question(BaseModel):
     save_history: bool = False
     document: str = Field(default="", max_length=64)
     analysis: AnalysisRequest | None = None
+    attachments: list[StudentAttachment] = Field(default_factory=list, max_length=3)
 
 
 def ask_via_dify(item, request, user, question):
@@ -447,17 +477,24 @@ def ask_via_dify(item, request, user, question):
     re-check against the platform's authorized versions, history and audit.
     """
     dify_chat = request.app.state.dify_chat
+    attachments = item.attachments
+    provider_item = item
+    if attachments:
+        excerpts = [{"name": attachment.name, "method": attachment.kind,
+                     "excerpt": campus_attachments.excerpt(attachment.text, question)} for attachment in attachments]
+        provider_item = item.model_copy(update={"text": "【本轮附件摘录】" + json.dumps(
+            {"question": question, "attachments": excerpts}, ensure_ascii=False)})
     unavailable = {"mode": "unavailable", "status": "unavailable", "answer": campus_dify_chat.UNAVAILABLE_ANSWER}
     with connect() as db:
         locked_session(db, request, user)
         initial_scope = campus_store.profile(db, user)
         remote_conv = (campus_history.dify_conversation(db, user, item.conversation_id, initial_scope)
-                       if item.conversation_id else "")
+                       if item.conversation_id and not attachments else "")
         if dify_chat is None or not dify_chat.keys.get(user["role"]):
             result = unavailable
         else:
             try:
-                result = campus_dify_chat.chat(db, request, user, item, remote_conv)
+                result = campus_dify_chat.chat(db, request, user, provider_item, remote_conv)
             except campus_dify_chat.ChatError as error:
                 logger.warning("Dify chat 失败：%s", error)
                 result = unavailable
@@ -528,7 +565,9 @@ def ask_via_dify(item, request, user, question):
                                 "nodes": {key: {"status": value.get("status"), "elapsed_time": value.get("elapsed_time")}
                                           for key, value in (run.get("nodes") or {}).items()},
                                 "agent": agent_status}, ensure_ascii=False), str(user["account_id"])))
-        if item.save_history or item.conversation_id:
+        if attachments:
+            result["attachment_names"] = [attachment.name for attachment in attachments]
+        if (item.save_history or item.conversation_id) and not attachments:
             result["conversation_id"] = campus_history.append(
                 db, user, item.conversation_id, question, result, history_dependencies, statistics_department,
                 dify_conversation_id=remote_conv if result["status"] in ("answered", "partial", "clarify") else "",
@@ -1061,6 +1100,8 @@ def ask(item: Question, request: Request, user=Depends(signed_in)):
     question = item.text.strip()
     if len(question) < 2:
         raise HTTPException(422, "请输入至少两个字符")
+    if item.attachments and user["role"] != "student":
+        raise HTTPException(403, "当前入口仅接受学生对话附件")
     if item.analysis is not None:
         return ask_about_data(item, request, user, question)
     if "【平台统计结果】" in question or "【本轮附件摘录】" in question:
