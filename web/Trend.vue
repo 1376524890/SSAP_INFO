@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { init, use, type EChartsType } from 'echarts/core'
-import { LineChart, ScatterChart, type LineSeriesOption, type ScatterSeriesOption } from 'echarts/charts'
+import { BarChart, LineChart, ScatterChart, type BarSeriesOption, type LineSeriesOption, type ScatterSeriesOption } from 'echarts/charts'
 import { GridComponent, TooltipComponent } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
 
-use([LineChart, ScatterChart, GridComponent, TooltipComponent, CanvasRenderer])
-const props = defineProps<{labels: string[]; series: {name: string; style: number; values: (number | null)[]}[]}>()
+use([BarChart, LineChart, ScatterChart, GridComponent, TooltipComponent, CanvasRenderer])
+const props = defineProps<{type?: 'bar' | 'line'; title?: string; unit?: string; hideValues?: boolean; labels: string[]; series: {name: string; style: number; values: (number | null)[]}[]}>()
 const colors = ['#1556af','#a34717','#0a736b','#7046a7','#a52d5f','#505f75','#38671d','#945200']
 const symbols = ['circle','diamond','triangle','rect','roundRect','circle','diamond','triangle']
 const strokes = ['solid','dashed','dotted'] as const
@@ -28,10 +28,12 @@ function toggle(name: string) {
     : [...hidden.value, name]
 }
 function draw() {
-  const series = shown.value.map((item): LineSeriesOption | ScatterSeriesOption => {
+  const series = shown.value.map((item): LineSeriesOption | ScatterSeriesOption | BarSeriesOption => {
     const appearance = styleFor(item.style)
     const common = {id: item.name, name: item.name, itemStyle: {color: appearance.color},
       symbol: appearance.symbol, symbolSize: 8}
+    if (props.type === 'bar') return {id: common.id, name: common.name, itemStyle: common.itemStyle,
+      type: 'bar', data: item.values}
     if (item.values.filter(value => value !== null).length === 1) {
       return {...common, type: 'scatter', symbolSize: 10,
         data: item.values.flatMap((value, i) => value === null ? [] : [[props.labels[i], value]]),
@@ -45,7 +47,7 @@ function draw() {
     grid: {left: 42, right: 24, top: 26, bottom: 28},
     tooltip: {trigger: 'axis', renderMode: 'richText', confine: true},
     xAxis: {type: 'category', data: props.labels, axisLabel: {color: '#52697e'}},
-    yAxis: {type: 'value', min: 0, minInterval: 1, axisLabel: {color: '#52697e'}},
+    yAxis: {type: 'value', min: 0, minInterval: props.unit === '%' ? undefined : 1, axisLabel: {color: '#52697e', formatter: '{value}' + (props.unit ?? '')}},
     series,
   }, {replaceMerge: ['series']})
 }
@@ -60,7 +62,7 @@ onBeforeUnmount(() => {
   resize?.disconnect()
   chart?.dispose()
 })
-watch(() => [props.labels, shown.value], draw)
+watch(() => [props.labels, shown.value, props.type, props.unit], draw)
 </script>
 
 <template>
@@ -71,15 +73,15 @@ watch(() => [props.labels, shown.value], draw)
       {{ item.name }}
     </button>
   </div>
-  <div v-show="shown.length" class="trend" ref="root" role="img" aria-label="按周统计的事件数，具体数值见下方" />
+  <div v-show="shown.length" class="trend" ref="root" role="img" :aria-label="title || '按周统计的事件数，具体数值见下方'" />
   <div v-if="!shown.length" class="trend-legend-empty" role="status">已隐藏所有议题，请点击上方图例重新显示。</div>
   <p v-if="singlePeriod" class="muted chart-note">当前仅一期有可展示数据，暂不比较趋势。</p>
-  <dl v-if="!multi && single" class="trend-periods" aria-label="各周期数据">
+  <dl v-if="!hideValues && !multi && single" class="trend-periods" aria-label="各周期数据">
     <div v-for="(label, index) in labels" :key="label">
       <dt>{{ label }}</dt><dd>{{ single.values[index] === null ? '暂无可展示' : single.values[index] + ' 个事件' }}</dd>
     </div>
   </dl>
-  <details v-if="multi && shown.length" class="trend-values">
+  <details v-if="!hideValues && multi && shown.length" class="trend-values">
     <summary>查看各周数值</summary>
     <div class="trend-table" tabindex="0" role="region" aria-label="各议题每周事件数">
       <table>

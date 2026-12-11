@@ -94,7 +94,7 @@ CREATE INDEX IF NOT EXISTS campus_events_window ON campus_events(department, eve
 CREATE TABLE IF NOT EXISTS campus_attachments (
     version_id bigint PRIMARY KEY REFERENCES campus_versions(id) ON DELETE CASCADE,
     filename text NOT NULL,
-    content bytea NOT NULL CHECK (octet_length(content) BETWEEN 1 AND 8388608)
+    content bytea NOT NULL CHECK (octet_length(content) BETWEEN 1 AND 20971520)
 );
 
 CREATE TABLE IF NOT EXISTS campus_dify_index (
@@ -130,6 +130,7 @@ CREATE TABLE IF NOT EXISTS conversation_turns (
     version_ids bigint[] NOT NULL,
     insights_department text NOT NULL DEFAULT ''
 );
+ALTER TABLE conversation_turns ADD COLUMN IF NOT EXISTS access_scope jsonb;
 CREATE INDEX IF NOT EXISTS conversation_turns_thread ON conversation_turns(conversation_id,id);
 CREATE TABLE IF NOT EXISTS dify_end_users (
     account_id bigint NOT NULL REFERENCES accounts(id),
@@ -292,6 +293,153 @@ CREATE TABLE IF NOT EXISTS material_originals (
     source_id text NOT NULL REFERENCES campus_sources(key),
     uploaded_by bigint NOT NULL REFERENCES accounts(id),
     filename text NOT NULL,
-    content bytea NOT NULL CHECK (octet_length(content) BETWEEN 1 AND 8388608),
+    content bytea NOT NULL CHECK (octet_length(content) BETWEEN 1 AND 20971520),
     created_at timestamptz NOT NULL DEFAULT now()
 );
+
+CREATE TABLE IF NOT EXISTS campus_wall_batches (
+    department text NOT NULL,
+    batch_id uuid NOT NULL,
+    period_start date NOT NULL,
+    period_end date NOT NULL,
+    revision integer NOT NULL CHECK (revision > 0),
+    status text NOT NULL CHECK (status IN ('complete','partial','failed')),
+    digest text NOT NULL,
+    counts jsonb NOT NULL,
+    received_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (department,batch_id),
+    UNIQUE (department,period_start,revision),
+    CHECK (period_end BETWEEN period_start AND period_start + 6)
+);
+
+CREATE TABLE IF NOT EXISTS campus_data_versions (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    department text NOT NULL,
+    kind text NOT NULL CHECK (kind IN ('roster','activities','registrations','attendance','scholarships')),
+    period date,
+    filename text NOT NULL,
+    fingerprint text NOT NULL,
+    source jsonb NOT NULL,
+    entries jsonb NOT NULL,
+    uploaded_by bigint NOT NULL REFERENCES accounts(id),
+    revoked boolean NOT NULL DEFAULT false,
+    uploaded_at timestamptz NOT NULL DEFAULT now()
+);
+ALTER TABLE campus_data_versions ALTER COLUMN period DROP NOT NULL;
+ALTER TABLE campus_data_versions ADD COLUMN IF NOT EXISTS catalog_id bigint REFERENCES campus_versions(id);
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'campus_data_versions'::regclass AND conname = 'campus_data_versions_kind_check'
+          AND strpos(pg_get_constraintdef(oid), 'scholarships') = 0
+    ) THEN
+        ALTER TABLE campus_data_versions DROP CONSTRAINT campus_data_versions_kind_check;
+        ALTER TABLE campus_data_versions ADD CONSTRAINT campus_data_versions_kind_check
+            CHECK (kind IN ('roster','activities','registrations','attendance','scholarships'));
+    END IF;
+END $$;
+CREATE INDEX IF NOT EXISTS campus_data_version_lookup ON campus_data_versions(department,kind,period,id DESC);
+
+CREATE UNIQUE INDEX IF NOT EXISTS campus_data_catalog_link ON campus_data_versions(catalog_id)
+WHERE catalog_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS campus_table_schema_runs (
+    id uuid PRIMARY KEY,
+    account_id bigint NOT NULL REFERENCES accounts(id),
+    department text NOT NULL,
+    fingerprint text NOT NULL,
+    sheet text NOT NULL,
+    proposal jsonb NOT NULL,
+    run_ref text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS campus_analysis_results (
+    id uuid PRIMARY KEY,
+    account_id bigint NOT NULL REFERENCES accounts(id),
+    department text NOT NULL,
+    version_ids bigint[] NOT NULL,
+    result jsonb NOT NULL,
+    report text NOT NULL DEFAULT '',
+    report_revision integer NOT NULL DEFAULT 0,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS campus_wall_observations (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    scope text NOT NULL,
+    board text NOT NULL CHECK (board IN ('today','week')),
+    run_id uuid NOT NULL,
+    observed_at timestamptz NOT NULL,
+    sample_limit integer NOT NULL CHECK (sample_limit BETWEEN 1 AND 2000),
+    status text NOT NULL CHECK (status IN ('complete','partial','failed')),
+    digest text NOT NULL,
+    entries jsonb NOT NULL,
+    info jsonb,
+    result jsonb,
+    attempts integer NOT NULL DEFAULT 0,
+    next_attempt timestamptz NOT NULL DEFAULT now(),
+    failed boolean NOT NULL DEFAULT false,
+    catalog_id bigint REFERENCES campus_versions(id),
+    published_at timestamptz,
+    UNIQUE (scope,board,run_id)
+);
+CREATE INDEX IF NOT EXISTS campus_wall_observations_recent ON campus_wall_observations(scope,board,observed_at DESC,id DESC);
+CREATE INDEX IF NOT EXISTS campus_wall_observations_due ON campus_wall_observations(next_attempt)
+    WHERE status='complete' AND result IS NULL AND NOT failed;
+CREATE UNIQUE INDEX IF NOT EXISTS campus_wall_catalog_id ON campus_wall_observations(catalog_id)
+    WHERE catalog_id IS NOT NULL;
+
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='campus_attachments'::regclass
+        AND conname='campus_attachments_content_check' AND strpos(pg_get_constraintdef(oid),'20971520')=0) THEN
+        ALTER TABLE campus_attachments DROP CONSTRAINT campus_attachments_content_check;
+        ALTER TABLE campus_attachments ADD CONSTRAINT campus_attachments_content_check
+            CHECK (octet_length(content) BETWEEN 1 AND 20971520);
+    END IF;
+END $$;
+
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='material_originals'::regclass
+        AND conname='material_originals_content_check' AND strpos(pg_get_constraintdef(oid),'20971520')=0) THEN
+        ALTER TABLE material_originals DROP CONSTRAINT material_originals_content_check;
+        ALTER TABLE material_originals ADD CONSTRAINT material_originals_content_check
+            CHECK (octet_length(content) BETWEEN 1 AND 20971520);
+    END IF;
+END $$;
+
+CREATE TABLE IF NOT EXISTS chat_attachments (
+    id uuid PRIMARY KEY,
+    conversation_id uuid NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    department text NOT NULL,
+    access_scope jsonb NOT NULL,
+    filename text NOT NULL,
+    fingerprint text NOT NULL,
+    kind text NOT NULL CHECK (kind IN ('document','ocr')),
+    body text NOT NULL,
+    original bytea CHECK (original IS NULL OR octet_length(original) BETWEEN 1 AND 20971520),
+    expires_at timestamptz NOT NULL DEFAULT now() + interval '24 hours',
+    revoked boolean NOT NULL DEFAULT false
+);
+ALTER TABLE chat_attachments ADD COLUMN IF NOT EXISTS archive_requested boolean NOT NULL DEFAULT false;
+ALTER TABLE chat_attachments ADD COLUMN IF NOT EXISTS data_version_id bigint REFERENCES campus_data_versions(id);
+CREATE INDEX IF NOT EXISTS chat_attachments_conversation ON chat_attachments(conversation_id, expires_at);
+CREATE INDEX IF NOT EXISTS chat_attachments_expiry ON chat_attachments(expires_at);
+
+CREATE TABLE IF NOT EXISTS chat_archive_receipts (
+    account_id bigint NOT NULL REFERENCES accounts(id),
+    department text NOT NULL,
+    fingerprint text NOT NULL,
+    document text NOT NULL,
+    ticket_id bigint REFERENCES material_review_tickets(id),
+    PRIMARY KEY (account_id, department, fingerprint)
+);
+
+ALTER TABLE conversation_turns ADD COLUMN IF NOT EXISTS attachment_ids uuid[] NOT NULL DEFAULT '{}';
+
+ALTER TABLE campus_analysis_results ADD COLUMN IF NOT EXISTS tool_context_hash text;
+CREATE INDEX IF NOT EXISTS campus_analysis_tool_context ON campus_analysis_results(tool_context_hash)
+    WHERE tool_context_hash IS NOT NULL;

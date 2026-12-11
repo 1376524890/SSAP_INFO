@@ -99,7 +99,7 @@ docker compose exec -T app python campus_operations.py --operator your-id review
 docker compose exec -T app python campus_operations.py --operator your-id publish internship-guide 2026-01
 ```
 
-支持 PDF（须有文本层）、DOCX（段落及表格）、XLSX（可见工作表的值）、PPTX（主要文本及表格）、TXT、Markdown、CSV、JSON。未支持 OCR、旧版 Office、带密码文件或公式计算。每个文件最多 8 MiB、提取文本最多 5 万字符；每批最多 30 份、32 MiB。同一版本内容改变时需新版本号；批量导入出错回滚。运营人员从宿主机执行导入，不开放师生自行上传。
+支持 PDF（须有文本层）、DOCX（段落及表格）、XLSX（可见工作表的值）、PPTX（主要文本及表格）、TXT、Markdown、CSV、JSON。未支持 OCR、旧版 Office、带密码文件或公式计算。每个文件最多 20 MiB、提取文本最多 5 万字符；每批最多 30 份、64 MiB。同一版本内容改变时需新版本号；批量导入出错回滚。运营人员从宿主机执行导入，不开放师生自行上传。
 
 
 ## 真实知识库验收

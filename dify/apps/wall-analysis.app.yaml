@@ -1,0 +1,199 @@
+app:
+  name: 智汇学工-校园墙态势研判
+  description: 智汇学工-校园墙态势研判（Agent 调度联调）
+  mode: workflow
+  icon: 📈
+  icon_background: '#ECFDF5'
+  icon_type: emoji
+  use_icon_as_answer_icon: false
+dependencies:
+- type: marketplace
+  current_identifier: null
+  value:
+    marketplace_plugin_unique_identifier: langgenius/openai_api_compatible:0.0.87@f91aff12eb99ddf7a35c82403f25f086fd65391914c3f5d48ce6f702bc7274ef
+    version: null
+kind: app
+site:
+  chat_color_theme: null
+  chat_color_theme_inverted: false
+  copyright: null
+  custom_disclaimer: ''
+  default_language: zh-Hans
+  description: null
+  icon: 📈
+  icon_background: '#ECFDF5'
+  icon_type: emoji
+  input_placeholder: null
+  privacy_policy: null
+  show_workflow_steps: true
+  title: 智汇学工-校园墙态势研判
+  use_icon_as_answer_icon: false
+version: 0.7.0
+workflow:
+  conversation_variables: []
+  environment_variables: []
+  features: {}
+  graph:
+    nodes:
+    - id: start
+      type: custom
+      width: 244
+      height: 90
+      position:
+        x: 30
+        y: 300
+      positionAbsolute:
+        x: 30
+        y: 300
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: start
+        title: 授权校园墙证据
+        desc: ''
+        selected: false
+        variables:
+        - variable: schema
+          label: 平台统计 JSON
+          type: paragraph
+          required: true
+          max_length: 48000
+          options: []
+    - id: wall_agent
+      type: custom
+      width: 244
+      height: 200
+      position:
+        x: 310
+        y: 300
+      positionAbsolute:
+        x: 310
+        y: 300
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: agent
+        title: 研判校园墙榜单
+        desc: ''
+        selected: false
+        version: '2'
+        agent_node_kind: dify_agent
+        agent_task: '当前任务是校园墙榜单，使用本节点指定的输出结构，不套用资料工单或周报格式。输入包含经过信息 Agent 整理的议题和平台固定统计。结合可比观测解释走势和限制。空值是缺测、未上榜或样本不足，不能补零。只描述授权榜单，不推断个人或学院归属；不要写数字、标题、列表、引用编号或猜测原因。输出 JSON 字符串，键为 summary（总览连续正文）与 details（以每个议题名为键的连续正文）。summary 最多400字；每个已给议题各输出一个段落，不添加额外议题。正文均不得写数字，平台另行展示固定统计。
+
+          {{#start.schema#}}'
+        agent_declared_outputs:
+        - id: null
+          name: proposal
+          type: string
+          description: 仅输出所要求的 JSON 字符串
+          required: true
+          file: null
+          array_item: null
+          children: []
+          check: null
+          failure_strategy:
+            retry:
+              enabled: true
+              max_retries: 2
+              retry_interval_ms: 500
+            on_failure: fail_branch
+            default_value: null
+        agent_output_routes:
+          enabled: false
+          routes: []
+        error_strategy: fail-branch
+        retry_config:
+          max_retries: 0
+          retry_enabled: false
+          retry_interval: 0
+          exponential_backoff:
+            enabled: false
+            max_interval: 10000
+            multiplier: 2
+    - id: end
+      type: custom
+      width: 244
+      height: 90
+      position:
+        x: 610
+        y: 300
+      positionAbsolute:
+        x: 610
+        y: 300
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: end
+        title: 返回核验材料
+        desc: ''
+        selected: false
+        outputs:
+        - variable: proposal
+          value_selector:
+          - wall_agent
+          - proposal
+          value_type: string
+    - id: unavailable
+      type: custom
+      width: 244
+      height: 90
+      position:
+        x: 610
+        y: 550
+      positionAbsolute:
+        x: 610
+        y: 550
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: end
+        title: 处理失败
+        desc: ''
+        selected: false
+        outputs: []
+    edges:
+    - id: start-source-wall_agent
+      source: start
+      sourceHandle: source
+      target: wall_agent
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: start
+        targetType: agent
+    - id: wall_agent-source-end
+      source: wall_agent
+      sourceHandle: source
+      target: end
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: agent
+        targetType: end
+    - id: wall_agent-fail-branch-unavailable
+      source: wall_agent
+      sourceHandle: fail-branch
+      target: unavailable
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: agent
+        targetType: end
+    viewport:
+      x: 0
+      y: 0
+      zoom: 0.5
+  rag_pipeline_variables: []

@@ -42,6 +42,8 @@ docker compose exec -T app python campus_operations.py --operator actual-operato
 
 校园墙仅在校方及平台方批准后登记。导入文件使用获准来源的主题事件编号、标准日期及主题，移除账号、联系方式、原帖、咨询原文和其他可识别字段。不同渠道独立去重，事件总数仅用于解释使用和咨询情况。
 
+自动采集见[云上校友圈榜单采集服务](../campuswall/README.md)：它在微信小程序里读取校友圈的今日、本周两个榜单，按采集契约在每次运行后逐榜单向平台上报。采集服务独立于 Docker 平台运行，不在启动脚本里启动；需要人工处理时通过 noVNC 进入微信窗口。
+
 ## Dify 和校内服务
 
 Dify 知识库、重排模型和索引状态的配置见[知识库与模型问答](knowledge-model.md)。

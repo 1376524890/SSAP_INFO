@@ -59,7 +59,25 @@ export interface Insights {
   definitions: string[][]
 }
 
+export interface Analysis {
+  id: string
+  metric: string
+  label: string
+  definition: string
+  department: string
+  category: string
+  major?: string
+  coverage: number
+  comparison: number | null
+  periods: {month: string; value: number | null; numerator: number | null; denominator: number | null; missing: string[]; reason?: string; groups?: {label:string; value:number|null; reason:string}[]}[]
+  sources: {file: string; sheet: string; version: number; month: string; kind: string; catalog_id?: number; indexed?: boolean; reference_url?: string}[]
+}
+
+export interface AnalysisQuery {metric: string; months: string[]; category: string; review_status?: string; major?: string}
+
 export interface Answer {
+  analysis?: Analysis
+  attachment_names?: string[]
   conversation_id?: string
   status?: 'answered' | 'clarify' | 'partial' | 'conflict' | 'no_evidence' | 'unavailable'
   clarification?: string

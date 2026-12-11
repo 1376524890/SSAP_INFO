@@ -21,6 +21,7 @@ so per-invocation proof comes from the platform's own tool callbacks
 (``dify_tool_invocations``), never from the Agent log alone.
 """
 import json
+import logging
 import os
 import re
 import time
@@ -67,6 +68,17 @@ class DifyChat:
         if not key:
             raise ChatError(f"Dify {role} chat key is not configured")
         return key
+
+    def delete_conversation(self, role, conversation_id, alias):
+        from urllib.parse import quote
+        request = Request(self.url + "/conversations/" + quote(conversation_id, safe=""),
+                          data=json.dumps({"user": alias}).encode(), method="DELETE",
+                          headers={"Authorization": f"Bearer {self.key(role)}", "Content-Type": "application/json"})
+        try:
+            with opener.open(request, timeout=5):
+                pass
+        except (HTTPError, URLError, TimeoutError, OSError):
+            logging.getLogger(__name__).warning("Dify 临时对话删除未确认，平台将隔离该对话")
 
     def ask(self, role, question, alias, dify_conversation_id="", request_context_id=""):
         """One streaming Dify turn. Returns a dict with the merged events and timings."""
@@ -325,7 +337,7 @@ def _platform_version_id(value):
     return number if number <= 2**63 - 1 else None
 
 
-def chat(db, request, user, item, dify_conversation_id=""):
+def chat(db, request, user, item, dify_conversation_id="", *, ephemeral=False):
     """One Dify turn. Returns (result, dify_conversation_id). Caller enforces permissions."""
     from identity import connect
     from campus_history import provider_user  # psycopg-dependent; keep module importable without it
@@ -357,6 +369,9 @@ def chat(db, request, user, item, dify_conversation_id=""):
         if isinstance(event.get("message_id"), str) and event.get("event") == "message":
             message_id = event["message_id"]
             break
+    if ephemeral and new_conv:
+        chat_client.delete_conversation(user["role"], new_conv, alias)
+        new_conv = ""
     run = parsed.get("run") or {}
     # Link the tool invocations the platform recorded to the real Chatflow run id
     # the stream carried. The tool workflow's own run id is whatever sys.* exposed.

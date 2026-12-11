@@ -18,16 +18,21 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from build_graphs import (  # noqa: E402
     FEATURES, STAFF_ENV_VARS, ingest_review_graph, insights_report_graph,
     staff_graph, staff_insights_graph, staff_retrieval_graph, student_graph, student_retrieval_graph, topic_analysis_graph,
+    table_schema_graph, wall_information_graph, wall_analysis_graph, authorized_data_graph,
 )
 
 APPS = {
     "student-retrieval": ("学生资料检索工具", "workflow", "🔎", "#ECFDF5", student_retrieval_graph, None),
     "staff-retrieval": ("教师资料检索工具", "workflow", "🔎", "#ECFDF5", staff_retrieval_graph, None),
+    "authorized-data": ("授权查数工具", "workflow", "📊", "#ECFDF5", authorized_data_graph, None),
     "staff-insights": ("匿名统计查询工具", "workflow", "📊", "#DCFCE7", staff_insights_graph, None),
     "topic-analysis": ("专题研判工具", "workflow", "📈", "#DCFCE7", topic_analysis_graph, "insights"),
     "student-qa": ("学生统一问答", "advanced-chat", "🎓", "#E0F2FE", student_graph, "student"),
     "staff-assistant": ("教师工作助手", "advanced-chat", "🧑‍🏫", "#FEF3C7", staff_graph, "staff"),
     "ingest-review": ("资料入库审核", "workflow", "📥", "#EDE9FE", ingest_review_graph, "info"),
+    "wall-information": ("校园墙信息整理", "workflow", "📥", "#EDE9FE", wall_information_graph, "info"),
+    "wall-analysis": ("校园墙态势研判", "workflow", "📈", "#ECFDF5", wall_analysis_graph, "insights"),
+    "table-schema": ("表格字段识别", "workflow", "📋", "#E0F2FE", table_schema_graph, "info"),
     "scheduled-insights": ("定期态势研判", "workflow", "📈", "#DCFCE7", insights_report_graph, "insights"),
 }
 
@@ -38,6 +43,8 @@ def render(key, bindings=None):
     meta = {"name": name, "mode": mode, "icon": icon, "icon_background": background,
             "description": name + "（Agent 调度联调）", "env_vars": STAFF_ENV_VARS if mode == "workflow" else []}
     entry = (bindings or {}).get(binding_key)
+    if key in ("table-schema", "wall-information", "wall-analysis"):
+        meta["env_vars"] = []
     if key == "ingest-review":
         meta["env_vars"] = [
             STAFF_ENV_VARS[0],

@@ -124,12 +124,18 @@ workflow:
         selected: false
         version: '2'
         agent_node_kind: dify_agent
-        agent_task: '教师当前问题：{{#sys.query#}}
+        agent_task: '遇到已上传名册、活动、报名、签到和奖学金的结构化统计，调用授权查数工具。缺少统计期间、专业或口径时先澄清。工具仅接受预先定义的参数，不接受 SQL 或指定学院。选择结构化结果时返回 metrics_used=[structured:结果ID]，保留原样编号。如果问题以【本轮附件摘录】开头，解析 JSON 的 question，附件只作会话材料；已尝试检索而只可回答附件自身内容时使用 partial 和 metrics_used=[student_attachment]。
+
+
+          教师当前问题：{{#sys.query#}}
 
           平台请求上下文标识（原样传给每个工具的 request_context_id 参数，不要解析或改写）：{{#start.request_context_id#}}
 
 
-          先判断问题类型并调用对应工具，再作答：凡涉及本院学生关注什么、议题分布、事件数、未答情况、本周/上周/本月/上月变化、趋势、环比，必须调用「匿名统计查询工具」（period=weekly 或 monthly，可选 topic 过滤）；需要把统计与政策关联、给出待核实事项和工作建议的专题分析，必须调用「专题研判工具」（question=研判问题）；学校政策或教师工作资料问题调用「教师资料检索工具」（category=policy 或 staff）。三个工具可以组合调用，但每个最多调用一次。涉及统计的问题在调用统计工具之前不得回答 no_evidence。只依据工具返回的资料与统计作答，数字必须原样引用统计工具返回的字段，不得推算；evidence_refs 只能填资料工具返回的 version_id 与 title。
+          如果当前问题以【平台统计结果】开头，解析其中的 JSON，根据 result.comparison 的正、负或零判断结果，answer 字段只能是「上升」「下降」「持平」之一，无引号。不要调用工具或写其他内容。question 字段只是教师问题。直接返回 status=answered、metrics_used=[platform_analysis] 和空 evidence_refs。其余问题遵循下文。
+
+
+          先判断问题类型并调用对应工具，再作答：凡涉及本院学生关注什么、议题分布、事件数、未答情况、本周/上周/本月/上月变化、趋势、环比，必须调用「匿名统计查询工具」（period=weekly 或 monthly，可选 topic 过滤）；需要把统计与政策关联、给出待核实事项和工作建议的专题分析，必须调用「专题研判工具」（question=研判问题）；学校政策或教师工作资料问题调用「教师资料检索工具」（category=policy 或 staff）。这些工具可以组合调用，但每个最多调用一次。涉及统计的问题在调用统计工具之前不得回答 no_evidence。只依据工具返回的资料与统计作答，数字必须原样引用统计工具返回的字段，不得推算；evidence_refs 只能填资料工具返回的 version_id 与 title。
 
           最后通过 final_output 返回结构化结果。status：answered / partial（部分依据，pending_fields 列出待核实）/ no_evidence（无依据或当前院系无可用统计，说明并引导）/ clarify（缺少对象或周期无法判断）。工具返回 access_denied 或无权时，如实说明当前账号无权查看，不要猜测内容。'
         agent_declared_outputs:
@@ -255,7 +261,7 @@ workflow:
         - id: null
           name: metrics_used
           type: array
-          description: 答复中引用的统计字段，格式 topic.count / topic.change / topic.unanswered / total
+          description: 答复中引用的统计字段，格式 topic.count / topic.change / topic.unanswered / total，或授权查数返回的 structured:结果ID
           required: false
           file: null
           array_item:

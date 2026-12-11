@@ -14,7 +14,7 @@ Usage (inside the app container or with DATABASE_URL set)::
 import argparse
 import os
 import time
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -128,8 +128,9 @@ def material_for(path):
     body = path.read_text(encoding="utf-8")
     title = "演示｜" + TITLES.get(stem, name) + "（合成测试资料）"
     teacher = category_key in ("staff", "teacher-policy")
-    # A fixed recent effective date keeps every version valid for both weekly and monthly windows.
-    effective = date.today() - timedelta(days=30)
+    # The date is pinned so that staging the same v1 on a later day still compares equal;
+    # otherwise every start after the registration day fails with "同一版本的内容已变化".
+    effective = date(2026, 11, 9)
     extra = ENRICHMENT.get(stem, {})
     keywords = sorted(set(KEYWORDS[category_key]) | set(extra.get("aliases", [])))
     return Material(
