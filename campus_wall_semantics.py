@@ -1,0 +1,118 @@
+"""Validate semantic workflow outputs and build evidence batches from captured posts."""
+from collections import Counter
+import json
+from typing import Annotated
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from campus_insights import MIN_EVENTS
+
+MAX_TOPICS = 12
+MAX_POSTS = 16
+MAX_EVIDENCE_TEXT = 12000
+
+
+class EvidenceModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+TopicName = Annotated[str, Field(min_length=2, max_length=24, pattern=r"^[\w ·、（）()\-]+$")]
+
+
+class Tag(EvidenceModel):
+    rank: int = Field(strict=True)
+    topic: TopicName
+    keywords: list[str] = Field(max_length=4)
+    summary: str = Field(min_length=2, max_length=110)
+
+
+class TopicMapping(EvidenceModel):
+    source: TopicName
+    topic: TopicName
+
+
+class Finding(EvidenceModel):
+    topic: str
+    text: str = Field(min_length=4, max_length=160)
+    ranks: list[int] = Field(min_length=1, max_length=4)
+
+
+def classify_posts(raw):
+    """Select one usable copy per stable ID, retaining every captured row in the archive."""
+    seen = set()
+    for entry in raw:
+        text = entry["content"].strip()
+        if not text or "truncated_content" in entry.get("flags", []) or entry["external_id"] in seen:
+            continue
+        seen.add(entry["external_id"])
+        published_at = entry.get("published_at")
+        yield {"rank": entry["rank"], "content": text[:MAX_EVIDENCE_TEXT],
+               "excerpt": len(text) > MAX_EVIDENCE_TEXT,
+               "day": published_at[:10] if published_at else entry.get("event_day"),
+               "observed_counts": {name: entry.get(name) for name in
+                                   ("view_count", "like_count", "comment_count", "interaction_count")},
+               "quality_flags": entry.get("flags", [])}
+
+
+def batches(posts):
+    batch, size = [], 0
+    for post in posts:
+        length = len(json.dumps(post, ensure_ascii=False))
+        if batch and (len(batch) == MAX_POSTS or size + length > 16000):
+            yield batch
+            batch, size = [], 0
+        batch.append(post)
+        size += length
+    if batch:
+        yield batch
+
+
+def tags_from(output, posts):
+    if not isinstance(output, dict) or not isinstance(output.get("posts"), list):
+        raise ValueError("信息 Agent 未返回帖子结构")
+    tags = [Tag.model_validate(item) for item in output["posts"]]
+    expected = {post["rank"] for post in posts}
+    if len(tags) != len(expected) or {tag.rank for tag in tags} != expected:
+        raise ValueError("信息 Agent 未覆盖本批帖子")
+    for tag in tags:
+        tag.keywords = list(dict.fromkeys(word.strip() for word in tag.keywords))
+        if any(not 2 <= len(word) <= 20 or not word.isprintable() for word in tag.keywords):
+            raise ValueError("信息 Agent 关键词无效")
+        if not tag.summary.isprintable():
+            raise ValueError("信息 Agent 摘要无效")
+    return [tag.model_dump() for tag in tags]
+
+
+def taxonomy_from(output, names):
+    if not isinstance(output, dict) or not isinstance(output.get("topics"), list):
+        raise ValueError("信息 Agent 未返回议题归并")
+    mappings = [TopicMapping.model_validate(item) for item in output["topics"]]
+    if len(mappings) != len(names) or {item.source for item in mappings} != set(names):
+        raise ValueError("信息 Agent 未覆盖全部待归并议题")
+    return {item.source: item.topic for item in mappings}
+
+
+def resolved_tags(state):
+    mapping = state.get("taxonomy", {})
+    return [dict(tag, topic=mapping.get(tag["topic"], tag["topic"])) for tag in state.get("tags", [])]
+
+
+def visible_topics(tags):
+    counts = Counter(tag["topic"] for tag in tags)
+    return {topic: count for topic, count in counts.most_common(MAX_TOPICS) if count >= MIN_EVENTS}
+
+
+def findings_from(output, evidence, topics, previous):
+    if not isinstance(output, dict) or not isinstance(output.get("findings"), list):
+        raise ValueError("态势 Agent 未返回本批研判")
+    findings = [Finding.model_validate(item) for item in output["findings"]]
+    if len(findings) != len(topics) or {finding.topic for finding in findings} != topics:
+        raise ValueError("态势 Agent 未覆盖本批展示议题")
+    for finding in findings:
+        ranks = {post["rank"] for post in evidence if post["topic"] == finding.topic}
+        allowed = ranks | set(previous.get(finding.topic, {}).get("ranks", []))
+        cited = set(finding.ranks)
+        if cited - allowed or not cited & ranks or not finding.text.isprintable():
+            raise ValueError("态势 Agent 引用不属于对应议题")
+        finding.ranks = sorted(set(finding.ranks))
+    return [finding.model_dump() for finding in findings]

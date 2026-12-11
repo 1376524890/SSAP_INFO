@@ -52,7 +52,8 @@ test('视图、时间、榜单与关键词联动，缺测断开且依据与段�
   await expect(page.locator('.wall-analysis')).toContainText('最后一个时点未上报')
   await expect(page.locator('.wall-analysis')).toContainText('第 10 名')
   await page.getByRole('button',{name:'查看依据'}).click()
-  await expect(page.locator('.wall-evidence-details')).toContainText('14:30 · 未上报')
+  await expect(page.locator('.wall-evidence-details')).toContainText('14:30')
+  await expect(page.getByRole('region', {name:'榜单证据',exact:true})).toBeFocused()
   await page.getByLabel('来源榜单').selectOption('a')
   await expect(page.locator('.wall-analysis')).toContainText('从09:00的第 7 名变化到14:30的第 2 名')
   if (process.env.SSAP_WALL_SCREENSHOTS) await page.screenshot({path:process.env.SSAP_WALL_SCREENSHOTS + '/detail.png',fullPage:true})
@@ -60,6 +61,17 @@ test('视图、时间、榜单与关键词联动，缺测断开且依据与段�
     await page.setViewportSize({width,height:844})
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
   }
+})
+
+test('教师顶栏在页面滚动后仍固定于视口顶部', async ({page}) => {
+  await page.setViewportSize({width: 1100, height: 440})
+  await signIn(page)
+  const banner = page.getByRole('banner')
+  await expect(banner).toBeVisible()
+  await expect(page.getByRole('region', {name:'校园墙热点'})).toBeVisible()
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0)
+  expect((await banner.boundingBox()).y).toBe(0)
 })
 
 test('学生账号不能读取校园议题数据', async ({page}) => {
@@ -72,12 +84,16 @@ test('新版采集上报进入教师看板，重复提交保持幂等', async ({
   await signIn(page)
   const {randomUUID} = require('node:crypto')
   const observed = new Date()
-  const day = new Intl.DateTimeFormat('en-CA', {timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(observed)
+  const collectedAt = observed.toISOString()
   const entries = Array.from({length:12}, (_, index) => ({
-    external_id: String(index).padStart(64, '0'), rank:index + 1, event_day:day, text:'实习证明办理 ' + index,
+    external_id: String(index).padStart(64, '0'), content_hash: String(index).padStart(64, '0'),
+    source: 'campus-wall-alumni-circle', rank: index + 1, content: '实习证明办理 ' + index,
+    published_at: null, published_precision: null, collected_at: collectedAt, view_count: null,
+    like_count: null, comment_count: null, interaction_count: null, extraction_method: 'page_text',
+    confidence: 0.8, needs_review: true, flags: ['unreadable_time'], page_text: {}, verified_by: '',
   }))
   const headers = {Authorization:'Bearer ' + process.env.SSAP_TEST_WALL_SCHOOL_TOKEN}
-  const data = {schema_version:2, run_id:randomUUID(), scope:'全校', board:'today',
+  const data = {schema_version:3, run_id:randomUUID(), scope:'全校', board:'today',
     observed_at:observed.toISOString(), limit:150, status:'complete', entries}
   const intake = base + '/api/intake/campus-wall/observations'
   expect((await request.post(intake, {data})).status()).toBe(401)

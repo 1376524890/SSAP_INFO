@@ -3,8 +3,7 @@
 The platform is told how each run went even when nothing changed and even when the run failed.
 A report carries what the platform needs in order to show a board — the scope and the board it
 describes, when the board was observed, up to how many posts were read, how the reading went,
-and the posts that were read with certainty, each under the identifier it keeps across boards
-and runs, at its rank, with contact details taken out. A failed report carries no posts, so a
+and every captured post, with its rank, quality flags and contact details removed. A failed report carries no posts, so a
 failed run can never replace what the platform last read.
 
 A report is written down before it is sent and removed once the platform has taken it, so a
@@ -21,10 +20,7 @@ from pathlib import Path
 from collector.client import PlatformError
 from collector.posts import CAMPUS_TIME
 
-SCHEMA_VERSION = 2
-MAX_TEXT = 2000
-# Reports kept waiting for the platform; older ones are dropped first.
-MAX_PENDING = 300
+SCHEMA_VERSION = 3
 # Answers that mean the report itself will never be taken: sending it again cannot help. A
 # refused credential (401, 403) is not among them: that is a configuration to put right, after
 # which the same reports can still go out, so they are kept.
@@ -40,7 +36,10 @@ CONTACT = re.compile(
     r"|qq\s*[:：号是]?\s*[1-9][0-9]{4,11}",                                          # QQ account
     re.I)
 REPORT_FIELDS = ("schema_version", "run_id", "scope", "board", "observed_at", "limit", "status", "entries")
-ENTRY_FIELDS = ("external_id", "rank", "event_day", "text")
+ENTRY_FIELDS = ("external_id", "rank", "source", "content", "published_at", "published_precision",
+                "view_count", "like_count", "comment_count", "interaction_count", "collected_at",
+                "extraction_method", "confidence", "needs_review", "flags", "content_hash",
+                "page_text", "verified_by")
 
 
 def redact(text):
@@ -61,22 +60,13 @@ def board_status(entry):
 
 
 def entries_of(entry):
-    """The posts of a board as the contract lists them, by rank.
-
-    Only posts read with certainty go in: one without a publication day has no place in a
-    report, and one with a field that could not be read is not handed on as data.
-    """
+    """Preserve each captured rank, including repeated IDs and uncertain fields."""
     entries = []
     for post in entry.get("posts", []):
-        published = post.get("published_at")
-        if not published or post.get("flags"):
-            continue
-        text = redact(post.get("content", "")).strip()[:MAX_TEXT]
-        if not text:
-            continue
-        day = datetime.fromisoformat(published).astimezone(CAMPUS_TIME).date()
-        entries.append({"external_id": post["post_key"], "rank": post["rank"],
-                        "event_day": day.isoformat(), "text": text})
+        fields = dict(post, external_id=post["post_key"], content=redact(post["content"]))
+        fields["page_text"] = {key: redact(value) if isinstance(value, str) else value
+                               for key, value in post["page_text"].items()}
+        entries.append({key: fields[key] for key in ENTRY_FIELDS})
     return sorted(entries, key=lambda entry: entry["rank"])
 
 
@@ -107,7 +97,7 @@ class Delivery:
         try:
             with self.outbox.open(encoding="utf-8") as handle:
                 return json.load(handle)
-        except (OSError, ValueError):
+        except FileNotFoundError:
             return []
 
     def save(self, reports):
@@ -123,17 +113,14 @@ class Delivery:
 
     # ---- reporting a run -----------------------------------------------------------------------
     def report_run(self, state):
-        """Write down one report per board of an ended run. Returns (reports, dropped)."""
+        """Write down one report per board of an ended run. Returns the reports written."""
         reports = [report for report in self.load()
                    if report["run_id"] != state["run_id"]]
         fresh = [build_report(state, board, self.config.scope, self.config.limit)
                  for board in state["boards"]]
         reports.extend(fresh)
-        # A platform that has not taken reports for a long time must not hold them without end.
-        # A platform that has not taken reports for a long time must not hold them without end.
-        dropped = max(0, len(reports) - MAX_PENDING)
-        self.save(reports[len(reports) - MAX_PENDING:] if dropped else reports)
-        return fresh, dropped
+        self.save(reports)
+        return fresh
 
     def flush(self):
         """Send the waiting reports in order. Returns (sent, error).
@@ -152,6 +139,12 @@ class Delivery:
                 answer = self.platform.submit(report)
             except PlatformError as error:
                 if error.status in REFUSED:
+                    rejected = self.outbox.parent / "rejected"
+                    rejected.mkdir(exist_ok=True)
+                    path = rejected / f'{report["run_id"]}-{report["board"]}.json'
+                    temporary = path.with_suffix(".tmp")
+                    temporary.write_text(json.dumps(report, ensure_ascii=False), encoding="utf-8")
+                    os.replace(temporary, path)
                     self.save(reports[1:])
                     refusal = refusal or error
                     continue

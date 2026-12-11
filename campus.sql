@@ -385,6 +385,10 @@ CREATE TABLE IF NOT EXISTS campus_wall_observations (
     published_at timestamptz,
     UNIQUE (scope,board,run_id)
 );
+ALTER TABLE campus_wall_observations ADD COLUMN IF NOT EXISTS raw_entries jsonb;
+ALTER TABLE campus_wall_observations ADD COLUMN IF NOT EXISTS semantic_state jsonb NOT NULL DEFAULT '{}'::jsonb;
+CREATE INDEX IF NOT EXISTS campus_wall_semantic_due ON campus_wall_observations(next_attempt,id)
+    WHERE raw_entries IS NOT NULL AND status='complete' AND result IS NULL AND NOT failed;
 CREATE INDEX IF NOT EXISTS campus_wall_observations_recent ON campus_wall_observations(scope,board,observed_at DESC,id DESC);
 CREATE INDEX IF NOT EXISTS campus_wall_observations_due ON campus_wall_observations(next_attempt)
     WHERE status='complete' AND result IS NULL AND NOT failed;

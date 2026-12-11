@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { api } from './api'
 import WallChart from './WallChart.vue'
 import { campusWallDemo, type WallPeriod, type WallResult } from './campus-wall-demo'
@@ -7,12 +7,20 @@ import { campusWallDemo, type WallPeriod, type WallResult } from './campus-wall-
 const props = defineProps<{authorized: boolean}>()
 const demo = ref(false)
 const view = ref<'overview' | 'detail'>('overview')
-const period = ref<WallPeriod>('today')
+const period = ref<WallPeriod>(new URLSearchParams(location.search).get('board') === 'week' ? 'week' : 'today')
 const board = ref('')
 const topic = ref('')
-const evidence = ref(false)
+const evidence = ref<HTMLElement>()
+const formatTime = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+}).format
+function time(value: string) { return formatTime(new Date(value)) }
+function showEvidence() {
+  evidence.value?.focus({preventScroll: true})
+  evidence.value?.scrollIntoView({block: 'nearest'})
+}
 
-type LiveResult = WallResult & {resultId: number; updatedAt: string; sourceRunId: string; catalogId: number}
+type LiveResult = WallResult & {resultId: number; updatedAt: string; sourceRunId: string; catalogId: number; method?: 'semantic' | 'legacy'}
 type LiveResponse = {
   status: string
   latestObservation: {observed_at: string; status: string; run_id: string} | null
@@ -20,7 +28,7 @@ type LiveResponse = {
 }
 const statuses: Record<string, string> = {
   missing: '尚未收到榜单数据', partial: '本次采集不完整', failed: '本次采集失败',
-  empty: '本次榜单为空', unconfigured: '等待配置 Dify 工作流', analyzing: '正在整理或研判',
+  empty: '本次榜单为空', needs_collection: '等待采集包含正文的榜单', unconfigured: '等待配置 Dify 工作流', analyzing: '正在整理或研判',
   indexing: '等待知识库索引', analysis_failed: '研判失败', published: '已发布',
 }
 const live = ref<LiveResponse>()
@@ -34,14 +42,17 @@ watch([() => props.authorized, period, topic, demo, refresh], async (_, previous
     busy.value = false
     return
   }
-  if (previous?.[1] !== period.value || previous?.[2] !== topic.value) live.value = undefined
+  if (previous?.[1] !== period.value) live.value = undefined
   const controller = new AbortController()
   cleanup(() => controller.abort())
   busy.value = true
   loadError.value = ''
   try {
     const params = new URLSearchParams({board: period.value, topic: topic.value})
-    live.value = await api<LiveResponse>('/api/staff/campus-wall/dashboard?' + params, {signal: controller.signal})
+    const response = await api<LiveResponse>('/api/staff/campus-wall/dashboard?' + params, {signal: controller.signal})
+    if (controller.signal.aborted) return
+    live.value = response
+    if (topic.value && response.data && !response.data.topics.some(item => item.id === topic.value)) topic.value = ''
   } catch (error) {
     if (!controller.signal.aborted) loadError.value = (error as Error).message
   } finally {
@@ -58,23 +69,32 @@ const topicOptions = computed(() => data.value?.topics ?? [])
 const composition = computed(() => data.value?.composition ?? [])
 const maxCount = computed(() => Math.max(1, ...composition.value.map(row => row.count)))
 
-function resetFocus() {
-  evidence.value = false
-  topic.value = ''
+function resetFocus() { topic.value = '' }
+const detailHeading = ref<HTMLElement>()
+async function changeView(value: 'overview' | 'detail', focus = false) {
+  view.value = value
+  if (focus) {
+    await nextTick()
+    detailHeading.value?.focus()
+  }
 }
 function changePeriod(value: WallPeriod) {
   period.value = value
+  if (!demo.value) {
+    const url = new URL(location.href)
+    url.searchParams.set('board', value)
+    history.replaceState(history.state, '', url)
+  }
   resetFocus()
 }
 function selectTopic(value: string, openDetail = false) {
   topic.value = value
-  evidence.value = false
-  if (openDetail) view.value = 'detail'
+  if (openDetail) void changeView('detail', true)
 }
 function switchDemo() {
   demo.value = !demo.value
   view.value = 'overview'
-  period.value = 'today'
+  period.value = !demo.value && new URLSearchParams(location.search).get('board') === 'week' ? 'week' : 'today'
   board.value = ''
   resetFocus()
 }
@@ -83,8 +103,8 @@ function switchDemo() {
 <template>
   <section v-if="authorized" class="wall" aria-label="校园议题观察">
     <nav class="wall-tabs" aria-label="议题观察视图">
-      <button type="button" :aria-current="view === 'overview' ? 'page' : undefined" @click="view = 'overview'">热点总览</button>
-      <button type="button" :aria-current="view === 'detail' ? 'page' : undefined" @click="view = 'detail'">议题深挖</button>
+      <button type="button" :aria-current="view === 'overview' ? 'page' : undefined" @click="changeView('overview')">热点总览</button>
+      <button type="button" :aria-current="view === 'detail' ? 'page' : undefined" @click="changeView('detail')">议题深挖</button>
     </nav>
 
     <section v-if="!data" class="card wall-empty" aria-label="数据接入状态">
@@ -94,7 +114,7 @@ function switchDemo() {
       </div>
       <h2>{{ busy ? '正在读取校园议题研判' : loadError ? '读取校园议题失败' : statuses[live?.status ?? 'missing'] }}</h2>
       <p v-if="loadError" role="alert">{{ loadError }}</p>
-      <p v-if="live?.latestObservation">最近观测 {{ new Date(live.latestObservation.observed_at).toLocaleString('zh-CN') }}</p>
+      <p v-if="live?.latestObservation">最近观测 {{ time(live.latestObservation.observed_at) }}</p>
       <button type="button" class="button secondary" :disabled="busy" @click="refresh++">刷新</button>
       <button type="button" class="button secondary" @click="switchDemo">查看模拟数据</button>
     </section>
@@ -117,77 +137,77 @@ function switchDemo() {
         </div>
         <div class="wall-source">
           <span class="wall-tag">{{ demo ? '模拟数据' : statuses[live?.status ?? 'published'] }}</span><span>{{ data.scope }}</span>
-          <span v-if="live?.data">结果 {{ live.data.resultId }} · {{ new Date(live.data.updatedAt).toLocaleString('zh-CN') }}</span>
+          <span v-if="live?.data">发布于 {{ time(live.data.updatedAt) }}</span>
           <button v-if="demo" type="button" class="link-button" @click="switchDemo">退出预览</button>
           <button v-else type="button" class="link-button" :disabled="busy" @click="refresh++">刷新</button>
         </div>
       </div>
       <p v-if="live?.latestObservation" class="wall-notice" role="status">
         最近采集：{{ ({complete: '完整', partial: '不完整', failed: '失败'})[live.latestObservation.status] ?? live.latestObservation.status }}
-        · {{ new Date(live.latestObservation.observed_at).toLocaleString('zh-CN') }}
-        <span v-if="live.latestObservation.run_id !== live.data?.sourceRunId"> · 下方为上一份已发布结果</span>
+        · {{ time(live.latestObservation.observed_at) }}
+        <span v-if="live.latestObservation.run_id !== live.data?.sourceRunId"> · 当前展示较早的研判</span>
+        <span v-if="live.data?.method === 'legacy'"> · 历史规则分类</span>
       </p>
       <p v-if="loadError" role="alert">{{ loadError }}</p>
-      <p v-if="data.notice" class="wall-notice" role="status">{{ data.notice }}</p>
+      <p v-if="data.notice" class="wall-muted wall-sample">{{ data.notice }}</p>
+      <p v-if="busy" class="sr-only" role="status">正在更新研判</p>
 
-      <div v-if="view === 'overview'" class="wall-grid">
-        <section class="card wall-card" aria-labelledby="wall-trend-title">
+      <div v-if="view === 'overview'" class="wall-grid wall-overview" :aria-busy="busy">
+        <section class="card wall-card wall-trend" aria-labelledby="wall-trend-title">
           <header><h2 id="wall-trend-title">议题上榜趋势</h2><span>去重上榜条目</span></header>
           <WallChart :labels="data.labels" :series="data.trend" label="议题上榜趋势" />
         </section>
-        <section class="card wall-card" aria-labelledby="wall-cloud-title">
+        <section class="card wall-card wall-keywords" aria-labelledby="wall-cloud-title">
           <header><h2 id="wall-cloud-title">关键词</h2><span>点击可筛选</span></header>
-          <div class="wall-cloud" aria-label="关键词词云">
-            <button v-for="item in data.keywords" :key="item.label" type="button"
+          <div v-if="data.keywords.length" class="wall-cloud" aria-label="关键词词云">
+            <button v-for="item in data.keywords" :key="item.topicId + item.label" type="button"
               :class="['word', 'weight-' + item.weight, 'tone-' + item.tone]"
               :aria-pressed="topic === item.topicId" @click="selectTopic(topic === item.topicId ? '' : item.topicId)">{{ item.label }}</button>
           </div>
+          <p v-else class="wall-muted">暂无达到展示门槛的关键词。</p>
         </section>
-        <section class="card wall-card" aria-labelledby="wall-composition-title">
+        <section class="card wall-card wall-composition" aria-labelledby="wall-composition-title">
           <header><h2 id="wall-composition-title">主题构成</h2><span>按当前筛选</span></header>
-          <ul class="wall-bars">
+          <ul v-if="composition.length" class="wall-bars">
             <li v-for="row in composition" :key="row.id">
               <button type="button" @click="selectTopic(topic === row.id ? '' : row.id)">{{ row.label }}</button>
               <span aria-hidden="true" class="wall-bar"><i :style="{width: (row.count / maxCount * 100) + '%', background: row.color}" /></span>
               <strong>{{ row.count }}</strong>
             </li>
           </ul>
+          <p v-else class="wall-muted">暂无达到展示门槛的议题。</p>
         </section>
         <section class="card wall-card wall-agent" aria-labelledby="wall-summary-title">
-          <header><h2 id="wall-summary-title">✦ 态势研判 Agent</h2><span>{{ demo ? '模拟研判' : '已核验结果' }}</span></header>
+          <header><h2 id="wall-summary-title">态势研判</h2><span>{{ demo ? '模拟研判' : '关联榜单证据' }}</span></header>
           <p>{{ data.summary }}</p>
           <button v-if="data.detail.topicId" type="button" class="link-button" @click="selectTopic(data.detail.topicId, true)">查看议题 →</button>
         </section>
       </div>
 
-      <div v-else class="wall-grid wall-detail">
+      <div v-else class="wall-grid wall-detail" :aria-busy="busy">
         <div class="wall-detail-main">
           <section class="card wall-card" aria-labelledby="wall-rank-title">
-            <header><h2 id="wall-rank-title">{{ data.detail.title }}</h2><span>{{ data.detail.boardLabel }} · 排名轨迹</span></header>
+            <header><h2 id="wall-rank-title" ref="detailHeading" tabindex="-1">{{ data.detail.title }}</h2><span>{{ data.detail.boardLabel }} · 排名轨迹</span></header>
             <WallChart :labels="data.labels" :series="data.detail.ranks" label="排名轨迹" rank />
           </section>
-          <section class="card wall-card" aria-labelledby="wall-evidence-title">
+          <section ref="evidence" tabindex="-1" class="card wall-card wall-evidence-details" aria-labelledby="wall-evidence-title">
             <header><h2 id="wall-evidence-title">榜单证据</h2><span>脱敏快照</span></header>
             <div v-if="data.detail.evidence.length" class="wall-table" tabindex="0" role="region" aria-label="榜单证据表">
               <table>
                 <thead><tr><th scope="col">榜单</th><th scope="col">观测时点</th><th scope="col">记录</th></tr></thead>
-                <tbody><tr v-for="row in data.detail.evidence" :key="row.id"><td>{{ row.board }}</td><td>{{ row.time }}</td><td>{{ row.display }}</td></tr></tbody>
+                <tbody><tr v-for="row in data.detail.evidence" :key="row.id"><td>{{ row.board }}</td><td>{{ demo ? row.time : time(row.time) }}</td><td>{{ row.display }}</td></tr></tbody>
               </table>
             </div>
             <p v-else class="wall-muted">暂无可展开的快照。</p>
           </section>
         </div>
         <section class="card wall-card wall-agent" aria-labelledby="wall-analysis-title">
-          <header><h2 id="wall-analysis-title">✦ 态势研判 Agent</h2><span>{{ demo ? '模拟议题解读' : '已核验结果' }}</span></header>
+          <header><h2 id="wall-analysis-title">态势研判</h2><span>{{ demo ? '模拟议题解读' : '关联榜单证据' }}</span></header>
           <p class="wall-analysis">{{ data.detail.analysis }}</p>
-          <button type="button" class="button secondary" :aria-expanded="evidence" @click="evidence = !evidence">{{ evidence ? '收起依据' : '查看依据' }}</button>
-          <div v-if="evidence" class="wall-evidence-details">
-            <p v-for="row in data.detail.evidence" :key="row.id">{{ row.board }} · {{ row.time }} · {{ row.display }}</p>
-            <p v-if="!data.detail.evidence.length">暂无可关联的快照。</p>
-          </div>
+          <button v-if="data.detail.evidence.length" type="button" class="link-button" @click="showEvidence">查看依据</button>
         </section>
       </div>
-      <p class="wall-foot">只反映所选榜单样本。未上榜、缺测与零条分别记录。</p>
+      <p class="wall-foot">统计时间为北京时间。趋势只比较同口径、有对应议题的观测。</p>
     </template>
   </section>
   <p v-else class="notice" role="status">当前账号没有研判数据权限。</p>
@@ -207,34 +227,40 @@ function switchDemo() {
 .wall-source,.wall-card header span,.wall-muted,.wall-foot{font-size:.84rem;color:#506783}
 .wall-tag{display:inline-flex;border-radius:5px;background:#e5efff;color:#174780;font-size:.79rem;padding:3px 7px;font-weight:650}
 .wall-grid{display:grid;grid-template-columns:minmax(0,1.72fr) minmax(0,1fr);gap:14px;align-items:start}
+.wall-overview{grid-template-areas:"trend analysis" "composition keywords"}
+.wall-trend{grid-area:trend;border-top:3px solid #3064a2}
+.wall-overview .wall-agent{grid-area:analysis}
+.wall-composition{grid-area:composition}
+.wall-keywords{grid-area:keywords}
 .wall-card,.wall-empty{padding:16px 18px;min-width:0}
+.wall-card h2:focus,.wall-evidence-details:focus{outline:2px solid #3672c6;outline-offset:3px}
+.wall-card h2,.wall-evidence-details{scroll-margin-top:82px}
 .wall-card h2{font-size:1.04rem;margin:0;color:#172b48}
 .wall-empty h2{font-size:1.08rem;margin:10px 0 3px}
 .wall-empty p{color:#506783;margin:6px 0 15px}
 .wall-card header{min-height:26px;margin-bottom:7px}
-.wall-cloud{min-height:255px;display:flex;justify-content:center;align-content:center;align-items:baseline;flex-wrap:wrap;gap:11px 16px;padding:14px}
+.wall-cloud{display:flex;align-content:start;align-items:baseline;flex-wrap:wrap;gap:11px 16px;padding:14px}
 .word{border:1px solid transparent;border-radius:7px;background:transparent;cursor:pointer;font-weight:680;padding:3px 6px}
 .word[aria-pressed="true"],.word:hover{border-color:#bfd3f4;background:#edf4ff}
 .weight-1{font-size:.95rem}.weight-2{font-size:1.23rem}.weight-3{font-size:1.58rem}.weight-4{font-size:2.15rem}
 .tone-0{color:#1d50ab}.tone-1{color:#08736b}.tone-2{color:#6746a4}
 .wall-bars{list-style:none;margin:0;padding:0}
-.wall-bars li{display:grid;grid-template-columns:5em minmax(0,1fr) 2.4em;align-items:center;gap:10px;margin-top:8px}
-.wall-bars button{background:none;border:0;color:#243c5a;text-align:left;padding:3px 0;cursor:pointer;font:inherit}
+.wall-bars li{display:grid;grid-template-columns:minmax(5em,9em) minmax(0,1fr) 2.4em;align-items:center;gap:10px;margin-top:8px}
+.wall-bars button{overflow-wrap:anywhere;background:none;border:0;color:#243c5a;text-align:left;padding:3px 0;cursor:pointer;font:inherit}
 .wall-bar{height:10px;background:#e9eff7;border-radius:4px;overflow:hidden}
 .wall-bar i{display:block;height:100%;border-radius:4px}
 .wall-bars strong{font-variant-numeric:tabular-nums;text-align:right}
 .wall-agent{background:#edf4ff;border-color:#d3e3fa}
 .wall-agent p{color:#203a58;line-height:1.75;margin:8px 0 13px}
 .wall-agent .wall-analysis{font-size:1rem;line-height:1.9}
-.wall-evidence-details{margin-top:12px;border-top:1px solid #cbdcf2;padding-top:3px}
-.wall-evidence-details p{font-size:.85rem;margin:4px 0}
 .wall-detail-main{display:grid;gap:14px;min-width:0}
 .wall-table{overflow:auto}
 .wall-table table{width:100%;border-collapse:collapse;text-align:left;font-size:.9rem}
 .wall-table th,.wall-table td{padding:8px;border-bottom:1px solid #e3ebf4}
 .wall-table th{background:#f2f6fc}
-.wall-notice{margin:0;background:#fff7e9;color:#705018;border-radius:7px;padding:7px 10px;font-size:.85rem}
+.wall-notice{margin:0;background:#eaf0f7;color:#304965;border-radius:7px;padding:8px 12px;font-size:.85rem}
+.wall-sample{margin:0;padding-inline:3px}
 .wall-foot{margin:0}
-@media(max-width:900px){.wall-grid{grid-template-columns:1fr}.wall-cloud{min-height:145px}}
+@media(max-width:1050px){.wall-grid{grid-template-columns:1fr}.wall-overview{grid-template-areas:"trend" "analysis" "composition" "keywords"}}
 @media(max-width:460px){.wall-tabs{gap:10px}.wall-toolbar{align-items:flex-start}.wall-card,.wall-empty{padding:12px}.wall-filters{gap:7px}}
 </style>

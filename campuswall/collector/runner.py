@@ -6,9 +6,7 @@ the posts read so far and how far the current board got. When WeChat dies or has
 again the run stops with that state saved, and continues from the first unread post once the
 client is back.
 
-The posts carry their rank and interaction counts as read; the platform's batch contract has
-room only for a publication day and a text, so those stay in the collector's own records while
-the batch carries what the platform's analysis uses.
+The platform receives every captured row, with quality flags and contact details removed.
 """
 import fcntl
 import json
@@ -193,7 +191,7 @@ class Collector:
         self.save_state(state)
         self.archive(state)
         logger.info("运行 %s 结束：%s；%s", run_id, state["status"],
-                    state["delivery"] or "未提交平台")
+                    state.get("delivery") or "未提交平台")
         return state
 
     def deliver(self, state):
@@ -205,9 +203,7 @@ class Collector:
         state.pop("delivery", None)
         if self.delivery is None:
             return
-        reports, dropped = self.delivery.report_run(state)
-        if dropped:
-            logger.warning("等待上报的记录过多，丢弃了最早的 %d 条", dropped)
+        reports = self.delivery.report_run(state)
         try:
             sent, error = self.delivery.flush()
         except PlatformError as error:  # a report the platform refuses for good
@@ -293,12 +289,11 @@ class Collector:
             entry["posts"].extend(post.to_dict() for post in fresh)
             index += len(fresh)
             entry["read"] = index
+            self.save_state(state)
             if len(fresh) > 1 or index >= self.config.verify_cards:
                 page.scroll_by(pointer, view, LOAD_CLICKS * per_click, per_click)
                 time.sleep(0.8)
                 screen.capture((fx, fy, fw, fh), shots / f"scroll_{rounds:03d}.png")
-            if index % 10 < len(fresh):
-                self.save_state(state)
         entry["read"] = index
         entry["limit_reached"] = index >= limit
         if not entry["limit_reached"] and rounds >= limit * 6 + 200:
@@ -324,7 +319,7 @@ class Collector:
         """Compare the page's time and count fields with what the screen shows at the same places.
 
         The page text is the record; the screen is only a check. A field the OCR cannot read
-        again is marked, and its post is left out of the batch rather than passed on as data.
+        again is marked, and the post remains in the report with a quality flag.
         """
         ox, oy = origin
         missed = []

@@ -192,7 +192,7 @@ onMounted(async () => {
     <button v-if="profile.available_roles?.includes('student')" type="button" class="button secondary" @click="$emit('switchSpace', 'student')">切换为学生</button>
     <button type="button" class="button secondary" @click="$emit('logout')">退出登录</button>
   </header>
-  <div class="staff-shell" :class="{'staff-viewport': desktopWorkspace}">
+  <div class="staff-shell" :class="{'staff-viewport': desktopWorkspace && !campusWallPage}">
     <aside class="staff-sidebar">
       <div class="side-title"><strong>教师工作台</strong><p>{{ profile.department || '部门待授权' }}</p></div>
       <nav aria-label="教师工作台导航">
@@ -204,8 +204,8 @@ onMounted(async () => {
         <time :datetime="wallClock.toISOString()"><strong>{{ beijingTime.format(wallClock) }}</strong><span>{{ beijingDate.format(wallClock) }}</span></time>
       </div>
     </aside>
-    <main class="staff-content" :class="{'staff-page-fill': desktopWorkspace}">
-      <div class="page-heading dashboard-heading"><p class="eyebrow">教师工作台 / 工作空间</p>
+    <main class="staff-content" :class="{'staff-page-fill': desktopWorkspace && !campusWallPage}">
+      <div class="page-heading dashboard-heading">
         <h1>{{ path === '/staff/topic' ? '专题研判详情' : page?.title }}</h1>
         <p>{{ page?.detail || '查看议题证据、统计范围与工作参考。' }}</p>
       </div>
@@ -448,6 +448,7 @@ onMounted(async () => {
 
 <style scoped>
 .staff-banner {
+  position: sticky; top: 0; z-index: 20;
   min-height: 68px; padding-inline: clamp(18px, 2.3vw, 42px);
   background: #12243b; border-color: #2a4666;
 }
@@ -782,5 +783,11 @@ onMounted(async () => {
 @media (max-width: 420px) {
   .staff-dashboard .board-select { width: 100%; }
   .staff-dashboard .board-select select { flex: 1; max-width: none; min-width: 0; }
+}
+@media (min-width: 851px) and (min-height: 620px) {
+  .staff-shell:not(.staff-viewport) .staff-sidebar {
+    position: sticky; top: 68px; align-self: start; max-height: calc(100dvh - 68px);
+    overflow-y: auto; scrollbar-width: thin;
+  }
 }
 </style>

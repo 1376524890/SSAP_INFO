@@ -8,6 +8,7 @@ from psycopg.rows import dict_row
 
 import campus_store
 import campus_wall_pipeline as wall
+import campus_wall_semantics as semantic
 from identity import connect
 
 
@@ -39,15 +40,20 @@ class WallPipelineTests(unittest.TestCase):
                     SELECT * FROM campus_wall_observations WHERE scope=%s AND board='today' AND run_id=%s
                 """, (wall.SCHOOL, current.run_id)).fetchone()
             self.assertNotIn("text", row["entries"][0])
+            self.assertEqual(row["raw_entries"][0]["content"], entries[0]["text"])
+            self.assertTrue(all("topic" not in entry for entry in row["entries"]))
+            row["semantic_state"] = {"tags": [
+                {"rank": entry["rank"], "topic": "实习手续", "keywords": ["办理证明"], "summary": "咨询办理手续"}
+                for entry in entries
+            ], "taxonomy": {"实习手续": "实习证明"}}
             fixed = wall.facts(db, row)
             self.assertEqual(fixed["topics"], {"实习证明": 12})
             by_run = {p["run_id"]: p for p in fixed["points"]}
-            self.assertEqual(by_run[str(key)]["ranks"]["实习证明"], 1)
+            self.assertIsNone(by_run[str(key)]["ranks"]["实习证明"])
             self.assertIsNone(by_run[str(failed.run_id)]["counts"]["实习证明"])
             self.assertEqual(by_run[str(current.run_id)]["counts"]["实习证明"], 12)
             self.assertEqual(wall.dashboard(db, wall.SCHOOL, "today", "")["latestObservation"]["run_id"], current.run_id)
-            information = wall.validate_information({"topics": ["实习证明"], "summary": "该议题有可追溯的榜单观测。"}, fixed)
-            version = wall.catalog(db, row, fixed, information)
+            version = wall.catalog(db, row, fixed)
             db.execute("UPDATE campus_wall_observations SET catalog_id=%s WHERE id=%s", (version, row["id"]))
             self.assertEqual(campus_store.allowed_ids(db, {"role": "teacher", "department": "测试学院",
                                                            "position": "", "insights": True}, [version]), {version})
@@ -55,4 +61,29 @@ class WallPipelineTests(unittest.TestCase):
                                                             "position": "", "insights": False}, [version]))
             with self.assertRaises(ValueError):
                 wall.validate_result({"summary": "出现了123条事件", "details": {"实习证明": "建议核对资料"}}, fixed)
+            db.rollback()
+
+
+    def test_full_capture_keeps_uncertain_empty_and_duplicate_ranks(self):
+        now = wall.clock() - timedelta(minutes=1)
+        source = "campus-wall-alumni-circle"
+        entry = {"external_id": "a" * 64, "content_hash": "b" * 64, "source": source,
+                 "rank": 1, "content": "图书馆延长开放" * 500, "published_at": None,
+                 "published_precision": None, "view_count": 5879, "like_count": None,
+                 "comment_count": None, "interaction_count": None, "collected_at": now,
+                 "extraction_method": "page_text", "confidence": 0.8, "needs_review": True,
+                 "flags": ["unreadable_time"], "page_text": {"views": "5879次围观"}, "verified_by": ""}
+        data = {"schema_version": 3, "run_id": uuid4(), "scope": wall.SCHOOL, "board": "week",
+                "observed_at": now, "limit": 150, "status": "complete",
+                "entries": [entry, dict(entry, rank=2), dict(entry, rank=3, content="",
+                            external_id="c" * 64, flags=["empty_content"])]}
+        observation = wall.Observation.model_validate(data)
+        with connect() as db:
+            wall.receive(db, observation)
+            raw = db.execute("SELECT raw_entries FROM campus_wall_observations WHERE run_id=%s",
+                             (observation.run_id,)).fetchone()[0]
+            self.assertEqual(raw, observation.model_dump(mode="json")["entries"])
+            classified = list(semantic.classify_posts(raw))
+            self.assertEqual([item["rank"] for item in classified], [1])
+            self.assertEqual(classified[0]["content"], entry["content"])
             db.rollback()

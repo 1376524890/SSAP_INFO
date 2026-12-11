@@ -39,7 +39,10 @@ onMounted(load)
 
 <template>
   <section class="card campus-wall" aria-labelledby="campus-wall-title">
-    <h2 id="campus-wall-title">校园墙热点</h2>
+    <header class="campus-wall-heading">
+      <h2 id="campus-wall-title">校园墙热点</h2>
+      <a href="/staff/?view=campus-wall">查看校园议题观察 →</a>
+    </header>
     <p v-if="error" role="alert">{{ error }} <button type="button" class="button secondary" @click="load">重试</button></p>
     <p v-else-if="!current" role="status">正在读取校园墙汇总…</p>
     <template v-else>
@@ -49,21 +52,22 @@ onMounted(load)
       <ul v-if="current.topics.length"><li v-for="topic in current.topics" :key="topic.name">{{ topic.name }} · {{ topic.count }} 个事件</li></ul>
       <Trend v-if="trend.some(item => item.values.some(value => value !== null))" :labels="data?.periods.map(period => period.start.slice(5)) ?? []"
         :series="trend" hide-values />
-      <table v-if="data">
+      <details v-if="data"><summary>查看近四周的学院批次</summary><table>
         <caption>最近四周的批次和展示数量</caption>
         <thead><tr><th scope="col">统计窗口</th><th scope="col">批次情况</th><th scope="col">展示事件数</th></tr></thead>
         <tbody><tr v-for="period in data.periods" :key="period.start">
           <th scope="row">{{ period.start }} 至 {{ period.end }}</th>
           <td>{{ labels[period.status] }}</td><td>{{ period.displayed_count ?? '—' }}</td>
         </tr></tbody>
-      </table>
+      </table></details>
     </template>
   </section>
 </template>
 
 <style scoped>
 .campus-wall { margin-top: 16px; padding: 16px; }
-.campus-wall table { width: 100%; }
+.campus-wall-heading { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 8px; }
+.campus-wall table { width: 100%; margin-top: 8px; }
 .campus-wall caption { text-align: left; }
 .campus-wall th, .campus-wall td { text-align: left; padding: 6px; }
 </style>
