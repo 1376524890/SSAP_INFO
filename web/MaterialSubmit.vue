@@ -243,7 +243,7 @@ onBeforeUnmount(() => controller.abort())
 .submit-mode-tabs { display: flex; gap: 8px; flex-wrap: wrap; }
 .submit-mode-tabs button { min-height: 34px; padding: 5px 14px; border: 1px solid #cbd8e6; border-radius: 7px;
   background: #fff; color: #234160; font: inherit; font-size: .85rem; cursor: pointer; }
-.submit-mode-tabs button[aria-pressed="true"] { background: #e7f0fb; border-color: #1556af; color: #1556af; font-weight: 600; }
+.submit-mode-tabs button[aria-pressed="true"] { background: var(--tint); border-color: var(--border); color: var(--blue); font-weight: 650; }
 .submit-hint { margin: 0; color: #52697e; font-size: .8rem; line-height: 1.6; }
 .submit-optional { font-weight: 400; color: #52697e; }
 .submit-new-source { border: 1px solid #e6eef7; border-radius: 8px; background: #f8fafd; padding: 10px 12px; }

@@ -1,14 +1,16 @@
 :root {
   font-family: "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
-  color: #142943;
-  background: #edf3f8;
+  color: var(--navy);
+  background: var(--surface);
   font-synthesis: none;
-  --navy: #11253d;
-  --blue: #1556af;
-  --muted: #52697e;
-  --border: #d8e4ef;
-  --surface: #f4f8fb;
-  --tint: #e8f1fc;
+  --navy: #17263b;
+  --blue: #245e9a;
+  --muted: #516477;
+  --border: #dce4ed;
+  --surface: #f4f6f9;
+  --paper: #fff;
+  --tint: #edf3fa;
+  --panel-shadow: 0 8px 24px #172c460e;
 }
 * { box-sizing: border-box; }
 body { margin: 0; min-width: 300px; }
@@ -117,23 +119,11 @@ dd { margin: 0; }
   .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
-/* 智汇学工: shared editorial palette, distinct service and staff layouts. */
-:root {
-  --navy: #102740;
-  --blue: #1155a5;
-  --muted: #54697e;
-  --border: #dce5ee;
-  --surface: #f4f7fb;
-  --tint: #e9f2ff;
-  --panel-shadow: 0 12px 34px #172c4610;
-  color: var(--navy);
-  background: #edf2f7;
-}
 .ui-icon { inline-size: 20px; block-size: 20px; flex: none; }
 .eyebrow { font-size: .73rem; font-weight: 750; letter-spacing: .12em; color: #486785; }
 .brand-mark {
   display: inline-grid; place-items: center; width: 34px; height: 34px; flex: none;
-  border-radius: 10px; color: #fff; background: #1765b8;
+  border-radius: 9px; color: var(--paper); background: var(--blue);
 }
 .brand-mark .ui-icon { width: 18px; height: 18px; }
 .card { border-radius: 15px; padding: 18px; }

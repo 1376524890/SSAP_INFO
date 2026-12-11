@@ -43,8 +43,8 @@ onMounted(load)
 </template>
 <style scoped>
 .catalog { padding: 16px; }
-.catalog header { display:flex; justify-content:space-between; align-items:center; }
+.catalog header { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; }
 .catalog-table { overflow-x:auto; }
 .catalog table { width:100%; border-collapse:collapse; }
-.catalog th,.catalog td { text-align:left; padding:8px; border-bottom:1px solid #e1e7ef; }
+.catalog th,.catalog td { text-align:left; padding:8px; border-bottom:1px solid var(--border); }
 </style>

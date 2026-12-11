@@ -205,7 +205,7 @@ onBeforeUnmount(() => { queueRequest?.abort(); detailRequest?.abort(); writeRequ
 <template>
   <div class="review-grid" aria-label="资料审核工作区">
     <section class="card review-queue" aria-labelledby="review-queue-title">
-      <header class="review-header"><div><p class="eyebrow">资料质量</p><h2 id="review-queue-title">审核工单</h2></div>
+      <header class="review-header"><h2 id="review-queue-title">审核工单</h2>
         <button class="button secondary" type="button" :disabled="loading || busy" @click="load()">刷新</button>
       </header>
       <label class="review-filter">工单状态
@@ -354,8 +354,7 @@ onBeforeUnmount(() => { queueRequest?.abort(); detailRequest?.abort(); writeRequ
 
 <style scoped>
 .review-grid { display:grid; grid-template-columns:minmax(225px, .78fr) minmax(0, 2fr); gap:14px; align-items:stretch; min-height:360px; flex:1; }
-.review-queue,.review-detail { min-width:0; min-height:0; overflow-wrap:anywhere; border:1px solid #d8e4f1; border-radius:12px; padding:clamp(13px,1.8vw,23px); background:#fff; }
-.review-detail { border-top:3px solid #31669d; }
+.review-queue,.review-detail { min-width:0; min-height:0; overflow-wrap:anywhere; border:1px solid var(--border); border-radius:12px; padding:clamp(13px,1.8vw,23px); background:#fff; }
 .review-header { display:flex; justify-content:space-between; align-items:flex-start; gap:10px; margin-bottom:13px; }
 .review-header h2 { margin:2px 0; font-size:1.12rem; }
 .review-header .eyebrow { margin:0; font-size:.72rem; color:#496987; }
@@ -363,7 +362,7 @@ onBeforeUnmount(() => { queueRequest?.abort(); detailRequest?.abort(); writeRequ
 .review-filter { display:grid; gap:4px; color:#375473; font-size:.8rem; }
 .review-filter select { width:100%; }
 .review-list { padding:0; list-style:none; display:grid; gap:5px; margin:10px 0; }
-.review-list button { width:100%; text-align:left; display:grid; gap:4px; padding:10px; color:#234160; background:#f4f7fc; border:1px solid #e6eef7; border-radius:7px; overflow-wrap:anywhere; }
+.review-list button { width:100%; text-align:left; display:grid; gap:4px; padding:10px; color:#234160; background:var(--surface); border:1px solid transparent; border-radius:7px; overflow-wrap:anywhere; }
 .review-list button[aria-pressed="true"] { background:#e7f0fb; border-color:#9fbddd; }
 .review-list span,.review-note span { font-size:.75rem; color:#4d6481; }
 .review-badge { flex:none; border-radius:5px; padding:4px 8px; background:#e9f1fb; color:#214c77; font-size:.76rem; }

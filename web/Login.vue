@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue'
+import Icon from './Icon.vue'
 
 const login = ref('')
 const password = ref('')
@@ -35,42 +36,18 @@ async function submit() {
 <template>
   <div class="sign-in">
     <section class="brand-panel" aria-labelledby="brand-title">
-      <header class="brand">
-        <svg class="brand-icon" width="36" height="36" viewBox="0 0 36 36" fill="none" aria-hidden="true">
-          <rect x=".5" y=".5" width="35" height="35" rx="10" stroke="currentColor" opacity=".45" />
-          <path d="M8 15 18 9l10 6-10 6L8 15Zm4 3v6l6 3 6-3v-6M28 15v8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
-        </svg>
+      <div class="brand">
+        <span class="brand-mark"><Icon name="topics" /></span>
         <span id="brand-title">智汇学工</span>
-      </header>
-
-      <div class="brand-story">
-        <p class="eyebrow"><span aria-hidden="true"></span>校园学工平台</p>
-        <p class="brand-headline">让学工服务<br>更近一步</p>
-        <p class="brand-description">政策问答、办事指引与教师工作台。</p>
       </div>
-
-      <svg class="brand-art" viewBox="0 0 680 360" fill="none" aria-hidden="true">
-        <defs>
-          <linearGradient id="login-art-gradient" x1="7" y1="52" x2="621" y2="327" gradientUnits="userSpaceOnUse">
-            <stop stop-color="#7ddaff" stop-opacity=".25" />
-            <stop offset=".65" stop-color="#b2ecff" />
-            <stop offset="1" stop-color="#8aa0ff" stop-opacity=".38" />
-          </linearGradient>
-        </defs>
-        <g stroke="url(#login-art-gradient)">
-          <path opacity=".24" d="M0 84h680M0 158h680M0 232h680M0 306h680M116 0v360M225 0v360M334 0v360M443 0v360M552 0v360M661 0v360" />
-          <path opacity=".42" d="M24 234c96 0 128-87 220-87s112 114 205 114 128-104 230-104M24 258c96 0 128-87 220-87s112 114 205 114 128-104 230-104M24 210c96 0 128-87 220-87s112 114 205 114 128-104 230-104M24 282c96 0 128-87 220-87s112 114 205 114 128-104 230-104" />
-          <path stroke-width="1.8" d="M24 306c96 0 128-158 220-158s112 89 205 89 128-79 230-79" />
-          <circle cx="244" cy="148" r="14" opacity=".42" />
-          <circle cx="449" cy="237" r="14" opacity=".42" />
-        </g>
-        <g fill="#ccf3ff"><circle cx="244" cy="148" r="4" /><circle cx="449" cy="237" r="4" /></g>
-      </svg>
+      <div class="brand-story">
+        <p class="brand-headline">校园服务与<br>教师工作台</p>
+        <p class="brand-description">查政策、问办事，查看本院议题与工作资料。</p>
+      </div>
     </section>
 
     <section class="access-panel" aria-labelledby="access-title">
       <div class="access-content">
-        <p class="access-kicker">统一身份入口</p>
         <h1 id="access-title">账号登录</h1>
         <p class="access-description">学生使用学号，教师使用工号。</p>
 
@@ -92,27 +69,29 @@ async function submit() {
           <p v-else-if="busy" role="status" class="visually-hidden">{{ navigating ? '正在打开工作区' : '正在验证账号' }}</p>
         </div>
       </div>
-      <p class="access-footer">校园学工服务 <span aria-hidden="true">·</span> 统一入口</p>
     </section>
   </div>
 </template>
 
 <style scoped>
-.sign-in { display: grid; grid-template-columns: minmax(0, .97fr) minmax(360px, 1.03fr); min-height: 100vh; min-height: 100dvh; background: #f5f7fa; }
-.brand-panel { position: relative; isolation: isolate; overflow: hidden; display: grid; grid-template-rows: auto 1fr; padding: clamp(32px, 5vw, 84px); color: #f3f8ff; background: radial-gradient(ellipse at 85% 88%, #215787 0%, transparent 59%), linear-gradient(145deg, #101f36, #132d50 76%); }
-.brand { display: flex; align-items: center; gap: 12px; font-size: 18px; font-weight: 700; letter-spacing: .05em; }
-.brand-icon { color: #d5efff; flex: none; }
-.brand-story { align-self: center; padding: 36px 0 clamp(120px, 24vh, 248px); }
-.eyebrow { display: flex; align-items: center; gap: 9px; margin-bottom: 18px; font-size: 13px; letter-spacing: .18em; color: #bcd9f1; }
-.eyebrow span { height: 2px; width: 23px; background: #94d8f5; }
-.brand-headline { font-size: clamp(38px, 4.15vw, 66px); line-height: 1.12; letter-spacing: .025em; font-weight: 700; }
-.brand-description { margin-top: 22px; color: #c3d8ee; font-size: clamp(14px, 1.2vw, 17px); }
-.brand-art { position: absolute; z-index: -1; inset: auto -2% 0 auto; width: min(105%, 1000px); opacity: .42; pointer-events: none; }
-.access-panel { position: relative; display: grid; align-items: center; justify-items: center; padding: 64px clamp(26px, 6vw, 104px) 100px; }
-.access-content { width: min(100%, 398px); min-width: 0; }
-.access-kicker { font-size: 13px; font-weight: 650; letter-spacing: .12em; color: #365c85; }
-.access-content h1 { margin: 10px 0 7px; color: #132842; font-size: clamp(32px, 3.1vw, 46px); letter-spacing: .01em; }
-.access-description, .access-footer { color: #506477; font-size: 14px; }
+.sign-in {
+  display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr);
+  min-height: 100dvh; background: var(--paper);
+}
+.brand-panel {
+  display: grid; grid-template-rows: auto 1fr; padding: clamp(28px, 5vw, 80px);
+  color: var(--navy); border-right: 1px solid var(--border); background-color: var(--surface);
+  background-image: radial-gradient(#7e99b829 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+.brand { display: flex; align-items: center; gap: 11px; font-size: 1.03rem; font-weight: 750; }
+.brand-story { align-self: center; padding-block: 25px 80px; }
+.brand-headline { font-size: clamp(32px, 4.25vw, 64px); line-height: 1.17; letter-spacing: -.035em; font-weight: 700; }
+.brand-description { margin-top: 17px; color: var(--muted); font-size: .96rem; }
+.access-panel { display: grid; align-items: center; justify-items: center; padding: clamp(30px, 6vw, 84px); }
+.access-content { width: min(100%, 390px); min-width: 0; }
+.access-content h1 { margin: 0 0 7px; color: var(--navy); font-size: clamp(28px, 3vw, 42px); letter-spacing: -.03em; }
+.access-description { color: var(--muted); font-size: .89rem; }
 .access-form { display: grid; grid-template-columns: minmax(0, 1fr); margin-top: 26px; }
 .access-form label { margin-bottom: 8px; font-size: 14px; color: #1e354e; font-weight: 600; }
 .access-form input { width: 100%; min-height: 48px; border-color: #cbd8e6; border-radius: 10px; font-size: 16px; }
@@ -131,17 +110,13 @@ async function submit() {
 .access-feedback { min-height: 64px; padding-top: 10px; }
 .visually-hidden { position:absolute; width:1px; height:1px; padding:0; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
 .access-error { margin: 0; padding: 10px 12px; border: 1px solid #ead0ce; border-radius: 8px; background: #fff4f3; color: #94372e; font-size: 14px; }
-.access-footer { position: absolute; bottom: 26px; padding: 0 16px; text-align: center; font-size: 12px; }
-.access-footer span { margin: 0 4px; }
 @media (max-width: 760px) {
   .sign-in { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; }
-  .brand-panel { grid-template-rows: auto; padding: 22px 24px; }
+  .brand-panel { grid-template-rows: auto; padding: 20px 24px; border-right: 0; border-bottom: 1px solid var(--border); }
   .brand-story { display: none; }
-  .brand-art { width: 72%; inset: auto -3% -50% auto; opacity: .44; }
   .access-panel { align-items: start; padding: clamp(28px, 6vh, 54px) 24px 60px; }
 }
 @media (max-height: 500px) {
   .access-panel { padding-top: 28px; padding-bottom: 28px; }
-  .access-footer { position: static; margin-top: 24px; }
 }
 </style>

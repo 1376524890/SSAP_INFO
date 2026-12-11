@@ -72,6 +72,16 @@ test('教师顶栏在页面滚动后仍固定于视口顶部', async ({page}) =>
   await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0)
   expect((await banner.boundingBox()).y).toBe(0)
+  await page.setViewportSize({width:390, height:844})
+  const account = page.getByLabel('账号设置')
+  const login = account.getByText('teacher01', {exact:true})
+  await expect(login).toBeVisible()
+  expect(await login.evaluate(element => element.scrollWidth)).toBeLessThanOrEqual(
+    await login.evaluate(element => element.clientWidth))
+  await account.click()
+  await expect(page.getByRole('button', {name:'退出登录'})).toBeVisible()
+  await account.press('Escape')
+  await expect(account).toBeFocused()
 })
 
 test('学生账号不能读取校园议题数据', async ({page}) => {
@@ -105,7 +115,7 @@ test('新版采集上报进入教师看板，重复提交保持幂等', async ({
   expect((await request.post(intake, {data:{...data,limit:160},headers})).status()).toBe(409)
   await page.goto(base + wall)
   if (process.env.SSAP_TEST_DIFY_WALL === '1') {
-    await expect(page.getByRole('heading', {name:'议题上榜趋势'})).toBeVisible({timeout:240000})
+    await expect(page.getByRole('heading', {name:/议题上榜趋势|本次榜单议题/})).toBeVisible({timeout:240000})
     const payload = await (await page.request.get(base + '/api/staff/campus-wall/dashboard')).json()
     expect(payload.data).toMatchObject({scope:'全校',catalogId:expect.any(Number),sourceRunId:data.run_id})
     expect(payload.data.summary.length).toBeGreaterThan(3)

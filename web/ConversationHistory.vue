@@ -134,7 +134,7 @@ defineExpose({refreshHistory, historyBusy})
 .conversation-content { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .conversation-content > .button { align-self: flex-start; margin: 8px; }
 @media (max-width: 850px) { .conversation-layout.with-history { grid-template-columns: minmax(0, 1fr); } }
-.history-panel { display: flex; flex-direction: column; gap: 10px; min-width: 0; min-height: 0; padding: 18px 12px; border-right: 1px solid #d6e3f0; background: #edf3fa; }
+.history-panel { display: flex; flex-direction: column; gap: 10px; min-width: 0; min-height: 0; padding: 18px 12px; border-right: 1px solid var(--border); background: var(--surface); }
 .history-header, .history-list-label { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 0 5px; color: #1d3f64; }
 .history-header h2 { font-size: 1rem; margin: 0; }
 .history-list-label { font-size: .81rem; }
@@ -143,7 +143,7 @@ defineExpose({refreshHistory, historyBusy})
 .history-panel p { margin: 0; padding: 4px 5px; }
 .history-panel ul { flex: 0 1 auto; min-height: 0; max-height: min(72dvh, 810px); margin: 0; padding: 0 2px 0 0; list-style: none; overflow: auto; scrollbar-width: thin; overscroll-behavior: contain; }
 .history-panel li button { width: 100%; padding: 6px 8px; display: grid; gap: 1px; text-align: left; border: 0; border-radius: 7px; color: #234366; background: transparent; font-size: .82rem; }
-.history-panel li button:hover, .history-panel li button[aria-current] { background: #dceafb; }
+.history-panel li button:hover, .history-panel li button[aria-current] { background: var(--tint); }
 .remove-conversation { font-size: .8rem; align-self: flex-start; color: #854f4e; }
 .mobile-history, .close-history, .history-scrim, .desktop-history { display: none; }
 @media (max-width: 850px) {

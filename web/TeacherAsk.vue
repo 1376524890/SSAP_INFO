@@ -102,8 +102,7 @@ function answerTitle(answer: Answer) { return (answer.status && outcomeTitles[an
     @reset="resetConversation" @restore="restoreConversation" @failure="submitError = $event">
   <section class="teacher-chat card" aria-label="教师工作助手">
     <header class="chat-top">
-      <span class="chat-mark"><Icon name="ask" /></span>
-      <div class="chat-identity"><strong>工作会话</strong><p>{{ profile.department || '当前岗位' }}</p></div>
+      <div class="chat-identity"><strong>{{ profile.department || '当前岗位' }}</strong></div>
       <details ref="scopeMenu" class="chat-scope" @keydown.esc.stop="closeScope(true)">
         <summary aria-controls="teacher-chat-scope">当前可查范围 <span aria-hidden="true">⌄</span></summary>
         <div id="teacher-chat-scope" class="scope-panel">
@@ -164,11 +163,9 @@ function answerTitle(answer: Answer) { return (answer.status && outcomeTitles[an
 </template>
 
 <style scoped>
-.teacher-chat { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 360px; padding: 0 !important; overflow: hidden; border-top: 3px solid #316ba3 !important; background: #fff; }
+.teacher-chat { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 360px; padding: 0 !important; overflow: hidden; background: #fff; }
 .teacher-chat > * + * { margin-top: 0; }
 .chat-top { display: flex; align-items: center; gap: 10px; flex: none; padding: 11px clamp(12px, 2.4vw, 29px); border-bottom: 1px solid #e3ebf4; }
-.chat-mark { display: grid; place-items: center; width: 33px; height: 33px; border-radius: 8px; color: #295c91; background: #eaf3fe; flex: none; }
-.chat-mark .ui-icon { width: 18px; height: 18px; }
 .chat-top strong { font-size: .9rem; }
 .chat-top p, .chat-scope { color: #47657f; font-size: .75rem; }
 .chat-scope { position: relative; margin-left: auto; }
@@ -181,13 +178,13 @@ function answerTitle(answer: Answer) { return (answer.status && outcomeTitles[an
 .scope-panel strong { color: #21446b; }
 .scope-panel ul { margin: 5px 0 0; padding-inline-start: 1.2em; }
 .scope-panel li + li { margin-top: 3px; }
-.teacher-timeline { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: clamp(13px, 2.25vw, 31px); background: linear-gradient(155deg,#f1f6fc,#fff 50%); }
+.teacher-timeline { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: clamp(13px, 2.25vw, 31px); background: var(--paper); }
 .teacher-timeline:has(.chat-start) { display: grid; align-content: safe center; }
 .chat-start { width: 100%; max-width: 900px; margin-inline: auto; padding: 4px 0; }
 .chat-start h2 { font-size: clamp(1.1rem, 2vw, 1.65rem); margin: 5px 0; line-height: 1.25; }
 .chat-start p { color: #49627d; font-size: .84rem; }
-.example-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(190px, 100%), 1fr)); margin-top: 16px; gap: 8px; }
-.example-list button { position: relative; text-align: start; background: #f4f8fd; color: #1f4164; border: 1px solid #dde8f4; border-radius: 8px; min-height: 58px; padding: 7px 26px 7px 10px; }
+.example-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(175px, 100%), 1fr)); margin-top: 16px; gap: 8px; }
+.example-list button { position: relative; text-align: start; background: var(--surface); color: var(--navy); border: 1px solid transparent; border-radius: 8px; min-height: 58px; padding: 7px 26px 7px 10px; }
 .example-list button:hover { background: #eaf3fe; border-color: #a9c8e9; }
 .example-list strong, .example-list span { display: block; font-size: .78rem; }
 .example-list span { margin-top: 3px; color: #49627d; }
@@ -206,7 +203,7 @@ function answerTitle(answer: Answer) { return (answer.status && outcomeTitles[an
 .teacher-sources li p, .file-results details p { white-space: pre-wrap; overflow-wrap: anywhere; }
 .waiting { width: fit-content; max-width: 100%; padding: 7px 10px; border-radius: 6px; background: #eaf3fc; font-size: .82rem; color: #315a84; }
 .answer-to-verify { margin: 8px 0 0; padding: 6px 8px; background: #fcf3e4; border-radius: 6px; color: #795419; font-size: .82rem; }
-.teacher-composer { flex: none; padding: 11px clamp(12px, 2.4vw, 29px); border-top: 1px solid #dfe9f4; background: #f6f9fd; }
+.teacher-composer { flex: none; padding: 11px clamp(12px, 2.4vw, 29px); border-top: 1px solid #dfe9f4; background: var(--paper); }
 .teacher-input-row { display: grid; grid-template-columns: 42px minmax(0, 1fr) auto; gap: 7px; align-items: center; }
 .teacher-input-row input { min-width: 0; width: 100%; }
 .attach { min-height: 40px; padding: 0; border: 1px solid #bacfe6; border-radius: 7px; color: #25537c; background: #fff; font-size: 1.35rem; }
