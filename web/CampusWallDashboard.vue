@@ -20,7 +20,7 @@ function showEvidence() {
   evidence.value?.scrollIntoView({block: 'nearest'})
 }
 
-type LiveResult = WallResult & {resultId: number; updatedAt: string; sourceRunId: string; catalogId: number; method?: 'semantic' | 'legacy'}
+type LiveResult = WallResult & {resultId: number; updatedAt: string; sourceRunId: string; catalogId: number | null; method?: 'semantic' | 'legacy'}
 type LiveResponse = {
   status: string
   latestObservation: {observed_at: string; status: string; run_id: string} | null

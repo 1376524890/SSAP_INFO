@@ -1655,8 +1655,8 @@ def table_schema_graph(agent_binding=None):
 
 def wall_information_graph(agent_binding=None):
     return wall_agent_graph("info", agent_binding, "整理校园墙议题证据",
-        "按 phase 处理。posts：阅读每条脱敏正文，识别帖子主要讨论的校园公共议题。topic_hints 是前次或本次较早的议题示例；"
-        "语义相同时沿用原名称，遇到新议题可自行命名。将同主题的不同表达归在一起，不能只做关键词匹配。"
+        "按 phase 处理。posts：独立阅读每条脱敏正文，识别帖子主要讨论的校园公共议题。"
+        "为同一语义使用稳定、通用的名称；遇到新议题可自行命名。不能只做关键词匹配。"
         "每条帖子输出一次，以 rank 对应原帖。议题长度二至二十四字，使用简明的主题名称，"
         "keywords 为最多四个主题词，summary 为不超过一百一十字的一行客观摘要。"
         "正文含多个主题时选取主议题；无明确公共议题时标记为「其他讨论」。"

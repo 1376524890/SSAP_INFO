@@ -1,6 +1,9 @@
 """Validate semantic workflow outputs and build evidence batches from captured posts."""
 from collections import Counter
+from functools import lru_cache
+from hashlib import sha256
 import json
+from pathlib import Path
 from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -66,6 +69,25 @@ def batches(posts):
         size += length
     if batch:
         yield batch
+
+
+def classification_input(post):
+    return {field: post[field] for field in ("rank", "content", "excerpt", "day")}
+
+
+@lru_cache(maxsize=8)
+def classification_namespace(service_url, api_key):
+    root = Path(__file__).resolve().parent / "dify"
+    digest = sha256(json.dumps([service_url, api_key]).encode())
+    for name in ("apps/wall-information.app.yaml", "deploy/manifest.yml"):
+        digest.update(sha256((root / name).read_bytes()).digest())
+    return digest.hexdigest()
+
+
+def classification_key(namespace, post, full_content):
+    """The rank and engagement counters belong to the current observation."""
+    payload = [namespace, post["day"], full_content.strip()]
+    return sha256(json.dumps(payload, ensure_ascii=False).encode()).hexdigest()
 
 
 def tags_from(output, posts):

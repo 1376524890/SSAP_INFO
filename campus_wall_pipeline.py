@@ -27,6 +27,7 @@ BOARDS = {"today": "校友圈今日榜", "week": "校友圈本周榜"}
 SCHOOL = "全校"
 COLORS = ("#235ec7", "#087d75", "#7049aa", "#a85d1b", "#52657b")
 CLOCK = campus_store.CAMPUS_TIME
+NO_VISIBLE_TOPICS = {"summary": "本次采集没有达到展示门槛的议题，可继续观察后续榜单。", "details": {}}
 logger = logging.getLogger(__name__)
 
 
@@ -219,6 +220,40 @@ def catalog(db, row, fixed):
     return version
 
 
+def tag_posts(db, scope, batch, raw_entries, info_key, state):
+    """Reuse validated classifications and request only previously unseen content."""
+    namespace = semantic.classification_namespace(os.getenv("DIFY_CHAT_BASE_URL", ""), info_key)
+    contents = {entry["rank"]: entry["content"] for entry in raw_entries}
+    keys = {post["rank"]: semantic.classification_key(namespace, post, contents[post["rank"]])
+            for post in batch}
+    cache = dict(db.execute("""
+        SELECT cache_key,tag FROM campus_wall_post_tags
+        WHERE scope=%s AND cache_key=ANY(%s) AND expires_at>now()
+    """, (scope, list(keys.values()))).fetchall())
+    missing = [semantic.classification_input(post) for post in batch if keys[post["rank"]] not in cache]
+    if missing:
+        output, run = campus_intake.run_workflow({"phase": "posts", "posts": missing},
+                                                 api_key=info_key, schema_only=True)
+        fresh = {tag["rank"]: tag for tag in semantic.tags_from(output, missing)}
+        with db.cursor() as cursor:
+            cursor.executemany("""
+                INSERT INTO campus_wall_post_tags(scope,cache_key,tag,expires_at)
+                VALUES (%s,%s,%s,now()+interval '7 days')
+                ON CONFLICT (scope,cache_key) DO UPDATE
+                SET tag=EXCLUDED.tag,expires_at=EXCLUDED.expires_at
+            """, [(scope, keys[rank], Jsonb(tag)) for rank, tag in fresh.items()])
+        state.setdefault("information_runs", []).append(run)
+    else:
+        fresh = {}
+    state["reused_tags"] = state.get("reused_tags", 0) + len(batch) - len(missing)
+    return [fresh[rank] if rank in fresh else dict(cache[key], rank=rank) for rank, key in keys.items()]
+
+
+def publish_result(db, row, result):
+    db.execute("UPDATE campus_wall_observations SET result=%s,published_at=now() WHERE id=%s",
+               (Jsonb(result), row["id"]))
+
+
 def semantic_step(db, row, info_key, analysis_key):
     state = row["semantic_state"]
     posts = list(semantic.classify_posts(row["raw_entries"]))
@@ -235,12 +270,8 @@ def semantic_step(db, row, info_key, analysis_key):
                 ORDER BY observed_at DESC,id DESC LIMIT 1
             """, (row["scope"], row["board"], row["observed_at"], row["id"])).fetchone()
             state["prior_topics"] = list(prior[0]) if prior else []
-        names = list(Counter(tag["topic"] for tag in tags).most_common(32))
-        payload = {"phase": "posts", "board": BOARDS[row["board"]], "posts": batch,
-                   "topic_hints": list(dict.fromkeys([*state["prior_topics"], *(name for name, _ in names)]))}
-        output, run = campus_intake.run_workflow(payload, api_key=info_key, schema_only=True)
-        tags.extend(semantic.tags_from(output, batch))
-        state.setdefault("information_runs", []).append(run)
+            db.execute("DELETE FROM campus_wall_post_tags WHERE expires_at<=now()")
+        tags.extend(tag_posts(db, row["scope"], batch, row["raw_entries"], info_key, state))
     elif unmerged:
         names = dict(unmerged.most_common(40))
         previous = Counter(taxonomy.get(tag["topic"]) for tag in tags if tag["topic"] in taxonomy)
@@ -251,43 +282,43 @@ def semantic_step(db, row, info_key, analysis_key):
         state.setdefault("information_runs", []).append(run)
     elif not row["info"]:
         fixed = facts(db, row)
-        version = catalog(db, row, fixed)
+        version = catalog(db, row, fixed) if fixed["topics"] else None
         info = {"facts": fixed, "information": {"topics": list(fixed["topics"])}}
         db.execute("UPDATE campus_wall_observations SET info=%s,catalog_id=%s WHERE id=%s",
                    (Jsonb(info), version, row["id"]))
+        if not fixed["topics"]:
+            publish_result(db, row, NO_VISIBLE_TOPICS)
+    elif not row["info"]["facts"]["topics"]:
+        publish_result(db, row, NO_VISIBLE_TOPICS)
     else:
         fixed = row["info"]["facts"]
         by_rank = {tag["rank"]: tag for tag in semantic.resolved_tags(state)}
         visited = state.get("analyzed", 0)
         if visited < len(posts):
-            batch = next(semantic.batches([dict(post, **{
-                key: by_rank[post["rank"]][key] for key in ("topic", "summary", "keywords")
-            }) for post in posts[visited:]]))
-            state.setdefault("findings", {})
-            state.setdefault("evidence_batches", {})
-            topics = {post["topic"] for post in batch if post["topic"] in fixed["topics"]}
-            previous = {topic: state["findings"][topic] for topic in sorted(topics)
-                        if topic in state["findings"]}
-            payload = {"phase": "evidence", "posts": batch,
-                       "display_topics": sorted(topics), "previous": previous}
-            output, run = campus_intake.run_workflow(payload, api_key=analysis_key, schema_only=True)
-            for finding in semantic.findings_from(output, batch, topics, previous):
-                topic = finding["topic"]
-                state["findings"][topic] = finding
-                counts = state["evidence_batches"]
-                counts[topic] = counts.get(topic, 0) + 1
-            state.setdefault("analysis_runs", []).append(run)
+            enriched = (dict(post, **{field: by_rank[post["rank"]][field]
+                                      for field in ("topic", "summary", "keywords")})
+                        for post in posts[visited:])
+            batch = next(semantic.batches(enriched))
+            selected = [post for post in batch if post["topic"] in fixed["topics"]]
             state["analyzed"] = visited + len(batch)
+            if selected:
+                findings = state.setdefault("findings", {})
+                counts = state.setdefault("evidence_batches", {})
+                topics = {post["topic"] for post in selected}
+                previous = {topic: findings[topic] for topic in sorted(topics) if topic in findings}
+                payload = {"phase": "evidence", "posts": selected,
+                           "display_topics": sorted(topics), "previous": previous}
+                output, run = campus_intake.run_workflow(payload, api_key=analysis_key, schema_only=True)
+                for finding in semantic.findings_from(output, selected, topics, previous):
+                    topic = finding["topic"]
+                    findings[topic] = finding
+                    counts[topic] = counts.get(topic, 0) + 1
+                state.setdefault("analysis_runs", []).append(run)
         else:
             payload = {"phase": "report", "facts": fixed, "findings": state.get("findings", {}),
                        "evidence_batches": state.get("evidence_batches", {})}
-            if fixed["topics"]:
-                output, run = campus_intake.run_workflow(payload, api_key=analysis_key, schema_only=True)
-                result = dict(validate_result(output, fixed), run_id=run)
-            else:
-                result = {"summary": "本次采集没有达到展示门槛的议题，可继续观察后续榜单。", "details": {}}
-            db.execute("UPDATE campus_wall_observations SET result=%s,published_at=now() WHERE id=%s",
-                       (Jsonb(result), row["id"]))
+            output, run = campus_intake.run_workflow(payload, api_key=analysis_key, schema_only=True)
+            publish_result(db, row, dict(validate_result(output, fixed), run_id=run))
     db.execute("UPDATE campus_wall_observations SET semantic_state=%s,attempts=0 WHERE id=%s",
                (Jsonb(state), row["id"]))
 
@@ -302,7 +333,7 @@ def process_one(info_key, analysis_key):
                 SELECT * FROM campus_wall_observations WHERE raw_entries IS NOT NULL
                   AND status='complete' AND result IS NULL AND NOT failed
                   AND raw_entries <> '[]'::jsonb AND next_attempt<=now()
-                  AND (info IS NULL OR EXISTS (
+                  AND (info IS NULL OR info->'facts'->'topics' = '{}'::jsonb OR EXISTS (
                     SELECT 1 FROM campus_dify_index i WHERE i.version_id=campus_wall_observations.catalog_id AND i.ready
                   ))
                 ORDER BY next_attempt,id LIMIT 1
