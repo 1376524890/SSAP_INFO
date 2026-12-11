@@ -38,11 +38,13 @@ class Finding(EvidenceModel):
 
 
 def classify_posts(raw):
-    """Select one usable copy per stable ID, retaining every captured row in the archive."""
+    """Select one review-free copy per stable ID from the captured archive."""
     seen = set()
     for entry in raw:
+        if entry.get("needs_review") or entry.get("flags"):
+            continue
         text = entry["content"].strip()
-        if not text or "truncated_content" in entry.get("flags", []) or entry["external_id"] in seen:
+        if not text or entry["external_id"] in seen:
             continue
         seen.add(entry["external_id"])
         published_at = entry.get("published_at")
@@ -50,8 +52,7 @@ def classify_posts(raw):
                "excerpt": len(text) > MAX_EVIDENCE_TEXT,
                "day": published_at[:10] if published_at else entry.get("event_day"),
                "observed_counts": {name: entry.get(name) for name in
-                                   ("view_count", "like_count", "comment_count", "interaction_count")},
-               "quality_flags": entry.get("flags", [])}
+                                   ("view_count", "like_count", "comment_count", "interaction_count")}}
 
 
 def batches(posts):
