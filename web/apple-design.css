@@ -196,3 +196,203 @@ body .wall-agent a { text-decoration: underline; text-underline-offset: .15em; }
   .wall-tabs button[aria-current],
   .wall-period button[aria-pressed="true"] { color: HighlightText; background: Highlight; border: 1px solid Highlight; }
 }
+
+
+/* Higher-specificity rules keep these tokens authoritative over Vue scoped styles. */
+body .staff-shell.staff-shell .page-heading h1,
+body .sign-in.sign-in .access-content h1 {
+  font-size: clamp(var(--type-title-1), 3vw, var(--type-large-title));
+  font-weight: 600;
+  line-height: var(--line-headline);
+  letter-spacing: 0;
+}
+body .student-shell.student-shell .student-hero h1,
+body .student-shell.student-shell .conversation-bar h1 {
+  font-size: clamp(1.5rem, 4vw, var(--type-title-1));
+  font-weight: 600;
+  line-height: 1.15;
+  letter-spacing: 0;
+}
+body .student-shell.student-shell .ask-mobile .ask-welcome h2,
+body .staff-shell.staff-shell .chat-start h2 {
+  font-size: clamp(var(--type-title-1), 4vw, 3rem);
+  font-weight: 600;
+  line-height: var(--line-headline);
+  letter-spacing: 0;
+}
+body .sign-in.sign-in .brand-panel p {
+  font-size: clamp(2rem, 4vw, 3.25rem);
+  font-weight: 600;
+  line-height: 1.12;
+  letter-spacing: 0;
+}
+body .staff-shell.staff-shell .board-total strong {
+  font-size: clamp(3rem, 5vw, 4.5rem);
+  font-weight: 600;
+  line-height: 1.05;
+  letter-spacing: 0;
+  font-variant-numeric: tabular-nums;
+}
+body .staff-shell.staff-shell .wall-metric strong {
+  font-size: clamp(2.75rem, 5vw, 4rem);
+  font-weight: 600;
+  line-height: 1.05;
+  letter-spacing: 0;
+  font-variant-numeric: tabular-nums;
+}
+body .staff-shell.staff-shell .topic-focus h2,
+body .staff-shell.staff-shell .reader-heading h2 {
+  font-size: var(--type-title-2);
+  font-weight: 600;
+  line-height: 1.25;
+}
+body .staff-shell.staff-shell .review-header h2,
+body .staff-shell.staff-shell .account-panel h2,
+body .student-shell.student-shell .account-panel h2 {
+  font-size: 1.125rem;
+  font-weight: 600;
+}
+body .staff-shell.staff-shell .teacher-answer h2,
+body .staff-shell.staff-shell .file-results h2,
+body .student-shell.student-shell .ask-mobile .answer-card > h2,
+body .staff-shell.staff-shell .review-evidence h3 {
+  font-size: var(--type-body);
+  font-weight: 600;
+  line-height: 1.35;
+}
+body .staff-shell.staff-shell .submit-lede,
+body .staff-shell.staff-shell .reader-body,
+body .staff-shell.staff-shell .teacher-answer,
+body .staff-shell.staff-shell .wall-agent p {
+  font-size: 1rem;
+  line-height: var(--line-body);
+}
+body .staff-shell.staff-shell .page-description,
+body .staff-shell.staff-shell .page-scope { font-size: var(--type-subheadline); }
+body .staff-shell.staff-shell .board-total { font-size: .875rem; }
+body .staff-shell.staff-shell .board-total-context { font-size: var(--type-caption); }
+body .staff-shell.staff-shell .board-compare figcaption { font-size: .875rem; }
+body .staff-shell.staff-shell .board-bar { font-size: var(--type-footnote); }
+body .staff-shell.staff-shell .focus-label,
+body .staff-shell.staff-shell .focus-work h3,
+body .staff-shell.staff-shell .focus-facts dt { font-size: var(--type-footnote); }
+body .staff-shell.staff-shell .focus-work p,
+body .staff-shell.staff-shell .focus-note { font-size: var(--type-subheadline); }
+body .staff-shell.staff-shell .page-meta > *,
+body .staff-shell.staff-shell .board-select label,
+body .staff-shell.staff-shell .board-table-caption span,
+body .staff-shell.staff-shell .board-footer,
+body .staff-shell.staff-shell .work-section-header span,
+body .staff-shell.staff-shell .review-filter { font-size: var(--type-footnote); }
+body .staff-shell.staff-shell .account-panel p,
+body .staff-shell.staff-shell .account-panel a,
+body .staff-shell.staff-shell .account-name,
+body .staff-shell.staff-shell .account-panel dl,
+body .student-shell.student-shell .account-login,
+body .student-shell.student-shell .account-panel dl,
+body .student-shell.student-shell .account-privacy { font-size: var(--type-subheadline); }
+body .staff-shell.staff-shell .history-list-label span,
+body .staff-shell.staff-shell .history-panel li span,
+body .staff-shell.staff-shell .history-status,
+body .staff-shell.staff-shell .history-panel p,
+body .staff-shell.staff-shell .document-list span,
+body .staff-shell.staff-shell .report-index li span,
+body .staff-shell.staff-shell .review-list span,
+body .staff-shell.staff-shell .review-note span,
+body .student-shell.student-shell .account-privacy p { font-size: var(--type-caption); }
+body .staff-shell.staff-shell .chat-top p,
+body .staff-shell.staff-shell .chat-scope,
+body .staff-shell.staff-shell .example-list strong,
+body .staff-shell.staff-shell .example-list span,
+body .staff-shell.staff-shell .teacher-sources,
+body .staff-shell.staff-shell .file-results,
+body .staff-shell.staff-shell .waiting,
+body .staff-shell.staff-shell .answer-to-verify,
+body .staff-shell.staff-shell .composer-error,
+body .staff-shell.staff-shell .submit-hint,
+body .staff-shell.staff-shell .submit-note,
+body .staff-shell.staff-shell .submit-form label,
+body .staff-shell.staff-shell .submit-form legend,
+body .staff-shell.staff-shell .submit-mode-tabs button,
+body .staff-shell.staff-shell .submit-new-source summary,
+body .staff-shell.staff-shell .submit-receipt,
+body .staff-shell.staff-shell .wall-publication,
+body .staff-shell.staff-shell .wall-card header span,
+body .staff-shell.staff-shell .wall-muted,
+body .staff-shell.staff-shell .wall-foot,
+body .staff-shell.staff-shell .trend-legend button,
+body .staff-shell.staff-shell .trend-values { font-size: var(--type-footnote); }
+
+body .student-shell.student-shell .eyebrow,
+body .staff-shell.staff-shell .eyebrow { font-size: var(--type-footnote); font-weight: 600; letter-spacing: .02em; }
+body .student-shell.student-shell .student-hero .eyebrow { color: var(--accent); }
+body .staff-shell.staff-shell .trend-periods,
+body .student-shell.student-shell .compact,
+body .staff-shell.staff-shell .compact { font-size: var(--type-caption); }
+body .staff-shell.staff-shell .trend-panel .board-compare figcaption span { font-size: var(--type-caption); }
+body .staff-shell.staff-shell .review-grid .review-header .eyebrow { font-size: var(--type-caption); }
+body .staff-shell.staff-shell .teacher-chat .attachment-help,
+body .staff-shell.staff-shell .teacher-chat .composer-hint { font-size: var(--type-caption); }
+
+body .staff-shell.staff-shell .board-track i {
+  background: repeating-linear-gradient(90deg, #536148 0 2px, #849178 2px 5px);
+}
+body .staff-shell.staff-shell .board-bar.is-current .board-track i {
+  background: repeating-linear-gradient(90deg, #314124 0 2px, #657c4b 2px 5px);
+}
+
+/* Touch-sized controls remain usable even when a component has local sizing rules. */
+body .staff-shell.staff-shell :is(button, summary, select, input:not([type="checkbox"]), textarea),
+body .student-shell.student-shell :is(button, summary, select, input:not([type="checkbox"]), textarea),
+body .sign-in.sign-in :is(button, input) { min-height: 44px; }
+
+body .staff-shell.staff-shell .staff-navigation a,
+body .staff-shell.staff-shell .teacher-account summary,
+body .staff-shell.staff-shell .account-actions button,
+body .staff-shell.staff-shell .board-select select,
+body .staff-shell.staff-shell .focus-action,
+body .staff-shell.staff-shell .board-topic,
+body .staff-shell.staff-shell .document-filter-row button,
+body .staff-shell.staff-shell .material-back,
+body .staff-shell.staff-shell .wall-tabs button,
+body .staff-shell.staff-shell .wall-period button,
+body .staff-shell.staff-shell .wall-filters select,
+body .staff-shell.staff-shell .wall-actions .button,
+body .staff-shell.staff-shell .word,
+body .staff-shell.staff-shell .wall-bars button,
+body .staff-shell.staff-shell .wall-agent .link-button,
+body .staff-shell.staff-shell .chat-scope summary,
+body .staff-shell.staff-shell .attach,
+body .staff-shell.staff-shell .trend-legend button,
+body .staff-shell.staff-shell .review-header .button,
+body .staff-shell.staff-shell .review-grid > section > .button,
+body .staff-shell.staff-shell .review-list button,
+body .staff-shell.staff-shell .review-decisions label,
+body .staff-shell.staff-shell .submit-form :is(input, select, textarea),
+body .staff-shell.staff-shell .submit-mode-tabs button,
+body .staff-shell.staff-shell .history-panel .new-conversation,
+body .staff-shell.staff-shell .mobile-history,
+body .staff-shell.staff-shell .close-history,
+body .staff-shell.staff-shell .history-panel li button,
+body .staff-shell.staff-shell .document-list button,
+body .staff-shell.staff-shell .report-index li button,
+body .staff-shell.staff-shell .button,
+body .staff-shell.staff-shell .link-button,
+body .staff-shell.staff-shell .source-link,
+body .student-shell.student-shell .student-account summary,
+body .student-shell.student-shell .student-top .account-panel .link-button,
+body .student-shell.student-shell .ask-welcome .chip,
+body .student-shell.student-shell .student-history .link-button,
+body .student-shell.student-shell .button,
+body .student-shell.student-shell .link-button,
+body .sign-in.sign-in .reveal-button { min-height: 44px; }
+
+body .staff-shell.staff-shell .icon-control,
+body .staff-shell.staff-shell .attach,
+body .staff-shell.staff-shell .close-history,
+body .student-shell.student-shell .icon-control,
+body .student-shell.student-shell .attach { min-width: 44px; min-height: 44px; }
+
+body .reader-body a,
+body .teacher-answer a,
+body .wall-agent a { text-decoration: underline; text-underline-offset: .15em; }
