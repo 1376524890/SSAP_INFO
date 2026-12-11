@@ -60,6 +60,9 @@
 - 改了 `build_graphs.py` 之后**必须重新渲染 DSL**：`cd dify/apps && python3 render_dsl.py`，否则 `.app.yaml` 和图脱节。
 
 - `.env` 由 `compose.yaml` 的 `${VAR:-}` 读取；**改 `.env` 后必须重建容器**才生效，热重启不够。带 `DIFY_DEPLOY_CONFIG` 时用 `./start.sh`（它会按新配置重建 app）。
+- **镜像构建的 apt 源**：`APT_MIRROR`（同 `PIP_INDEX_URL`，写在 `.env`，`compose.yaml` 传给 Dockerfile，默认 `deb.debian.org`）。tesseract 那 34.7 MB 从 Debian 官方源只有 ~19 kB/s，**1833 秒**（2026-12-10 实测）；设为 `mirrors.tuna.tsinghua.edu.cn` 后整层 61 秒（下载本身 3 秒，其余是语言包解压）。服务器 `.env` 已设。
+- **`./start.sh` 在 `Container ssap_info-app-1 Starting` 处报 `failed to set up container networking: Address already in use`**：`172.31.250.17` 当时并没有被任何容器占用，是 host 上 `warp-svc` 在网桥上残留的邻居表项撞上了固定 IP 的分配，属偶发（2026-12-11 连续两次，手工 `docker start ssap_info-app-1` 立即成功）。处理：`docker start` 该容器，再手工补跑冒烟（`exec app python scripts/register_fixtures.py --student-smoke` + 一次 `/api/questions`）。
+- **`scripts/register_fixtures.py` 的合成资料日期已固定为 `date(2026, 11, 9)`**（此前是 `date.today() - 30`）。`stage()` 逐字段比对已存在的 v1，日期每天漂移会让**任何非登记当天的 `./start.sh`** 在冒烟处报 `同一版本的内容已变化`（2026-12-10 踩到）。
 - **镜像构建的 pip 源**：`PIP_INDEX_URL`（写在 `.env`，默认 PyPI，`compose.yaml` 传给 Dockerfile）。这台机器直连 PyPI 很慢：Pillow 的索引页 1.9 MB 要 43 秒，`requirements.txt` 一变、pip 层缓存失效，构建就以 `No matching distribution found for Pillow` 失败（2026-12-09 实测，262 秒后失败）；7897 代理更慢。设为 `https://pypi.tuna.tsinghua.edu.cn/simple` 后同一层 20 秒装完（同日实测）。Docker 构建内部无法从外部注入 pip 配置，所以只能走构建参数。
 - **不要在正式的 app 容器里跑 `tests/python`**：其中的数据库用例直接写 `DATABASE_URL` 指向的库，靠 CI 用一次性数据库兜底。2026-12-09 在正式容器里跑过一次：数据行随事务回滚了，但 `accounts`、`campus_versions` 的自增序列被占用（跳号，无害）。要本地跑就指向一次性数据库。
 - `DIFY_CHAT_BASE_URL` 有值但 `DIFY_*_CHAT_KEY` 为空 → 启动直接报错（设计如此）。CI 故意不配置。
@@ -114,3 +117,16 @@ with identity.connect() as db:
   - `api` 的入口脚本先跑数据库迁移，约 70 秒后才开始监听，而健康检查的宽限期只有 30 秒，所以 `--wait` 可能报一次 unhealthy，等下一个检查周期即恢复（2026-12-09 实测）。
 - 打上后实测（2026-12-10）：教师提交一份改版资料，工单的运行记录显示「轮次数 3 · 模型调用 3 次 · 18.3 秒」，打补丁前这几项是「未报告」。**未验证**：真实运行达到轮次上限或超时的路径。
 - PR #19 自带测试的两处环境敏感问题（CI 里不显现）：`tests/python/test_material_version_governance.py` 的两个数据库用例在 `SSAP_STUDENT_DEPLOYMENT=1` 时失败（用例构造的 `Knowledge` 没有知识库映射）；`tests/teacher-review-live.spec.cjs` 的第二个用例假设发布是瞬时的，真实环境里要等索引校验（约 15 秒）。
+- **在真实环境（配了 `DIFY_KNOWLEDGE_*`）跑 `tests/python` 会有 3 个数据库用例失败**，同理：`campus_operations.publish()` 在有知识库配置时走 `queue_index()` 异步索引，版本不会立刻变 `published`，而用例假设同步生效。涉及 `test_table_ingestion`、`test_campus_analysis`、`test_wall_pipeline` 各一个（2026-12-11 实测：在无 Dify 配置的一次性容器里 6/6 通过）。判断依据是「CI 绿、真实环境红、且失败点是发布状态」，不是产品缺陷。
+- `tests/demo.spec.cjs` 的 `beforeAll` 用 `register-source` 无条件插入 `project-ci`，**对已有数据库不幂等**：第二次在同一库上跑会 `duplicate key violates unique constraint "campus_sources_pkey"`，整个文件失败在钩子上。CI 用一次性库所以从不触发。要重跑就清掉该行，或用一次性库。
+- `tests/teacher-chat.spec.cjs` 的「周报与趋势」用例断言一个瞬时加载提示，偶发失败（CLAUDE.md 2026-12-09 已记）；「教师附件上传…」用例要等真实 Dify 回答，首跑也可能偶发，单独重跑即过（2026-12-11 实测）。
+
+## 8. 校园墙链路（2026-12-11 实测跑通）
+
+采集端是独立 systemd 用户服务 `~/apps/wechat/campuswall`（`campuswallctl status|run|health`），不进 Compose。平台侧三步：`POST /api/intake/campus-wall/observations` 落库 → 后台循环 `campus_wall_pipeline.process_one` 调 Dify「信息整理」写目录 → 调「态势研判」写 `result` → `/api/staff/campus-wall/dashboard` 展示。实测两个榜单各 150 条，从采集结束到研判结果落库约 1 分钟。
+
+- **平台凭据 `CAMPUS_WALL_TOKENS` 是 `token:范围` 格式**（如 `xxx:全校`），与采集端 `config/campuswall.toml` 的 `token`/`scope` 必须对上。2026-12-11 前两处都是空的，采集成功但上报全 401；现已生成并写入两处。**它不在 `./start.sh` 的自动配置里**，换环境要手工配。
+- 改了 `.env` 里的 `CAMPUS_WALL_TOKENS` 必须重建 app 容器才生效。
+- 采集「榜单没有帖子列表」的根因是打开小程序前没有 AT-SPI 客户端注册（Chromium 只在有读屏客户端时才发布页面树）；修法是在 `runner.py` 开采集前先触发 `self.wechat.bus`。**该修复截至 2026-12-11 仍是 `~/SSAP_INFO` 工作区里另一会话的未提交改动**，但已同步到运行目录（`install.sh` 用 rsync），实测有效。
+- **议题分类是接收时的关键词匹配，不是 Dify 做的**：`campus_store.TOPICS` 只有 16 个词，且是按平台资料类别（实习证明/就业签约/学院活动/政策与办事）设计的。真实校友圈内容（考研、考试、食堂、宿舍、情绪）几乎不命中：实测 300 条里 296 条进「其他议题」，`实习` 出现 25 次但因不是「实习证明」不命中。看板因此只有一个议题。这是**议题口径的产品问题**，不是链路故障；调整 `TOPICS` 需同步评估 `MIN_EVENTS=10` 的展示门槛。
+- 旧的 `/api/staff/campus-wall`（议题看板，按周聚合）与新的 `/api/staff/campus-wall/dashboard`（校园议题观察）是两套数据：前者的周期全部 `missing`，因为采集端按新契约上报，不填旧表。
