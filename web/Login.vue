@@ -100,9 +100,9 @@ async function submit() {
 .password-field input { padding-inline-end: 68px; }
 .reveal-button { position: absolute; inset: 3px 3px 3px auto; min-width: 55px; border: 0; border-radius: 7px; background: transparent; color: #345f87; font-size: 13px; font-weight: 650; }
 .reveal-button:hover { background: #e9f0f7; }
-.access-button { display: flex; align-items: center; justify-content: center; gap: 9px; width: 100%; min-height: 48px; margin-top: 20px; border: 1px solid #1b4e8a; border-radius: 10px; color: #fff; background: #1b4e8a; font-weight: 700; letter-spacing: .1em; }
-.access-button:hover:not(:disabled) { background: #143d6e; }
-.access-button:disabled { opacity: 1; background: #365b7d; cursor: wait; }
+.access-button { display: flex; align-items: center; justify-content: center; gap: 9px; width: 100%; min-height: 48px; margin-top: 20px; border: 1px solid var(--navy); border-radius: 10px; color: var(--paper); background: var(--navy); font-weight: 700; letter-spacing: .1em; }
+.access-button:hover:not(:disabled) { background: var(--blue); }
+.access-button:disabled { opacity: 1; background: #49574d; cursor: wait; }
 .access-form :is(input, button):focus-visible { outline: 2px solid #237597; outline-offset: 2px; }
 .access-spinner { width: 13px; height: 13px; border: 2px solid #ffffff66; border-top-color: white; border-radius: 50%; animation: access-spin .8s linear infinite; }
 @keyframes access-spin { to { transform: rotate(360deg); } }

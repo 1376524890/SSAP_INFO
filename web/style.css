@@ -1,16 +1,18 @@
 :root {
-  font-family: "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  font-family: Inter, system-ui, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
   color: var(--navy);
   background: var(--surface);
   font-synthesis: none;
-  --navy: #17263b;
-  --blue: #245e9a;
-  --muted: #516477;
-  --border: #dce4ed;
-  --surface: #f4f6f9;
+  --navy: #202823;
+  --blue: #315b45;
+  --muted: #526057;
+  --border: #e0e5df;
+  --surface: #f5f6f3;
   --paper: #fff;
-  --tint: #edf3fa;
-  --panel-shadow: 0 8px 24px #172c460e;
+  --tint: #edf2e9;
+  --accent: #cbe698;
+  --insight: #eef4e3;
+  --panel-shadow: 0 8px 24px #2028230d;
 }
 * { box-sizing: border-box; }
 body { margin: 0; min-width: 300px; }
@@ -23,7 +25,7 @@ a { color: var(--blue); text-decoration: none; }
 a:hover { text-decoration: underline; }
 button, input, select { font: inherit; }
 button, select { cursor: pointer; }
-:focus-visible { outline: 3px solid #1e73d1; outline-offset: 2px; }
+:focus-visible { outline: 3px solid #48744e; outline-offset: 2px; }
 input:not([type="checkbox"]), select {
   min-width: 0; border: 1px solid var(--border); background: white; color: inherit;
   border-radius: 8px; padding: .65rem .8rem; min-height: 42px;
@@ -39,7 +41,7 @@ button:disabled { opacity: .65; cursor: wait; }
   background: var(--blue); border: 1px solid var(--blue); border-radius: 8px;
   padding: .65rem .85rem; min-height: 41px; font-size: .9rem; font-weight: 650;
 }
-.button:hover { text-decoration: none; background: #124886; }
+.button:hover { text-decoration: none; background: #274936; }
 .button.secondary { color: var(--blue); background: white; border-color: var(--border); }
 .button.secondary:hover { background: var(--tint); }
 .button.full { width: 100%; }
@@ -123,10 +125,10 @@ dd { margin: 0; }
 .eyebrow { font-size: .73rem; font-weight: 750; letter-spacing: .12em; color: #486785; }
 .brand-mark {
   display: inline-grid; place-items: center; width: 34px; height: 34px; flex: none;
-  border-radius: 9px; color: var(--paper); background: var(--blue);
+  border-radius: 9px; color: var(--navy); background: var(--accent);
 }
 .brand-mark .ui-icon { width: 18px; height: 18px; }
-.card { border-radius: 15px; padding: 18px; }
+.card { border-radius: 17px; padding: 18px; }
 .button { border-radius: 10px; min-height: 44px; }
 .chip { border-radius: 100vw; }
 .student-shell { max-width: 580px; background: #f5f8fc; }

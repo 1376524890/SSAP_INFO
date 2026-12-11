@@ -196,7 +196,7 @@ async function send() {
 .student-attachments li { display: flex; gap: 8px; flex-wrap: wrap; overflow-wrap: anywhere; }
 .ask-mobile { min-width: 0; }
 .ask-mobile .ask-welcome { border: 0; padding: clamp(16px, 3vw, 32px); background: transparent; gap: 8px; }
-.ask-mobile .ask-welcome h2 { color: var(--navy); font-size: clamp(1.65rem, 3vw, 2.35rem); letter-spacing: -.025em; }
+.ask-mobile .ask-welcome h2 { color: var(--navy); font-size: clamp(1.8rem, 3.6vw, 3.1rem); letter-spacing: -.045em; }
 .ask-mobile .ask-welcome p { color: var(--muted); font-size: .9rem; }
 .ask-mobile .ask-welcome .chips { gap: 7px; margin-top: 4px; }
 .ask-mobile .ask-welcome .chip { color: #254d77; background: var(--surface); border: 1px solid transparent; border-radius: 7px; }
@@ -221,9 +221,13 @@ async function send() {
   .ask-mobile .welcome-state { flex: 0 1 auto; }
   .ask-mobile:has(.welcome-state) .ask-form { margin-block: 16px auto; }
 }
-.ask-mobile .input-row input { border-color: #d1dfed; min-width: 0; }
-.ask-mobile .input-row .button { min-width: 66px; background: #1c4c80; }
-.ask-mobile .input-row .button:hover:not(:disabled) { background: #153c65; }
-.ask-mobile .input-row .attach { width: 44px; min-width: 44px; padding: 0; background: #eef5fd; color: #204d7d; border: 1px solid #c4d9ef; font-size: 1.2rem; }
-.ask-mobile .input-row .attach:hover:not(:disabled) { background: #dfeefc; }
+.ask-mobile .input-row {
+  gap: 6px; padding: 6px; border-radius: 13px; background: var(--navy); color: var(--paper);
+}
+.ask-mobile .input-row input { min-width: 0; color: inherit; background: transparent; border-color: transparent; }
+.ask-mobile .input-row input::placeholder { color: #d1d7cf; }
+.ask-mobile .input-row .button { min-width: 62px; background: var(--accent); border-color: transparent; color: var(--navy); }
+.ask-mobile .input-row .button:hover:not(:disabled) { background: #d9efb2; }
+.ask-mobile .input-row .attach { width: 40px; min-width: 40px; padding: 0; background: #39433b; color: var(--paper); font-size: 1.2rem; }
+.ask-mobile .input-row .attach:hover:not(:disabled) { background: #4b584d; }
 </style>

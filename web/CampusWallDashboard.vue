@@ -69,6 +69,7 @@ const topicOptions = computed(() => data.value?.topics ?? [])
 const composition = computed(() => data.value?.composition ?? [])
 const hasTrend = computed(() => data.value?.trend.some(series => series.values.filter(value => value !== null).length > 1))
 const hasRankTrend = computed(() => data.value?.detail.ranks.some(series => series.values.filter(value => value !== null).length > 1))
+const displayedCount = computed(() => composition.value.reduce((total, row) => total + row.count, 0))
 const maxCount = computed(() => Math.max(1, ...composition.value.map(row => row.count)))
 
 function resetFocus() { topic.value = '' }
@@ -161,11 +162,13 @@ function switchDemo() {
 
       <div v-if="view === 'overview'" class="wall-grid wall-overview" :class="{'wall-snapshot': !hasTrend}" :aria-busy="busy">
         <section v-if="hasTrend" class="card wall-card wall-trend" aria-labelledby="wall-trend-title">
-          <header><h2 id="wall-trend-title">议题上榜趋势</h2><span>去重上榜条目</span></header>
+          <header><h2 id="wall-trend-title">议题上榜趋势</h2></header>
+          <p v-if="composition.length" class="wall-metric"><strong>{{ displayedCount }}</strong><span>当前筛选的去重上榜条目</span></p>
           <WallChart :labels="data.labels" :series="data.trend" label="议题上榜趋势" />
         </section>
         <section :class="['card', 'wall-card', hasTrend ? 'wall-composition' : 'wall-trend']" aria-labelledby="wall-composition-title">
-          <header><h2 id="wall-composition-title">{{ hasTrend ? '主题构成' : '本次榜单议题' }}</h2><span>去重上榜条目</span></header>
+          <header><h2 id="wall-composition-title">{{ hasTrend ? '主题构成' : '本次榜单议题' }}</h2><span v-if="hasTrend">去重上榜条目</span></header>
+          <p v-if="!hasTrend && composition.length" class="wall-metric"><strong>{{ displayedCount }}</strong><span>当前筛选的去重上榜条目</span></p>
           <ul v-if="composition.length" class="wall-bars">
             <li v-for="row in composition" :key="row.id">
               <button type="button" :aria-pressed="topic === row.id" @click="selectTopic(topic === row.id ? '' : row.id)">{{ row.label }}</button>
@@ -223,20 +226,20 @@ function switchDemo() {
 </template>
 
 <style scoped>
-.wall{display:grid;gap:14px;min-width:0;color:#172b48}
+.wall{display:grid;gap:14px;min-width:0;color:var(--navy)}
 .wall-tabs{display:flex;gap:24px;border-bottom:1px solid #dbe5f0}
 .wall-tabs button{background:none;border:0;border-bottom:3px solid transparent;color:#506680;padding:8px 10px 11px;font:inherit;font-weight:650;cursor:pointer}
-.wall-tabs button[aria-current]{color:#1959be;border-color:#2467d5}
+.wall-tabs button[aria-current]{color:var(--navy);border-color:var(--blue)}
 .wall-toolbar,.wall-filters,.wall-source,.wall-card header{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .wall-toolbar,.wall-card header{justify-content:space-between}
-.wall-filters select,.wall-period{border:1px solid #cfdbeb;border-radius:8px;background:white;color:#172b48;font:inherit}
+.wall-filters select,.wall-period{border:1px solid #cfdbeb;border-radius:8px;background:white;color:var(--navy);font:inherit}
 .wall-filters select{padding:7px 26px 7px 10px;min-height:36px;max-width:100%}
 .wall-period{display:inline-flex;width:fit-content}
 .wall-period button{border:0;background:none;padding:7px 13px;color:#304969;font:inherit;cursor:pointer;border-radius:7px}
 .wall-period button[aria-pressed="true"]{background:var(--tint);color:var(--blue);font-weight:650}
 .wall-source,.wall-card header span,.wall-muted,.wall-foot{font-size:.84rem;color:#506783}
-.wall-tag{display:inline-flex;border-radius:5px;background:#e5efff;color:#174780;font-size:.79rem;padding:3px 7px;font-weight:650}
-.wall-grid{display:grid;grid-template-columns:minmax(0,1.72fr) minmax(0,1fr);gap:14px;align-items:start}
+.wall-tag{display:inline-flex;border-radius:5px;background:var(--insight);color:var(--blue);font-size:.79rem;padding:3px 7px;font-weight:650}
+.wall-grid{display:grid;grid-template-columns:minmax(0,2.25fr) minmax(0,1fr);gap:16px;align-items:start}
 .wall-overview{grid-template-areas:"trend analysis" "composition keywords"}
 .wall-trend{grid-area:trend}
 .wall-snapshot{grid-template-areas:"trend analysis" "keywords analysis"}
@@ -246,7 +249,9 @@ function switchDemo() {
 .wall-card,.wall-empty{padding:16px 18px;min-width:0}
 .wall-card h2:focus,.wall-evidence-details:focus{outline:2px solid #3672c6;outline-offset:3px}
 .wall-card h2,.wall-evidence-details{scroll-margin-top:82px}
-.wall-card h2{font-size:1.04rem;margin:0;color:#172b48}
+.wall-metric{display:flex;flex-wrap:wrap;align-items:baseline;gap:3px 10px;margin:8px 0 12px;color:var(--muted);font-size:.8rem}
+.wall-metric strong{font-size:clamp(2.3rem,4vw,3.65rem);line-height:1;font-weight:650;letter-spacing:-.055em;font-variant-numeric:tabular-nums;color:var(--navy)}
+.wall-card h2{font-size:1.04rem;margin:0;color:var(--navy)}
 .wall-empty h2{font-size:1.08rem;margin:10px 0 3px}
 .wall-empty p{color:#506783;margin:6px 0 15px}
 .wall-card header{min-height:26px;margin-bottom:7px}
@@ -260,15 +265,15 @@ function switchDemo() {
 .wall-bar{height:10px;background:#e9eff7;border-radius:4px;overflow:hidden}
 .wall-bar i{display:block;height:100%;border-radius:4px}
 .wall-bars strong{font-variant-numeric:tabular-nums;text-align:right}
-.wall-agent{background:var(--tint);border-color:var(--border);border-left:3px solid #7499bd}
-.wall-agent p{color:#203a58;line-height:1.65;margin:7px 0 10px;overflow-wrap:anywhere}
+.wall-agent{background:var(--insight);border-color:#dde7ce}
+.wall-agent p{color:var(--navy);line-height:1.75;margin:7px 0 10px;overflow-wrap:anywhere}
 .wall-agent .wall-analysis{font-size:1rem;line-height:1.9}
 .wall-detail-main{display:grid;gap:14px;min-width:0}
 .wall-table{overflow:auto}
 .wall-table table{width:100%;border-collapse:collapse;text-align:left;font-size:.9rem}
 .wall-table th,.wall-table td{padding:8px;border-bottom:1px solid #e3ebf4}
 .wall-table th{background:#f2f6fc}
-.wall-notice{margin:0;background:#eaf0f7;color:#304965;border-radius:7px;padding:8px 12px;font-size:.85rem}
+.wall-notice{margin:0;background:var(--surface);color:var(--muted);border-radius:7px;padding:8px 12px;font-size:.85rem}
 .wall-sample{margin:0;padding-inline:3px}
 .wall-foot{margin:0}
 @media(max-width:1050px){.wall-grid{grid-template-columns:1fr}.wall-overview{grid-template-areas:"trend" "analysis" "composition" "keywords"}.wall-snapshot{grid-template-areas:"trend" "analysis" "keywords"}}
