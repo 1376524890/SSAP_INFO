@@ -127,6 +127,6 @@ with identity.connect() as db:
 
 - **平台凭据 `CAMPUS_WALL_TOKENS` 是 `token:范围` 格式**（如 `xxx:全校`），与采集端 `config/campuswall.toml` 的 `token`/`scope` 必须对上。2026-12-11 前两处都是空的，采集成功但上报全 401；现已生成并写入两处。**它不在 `./start.sh` 的自动配置里**，换环境要手工配。
 - 改了 `.env` 里的 `CAMPUS_WALL_TOKENS` 必须重建 app 容器才生效。
-- 采集「榜单没有帖子列表」的根因是打开小程序前没有 AT-SPI 客户端注册（Chromium 只在有读屏客户端时才发布页面树）；修法是在 `runner.py` 开采集前先触发 `self.wechat.bus`。**该修复截至 2026-12-11 仍是 `~/SSAP_INFO` 工作区里另一会话的未提交改动**，但已同步到运行目录（`install.sh` 用 rsync），实测有效。
+- 采集「榜单没有帖子列表」的根因是打开小程序前没有 AT-SPI 客户端注册（Chromium 只在有读屏客户端时才发布页面树）；修法是在 `runner.py` 开采集前先触发 `self.wechat.bus`（PR #27）。2026-12-11 之前它以未提交改动的形式留在 `~/SSAP_INFO` 工作区、并经 `install.sh` 同步到了运行目录，实测有效（续作后两榜各 150 条）。
 - **议题分类是接收时的关键词匹配，不是 Dify 做的**：`campus_store.TOPICS` 只有 16 个词，且是按平台资料类别（实习证明/就业签约/学院活动/政策与办事）设计的。真实校友圈内容（考研、考试、食堂、宿舍、情绪）几乎不命中：实测 300 条里 296 条进「其他议题」，`实习` 出现 25 次但因不是「实习证明」不命中。看板因此只有一个议题。这是**议题口径的产品问题**，不是链路故障；调整 `TOPICS` 需同步评估 `MIN_EVENTS=10` 的展示门槛。
 - 旧的 `/api/staff/campus-wall`（议题看板，按周聚合）与新的 `/api/staff/campus-wall/dashboard`（校园议题观察）是两套数据：前者的周期全部 `missing`，因为采集端按新契约上报，不填旧表。
