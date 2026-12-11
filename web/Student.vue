@@ -55,19 +55,19 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', dismissAccount
 <style scoped>
 .student-conversation { max-width: none; background: var(--paper); }
 .student-conversation .student-content { display: flex; flex-direction: column; width: 100%; max-width: none; padding: 0; min-height: 0; }
-.student-top { position: relative; z-index: 10; flex: none; }
+.student-top { position: sticky; top: 0; z-index: 10; flex: none; min-height: 72px; padding-inline: var(--gutter); background: var(--paper); }
 .student-account { margin-left: auto; position: relative; min-width: 0; }
-.student-account summary { min-height: 40px; padding: 3px 9px; display: flex; align-items: center; gap: 7px; list-style: none; cursor: pointer; border: 1px solid transparent; border-radius: 9px; color: var(--navy); background: var(--paper); }
+.student-account summary { min-height: 40px; padding: 3px 9px; display: flex; align-items: center; gap: 7px; list-style: none; cursor: pointer; border: 1px solid var(--border); border-radius: 24px; color: var(--navy); background: var(--paper); }
 .student-account summary::-webkit-details-marker { display: none; }
-.student-account summary:hover { background: #eaf2fa; }
-.account-avatar { width: 25px; height: 25px; display: grid; place-content: center; border-radius: 50%; background: #dcecff; color: #214b7c; font-weight: 750; }
+.student-account summary:hover { background: var(--surface); }
+.account-avatar { width: 25px; height: 25px; display: grid; place-content: center; border-radius: 50%; background: var(--accent); color: var(--navy); font-weight: 750; }
 .account-login { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: min(200px, 44vw); font-size: .83rem; }
-.account-panel { position: absolute; top: calc(100% + 8px); right: 0; width: min(294px, calc(100vw - 36px)); border: 1px solid #d4e2f1; background: #fff; border-radius: 12px; padding: 14px; box-shadow: 0 12px 32px #18375424; color: #193852; }
+.account-panel { position: absolute; top: calc(100% + 8px); right: 0; width: min(294px, calc(100vw - 36px)); border: 1px solid var(--border); background: #fff; border-radius: 12px; padding: 14px; box-shadow: 0 12px 32px #18375424; color: var(--blue); }
 .account-panel h2 { font-size: 1rem; margin: 0 0 9px; }
 .account-panel dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; font-size: .83rem; margin: 0 0 11px; }
-.account-panel dt, .account-privacy p { color: #516984; }
+.account-panel dt, .account-privacy p { color: var(--muted); }
 .account-panel dd { margin: 0; overflow-wrap: anywhere; }
-.account-privacy { padding: 11px 0; border-block: 1px solid #e4ebf4; font-size: .82rem; }
+.account-privacy { padding: 11px 0; border-block: 1px solid var(--surface); font-size: .82rem; }
 .account-privacy label { display: flex; align-items: flex-start; gap: 6px; cursor: pointer; }
 .account-privacy input { flex: none; margin-top: 3px; }
 .account-privacy p { font-size: .76rem; margin: 4px 0 0; }

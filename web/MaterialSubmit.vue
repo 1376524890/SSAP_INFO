@@ -230,28 +230,28 @@ onBeforeUnmount(() => controller.abort())
 
 <style scoped>
 .submit-panel { display: grid; gap: 12px; }
-.submit-lede { margin: 0; color: #52697e; font-size: .9rem; line-height: 1.65; }
+.submit-lede { margin: 0; color: var(--muted); font-size: .9rem; line-height: 1.65; }
 .submit-note { margin: 0; padding: 9px 12px; border-radius: 7px; background: #fff7ed; color: #9a3412; font-size: .85rem; }
 .submit-form { display: grid; gap: 14px; max-width: 640px; }
-.submit-form label { display: grid; gap: 6px; font-size: .85rem; color: #1e354e; font-weight: 600; }
+.submit-form label { display: grid; gap: 6px; font-size: .85rem; color: var(--blue); font-weight: 600; }
 .submit-form select, .submit-form input:not([type="file"]), .submit-form textarea {
-  min-height: 38px; border: 1px solid #cbd8e6; border-radius: 7px; padding: 6px 10px; font: inherit; background: #fff; }
+  min-height: 38px; border: 1px solid var(--border); border-radius: 7px; padding: 6px 10px; font: inherit; background: #fff; }
 .submit-form textarea { font-weight: 400; line-height: 1.6; resize: vertical; }
 .submit-form input[type="file"] { font: inherit; font-weight: 400; }
 .submit-form fieldset { display: grid; gap: 10px; margin: 0; padding: 0; border: 0; }
-.submit-form legend { margin-bottom: 2px; padding: 0; font-size: .85rem; color: #1e354e; font-weight: 600; }
+.submit-form legend { margin-bottom: 2px; padding: 0; font-size: .85rem; color: var(--blue); font-weight: 600; }
 .submit-mode-tabs { display: flex; gap: 8px; flex-wrap: wrap; }
-.submit-mode-tabs button { min-height: 34px; padding: 5px 14px; border: 1px solid #cbd8e6; border-radius: 7px;
-  background: #fff; color: #234160; font: inherit; font-size: .85rem; cursor: pointer; }
+.submit-mode-tabs button { min-height: 34px; padding: 5px 14px; border: 1px solid var(--border); border-radius: 7px;
+  background: #fff; color: var(--blue); font: inherit; font-size: .85rem; cursor: pointer; }
 .submit-mode-tabs button[aria-pressed="true"] { background: var(--tint); border-color: var(--border); color: var(--blue); font-weight: 650; }
-.submit-hint { margin: 0; color: #52697e; font-size: .8rem; line-height: 1.6; }
-.submit-optional { font-weight: 400; color: #52697e; }
-.submit-new-source { border: 1px solid #e6eef7; border-radius: 8px; background: #f8fafd; padding: 10px 12px; }
-.submit-new-source summary { cursor: pointer; font-size: .85rem; color: #1556af; font-weight: 600; }
+.submit-hint { margin: 0; color: var(--muted); font-size: .8rem; line-height: 1.6; }
+.submit-optional { font-weight: 400; color: var(--muted); }
+.submit-new-source { border: 1px solid var(--surface); border-radius: 8px; background: #f8fafd; padding: 10px 12px; }
+.submit-new-source summary { cursor: pointer; font-size: .85rem; color: var(--blue); font-weight: 600; }
 .submit-source-fields { display: grid; gap: 10px; margin-top: 12px; }
 .submit-form .button { justify-self: start; }
-.submit-receipt { display: flex; gap: 10px; padding: 12px; border: 1px solid #bfdbfe; border-radius: 8px;
-  background: #eff6ff; font-size: .85rem; }
+.submit-receipt { display: flex; gap: 10px; padding: 12px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--surface); font-size: .85rem; }
 .submit-receipt p { margin: 0 0 4px; }
 .submit-receipt p:last-child { margin-bottom: 0; }
 </style>

@@ -85,32 +85,32 @@ async function logout() {
 <style scoped>
 .portal-boot {
   min-height: 100vh; min-height: 100dvh; display: grid; place-items: center;
-  padding: 24px; color: #183451;
-  background: radial-gradient(ellipse at 68% 20%, #dcecff 0%, transparent 56%), #f0f5fa;
+  padding: 24px; color: var(--blue);
+  background: radial-gradient(ellipse at 68% 20%, var(--border) 0%, transparent 56%), #f0f5fa;
 }
 .portal-card {
   width: min(100%, 356px); padding: 32px 24px 29px; text-align: center;
-  border: 1px solid #d6e4f1; border-radius: 20px; background: #fffffff2;
+  border: 1px solid var(--border); border-radius: 20px; background: #fffffff2;
   box-shadow: 0 16px 48px #173c6520;
 }
 .portal-emblem {
   display: grid; place-items: center; width: 48px; height: 48px; margin: 0 auto 13px;
-  border-radius: 13px; background: #173b66; color: #e7f2ff;
+  border-radius: 13px; background: var(--blue); color: var(--surface);
   box-shadow: 0 7px 16px #234b7840;
 }
 .portal-emblem :deep(svg) { width: 25px; height: 25px; }
 .portal-brand { font-size: 1.16rem; font-weight: 750; letter-spacing: .04em; }
-.portal-status { margin-top: 5px; color: #4c6783; font-size: .87rem; }
-.portal-note { font-size: .8rem; color: #4c6783; }
+.portal-status { margin-top: 5px; color: var(--muted); font-size: .87rem; }
+.portal-note { font-size: .8rem; color: var(--muted); }
 .portal-retry { margin-top: 14px; }
 .portal-track, .portal-route-progress {
-  overflow: hidden; background: #dbe8f5;
+  overflow: hidden; background: var(--border);
 }
 .portal-track { width: min(100%, 148px); height: 4px; margin: 18px auto 0; border-radius: 99px; }
 .portal-route-progress { position: fixed; inset: 0 0 auto; height: 3px; z-index: 1000; pointer-events: none; }
 .portal-track > span, .portal-route-progress > span:last-child {
   display: block; height: 100%; width: 42%; border-radius: inherit;
-  background: linear-gradient(90deg, #1d68b9, #54a9e2);
+  background: linear-gradient(90deg, var(--blue), var(--muted));
   animation: portal-progress 1.25s ease-in-out infinite;
 }
 @keyframes portal-progress { from { transform: translateX(-105%); } to { transform: translateX(345%); } }

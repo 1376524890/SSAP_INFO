@@ -34,7 +34,6 @@ function dismissAccount(event: PointerEvent) {
 const wallClock = ref(new Date())
 const clockZone = {timeZone: 'Asia/Shanghai'}
 const beijingTime = new Intl.DateTimeFormat('zh-CN', {...clockZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23'})
-const beijingDate = new Intl.DateTimeFormat('zh-CN', {...clockZone, month: 'long', day: 'numeric', weekday: 'long'})
 let clockTimer: number | undefined
 function updateClock() {
   const now = Date.now()
@@ -53,11 +52,11 @@ onBeforeUnmount(() => {
 const path = location.pathname
 const campusWallPage = path === '/staff/' && params.get('view') === 'campus-wall'
 const menu = [
-  {path: '/staff/', title: '议题看板', icon: 'topics', detail: '快速查看本周议题分布与需要跟进的事项。'},
-  ...(props.profile.insights ? [{path: '/staff/?view=campus-wall', title: '校园议题观察', icon: 'trend', detail: '查看榜单样本的议题变化与研判依据。'}] : []),
-  {path: '/staff/ask', title: '教师 Agent 问答', icon: 'ask', detail: '查询本院聚合数据、现行政策与岗位授权资料。'},
-  {path: '/staff/materials', title: '工作资料库', icon: 'guide', detail: '按标题、发布部门或主题查找当前岗位可见资料。'},
-  {path: '/staff/reports', title: '周报与趋势', icon: 'trend', detail: '在同一口径下比较近期变化，并回看各周简报。'},
+  {path: '/staff/', title: '议题看板', short: '看板', icon: 'topics', detail: '快速查看本周议题分布与需要跟进的事项。'},
+  ...(props.profile.insights ? [{path: '/staff/?view=campus-wall', title: '校园议题观察', short: '校园议题', icon: 'trend', detail: '查看榜单样本的议题变化与研判依据。'}] : []),
+  {path: '/staff/ask', title: '教师 Agent 问答', short: '问答', icon: 'ask', detail: '查询本院聚合数据、现行政策与岗位授权资料。'},
+  {path: '/staff/materials', title: '工作资料库', short: '资料库', icon: 'guide', detail: '按标题、发布部门或主题查找当前岗位可见资料。'},
+  {path: '/staff/reports', title: '周报与趋势', short: '周报', icon: 'calendar', detail: '在同一口径下比较近期变化，并回看各周简报。'},
 ]
 const page = menu.find(item => item.path === (campusWallPage ? '/staff/?view=campus-wall' : path))
 const methodLink = '/staff/reports?view=method#statistical-method'
@@ -67,9 +66,16 @@ const askPage = path === '/staff/ask'
 const catalogPage = path === '/staff/materials' && params.get('view') === 'catalog'
 const reviewPage = path === '/staff/materials' && params.get('view') === 'review'
 const uploadPage = path === '/staff/materials' && params.get('view') === 'submit'
-const desktopWorkspace = askPage || path === '/staff/materials'
+const desktopWorkspace = askPage
 const insights = ref<Insights>()
 const boardLoading = ref(false)
+const boardHeading = ref<HTMLElement>()
+function openBoardTopic(name: string) {
+  topicFilter.value = name
+  if (!window.matchMedia('(max-width: 850px)').matches) return
+  boardHeading.value?.focus({preventScroll: true})
+  boardHeading.value?.scrollIntoView({block: 'start'})
+}
 const library = ref<Material[]>()
 const libraryLoading = ref(false)
 const libraryError = ref('')
@@ -183,7 +189,12 @@ onMounted(async () => {
 <template>
   <header class="staff-banner">
     <a href="/staff/" class="wordmark"><span class="brand-mark"><Icon name="topics" /></span>智汇学工</a>
-    <span class="staff-banner-label">教师工作台</span>
+    <nav class="staff-navigation" aria-label="教师工作台导航">
+      <a v-for="item in menu" :key="item.path" :href="item.path" :aria-label="item.title"
+        :aria-current="(campusWallPage ? item.path === '/staff/?view=campus-wall' : path === item.path || path === '/staff/topic' && item.path === '/staff/') ? 'page' : undefined">
+        <Icon :name="item.icon" /><span class="navigation-title">{{ item.title }}</span><span class="navigation-short">{{ item.short }}</span>
+      </a>
+    </nav>
     <details ref="account" class="teacher-account" @keydown.esc.stop="closeAccount(true)">
       <summary aria-label="账号设置" aria-controls="teacher-account-panel" :title="profile.login">
         <span class="account-avatar" aria-hidden="true">{{ profile.login.slice(0, 1).toUpperCase() }}</span>
@@ -203,22 +214,21 @@ onMounted(async () => {
     </details>
   </header>
   <div class="staff-shell" :class="{'staff-viewport': desktopWorkspace && !campusWallPage}">
-    <aside class="staff-sidebar">
-      <div class="side-title"><strong>{{ profile.department || '部门待授权' }}</strong></div>
-      <nav aria-label="教师工作台导航">
-        <a v-for="item in menu" :key="item.path" :href="item.path"
-          :aria-current="(campusWallPage ? item.path === '/staff/?view=campus-wall' : path === item.path || path === '/staff/topic' && item.path === '/staff/') ? 'page' : undefined"><Icon :name="item.icon" />{{ item.title }}</a>
-      </nav>
-      <div class="workspace-clock">
-        <div class="clock-heading"><Icon name="calendar" /><span>北京时间</span></div>
-        <time :datetime="wallClock.toISOString()"><strong>{{ beijingTime.format(wallClock) }}</strong><span>{{ beijingDate.format(wallClock) }}</span></time>
-      </div>
-    </aside>
     <main class="staff-content" :class="{'staff-page-fill': desktopWorkspace && !campusWallPage}">
-      <div class="page-heading dashboard-heading">
-        <h1>{{ path === '/staff/topic' ? '专题研判详情' : page?.title }}</h1>
-        <p>{{ page?.detail || '查看议题证据、统计范围与工作参考。' }}</p>
-      </div>
+      <header class="page-heading dashboard-heading">
+        <div>
+          <p class="page-scope">教师工作台 <span aria-hidden="true">/</span> {{ profile.department || '部门待授权' }}</p>
+          <h1>{{ path === '/staff/topic' ? '专题研判详情' : page?.title }}</h1>
+          <p v-if="!isDashboard && !campusWallPage" class="page-description">{{ page?.detail || '查看议题证据、统计范围与工作参考。' }}</p>
+        </div>
+        <div class="page-meta">
+          <p v-if="isDashboard && activeReport" class="summary-window">
+            <Icon name="calendar" /><span class="sr-only">统计窗口</span>
+            <time :datetime="activeReport.start">{{ activeReport.start }}</time><span>至</span><time :datetime="activeReport.end">{{ activeReport.end }}</time>
+          </p>
+          <span class="workspace-clock"><time :datetime="wallClock.toISOString()">{{ beijingTime.format(wallClock) }}</time><span>北京时间</span></span>
+        </div>
+      </header>
       <p v-if="error && !isDashboard && !reportsPage" role="alert" class="notice">{{ error }}</p>
       <CampusWallDashboard v-if="campusWallPage" :authorized="profile.insights" />
       <TeacherAsk v-else-if="askPage" :profile="profile" />
@@ -295,10 +305,7 @@ onMounted(async () => {
       </section>
       <p v-else-if="!profile.insights" role="status" class="card">当前账号未获本院研判数据授权。</p>
       <section v-else-if="isDashboard && !activeReport" class="staff-dashboard">
-        <div class="dashboard-summary placeholder-summary" aria-hidden="true">
-          <div v-for="index in 4" :key="index"><i></i><i></i></div>
-        </div>
-        <div class="card trend-panel dashboard-placeholder" :aria-busy="!error">
+        <div class="card trend-panel dashboard-placeholder" :aria-busy="boardLoading">
           <template v-if="error">
             <p role="alert">研判数据暂未加载：{{ error }}</p>
             <button type="button" class="button secondary board-retry" @click="loadDashboard">重新加载</button>
@@ -308,8 +315,7 @@ onMounted(async () => {
           </template>
           <template v-else>
             <p role="status">正在加载研判数据…</p>
-            <div class="placeholder-chart" aria-hidden="true"><i></i><i></i></div>
-            <div class="placeholder-rows" aria-hidden="true"><i v-for="index in 3" :key="index"></i></div>
+            <div class="placeholder-chart" aria-hidden="true"></div>
           </template>
         </div>
         <CampusWall />
@@ -361,51 +367,33 @@ onMounted(async () => {
       <p v-else-if="!activeReport && !error" role="status">正在加载研判数据</p>
       <template v-else-if="activeReport && insights">
         <section v-if="path === '/staff/'" class="staff-dashboard">
-          <div class="two-columns wide-left dashboard-grid">
-            <div class="dashboard-feed" tabindex="0" role="region" aria-label="本周议题分布与重点议题">
-              <div class="card trend-panel">
-                <header class="board-title">
-                  <h2>本周议题分布</h2>
-                  <div class="board-select"><label for="dashboard-topic">选择观察议题</label>
-                    <select id="dashboard-topic" v-model="topicFilter"><option value="">最多事件议题</option><option v-for="topic in visibleTopics" :key="topic.topic">{{ topic.topic }}</option></select>
-                  </div>
-                </header>
-                <dl class="dashboard-summary" aria-label="本周统计概览">
-                  <div class="summary-metric summary-primary"><dt>纳入展示的事件</dt><dd>{{ activeReport.total }} <span>个</span></dd></div>
-                  <div class="summary-metric"><dt>达到门槛的议题</dt><dd>{{ activeReport.topics.length }} <span>项</span></dd></div>
-                  <div class="summary-window"><dt>统计窗口</dt><dd><time :datetime="activeReport.start">{{ activeReport.start }}</time> 至 <time :datetime="activeReport.end">{{ activeReport.end }}</time></dd></div>
-                  <div><dt>统计范围</dt><dd>{{ profile.department }}</dd></div>
-                </dl>
-                <figure v-if="preview" class="board-compare" aria-labelledby="compare-caption" aria-live="polite">
-                  <figcaption id="compare-caption"><strong>{{ preview.topic }}</strong><span>{{ preview.change === null ? '暂无可比同期' : '较上周同期 ' + formatChange(preview) + ' 个事件' }}</span></figcaption>
-                  <div v-for="(bar, i) in comparison" :key="bar.label" class="board-bar" :class="{'is-current': i === 1}">
-                    <span>{{ bar.label }}</span><span class="board-track" aria-hidden="true"><i v-if="bar.value !== null" :style="{width: (bar.value / comparisonMax * 100) + '%'}"></i></span>
-                    <strong>{{ bar.value === null ? '不可比' : bar.value }}</strong>
-                  </div>
-                  <p>同星期范围 · 以事件计数。不可比数据留空。</p>
-                </figure>
-                <div v-else class="board-compare board-empty" role="status">本周暂无达到展示门槛的议题。</div>
-                <div class="board-table-caption"><h3>本周议题明细</h3><span>点一行切换上方对比</span></div>
-                <div class="board-table-wrap">
-                  <table class="topic-rank">
-                    <caption class="sr-only">本周议题明细</caption>
-                    <thead><tr><th scope="col">议题</th><th scope="col">事件数</th><th scope="col">展示占比</th><th scope="col">较上周同期</th></tr></thead>
-                    <tbody><tr v-for="topic in visibleTopics" :key="topic.topic" class="selectable-topic"
-                      :class="{ selected: preview?.topic === topic.topic }" @click="topicFilter = topic.topic">
-                      <th scope="row">
-                        <button type="button" class="board-topic" :aria-label="'观察' + topic.topic" :aria-pressed="preview?.topic === topic.topic"
-                          @click.stop="topicFilter = topic.topic">{{ topic.topic }}</button>
-                      </th>
-                      <td>{{ topic.count }}</td>
-                      <td><span class="rank-bar" aria-hidden="true"><span :style="{width: share(topic.count) + '%'}"></span></span>{{ share(topic.count).toFixed(1) }}%</td>
-                      <td>{{ formatChange(topic) }}</td>
-                    </tr>
-                    <tr v-if="!visibleTopics.length"><td colspan="4">暂无可展示数据</td></tr></tbody>
-                  </table>
+          <div class="dashboard-grid">
+            <section class="card trend-panel" aria-labelledby="board-title">
+              <header class="board-title">
+                <h2 id="board-title" ref="boardHeading" tabindex="-1">本周议题分布</h2>
+                <div class="board-select"><label for="dashboard-topic">观察议题</label>
+                  <select id="dashboard-topic" v-model="topicFilter" aria-label="选择观察议题"><option value="">最多事件议题</option><option v-for="topic in visibleTopics" :key="topic.topic">{{ topic.topic }}</option></select>
                 </div>
-                <footer class="board-footer"><span>占比以本期纳入展示的事件为分母。</span><a href="/staff/reports">查看跨周趋势 ›</a></footer>
+              </header>
+              <div class="board-total" aria-label="本周统计概览">
+                <strong>{{ activeReport.total.toLocaleString('zh-CN') }}</strong>
+                <span>纳入展示的事件</span>
+                <span class="board-total-context">{{ activeReport.topics.length }} 项议题达到门槛</span>
               </div>
-            </div>
+              <figure v-if="preview" class="board-compare" aria-labelledby="compare-caption" aria-live="polite">
+                <figcaption id="compare-caption"><strong>{{ preview.topic }}</strong><span>{{ preview.change === null ? '暂无可比同期' : '较上周同期 ' + formatChange(preview) + ' 个事件' }}</span></figcaption>
+                <div class="board-plot">
+                  <div v-for="(bar, i) in comparison" :key="bar.label" class="board-bar" :class="{'is-current': i === 1}">
+                    <div class="board-track" :class="{'missing-value': bar.value === null}">
+                      <i v-if="bar.value !== null && bar.value > 0" :style="{height: (bar.value / comparisonMax * 82) + '%'}" aria-hidden="true"></i>
+                      <strong :style="{bottom: ((bar.value ?? 0) / comparisonMax * 82) + '%'}">{{ bar.value === null ? '不可比' : bar.value }}</strong>
+                    </div>
+                    <span>{{ bar.label }}</span>
+                  </div>
+                </div>
+              </figure>
+              <p v-else class="board-empty" role="status">本周暂无达到展示门槛的议题。</p>
+            </section>
             <aside class="card topic-focus">
               <p class="focus-label">当前议题</p>
               <h2>{{ preview?.topic || topicFilter || '本期暂无可展示议题' }}</h2>
@@ -434,6 +422,27 @@ onMounted(async () => {
               </div>
             </aside>
           </div>
+          <section class="card board-detail" aria-labelledby="board-detail-title">
+            <div class="board-table-caption"><h2 id="board-detail-title">本周议题明细</h2><span>点一行切换上方对比</span></div>
+            <div class="board-table-wrap">
+              <table class="topic-rank">
+                <caption class="sr-only">本周议题明细</caption>
+                <thead><tr><th scope="col">议题</th><th scope="col">事件数</th><th scope="col">展示占比</th><th scope="col">较上周同期</th></tr></thead>
+                <tbody><tr v-for="topic in visibleTopics" :key="topic.topic" class="selectable-topic"
+                  :class="{ selected: preview?.topic === topic.topic }" @click="openBoardTopic(topic.topic)">
+                  <th scope="row">
+                    <button type="button" class="board-topic" :aria-label="'观察' + topic.topic" :aria-pressed="preview?.topic === topic.topic"
+                      @click.stop="openBoardTopic(topic.topic)">{{ topic.topic }}</button>
+                  </th>
+                  <td>{{ topic.count }}</td>
+                  <td><span class="rank-bar" aria-hidden="true"><span :style="{width: share(topic.count) + '%'}"></span></span>{{ share(topic.count).toFixed(1) }}%</td>
+                  <td>{{ formatChange(topic) }}</td>
+                </tr>
+                <tr v-if="!visibleTopics.length"><td colspan="4">暂无可展示数据</td></tr></tbody>
+              </table>
+            </div>
+            <footer class="board-footer"><span>占比以本期纳入展示的事件为分母。</span><a href="/staff/reports">查看跨周趋势 ›</a></footer>
+          </section>
           <CampusWall />
         </section>
         <section v-else-if="path === '/staff/topic'">
@@ -455,325 +464,4 @@ onMounted(async () => {
   </div>
 </template>
 
-<style scoped>
-.staff-banner {
-  position: sticky; top: 0; z-index: 20;
-  min-height: 68px; padding-inline: clamp(18px, 2.3vw, 42px);
-  background: var(--paper); border-color: var(--border); color: var(--navy);
-}
-.staff-banner .wordmark { color: var(--navy); }
-.staff-banner-label { color: var(--muted); border-color: var(--border); }
-.staff-shell {
-  width: 100%; min-height: calc(100dvh - 68px); margin: 0; border: 0; border-radius: 0;
-  box-shadow: none; background: var(--surface);
-  grid-template-columns: clamp(196px, 15vw, 252px) minmax(0, 1fr);
-}
-.staff-sidebar {
-  gap: 12px; align-self: stretch; background: var(--paper);
-  border-radius: 0; padding: 23px 15px 20px;
-}
-.side-title { margin: 0 4px; padding: 3px 8px 10px; border: 0; color: var(--muted); }
-.side-title strong { font-size: .97rem; letter-spacing: .045em; }
-.staff-sidebar nav { gap: 5px; }
-.staff-sidebar nav a { position: relative; padding-inline: 12px; min-height: 44px; white-space: nowrap; }
-.staff-sidebar nav a[aria-current="page"] { background: var(--navy); color: var(--paper); }
-.staff-sidebar nav a[aria-current="page"]::before {
-  content: ""; position: absolute; inset: 10px auto 10px 0; width: 3px; border-radius: 4px; background: var(--accent);
-}
-.workspace-clock { margin: auto 4px 0; padding: 12px 11px; border-top: 1px solid var(--border); color: #425b74; }
-.clock-heading { display: flex; gap: 5px; align-items: center; font-size: .73rem; }
-.clock-heading .ui-icon { width: 14px; height: 14px; }
-.workspace-clock time { display: grid; gap: 2px; margin-top: 5px; }
-.workspace-clock time strong { color: #193651; font-size: 1.3rem; letter-spacing: .035em; line-height: 1.2; font-variant-numeric: tabular-nums; }
-.workspace-clock time span { font-size: .75rem; }
-@media (max-width: 850px) { .workspace-clock { display: none; } }
-.staff-content { padding: clamp(18px, 2.6vw, 42px); color: var(--navy); }
-.staff-content > * + *, .staff-content section > * + * { margin-top: 18px; }
-.dashboard-heading { padding: 1px 0 13px; border-bottom: 1px solid var(--border); }
-.dashboard-heading h1 { font-size: clamp(1.55rem, 2.8vw, 2.5rem); margin: 0 0 5px; letter-spacing: -.025em; }
-.dashboard-heading p { color: var(--muted); font-size: .86rem; }
-.dashboard-summary {
-  margin: 0; border: 1px solid #d7e3ef; border-radius: 9px; background: #fff;
-  display: flex; align-items: stretch; flex-wrap: wrap; gap: 0; padding: 0 12px;
-}
-.dashboard-summary > div { min-width: 0; padding: 10px 13px; border-right: 1px solid #e6edf5; }
-.dashboard-summary dt { font-size: .7rem; color: #526982; }
-.dashboard-summary dd { margin-top: 2px; font-size: .89rem; color: #193651; font-weight: 650; font-variant-numeric: tabular-nums; }
-.dashboard-summary dd span { font-size: .74rem; font-weight: 400; }
-.dashboard-summary .summary-link { border: 0; margin-left: auto; display: grid; align-items: center; }
-.summary-link a, .focus-action { display: inline-flex; align-items: center; gap: 4px; font-size: .81rem; font-weight: 650; }
-.summary-link .ui-icon, .focus-action .ui-icon { width: 13px; height: 13px; }
-.staff-content .card { border-color: var(--border); border-radius: 16px; padding: clamp(14px, 1.6vw, 23px); }
-.staff-content .card h2 { color: #182f4a; }
-.staff-content :deep(.ask-welcome) { border-style: solid; background: #f9fbff; }
-.staff-content :deep(.ask-form) { border-radius: 12px; }
-.staff-content .dashboard-grid { align-items: start; gap: 12px; }
-.staff-content .dashboard-feed :deep(.trend) { min-width: 0; overflow: hidden; }
-.staff-content .trend-panel {
-  border-color: var(--border);
-}
-.trend-panel .toolbar { align-items: start; margin-bottom: 2px; }
-.staff-content .trend-panel h2 { font-size: 1.1rem; }
-.trend-subtitle { color: #506a83; font-size: .74rem; }
-.trend-panel select { font-size: .8rem; margin-left: auto; }
-.dashboard-feed .card:not(.trend-panel) h2 { font-size: .95rem; }
-.dashboard-feed th, .dashboard-feed td { padding: 7px 8px; font-size: .82rem; }
-.empty-trend { position: relative; display: grid; place-items: center; min-height: 190px; isolation: isolate; margin-top: 6px; padding: 14px; }
-.empty-trend-plot {
-  position: absolute; inset: 8px 8px 10px; z-index: -1; border-left: 1px solid #dae4ef; border-bottom: 1px solid #dae4ef;
-  background-image: linear-gradient(to bottom, #e9eff6 1px, transparent 1px);
-  background-size: 100% 25%;
-}
-.empty-trend-label { text-align: center; padding: 8px 11px; border: 1px solid #e0e9f3; border-radius: 8px; background: #f9fbfe; }
-.empty-trend-label .ui-icon { color: #557b9d; width: 17px; height: 17px; }
-.empty-trend-label .empty { padding: 0; margin: 0; color: #4d657d; font-size: .8rem; }
-.staff-content .topic-focus { background: var(--insight); border-color: #dde7ce; }
-.focus-label { font-size: .77rem; color: var(--muted); }
-.staff-content .topic-focus h2 { font-size: clamp(1.15rem, 1.8vw, 1.55rem); line-height: 1.3; overflow-wrap: anywhere; }
-.staff-content .topic-focus p { color: var(--muted); font-size: .86rem; }
-.topic-focus .focus-facts { display: grid; grid-template-columns: 1fr; gap: 0; margin: 10px 0 0; }
-.focus-facts > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 3px 12px; padding: 6px 0; border-bottom: 1px solid #dfe9f4; }
-.focus-facts dt, .focus-facts dd { color: #48627d; font-size: .78rem; }
-.focus-facts dd { color: #203b56; font-weight: 600; }
-.focus-work h3 { font-size: .81rem; margin-bottom: 4px; }
-.focus-actions { display: grid; gap: 3px; }
-.focus-actions .focus-action { min-height: 33px; justify-content: space-between; padding: 4px 8px; border-radius: 7px; background: #eaf2fb; }
-.focus-actions .focus-action:hover { background: #dfebf8; }
-@media (min-width: 851px) {
-  .staff-content .dashboard-grid { grid-template-columns: minmax(0, 2.15fr) minmax(230px, 1fr); align-items: start; }
-  .dashboard-feed { min-width: 0; }
-  .staff-content .dashboard-grid .topic-focus { align-self: start; }
-  .topic-focus .focus-actions { margin-top: 13px; }
-}
-@media (max-width: 850px) {
-  .empty-trend { min-height: 150px; }
-  .dashboard-summary { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 2px 7px; }
-  .dashboard-summary > div { border: 0; padding: 6px 7px; }
-  .dashboard-summary .summary-link { grid-column: 1 / -1; margin-left: 0; }
-}
-.staff-content th { background: #eff4f9; }
-.staff-content table { line-height: 1.45; }
-.staff-content tbody tr:hover { background: #f6f9fd; }
-.staff-content .toolbar select, .staff-content .toolbar input { max-width: 100%; }
-@media (max-width: 850px) {
-  .staff-shell { grid-template-columns: minmax(0, 1fr); }
-  .staff-sidebar { padding: 10px 12px; min-width: 0; }
-  .side-title { display: none; }
-  .staff-sidebar nav { display: flex; flex-wrap: wrap; gap: 4px; }
-  .staff-sidebar nav a { padding: 8px; min-height: 42px; font-size: .83rem; }
-  .staff-sidebar nav a[aria-current="page"]::before { inset: auto 9px 0; width: auto; height: 2px; }
-  .staff-content { padding: 16px 14px 24px; }
-}
-@media (max-width: 520px) {
-  .staff-banner { padding-inline: 12px; gap: 8px; }
-  .staff-banner .wordmark { gap: 6px; }
-}
-
-/* Fill the workspace, not each individual content card. */
-.document-grid, .report-grid { display: grid; gap: 14px; align-items: stretch; }
-.report-grid { grid-template-columns: minmax(205px, 270px) minmax(0, 1fr); }
-.document-grid { grid-template-columns: minmax(224px, 300px) minmax(0, 1fr); align-items: start; }
-.document-grid > *, .report-grid > * { min-width: 0; min-height: 0; }
-.report-method { font-size: .83rem; }
-.report-method summary { cursor: pointer; color: #204b73; font-weight: 700; min-height: 25px; }
-.report-method p { margin-block: 9px; }
-.report-method .table-wrap { overflow: auto; }
-.report-method table { min-width: 440px; }
-@media (min-width: 851px) and (min-height: 620px) {
-  .staff-viewport { height: calc(100dvh - 68px); }
-  .staff-page-fill { display: flex; flex-direction: column; gap: 0; min-height: 0; padding-block: 23px; }
-  .staff-page-fill > .page-heading, .staff-page-fill > .notice { flex: none; }
-  .staff-page-fill > .teacher-chat-layout, .staff-page-fill > .document-workspace, .staff-page-fill > .archive-workspace { flex: 1; min-height: 0; }
-  .document-workspace { display: flex; flex-direction: column; }
-  .document-grid { flex: 1; min-height: 0; grid-template-rows: minmax(0, 1fr); }
-  .document-grid > * { max-height: 100%; }
-  .document-index, .report-index { display: flex; flex-direction: column; }
-  .document-index .document-list, .report-index ol { overflow: auto; overscroll-behavior-y: contain; }
-  .staff-content .document-reader { min-height: 0; overflow: auto; overscroll-behavior-y: contain; }
-  .archive-workspace { overflow-y: auto; overscroll-behavior-y: contain; padding: 1px 3px 2px 1px; }
-}
-.work-section-header { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
-.work-section-header span { flex: none; color: var(--muted); font-size: .76rem; }
-.document-filters { display: grid; grid-template-columns: minmax(0,1fr); gap: 6px; margin-top: 12px; }
-.document-filters input, .document-filters select { width: 100%; font-size: .84rem; }
-.document-filter-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
-.material-clear, .material-back { padding: 6px 8px; border: 0; border-radius: 6px; background: transparent; color: #275783; font-size: .81rem; }
-.material-clear:disabled { opacity: .6; }
-.material-clear:not(:disabled):hover, .material-back:hover { background: #eaf2fc; }
-.document-list { margin: 10px 0 0; }
-.material-state { display: grid; justify-items: start; gap: 6px; margin-top: 12px; padding: 11px; border-radius: 8px; background: #f3f7fc; font-size: .82rem; overflow-wrap: anywhere; }
-.material-state p { margin: 0; }
-.material-skeleton { display: grid; width: 100%; gap: 8px; margin-top: 4px; }
-.material-skeleton i { height: 32px; border-radius: 6px; background: #e3ecf6; }
-.document-list button[aria-pressed="true"] { box-shadow: inset 3px 0 #336a9f; }
-.document-list, .report-index ol, .report-brief ul { padding: 0; list-style: none; }
-.document-list li + li, .report-index li + li { margin-top: 4px; }
-.document-list button, .report-index button {
-  display: grid; gap: 2px; width: 100%; min-height: 48px; padding: 8px 9px; text-align: left;
-  border: 1px solid transparent; border-radius: 7px; background: #f5f8fc; color: #233f5d;
-  overflow-wrap: anywhere;
-}
-.document-list button:hover, .report-index button:hover { background: #eaf2fc; }
-.document-list button[aria-pressed="true"], .report-index button[aria-pressed="true"] { border-color: #bdd3ec; background: #e8f1fb; }
-.document-list strong, .report-index strong { font-size: .83rem; }
-.document-list span, .report-index span { color: #536c87; font-size: .73rem; }
-.staff-content .document-reader { padding: clamp(16px, 2.3vw, 32px); }
-.document-reader header { display: flex; align-items: start; flex-wrap: wrap; column-gap: 18px; row-gap: 6px; }
-.reader-heading { flex: 1 1 15rem; min-width: 0; }
-.document-reader header h2 { font-size: 1.125rem; font-weight: 680; line-height: 1.4; margin: 3px 0; overflow-wrap: anywhere; }
-.reader-heading p { margin: 0; font-size: .81rem; }
-.reader-heading p:not(.eyebrow), .reader-meta { color: #4a647f; font-size: .82rem; }
-.reader-meta { display: flex; flex-wrap: wrap; gap: 5px 22px; margin: 12px 0; padding: 0; overflow-wrap: anywhere; }
-.reader-meta div { display: flex; flex-wrap: wrap; gap: 2px 8px; }
-.reader-meta dt { color: #52677e; }
-.reader-meta dd { margin: 0; }
-.reader-actions { display: flex; gap: 6px; flex-wrap: wrap; margin: 3px 0 0; }
-.reader-actions .button { margin: 0; min-height: 34px; padding: 6px 10px; font-size: .8rem; }
-.reader-copy { border-top: 1px solid #d9e5f1; padding: 16px 0 2px; }
-.reader-copy h3 { display: flex; align-items: center; gap: 8px; font-size: .84rem; color: #315779; margin: 0 0 8px; }
-.reader-copy h3::before { content: ''; width: 3px; height: 13px; border-radius: 2px; background: #3d76aa; }
-.reader-body { max-width: 70ch; margin: 0; color: var(--navy); font-size: clamp(1rem, .97rem + .16vw, 1.1rem); line-height: 1.85; overflow-wrap: anywhere; }
-.material-back { display: none; }
-.reader-empty { display: grid; justify-items: center; align-content: center; gap: 8px; color: #4f6880; }
-.reader-empty .ui-icon { width: 26px; height: 26px; }
-.document-index .work-section-header h2, .report-index .work-section-header h2 { font-size: .94rem; }
-
-.topic-rank { width: 100%; margin-top: 16px; font-variant-numeric: tabular-nums; }
-.topic-rank th:first-child { width: 39%; }
-.topic-rank td:first-child a { font-weight: 700; }
-.topic-rank td { vertical-align: middle; }
-.rank-bar { display: inline-block; width: clamp(22px, 5vw, 70px); vertical-align: middle; height: 5px; overflow: hidden; background: #eaf1fa; border-radius: 20px; margin-inline-end: 6px; }
-.rank-bar span { display: block; height: 100%; background: #4077ad; border-radius: 20px; }
-.topic-rank .selected { background: #eef5fd; }
-
-.archive-workspace { display: grid; align-content: start; gap: 14px; min-width: 0; grid-template-columns: minmax(0, 1fr); }
-.staff-content .report-chart { padding: clamp(14px, 2vw, 25px); }
-.report-chart-header { display: flex; justify-content: space-between; align-items: flex-end; flex-wrap: wrap; gap: 9px 18px; }
-.report-chart-header .eyebrow { margin: 0 0 4px; }
-.report-chart-header h2 { margin: 0; font-size: clamp(1.13rem, 1.5vw, 1.35rem); }
-.report-filter { display: flex; align-items: center; gap: 6px; font-size: .81rem; color: #405f79; min-width: 0; }
-.report-filter select { width: min(10rem, 47vw); font-size: .84rem; }
-.report-chart .trend-subtitle { margin: 8px 0 0; font-size: .82rem; }
-.report-chart :deep(.trend) { width: 100%; min-width: 0; overflow: hidden; height: clamp(185px, 28dvh, 285px); }
-.report-chart :deep(.trend-periods) { gap: 7px; }
-.report-chart :deep(.trend-periods > div) { display: grid; gap: 3px; padding: 8px 10px; background: var(--surface); }
-.report-chart :deep(.trend-periods > div:last-child) { background: var(--insight); box-shadow: inset 0 2px #9fb982; }
-.report-chart :deep(.trend-periods dd) { margin: 0; color: #213e5e; font-size: .9rem; overflow-wrap: anywhere; }
-.report-chart :deep(.trend-periods dt) { font-size: .75rem; }
-.report-state { min-height: 145px; display: grid; align-content: center; justify-items: start; gap: 7px; }
-.report-index { align-self: start; }
-.report-index ol, .report-brief ul { margin: 10px 0 0; }
-.report-brief { scroll-margin-top: 80px; }
-.report-brief header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; }
-.report-brief header h2 { font-size: 1rem; margin: 0; }
-.report-brief header p { color: #536c87; font-size: .81rem; margin: 0; }
-.report-brief ul li { padding: 10px 0; border-top: 1px solid #dce7f1; }
-.report-brief ul li h3 { font-size: .9rem; margin: 0; }
-.report-brief ul li p { margin: 3px 0 0; color: #3c5873; overflow-wrap: anywhere; }
-@media (max-width: 450px) {
-  .report-chart :deep(.trend-periods > div) { padding: 6px 4px; }
-  .report-chart :deep(.trend-periods dd) { font-size: .78rem; }
-}
-@media (max-width: 850px) {
-  .document-grid, .report-grid { grid-template-columns: minmax(0,1fr); }
-  .document-list, .report-index ol { max-height: 250px; overflow-y: auto; }
-  .material-back { display: inline-block; margin-bottom: 6px; }
-  .document-reader { scroll-margin-top: 80px; }
-}
-.teacher-account { position: relative; z-index: 3; margin-left: auto; }
-.teacher-account summary { display: flex; align-items: center; gap: 7px; border-radius: 8px; min-height: 39px; padding: 4px 7px; color: var(--navy); cursor: pointer; list-style: none; }
-.teacher-account summary::-webkit-details-marker { display: none; }
-.teacher-account[open] summary, .teacher-account summary:hover { background: var(--tint); }
-.account-name { max-width: min(200px, 44vw); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: .84rem; }
-.account-avatar { display: grid; place-items: center; width: 29px; height: 29px; border-radius: 50%; background: #cfe4fa; color: #1c3b5d; font-weight: 750; font-size: .78rem; flex: none; }
-.account-panel { position: absolute; top: calc(100% + 7px); right: 0; width: min(263px, calc(100vw - 24px)); padding: 14px 16px; color: #18334f; background: #fff; border: 1px solid #d4e3f1; border-radius: 12px; box-shadow: 0 10px 35px #10243e30; }
-.account-panel dl { grid-template-columns: 4em minmax(0,1fr); font-size: .8rem; overflow-wrap: anywhere; margin: 12px 0; }
-.account-panel h2 { padding-top: 10px; border-top: 1px solid #e1eaf3; margin-bottom: 6px; font-size: .9rem; }
-.account-panel p { color: #50677e; font-size: .79rem; }
-.account-panel a { display: inline-block; margin-top: 5px; font-size: .79rem; }
-.account-actions { display: grid; margin-top: 12px; padding-top: 6px; border-top: 1px solid var(--border); }
-.account-actions button { min-height: 40px; }
-
-.material-tabs { display:flex; flex-wrap: wrap; gap:6px; margin:0 0 12px; flex:none; }
-.material-tabs a { padding:8px 13px; border:1px solid #dae5f0; border-radius:7px; background:#fff; color:#334f69; font-size:.84rem; text-decoration:none; }
-.material-tabs a[aria-current="page"] { color:#174879; background:#e7f0fb; border-color:#a7c3e0; font-weight:700; }
-.staff-content .trend-panel { display:grid; gap:12px; padding:clamp(16px, 2vw, 28px); align-content:start; }
-.staff-content .trend-panel > * + * { margin-top: 0; }
-.board-title { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; column-gap:16px; row-gap:8px; }
-.board-title h2 { margin: 0; }
-.board-select { display:flex; align-items:center; gap:6px; color:#405f7a; font-size:.76rem; }
-.board-select select { margin:0; max-width:min(210px,52vw); }
-.board-compare { margin:0; border:1px solid #dbe7f4; border-radius:9px; background:var(--surface); padding:clamp(10px,1.2vw,16px); }
-.board-compare figcaption { display:flex; justify-content:space-between; align-items:baseline; flex-wrap:wrap; gap:3px 8px; margin-bottom:10px; color:#163963; }
-.board-compare figcaption strong { font-size:1.18rem; }.board-compare figcaption span { color:#285681; font-size:.83rem; font-weight:650; }
-.board-bar { display:grid; grid-template-columns:60px minmax(0,1fr) 3.4rem; align-items:center; gap:8px; margin:8px 0; color:#3c5877; font-size:.78rem; }
-.board-bar strong { text-align:right; font-variant-numeric:tabular-nums; }
-.board-track { min-width:0; height:15px; border-radius:3px; background:#e8ebe5; overflow:hidden; }
-.board-track i { display:block; height:100%; background:repeating-linear-gradient(90deg,#98a89b 0 3px,transparent 3px 5px); }
-.is-current .board-track i { background:repeating-linear-gradient(90deg,var(--blue) 0 3px,transparent 3px 5px); }.is-current strong { color:var(--navy); }
-.board-compare p { font-size:.73rem; color:#486482; margin:6px 0 0; }.board-empty { min-height:134px; display:grid; place-content:center; color:#405f7a; }
-.board-table-wrap { overflow-x:auto; min-width:0; }.board-table-wrap .topic-rank { margin-top:0; }
-.board-table-wrap .topic-rank tbody th { background:none; }
-.board-topic { padding:4px 2px; color:#214f7b; border:0; background:transparent; font-weight:700; text-align:left; }
-.board-topic:hover { text-decoration:underline; }
-.board-footer { display:flex; justify-content:space-between; gap:4px 10px; flex-wrap:wrap; border-top:1px solid #e5edf6; padding-top:8px; color:#4e657e; font-size:.76rem; }
-@media (max-width:550px) {
-  .staff-content .trend-panel { min-height:0; gap:10px; }
-  .dashboard-feed th,.dashboard-feed td { padding:5px 3px; font-size:.72rem; }
-  .rank-bar { display:none; }
-}
-
-/* Dashboard only: a strong comparison panel, compact context, and stable loading height. */
-.staff-dashboard .dashboard-summary { display: grid; grid-template-columns: minmax(0,1.1fr) minmax(0,.8fr) minmax(0,1.55fr) minmax(0,1fr); padding: 5px 0 12px; border: 0; border-radius: 0; border-bottom: 1px solid var(--border); }
-.staff-dashboard .dashboard-summary > div { display: grid; align-content: center; min-height: 60px; padding: 4px 10px; }
-.staff-dashboard .dashboard-summary > div:last-child { border-right: 0; }
-.staff-dashboard .summary-metric dd { font-size: clamp(1.15rem, 2vw, 1.65rem); line-height: 1.16; color: var(--navy); }
-.staff-dashboard .summary-primary dd { font-size: clamp(2.15rem, 4.25vw, 4.25rem); font-weight: 650; letter-spacing: -.055em; line-height: 1; }
-.staff-dashboard .summary-primary dd span { letter-spacing: 0; color: var(--muted); }
-.staff-dashboard .summary-window dd { white-space: nowrap; }
-.staff-dashboard .board-track { height: 18px; border-radius: 4px; }
-.staff-dashboard .board-bar { grid-template-columns: 63px minmax(0,1fr) 3.1rem; }
-.staff-dashboard .board-compare figcaption span { padding: 3px 7px; border-radius: 5px; background: var(--insight); border: 0; }
-.staff-dashboard .board-table-caption { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin: 0; }
-.board-table-caption h3 { color: #193e62; font-size: .94rem; margin: 0; }
-.board-table-caption span { font-size: .73rem; color: #516a83; }
-.staff-dashboard .topic-rank tr.selected { background: #edf5ff; }
-.staff-dashboard .topic-rank tbody td { font-variant-numeric: tabular-nums; }
-.staff-dashboard .selectable-topic { cursor: pointer; }
-.staff-dashboard .selectable-topic:hover, .staff-dashboard .selectable-topic:focus-within { background: #e9f2fc; }
-.staff-dashboard .selectable-topic.selected { background: var(--tint); }
-.selectable-topic .board-topic { cursor: pointer; min-height: 28px; }
-.selectable-topic .board-topic:focus-visible { outline: 2px solid #28639d; outline-offset: 1px; border-radius: 4px; }
-.staff-dashboard .focus-work { padding: 12px 0 15px; border-bottom: 1px solid #d8e2ca; }
-.focus-work h3 { color: var(--muted); font-size: .78rem; }
-.staff-content .focus-work p { color: var(--navy); font-size: .98rem; line-height: 1.7; }
-.staff-dashboard .focus-sources { margin-block: 10px; font-size: .78rem; color: #274f78; }
-.focus-sources summary { cursor: pointer; font-weight: 650; }
-.focus-sources ul { margin: 5px 0 0; padding: 0; list-style: none; }
-.focus-sources li { display: flex; justify-content: space-between; gap: 8px; border-bottom: 1px solid #dfe9f4; padding-block: 4px; }
-.staff-dashboard .dashboard-placeholder { color: #385773; margin-top: 12px; align-content: start; }
-.dashboard-placeholder .board-retry { justify-self: start; }
-.placeholder-summary i, .placeholder-chart i, .placeholder-rows i { display: block; background: #e4edf7; height: 9px; border-radius: 4px; }
-.placeholder-summary i:first-child { width: 62%; margin-bottom: 7px; }
-.placeholder-summary i:last-child { width: 78%; height: 13px; }
-.placeholder-chart { min-height: 135px; padding: 24px 12%; background: #f3f8fe; border-radius: 8px; }
-.placeholder-chart i { width: 67%; height: 14px; margin: 12px 0; }
-.placeholder-chart i + i { width: 85%; }
-.placeholder-rows i { height: 24px; margin-block: 8px; }
-@media (max-width: 1200px) {
-  .staff-dashboard .dashboard-summary { grid-template-columns: repeat(3, minmax(0, 1fr)); padding-inline: 0; }
-  .staff-dashboard .dashboard-summary > div { min-height: 52px; padding-inline: 9px; }
-  .staff-dashboard .dashboard-summary .summary-window { grid-column: 1 / -1; grid-row: 2; border: 0; border-top: 1px solid var(--border); }
-  .staff-dashboard .summary-window dd { margin-left: 0; }
-}
-@media (max-width: 420px) {
-  .staff-dashboard .board-select { width: 100%; }
-  .staff-dashboard .board-select select { flex: 1; max-width: none; min-width: 0; }
-}
-@media (min-width: 851px) and (min-height: 620px) {
-  .staff-shell:not(.staff-viewport) .staff-sidebar {
-    position: sticky; top: 68px; align-self: start; max-height: calc(100dvh - 68px);
-    overflow-y: auto; scrollbar-width: thin;
-  }
-}
-</style>
+<style scoped src="./staff-workspace.css"></style>

@@ -125,50 +125,42 @@ function switchDemo() {
 
 <template>
   <section v-if="authorized" class="wall" aria-label="校园议题观察">
-    <nav class="wall-tabs" aria-label="议题观察视图">
-      <button type="button" :aria-current="view === 'overview' ? 'page' : undefined" @click="changeView('overview')">热点总览</button>
-      <button type="button" :aria-current="view === 'detail' ? 'page' : undefined" @click="changeView('detail')">议题深挖</button>
-    </nav>
-
-    <section v-if="!data" class="card wall-empty" aria-label="数据接入状态">
-      <div class="wall-period" role="group" aria-label="统计周期">
-        <button type="button" :aria-pressed="period === 'today'" @click="changePeriod('today')">今日</button>
-        <button type="button" :aria-pressed="period === 'week'" @click="changePeriod('week')">本周</button>
+    <header class="wall-control">
+      <nav class="wall-tabs" aria-label="议题观察视图">
+        <button type="button" :aria-current="view === 'overview' ? 'page' : undefined" @click="changeView('overview')">热点总览</button>
+        <button type="button" :aria-current="view === 'detail' ? 'page' : undefined" @click="changeView('detail')">议题深挖</button>
+      </nav>
+      <div class="wall-filters">
+        <div class="wall-period" role="group" aria-label="统计周期">
+          <button type="button" :aria-pressed="period === 'today'" @click="changePeriod('today')">今日</button>
+          <button type="button" :aria-pressed="period === 'week'" @click="changePeriod('week')">本周</button>
+        </div>
+        <label v-if="demo && data"><span class="sr-only">来源榜单</span><select v-model="board" @change="resetFocus">
+          <option value="">全部榜单</option>
+          <option v-for="item in data.boards" :key="item.id" :value="item.id">{{ item.label }}</option>
+        </select></label>
+        <label v-if="topicOptions.length"><span class="sr-only">议题筛选</span><select :value="topic" @change="selectTopic(($event.target as HTMLSelectElement).value)">
+          <option value="">全部议题</option>
+          <option v-for="item in topicOptions" :key="item.id" :value="item.id">{{ item.label }}</option>
+        </select></label>
       </div>
+      <div class="wall-actions">
+        <button v-if="!demo" type="button" class="button secondary" :disabled="busy" @click="refresh++">刷新</button>
+        <button type="button" class="button secondary" @click="switchDemo">{{ demo ? '退出预览' : '查看模拟数据' }}</button>
+      </div>
+    </header>
+
+    <section v-if="!data" class="card wall-empty" aria-label="数据接入状态" :aria-busy="busy" aria-live="polite">
       <h2>{{ busy ? '正在读取校园议题研判' : loadError ? '读取校园议题失败' : statuses[live?.status ?? 'missing'] }}</h2>
       <p v-if="loadError" role="alert">{{ loadError }}</p>
       <p v-if="live?.latestObservation">最近观测 {{ time(live.latestObservation.observed_at) }}</p>
-      <button type="button" class="button secondary" :disabled="busy" @click="refresh++">刷新</button>
-      <button type="button" class="button secondary" @click="switchDemo">查看模拟数据</button>
     </section>
 
     <template v-else>
-      <div class="wall-toolbar">
-        <div class="wall-filters">
-          <div class="wall-period" role="group" aria-label="统计周期">
-            <button type="button" :aria-pressed="period === 'today'" @click="changePeriod('today')">今日</button>
-            <button type="button" :aria-pressed="period === 'week'" @click="changePeriod('week')">本周</button>
-          </div>
-          <label v-if="demo"><span class="sr-only">来源榜单</span><select v-model="board" @change="resetFocus">
-            <option value="">全部榜单</option>
-            <option v-for="item in data.boards" :key="item.id" :value="item.id">{{ item.label }}</option>
-          </select></label>
-          <label><span class="sr-only">议题筛选</span><select :value="topic" @change="selectTopic(($event.target as HTMLSelectElement).value)">
-            <option value="">全部议题</option>
-            <option v-for="item in topicOptions" :key="item.id" :value="item.id">{{ item.label }}</option>
-          </select></label>
-        </div>
-        <div class="wall-source">
-          <span class="wall-tag">{{ demo ? '模拟数据' : statuses[live?.status ?? 'published'] }}</span><span>{{ data.scope }}</span>
-          <span v-if="live?.data">发布于 {{ time(live.data.updatedAt) }}</span>
-          <template v-if="demo">
-            <button type="button" class="link-button" @click="switchDemo">退出预览</button>
-          </template>
-          <template v-else>
-            <button type="button" class="link-button" :disabled="busy" @click="refresh++">刷新</button>
-            <button type="button" class="link-button" @click="switchDemo">查看模拟数据</button>
-          </template>
-        </div>
+      <div class="wall-publication">
+        <span class="wall-tag">{{ demo ? '模拟数据' : statuses[live?.status ?? 'published'] }}</span>
+        <span>{{ data.scope }}</span>
+        <span v-if="live?.data">发布于 {{ time(live.data.updatedAt) }}</span>
       </div>
       <p v-if="live?.latestObservation" class="wall-notice" role="status">
         最近采集：{{ ({complete: '完整', partial: '不完整', failed: '失败'})[live.latestObservation.status] ?? live.latestObservation.status }}
@@ -184,12 +176,12 @@ function switchDemo() {
       <div v-if="!awaitingTopic && view === 'overview'" class="wall-grid wall-overview" :class="{'wall-snapshot': !hasTrend}" :aria-busy="busy">
         <section v-if="hasTrend" class="card wall-card wall-trend" aria-labelledby="wall-trend-title">
           <header><h2 id="wall-trend-title">议题上榜趋势</h2></header>
-          <p v-if="composition.length" class="wall-metric"><strong>{{ displayedCount }}</strong><span>当前筛选的去重上榜条目</span></p>
+          <p v-if="composition.length" class="wall-metric"><strong>{{ displayedCount.toLocaleString('zh-CN') }}</strong><span>当前筛选的去重上榜条目</span></p>
           <WallChart :labels="data.labels" :series="data.trend" label="议题上榜趋势" />
         </section>
         <section :class="['card', 'wall-card', hasTrend ? 'wall-composition' : 'wall-trend']" aria-labelledby="wall-composition-title">
           <header><h2 id="wall-composition-title">{{ hasTrend ? '主题构成' : '本次榜单议题' }}</h2><span v-if="hasTrend">去重上榜条目</span></header>
-          <p v-if="!hasTrend && composition.length" class="wall-metric"><strong>{{ displayedCount }}</strong><span>当前筛选的去重上榜条目</span></p>
+          <p v-if="!hasTrend && composition.length" class="wall-metric"><strong>{{ displayedCount.toLocaleString('zh-CN') }}</strong><span>当前筛选的去重上榜条目</span></p>
           <ul v-if="composition.length" class="wall-bars">
             <li v-for="row in composition" :key="row.id">
               <button type="button" :aria-pressed="topic === row.id" @click="selectTopic(topic === row.id ? '' : row.id)">{{ row.label }}</button>
@@ -247,58 +239,59 @@ function switchDemo() {
 </template>
 
 <style scoped>
-.wall{display:grid;gap:14px;min-width:0;color:var(--navy)}
-.wall-tabs{display:flex;gap:24px;border-bottom:1px solid #dbe5f0}
-.wall-tabs button{background:none;border:0;border-bottom:3px solid transparent;color:#506680;padding:8px 10px 11px;font:inherit;font-weight:650;cursor:pointer}
-.wall-tabs button[aria-current]{color:var(--navy);border-color:var(--blue)}
-.wall-toolbar,.wall-filters,.wall-source,.wall-card header{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-.wall-toolbar,.wall-card header{justify-content:space-between}
-.wall-filters select,.wall-period{border:1px solid #cfdbeb;border-radius:8px;background:white;color:var(--navy);font:inherit}
-.wall-filters select{padding:7px 26px 7px 10px;min-height:36px;max-width:100%}
-.wall-period{display:inline-flex;width:fit-content}
-.wall-period button{border:0;background:none;padding:7px 13px;color:#304969;font:inherit;cursor:pointer;border-radius:7px}
-.wall-period button[aria-pressed="true"]{background:var(--tint);color:var(--blue);font-weight:650}
-.wall-source,.wall-card header span,.wall-muted,.wall-foot{font-size:.84rem;color:#506783}
-.wall-tag{display:inline-flex;border-radius:5px;background:var(--insight);color:var(--blue);font-size:.79rem;padding:3px 7px;font-weight:650}
-.wall-grid{display:grid;grid-template-columns:minmax(0,2.25fr) minmax(0,1fr);gap:16px;align-items:start}
-.wall-overview{grid-template-areas:"trend analysis" "composition keywords"}
-.wall-trend{grid-area:trend}
-.wall-snapshot{grid-template-areas:"trend analysis" "keywords analysis"}
-.wall-overview .wall-agent{grid-area:analysis}
-.wall-composition{grid-area:composition}
-.wall-keywords{grid-area:keywords}
-.wall-card,.wall-empty{padding:16px 18px;min-width:0}
-.wall-card h2:focus,.wall-evidence-details:focus{outline:2px solid #3672c6;outline-offset:3px}
-.wall-card h2,.wall-evidence-details{scroll-margin-top:82px}
-.wall-metric{display:flex;flex-wrap:wrap;align-items:baseline;gap:3px 10px;margin:8px 0 12px;color:var(--muted);font-size:.8rem}
-.wall-metric strong{font-size:clamp(2.3rem,4vw,3.65rem);line-height:1;font-weight:650;letter-spacing:-.055em;font-variant-numeric:tabular-nums;color:var(--navy)}
-.wall-card h2{font-size:1.04rem;margin:0;color:var(--navy)}
-.wall-empty h2{font-size:1.08rem;margin:10px 0 3px}
-.wall-empty p{color:#506783;margin:6px 0 15px}
-.wall-card header{min-height:26px;margin-bottom:7px}
-.wall-cloud{display:flex;align-content:start;align-items:baseline;flex-wrap:wrap;gap:7px 11px;padding:8px}
-.word{color:var(--blue);border:1px solid transparent;border-radius:7px;background:transparent;cursor:pointer;font-weight:680;padding:3px 6px}
-.word[aria-pressed="true"],.word:hover{border-color:#bfd3f4;background:#edf4ff}
-.weight-1{font-size:.95rem}.weight-2{font-size:1.23rem}.weight-3{font-size:1.58rem}.weight-4{font-size:1.85rem}.weight-5{font-size:2.05rem}
-.wall-bars{list-style:none;margin:0;padding:0}
-.wall-bars li{display:grid;grid-template-columns:minmax(5em,9em) minmax(0,1fr) 2.4em;align-items:center;gap:10px;margin-top:8px}
-.wall-bars button{overflow-wrap:anywhere;background:none;border:0;color:#243c5a;text-align:left;padding:3px 0;cursor:pointer;font:inherit}
-.wall-bar{height:10px;background:#e9eff7;border-radius:4px;overflow:hidden}
-.wall-bar i{display:block;height:100%;border-radius:4px}
-.wall-bars strong{font-variant-numeric:tabular-nums;text-align:right}
-.wall-agent{background:var(--insight);border-color:#dde7ce}
-.wall-agent p{color:var(--navy);line-height:1.75;margin:7px 0 10px;overflow-wrap:anywhere}
-.wall-agent .wall-analysis{font-size:1rem;line-height:1.9}
-.wall-detail-main{display:grid;gap:14px;min-width:0}
-.wall-table{overflow:auto}
-.wall-table table{width:100%;border-collapse:collapse;text-align:left;font-size:.9rem}
-.wall-table th,.wall-table td{padding:8px;border-bottom:1px solid #e3ebf4}
-.wall-table th{background:#f2f6fc}
-.wall-notice{margin:0;background:var(--surface);color:var(--muted);border-radius:7px;padding:8px 12px;font-size:.85rem}
-.wall-sample{margin:0;padding-inline:3px}
-.wall-foot{margin:0}
-@media(max-width:1050px){.wall-grid{grid-template-columns:1fr}.wall-overview{grid-template-areas:"trend" "analysis" "composition" "keywords"}.wall-snapshot{grid-template-areas:"trend" "analysis" "keywords"}}
-.wall-empty > .wall-period { width: fit-content; }
-.wall-empty > button + button { margin-inline-start: 7px; }
-@media(max-width:460px){.wall-tabs{gap:10px}.wall-toolbar{align-items:flex-start}.wall-card,.wall-empty{padding:12px}.wall-filters{gap:7px}}
+.wall { display: grid; gap: 12px; min-width: 0; }
+.wall-control, .wall-tabs, .wall-filters, .wall-actions, .wall-publication, .wall-card header {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px;
+}
+.wall-control { justify-content: space-between; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
+.wall-card header { justify-content: space-between; }
+.wall-tabs, .wall-period { display: inline-flex; gap: 2px; padding: 3px; border-radius: 26px; background: var(--surface); }
+.wall-tabs button, .wall-period button {
+  min-height: 36px; padding: 5px 11px; border: 0; border-radius: 22px;
+  background: transparent; color: var(--navy); font-size: .83rem;
+}
+.wall-tabs button[aria-current], .wall-period button[aria-pressed="true"] { color: var(--paper); background: var(--navy); }
+.wall-filters select { min-height: 36px; padding-block: 5px; max-width: min(220px, 78vw); font-size: .84rem; }
+.wall-actions .button { min-height: 38px; }
+.wall-publication, .wall-card header span, .wall-muted, .wall-foot { font-size: .82rem; color: var(--muted); }
+.wall-tag { padding: 3px 8px; border-radius: 20px; background: var(--insight); color: var(--navy); font-weight: 650; }
+.wall-grid { display: grid; grid-template-columns: minmax(0, 2.35fr) minmax(235px, 1fr); gap: 16px; align-items: start; }
+.wall-overview { grid-template-areas: "trend analysis" "composition keywords"; }
+.wall-snapshot { grid-template-areas: "trend analysis" "keywords analysis"; }
+.wall-trend { grid-area: trend; background: var(--surface); border-color: transparent; }
+.wall-overview .wall-agent { grid-area: analysis; }
+.wall-composition { grid-area: composition; }
+.wall-keywords { grid-area: keywords; }
+.wall-card, .wall-empty { padding: clamp(14px, 2vw, 28px); }
+.wall-empty { min-height: 180px; display: grid; align-content: center; justify-items: center; background: var(--surface); border-color: transparent; text-align: center; }
+.wall-empty p { color: var(--muted); }
+.wall-card h2, .wall-evidence-details { scroll-margin-top: 138px; }
+.wall-metric { display: grid; justify-items: center; gap: 3px; margin: 12px 0; color: var(--muted); font-size: .85rem; }
+.wall-metric strong { font-size: clamp(3rem, 6vw, 5rem); line-height: 1; font-weight: 570; letter-spacing: -.065em; font-variant-numeric: tabular-nums; color: var(--navy); }
+.wall-card header { margin-bottom: 10px; }
+.wall-cloud { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; }
+.word { min-height: 40px; color: var(--blue); border: 1px solid transparent; border-radius: 22px; background: var(--surface); font-weight: 630; padding: 3px 10px; }
+.word[aria-pressed="true"], .word:hover { background: var(--insight); border-color: #c8d8b7; }
+.weight-1 { font-size: .88rem; } .weight-2 { font-size: 1rem; } .weight-3 { font-size: 1.12rem; } .weight-4 { font-size: 1.26rem; } .weight-5 { font-size: 1.4rem; }
+.wall-bars { list-style: none; margin: 0; padding: 0; }
+.wall-bars li { display: grid; grid-template-columns: minmax(74px, 10em) minmax(0, 1fr) max-content; align-items: center; gap: 8px; padding: 3px 0; border-bottom: 1px solid var(--border); }
+.wall-bars button { min-height: 38px; overflow-wrap: anywhere; background: none; border: 0; color: inherit; text-align: left; padding: 3px 0; }
+.wall-bars button[aria-pressed="true"] { font-weight: 700; }
+.wall-bar { height: 10px; background: var(--border); border-radius: 4px; overflow: hidden; }
+.wall-bar i { display: block; height: 100%; }
+.wall-bars strong { font-variant-numeric: tabular-nums; text-align: right; }
+.wall-agent { background: var(--insight); border-color: transparent; }
+.wall-agent p { color: var(--navy); line-height: 1.75; overflow-wrap: anywhere; }
+.wall-agent .link-button { min-height: 40px; }
+.wall-detail-main { display: grid; gap: 16px; min-width: 0; }
+.wall-table { overflow: auto; }
+.wall-table table { border-collapse: collapse; }
+.wall-table th, .wall-table td { border-bottom: 1px solid var(--border); }
+.wall-notice { margin: 0; color: var(--muted); font-size: .84rem; }
+.wall-sample { margin: 0; }
+@media (max-width: 850px) {
+  .wall-grid { grid-template-columns: minmax(0, 1fr); }
+  .wall-overview { grid-template-areas: "trend" "analysis" "composition" "keywords"; }
+  .wall-snapshot { grid-template-areas: "trend" "analysis" "keywords"; }
+}
 </style>

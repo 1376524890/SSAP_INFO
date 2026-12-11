@@ -108,7 +108,7 @@ test('议题看板小表随内容定高，主图和明细首屏可见',async({pa
   await expect(page.getByRole('link',{name:'查看今日与本周榜单'})).toBeVisible()
   await screenshot(page,'staff-board')
   expect((await card.boundingBox()).height).toBeLessThan(470)
-  const table = card.getByRole('table')
+  const table = page.getByRole('table', {name:'本周议题明细'})
   expect((await table.boundingBox()).y + (await table.boundingBox()).height).toBeLessThan(810)
 })
 
