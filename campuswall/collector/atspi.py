@@ -12,11 +12,19 @@ elements by: not by screen position, and not by anything tied to the signed-in a
 import os
 import time
 
-import gi
-gi.require_version("Gio", "2.0")
-from gi.repository import Gio, GLib
-
 from collector import x11
+
+
+def bindings():
+    """The GObject Introspection bindings, imported when the bus is first used.
+
+    Reading a record or telling a sign-in screen apart needs none of them; only talking to the
+    accessibility bus does.
+    """
+    import gi
+    gi.require_version("Gio", "2.0")
+    from gi.repository import Gio, GLib
+    return Gio, GLib
 
 A11Y = "org.a11y.atspi"
 ROOT = "/org/a11y/atspi/accessible/root"
@@ -255,29 +263,33 @@ class AccessibilityBus:
     """A client of the accessibility bus that acts as the registered assistive technology."""
 
     def __init__(self, address=None):
-        flags = Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION
         try:
-            self.connection = Gio.DBusConnection.new_for_address_sync(address or bus_address(), flags, None, None)
+            self.gio, self.glib = bindings()
+        except (ImportError, ValueError) as error:
+            raise AtSpiError(f"本机缺少 GObject Introspection，无法访问辅助功能总线：{error}") from None
+        flags = self.gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | self.gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION
+        try:
+            self.connection = self.gio.DBusConnection.new_for_address_sync(address or bus_address(), flags, None, None)
             self.dbus = self.proxy("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus")
             self.registry = self.proxy(A11Y + ".Registry", REGISTRY, A11Y + ".Registry")
             self.desktop = self.proxy(A11Y + ".Registry", ROOT, A11Y + ".Accessible")
-        except GLib.Error as error:
+        except self.glib.Error as error:
             raise AtSpiError(f"辅助功能总线不可用：{error.message}") from None
         self.name = self.connection.get_unique_name()
         self.pointer = x11.Pointer()
 
     def proxy(self, bus_name, path, interface):
-        return Gio.DBusProxy.new_sync(self.connection, Gio.DBusProxyFlags.DO_NOT_AUTO_START, None,
+        return self.gio.DBusProxy.new_sync(self.connection, self.gio.DBusProxyFlags.DO_NOT_AUTO_START, None,
                                       bus_name, path, interface, None)
 
     def call(self, target, interface, method, signature=None, params=(), timeout_ms=CALL_MS):
         """Call a method and drop the reply's outer tuple: ``(iiii)`` gives (x, y, w, h), ``s`` a string."""
-        proxy = target if isinstance(target, Gio.DBusProxy) else self.proxy(
+        proxy = target if isinstance(target, self.gio.DBusProxy) else self.proxy(
             target.app, target.path, A11Y + "." + interface)
         try:
-            variant = GLib.Variant(signature, list(params)) if signature else None
-            value = proxy.call_sync(method, variant, Gio.DBusCallFlags.NO_AUTO_START, timeout_ms, None).unpack()
-        except GLib.Error as error:
+            variant = self.glib.Variant(signature, list(params)) if signature else None
+            value = proxy.call_sync(method, variant, self.gio.DBusCallFlags.NO_AUTO_START, timeout_ms, None).unpack()
+        except self.glib.Error as error:
             raise AtSpiError(f"{method} 失败（{proxy.get_object_path()}）：{error.message}") from None
         return value[0] if isinstance(value, tuple) and len(value) == 1 else value
 

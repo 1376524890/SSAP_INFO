@@ -56,12 +56,27 @@ def words_in(text, words):
 
 class WeChat:
     def __init__(self, bus=None, ocr=None, memory=None):
-        self.bus = bus or atspi.AccessibilityBus()
+        self._bus = bus
+        self.ocr = ocr
         # Where the toolbar row that worked is kept between runs.
         self.memory = memory
-        # Presence on the accessibility bus is what makes Chromium publish the page at all.
-        self.bus.register()
-        self.ocr = ocr
+
+    @property
+    def bus(self):
+        """The accessibility bus, connected the first time it is needed.
+
+        Telling the sign-in screens apart reads the screen and needs no bus; driving the
+        mini-program does. On connecting, the client registers as the assistive technology,
+        whose presence is what makes Chromium publish the page at all.
+        """
+        if self._bus is None:
+            self._bus = atspi.AccessibilityBus()
+            self._bus.register()
+        return self._bus
+
+    @bus.setter
+    def bus(self, value):
+        self._bus = value
 
     # ---- windows ---------------------------------------------------------------------------------
     def host(self, timeout=0):

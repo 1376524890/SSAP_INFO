@@ -143,6 +143,9 @@ class Collector:
         logger.info("运行 %s 开始（%s，%s）", run_id, trigger, "续作" if resumed else "新任务")
         self.save_state(state)
         try:
+            # Connected and registered before anything else, so the page is being published
+            # by the time the mini-program opens.
+            self.wechat.bus
             self.wechat.wait_until_ready(self.config.login_wait, on_state=self.log_login_state)
             frame = self.wechat.open_applet()
             # On top, so the wheel and the screenshots reach the mini-program and not a window over it.

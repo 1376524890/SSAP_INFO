@@ -3,6 +3,7 @@
 The lines here are what the OCR read off the real sign-in windows on the host; the check itself
 is only the matching, so no display is needed.
 """
+import types
 import unittest
 
 from collector import wechat
@@ -59,7 +60,7 @@ class SignInStateTest(unittest.TestCase):
                 return [("Switch Account", 0.9, (7, 352, 115, 15)), ("Log In", 0.98, (122, 297, 49, 21))]
 
         client = wechat.WeChat(ocr=Lines("Log In"))
-        client.bus.pointer = Pointer()
+        client.bus = types.SimpleNamespace(pointer=Pointer())
         client.sign_in_window = type("Window", (), {"x": 574, "y": 252})()
         client.sign_in_image = object()
         self.assertTrue(client.press_login())
