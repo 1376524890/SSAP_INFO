@@ -88,10 +88,12 @@ test('新版采集上报进入教师看板，重复提交保持幂等', async ({
   const entries = Array.from({length:12}, (_, index) => ({
     external_id: String(index).padStart(64, '0'), content_hash: String(index).padStart(64, '0'),
     source: 'campus-wall-alumni-circle', rank: index + 1, content: '实习证明办理 ' + index,
-    published_at: null, published_precision: null, collected_at: collectedAt, view_count: null,
+    published_at: collectedAt, published_precision: 'minute', collected_at: collectedAt, view_count: null,
     like_count: null, comment_count: null, interaction_count: null, extraction_method: 'page_text',
-    confidence: 0.8, needs_review: true, flags: ['unreadable_time'], page_text: {}, verified_by: '',
+    confidence: 1, needs_review: false, flags: [], page_text: {}, verified_by: '',
   }))
+  entries.push({...entries[0], external_id: 'f'.repeat(64), rank: 13, content: '待复核的帖子',
+    published_at: null, published_precision: null, confidence: 0.8, needs_review: true, flags: ['unreadable_time']})
   const headers = {Authorization:'Bearer ' + process.env.SSAP_TEST_WALL_SCHOOL_TOKEN}
   const data = {schema_version:3, run_id:randomUUID(), scope:'全校', board:'today',
     observed_at:observed.toISOString(), limit:150, status:'complete', entries}
@@ -107,7 +109,11 @@ test('新版采集上报进入教师看板，重复提交保持幂等', async ({
     const payload = await (await page.request.get(base + '/api/staff/campus-wall/dashboard')).json()
     expect(payload.data).toMatchObject({scope:'全校',catalogId:expect.any(Number),sourceRunId:data.run_id})
     expect(payload.data.summary.length).toBeGreaterThan(3)
+    expect(payload.data.notice).toContain('采集 13 条')
+    expect(payload.data.notice).toContain('其中 12 条可用于议题识别')
   } else {
     await expect(page.getByRole('heading', {name:'等待配置 Dify 工作流'})).toBeVisible()
+    const payload = await (await page.request.get(base + '/api/staff/campus-wall/dashboard')).json()
+    expect(payload.latestObservation.sample_count).toBe(13)
   }
 })
