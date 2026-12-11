@@ -31,8 +31,8 @@ type LiveResponse = {
 }
 const statuses: Record<string, string> = {
   missing: '尚未收到榜单数据', partial: '本次采集不完整', failed: '本次采集失败',
-  empty: '本次榜单为空', needs_collection: '等待采集包含正文的榜单', unconfigured: '等待配置 Dify 工作流', analyzing: '正在整理或研判',
-  indexing: '等待知识库索引', analysis_failed: '研判失败', published: '已发布',
+  empty: '本次榜单为空', needs_collection: '等待采集包含正文的榜单', unconfigured: '分析服务尚未配置', analyzing: '正在整理或研判',
+  indexing: '等待搜索内容更新', analysis_failed: '研判失败', published: '已发布',
 }
 const live = ref<LiveResponse>()
 const busy = ref(false)
@@ -176,12 +176,12 @@ function switchDemo() {
       <div v-if="!awaitingTopic && view === 'overview'" class="wall-grid wall-overview" :class="{'wall-snapshot': !hasTrend}" :aria-busy="busy">
         <section v-if="hasTrend" class="card wall-card wall-trend" aria-labelledby="wall-trend-title">
           <header><h2 id="wall-trend-title">议题上榜趋势</h2></header>
-          <p v-if="composition.length" class="wall-metric"><strong>{{ displayedCount.toLocaleString('zh-CN') }}</strong><span>当前筛选的去重上榜条目</span></p>
+          <p v-if="composition.length" class="wall-metric"><strong>{{ displayedCount.toLocaleString('zh-CN') }}</strong><span>当前筛选的去重后的上榜记录</span></p>
           <WallChart :labels="data.labels" :series="data.trend" label="议题上榜趋势" />
         </section>
         <section :class="['card', 'wall-card', hasTrend ? 'wall-composition' : 'wall-trend']" aria-labelledby="wall-composition-title">
-          <header><h2 id="wall-composition-title">{{ hasTrend ? '主题构成' : '本次榜单议题' }}</h2><span v-if="hasTrend">去重上榜条目</span></header>
-          <p v-if="!hasTrend && composition.length" class="wall-metric"><strong>{{ displayedCount.toLocaleString('zh-CN') }}</strong><span>当前筛选的去重上榜条目</span></p>
+          <header><h2 id="wall-composition-title">{{ hasTrend ? '主题构成' : '本次榜单议题' }}</h2><span v-if="hasTrend">去重后的上榜记录</span></header>
+          <p v-if="!hasTrend && composition.length" class="wall-metric"><strong>{{ displayedCount.toLocaleString('zh-CN') }}</strong><span>当前筛选的去重后的上榜记录</span></p>
           <ul v-if="composition.length" class="wall-bars">
             <li v-for="row in composition" :key="row.id">
               <button type="button" :aria-pressed="topic === row.id" @click="selectTopic(topic === row.id ? '' : row.id)">{{ row.label }}</button>

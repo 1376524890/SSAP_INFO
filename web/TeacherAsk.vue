@@ -87,7 +87,7 @@ async function send() {
 }
 
 const headings: Record<Answer['mode'], string> = {
-  generated: '教师 Agent 答复', evidence: '已审核依据', statistics: '本院数据答复',
+  generated: '教师助手答复', evidence: '已审核依据', statistics: '本院数据答复',
   unanswered: '暂未找到依据', unavailable: '服务暂不可用',
 }
 const outcomeTitles: Partial<Record<NonNullable<Answer['status']>, string>> = {

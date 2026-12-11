@@ -1,0 +1,198 @@
+/* Apple Design Skill alignment: typography, contrast, touch targets and adaptivity. */
+:root {
+  --font-sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI Variable Text",
+    "Segoe UI", Roboto, "Helvetica Neue", Arial, "PingFang SC", "Microsoft YaHei",
+    "Noto Sans CJK SC", sans-serif;
+  --type-large-title: 2.125rem;
+  --type-title-1: 1.75rem;
+  --type-title-2: 1.375rem;
+  --type-title-3: 1.25rem;
+  --type-body: 1.0625rem;
+  --type-subheadline: .9375rem;
+  --type-footnote: .8125rem;
+  --type-caption: .75rem;
+  --line-headline: 1.12;
+  --line-body: 1.47;
+  font-family: var(--font-sans);
+  font-optical-sizing: auto;
+  font-synthesis: none;
+}
+body { font-family: var(--font-sans); font-size: var(--type-body); line-height: var(--line-body); }
+h1, h2, h3 { font-family: inherit; font-weight: 600; letter-spacing: 0; text-wrap: balance; text-rendering: optimizeLegibility; }
+h1 { font-size: var(--type-large-title); line-height: var(--line-headline); }
+h2 { font-size: var(--type-title-2); line-height: 1.25; }
+h3 { font-size: var(--type-title-3); line-height: 1.3; }
+p { line-height: var(--line-body); text-wrap: pretty; }
+button, input, select, textarea { font-family: inherit; }
+::selection { color: var(--navy); background: var(--accent); }
+:focus-visible { outline: 3px solid var(--blue); outline-offset: 2px; box-shadow: 0 0 0 2px var(--paper); }
+.button { min-height: 44px; font-size: var(--type-subheadline); font-weight: 600; }
+body .compact,
+body .trend-periods,
+body .board-compare figcaption span,
+body .review-header .eyebrow,
+body .attachment-help,
+body .composer-hint { font-size: var(--type-caption); }
+body .eyebrow { font-size: var(--type-footnote); font-weight: 600; letter-spacing: .02em; }
+body .student-hero .eyebrow { color: var(--accent); }
+body .page-heading h1,
+body .access-content h1 {
+  font-size: clamp(var(--type-title-1), 3vw, var(--type-large-title));
+  font-weight: 600; line-height: var(--line-headline); letter-spacing: 0;
+}
+body .student-hero h1,
+body .conversation-bar h1 {
+  font-size: clamp(1.5rem, 4vw, var(--type-title-1));
+  font-weight: 600; line-height: 1.15; letter-spacing: 0;
+}
+body .ask-mobile .ask-welcome h2,
+body .chat-start h2 {
+  font-size: clamp(var(--type-title-1), 4vw, 3rem);
+  font-weight: 600; line-height: var(--line-headline); letter-spacing: 0;
+}
+body .brand-panel p {
+  font-size: clamp(2rem, 4vw, 3.25rem);
+  font-weight: 600; line-height: 1.12; letter-spacing: 0;
+}
+body .board-total strong {
+  font-size: clamp(3rem, 5vw, 4.5rem);
+  font-weight: 600; line-height: 1.05; letter-spacing: 0; font-variant-numeric: tabular-nums;
+}
+body .wall-metric strong {
+  font-size: clamp(2.75rem, 5vw, 4rem);
+  font-weight: 600; line-height: 1.05; letter-spacing: 0; font-variant-numeric: tabular-nums;
+}
+body .topic-focus h2,
+body .reader-heading h2 { font-size: var(--type-title-2); font-weight: 600; line-height: 1.25; }
+body .review-header h2,
+body .account-panel h2 { font-size: 1.125rem; font-weight: 600; }
+body .teacher-answer h2,
+body .file-results h2,
+body .ask-mobile .answer-card > h2,
+body .review-evidence h3 { font-size: var(--type-body); font-weight: 600; line-height: 1.35; }
+body .submit-lede,
+body .reader-body,
+body .teacher-answer,
+body .wall-agent p { font-size: 1rem; line-height: var(--line-body); }
+body .staff-content .page-description,
+body .staff-content .page-scope { font-size: var(--type-subheadline); }
+body .board-total { font-size: .875rem; }
+body .board-total-context { font-size: var(--type-caption); }
+body .board-compare figcaption { font-size: .875rem; }
+body .board-bar { font-size: var(--type-footnote); }
+body .focus-label,
+body .focus-work h3,
+body .focus-facts dt { font-size: var(--type-footnote); }
+body .focus-work p,
+body .focus-note { font-size: var(--type-subheadline); }
+body .page-meta > *,
+body .board-select label,
+body .board-table-caption span,
+body .board-footer,
+body .work-section-header span,
+body .review-filter { font-size: var(--type-footnote); }
+body .account-panel p,
+body .account-panel a,
+body .staff-banner .account-panel p,
+body .account-name,
+body .account-login,
+body .account-panel dl,
+body .account-privacy,
+body .student-top strong { font-size: var(--type-subheadline); }
+body .history-list-label span,
+body .history-panel li span,
+body .history-status,
+body .history-panel p,
+body .document-list span,
+body .report-index li span,
+body .review-list span,
+body .review-note span { font-size: var(--type-caption); }
+body .chat-top p,
+body .chat-scope,
+body .example-list strong,
+body .example-list span,
+body .teacher-sources,
+body .file-results,
+body .waiting,
+body .answer-to-verify,
+body .composer-error,
+body .submit-hint,
+body .submit-note,
+body .submit-form label,
+body .submit-form legend,
+body .submit-mode-tabs button,
+body .submit-new-source summary,
+body .submit-receipt,
+body .wall-publication,
+body .wall-card header span,
+body .wall-muted,
+body .wall-foot,
+body .trend-legend button,
+body .trend-values { font-size: var(--type-footnote); }
+body .board-track i { background: repeating-linear-gradient(90deg, #536148 0 2px, #849178 2px 5px); }
+body .board-bar.is-current .board-track i { background: repeating-linear-gradient(90deg, #314124 0 2px, #657c4b 2px 5px); }
+body :is(.staff-shell, .student-shell, .sign-in) button,
+body :is(.staff-shell, .student-shell) summary { min-height: 44px; }
+body :is(.staff-shell, .student-shell, .sign-in) input:not([type="checkbox"]),
+body :is(.staff-shell, .student-shell, .sign-in) select,
+body :is(.staff-shell, .student-shell, .sign-in) textarea { min-height: 44px; font-size: 1rem; }
+body .staff-shell .button,
+body .student-shell .button,
+body .staff-shell .link-button,
+body .student-shell .link-button,
+body .staff-shell .source-link,
+body .staff-shell .focus-action,
+body .staff-shell .material-back { min-height: 44px; }
+body .staff-shell .icon-control,
+body .student-shell .icon-control,
+body .staff-shell .attach,
+body .student-shell .attach,
+body .close-history { min-width: 44px; min-height: 44px; }
+body .staff-shell .review-list button,
+body .staff-shell .history-panel li button,
+body .staff-shell .document-list button,
+body .staff-shell .report-index li button { min-height: 44px; }
+body .staff-shell .review-decisions label { min-height: 44px; align-items: center; padding: 8px 10px; }
+body .student-shell .ask-welcome .chip,
+body .student-shell .source-link,
+body .student-shell .student-history .link-button,
+body .student-shell .student-account summary,
+body .student-shell .account-panel .link-button { min-height: 44px; }
+body .sign-in .reveal-button { min-width: 60px; min-height: 44px; }
+body .staff-shell table { font-size: .875rem; font-variant-numeric: tabular-nums; }
+body .reader-body a,
+body .teacher-answer a,
+body .wall-agent a { text-decoration: underline; text-underline-offset: .15em; }
+@media (max-width: 850px) {
+  body .staff-shell .staff-banner { grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+  body .staff-shell .staff-navigation { grid-column: 1 / -1; grid-row: 2; justify-content: flex-start; flex-wrap: wrap; }
+  body .staff-shell .staff-navigation a { flex: 1 1 auto; min-width: 0; white-space: normal; }
+  body .staff-shell .account-name { max-width: min(30vw, 145px); white-space: normal; overflow-wrap: anywhere; }
+  body .staff-shell .page-heading { align-items: flex-start; }
+  body .staff-shell .page-meta > * { white-space: normal; }
+  body .student-shell .student-top { flex-wrap: wrap; }
+  body .student-shell .account-login { white-space: normal; overflow-wrap: anywhere; }
+}
+@media (prefers-contrast: more) {
+  :root { --muted: #454a41; --border: #9aa193; }
+  .card, .review-queue, .review-detail, .teacher-answer, .file-results, .submit-new-source { border-color: var(--muted); }
+  :focus-visible { outline-color: var(--navy); }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .staff-banner, .account-panel, .scope-panel { backdrop-filter: none; -webkit-backdrop-filter: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    scroll-behavior: auto !important;
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+  }
+}
+@media (forced-colors: active) {
+  :focus-visible { outline: 2px solid Highlight; outline-offset: 3px; box-shadow: none; }
+  .button, .button.secondary { border: 1px solid ButtonText; }
+  .staff-navigation a[aria-current],
+  .wall-tabs button[aria-current],
+  .wall-period button[aria-pressed="true"] { color: HighlightText; background: Highlight; border: 1px solid Highlight; }
+}

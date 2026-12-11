@@ -129,7 +129,7 @@ test('新版采集上报进入教师看板，重复提交保持幂等', async ({
     expect(payload.data.notice).toContain('采集 13 条')
     expect(payload.data.notice).toContain('其中 12 条可用于议题识别')
   } else {
-    await expect(page.getByRole('heading', {name:'等待配置 Dify 工作流'})).toBeVisible()
+    await expect(page.getByRole('heading', {name:'分析服务尚未配置'})).toBeVisible()
     const payload = await (await page.request.get(base + '/api/staff/campus-wall/dashboard')).json()
     expect(payload.latestObservation.sample_count).toBe(13)
   }

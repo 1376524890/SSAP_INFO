@@ -5,7 +5,7 @@ import { dateTime } from './api'
 import { decideReview, getReview, listReviews, ReviewError, type ReviewDecision, type ReviewRow, type ReviewStatus, type ReviewTicket, type ReviewUpdate, type MaterialRelation } from './materialReview'
 
 const label: Record<ReviewStatus, string> = {pending: '待审核', approved: '已同意', needs_edit: '已退回', rejected: '已拒绝'}
-const publication = {not_published: '未发布', indexing: '正在同步索引', published: '已发布并可检索', index_failed: '索引同步失败', scheduled: '已安排定时生效'}
+const publication = {not_published: '未发布', indexing: '正在更新搜索内容', published: '已发布，可搜索', index_failed: '搜索内容更新失败', scheduled: '已安排定时生效'}
 const relationNames: Record<MaterialRelation, string> = {
   new_material: '首次收录', new_version: '新版本', duplicate: '重复投递', supersede_pending: '新版本，待生效或已有待审版本',
 }
@@ -240,7 +240,7 @@ onBeforeUnmount(() => { queueRequest?.abort(); detailRequest?.abort(); writeRequ
           <dt>资料编号及版本</dt><dd>{{ ticket.document }} · {{ ticket.version }}</dd>
           <dt>比对版本</dt><dd>{{ ticket.version_note || '暂无说明' }}</dd>
           <template v-if="ticket.version_evidence?.relation">
-            <dt>{{ ticket.version_evidence.relation_origin === 'agent' ? 'Agent 判定' : '代码初判' }}</dt>
+            <dt>{{ ticket.version_evidence.relation_origin === 'agent' ? '资料整理结果' : '规则检查结果' }}</dt>
             <dd>{{ relationNames[ticket.version_evidence.relation] }}<template v-if="ticket.version_evidence.relation_confidence">
               · 置信度{{ confidenceNames[ticket.version_evidence.relation_confidence] }}
             </template></dd>
@@ -253,7 +253,7 @@ onBeforeUnmount(() => { queueRequest?.abort(); detailRequest?.abort(); writeRequ
             </dd>
           </template>
         </dl>
-        <section class="review-evidence"><h3>信息 Agent 摘要</h3><p class="preserve">{{ ticket.summary || '暂无摘要' }}</p>
+        <section class="review-evidence"><h3>资料整理摘要</h3><p class="preserve">{{ ticket.summary || '暂无摘要' }}</p>
           <template v-if="ticket.quality_flags.length"><h3>需核对</h3><ul><li v-for="(flag, i) in ticket.quality_flags" :key="i">{{ flag }}</li></ul></template>
         </section>
         <section v-if="ticket.version_evidence?.relation" class="review-evidence">
@@ -296,7 +296,7 @@ onBeforeUnmount(() => { queueRequest?.abort(); detailRequest?.abort(); writeRequ
             <template v-if="action === 'approved'">
               <div class="review-fields">
                 <label>修正资料关系
-                  <select v-model="relation"><option value="">沿用 Agent 判定</option>
+                  <select v-model="relation"><option value="">沿用整理结果</option>
                     <option v-for="item in relations" :key="item" :value="item">{{ relationNames[item] }}</option>
                   </select>
                 </label>

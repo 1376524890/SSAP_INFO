@@ -131,11 +131,9 @@ onBeforeUnmount(() => controller.abort())
 
 <template>
   <section class="card submit-panel" aria-labelledby="submit-title">
-    <div class="work-section-header"><h2 id="submit-title">提交资料</h2><span v-if="receipt">智能体已提单</span></div>
-    <p class="submit-lede">把资料交给信息 Agent 录入知识库：Agent 会研判资料来源、类别、发布单位与适用范围，
-      核验出处并整理检索摘要，然后按它的流程建立审核工单。研判结果都可以在工单里修改或指正。
-      全过程在这里完成，不需要使用 Dify Studio。</p>
-    <p v-if="!intakeConfigured" class="submit-note" role="status">当前部署未配置资料整理服务，请联系管理员完成 Dify 部署后再提交。</p>
+    <div class="work-section-header"><h2 id="submit-title">提交资料</h2><span v-if="receipt">已创建审核工单</span></div>
+    <p class="submit-lede">提交资料后，平台会整理资料来源、类别、发布单位和适用范围，并生成审核工单。你可以在审核页面检查和修改整理结果。</p>
+    <p v-if="!intakeConfigured" class="submit-note" role="status">资料整理服务暂不可用，请联系管理员。</p>
 
     <form class="submit-form" @submit.prevent="submit">
       <fieldset class="submit-modes">
@@ -162,10 +160,10 @@ onBeforeUnmount(() => controller.abort())
 
       <fieldset class="submit-source">
         <legend>资料来源</legend>
-        <p class="submit-hint">留空时由信息 Agent 研判来源；研判结果会写进工单，你可以修改或指正。</p>
+        <p class="submit-hint">留空时，平台会根据资料内容整理来源信息。整理结果会写入审核工单，你可以修改。</p>
         <label>指定已登记的来源 <span class="submit-optional">选填</span>
           <select v-model="sourceId" :disabled="busy">
-            <option value="">交给智能体研判</option>
+            <option value="">自动整理来源</option>
             <option v-for="source in sources" :key="source.source_id" :value="source.source_id">
               {{ source.department || '全校' }} · {{ source.name }}
             </option>
@@ -210,7 +208,7 @@ onBeforeUnmount(() => controller.abort())
       </label>
       <p class="submit-hint">版本默认取提交当日日期，同一天再次提交会自动加序号；同一资料改版请填写原编号，这样新版本会取代旧版本。</p>
 
-      <button class="button" type="submit" :disabled="!ready">{{ busy ? '智能体研判并提单中…' : '提交给智能体录入知识库' }}</button>
+      <button class="button" type="submit" :disabled="!ready">{{ busy ? '正在整理资料并创建审核工单…' : '提交资料' }}</button>
     </form>
 
     <p v-if="error" class="review-message" role="alert">{{ error }}
@@ -219,8 +217,8 @@ onBeforeUnmount(() => controller.abort())
     <div v-if="receipt" class="submit-receipt" role="status">
       <Icon name="guide" />
       <div>
-        <p><strong>{{ receipt.created ? '智能体已提交审核工单' : '该资料版本已有工单' }}</strong> 编号 {{ receipt.ticket_id }}</p>
-        <p>资料 {{ receipt.document }} · {{ receipt.version }} · 正文 {{ receipt.characters }} 字 · Dify 运行 {{ receipt.run_id }}</p>
+        <p><strong>{{ receipt.created ? '已提交审核工单' : '该资料版本已有工单' }}</strong> 编号 {{ receipt.ticket_id }}</p>
+        <p>资料 {{ receipt.document }} · {{ receipt.version }} · 正文 {{ receipt.characters }} 字</p>
         <p><a :href="'/staff/materials?view=review&ticket=' + encodeURIComponent(receipt.ticket_id)">打开审核工单</a>
           {{ receipt.suggestion || '核对资料内容后决定是否入库。' }}</p>
       </div>

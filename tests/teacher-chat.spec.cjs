@@ -147,7 +147,7 @@ test('工作资料库：加载失败可就地重试，筛选和正文同步', as
   await page.getByRole('button',{name:'重新加载'}).click()
   await expect(page.getByRole('heading',{name:'实习证明办理指引'})).toBeVisible()
   await expect(page.getByRole('link',{name:/打开原文/})).toHaveAttribute('href','/api/citations/12')
-  await expect(page.getByRole('link',{name:'带入教师 Agent'})).toHaveAttribute('href',/document=internship/)
+  await expect(page.getByRole('link',{name:'带入教师问答'})).toHaveAttribute('href',/document=internship/)
   if (process.env.SSAP_UI_PREVIEW_URL) await page.screenshot({path:'/tmp/ssap-library-desktop.png'})
   await page.getByLabel('搜索工作资料').fill('国际合作')
   await expect(page.getByRole('heading',{name:'交换生申请说明'})).toBeVisible()
@@ -157,7 +157,7 @@ test('工作资料库：加载失败可就地重试，筛选和正文同步', as
   await expect(page.getByLabel('搜索工作资料')).toBeFocused()
   await page.getByRole('button',{name:/学院办事服务入口/}).click()
   await expect(page.getByRole('heading',{name:'学院办事服务入口'})).toBeVisible()
-  await expect(page.getByRole('link',{name:'带入教师 Agent'})).toHaveCount(0)
+  await expect(page.getByRole('link',{name:'带入教师问答'})).toHaveCount(0)
   expect(count).toEqual(2)
 })
 
