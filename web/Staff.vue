@@ -21,11 +21,11 @@ function closeAccount(restoreFocus = false) {
   if (restoreFocus) account.value.querySelector('summary')?.focus()
 }
 function switchToStudent() {
-  closeAccount()
+  closeAccount(true)
   emit('switchSpace', 'student')
 }
 function logout() {
-  closeAccount()
+  closeAccount(true)
   emit('logout')
 }
 function dismissAccount(event: PointerEvent) {

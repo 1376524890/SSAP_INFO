@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { api } from './api'
 import WallChart from './WallChart.vue'
 import { campusWallDemo, type WallPeriod, type WallResult } from './campus-wall-demo'
@@ -10,6 +10,9 @@ const view = ref<'overview' | 'detail'>('overview')
 const period = ref<WallPeriod>(new URLSearchParams(location.search).get('board') === 'week' ? 'week' : 'today')
 const board = ref('')
 const topic = ref('')
+const loadedTopic = ref('')
+const focusDetail = ref(false)
+let liveSelection = {view: view.value, topic: ''}
 const evidence = ref<HTMLElement>()
 const formatTime = new Intl.DateTimeFormat('zh-CN', {
   timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
@@ -48,10 +51,12 @@ watch([() => props.authorized, period, topic, demo, refresh], async (_, previous
   busy.value = true
   loadError.value = ''
   try {
-    const params = new URLSearchParams({board: period.value, topic: topic.value})
+    const requestedTopic = topic.value
+    const params = new URLSearchParams({board: period.value, topic: requestedTopic})
     const response = await api<LiveResponse>('/api/staff/campus-wall/dashboard?' + params, {signal: controller.signal})
     if (controller.signal.aborted) return
     live.value = response
+    loadedTopic.value = requestedTopic
     if (topic.value && response.data && !response.data.topics.some(item => item.id === topic.value)) topic.value = ''
   } catch (error) {
     if (!controller.signal.aborted) loadError.value = (error as Error).message
@@ -65,6 +70,7 @@ onMounted(() => { timer = setInterval(() => {
 onUnmounted(() => clearInterval(timer))
 const data = computed<WallResult | undefined>(() => demo.value
   ? campusWallDemo(period.value, board.value, topic.value) : live.value?.data ?? undefined)
+const awaitingTopic = computed(() => !demo.value && loadedTopic.value !== topic.value)
 const topicOptions = computed(() => data.value?.topics ?? [])
 const composition = computed(() => data.value?.composition ?? [])
 const hasTrend = computed(() => data.value?.trend.some(series => series.values.filter(value => value !== null).length > 1))
@@ -74,15 +80,20 @@ const maxCount = computed(() => Math.max(1, ...composition.value.map(row => row.
 
 function resetFocus() { topic.value = '' }
 const detailHeading = ref<HTMLElement>()
-async function changeView(value: 'overview' | 'detail', focus = false) {
-  view.value = value
-  if (focus) {
-    await nextTick()
-    detailHeading.value?.focus()
+watch([detailHeading, awaitingTopic, focusDetail], ([heading, awaiting, pending]) => {
+  if (heading && !awaiting && pending) {
+    heading.focus()
+    focusDetail.value = false
   }
+}, {flush: 'post'})
+function changeView(value: 'overview' | 'detail', focus = false) {
+  focusDetail.value = focus
+  view.value = value
 }
 function changePeriod(value: WallPeriod) {
+  if (period.value === value) return
   period.value = value
+  focusDetail.value = false
   if (!demo.value) {
     const url = new URL(location.href)
     url.searchParams.set('board', value)
@@ -92,14 +103,23 @@ function changePeriod(value: WallPeriod) {
 }
 function selectTopic(value: string, openDetail = false) {
   topic.value = value
-  if (openDetail) void changeView('detail', true)
+  if (openDetail) changeView('detail', true)
 }
 function switchDemo() {
-  demo.value = !demo.value
-  view.value = 'overview'
-  period.value = !demo.value && new URLSearchParams(location.search).get('board') === 'week' ? 'week' : 'today'
+  focusDetail.value = false
+  if (demo.value) {
+    demo.value = false
+    view.value = liveSelection.view
+    topic.value = liveSelection.topic
+    period.value = new URLSearchParams(location.search).get('board') === 'week' ? 'week' : 'today'
+  } else {
+    liveSelection = {view: view.value, topic: topic.value}
+    demo.value = true
+    view.value = 'overview'
+    topic.value = ''
+    period.value = 'today'
+  }
   board.value = ''
-  resetFocus()
 }
 </script>
 
@@ -157,10 +177,11 @@ function switchDemo() {
         <span v-if="live.data?.method === 'legacy'"> · 历史快照（规则分类）</span>
       </p>
       <p v-if="loadError" role="alert">{{ loadError }}</p>
-      <p v-if="data.notice" class="wall-muted wall-sample">{{ data.notice }}</p>
-      <p v-if="busy" class="sr-only" role="status">正在更新研判</p>
+      <p v-if="data.notice && !awaitingTopic" class="wall-muted wall-sample">{{ data.notice }}</p>
+      <p v-if="awaitingTopic && busy" class="wall-notice" role="status">正在读取所选议题…</p>
+      <p v-else-if="busy" class="sr-only" role="status">正在更新研判</p>
 
-      <div v-if="view === 'overview'" class="wall-grid wall-overview" :class="{'wall-snapshot': !hasTrend}" :aria-busy="busy">
+      <div v-if="!awaitingTopic && view === 'overview'" class="wall-grid wall-overview" :class="{'wall-snapshot': !hasTrend}" :aria-busy="busy">
         <section v-if="hasTrend" class="card wall-card wall-trend" aria-labelledby="wall-trend-title">
           <header><h2 id="wall-trend-title">议题上榜趋势</h2></header>
           <p v-if="composition.length" class="wall-metric"><strong>{{ displayedCount }}</strong><span>当前筛选的去重上榜条目</span></p>
@@ -195,7 +216,7 @@ function switchDemo() {
         </section>
       </div>
 
-      <div v-else class="wall-grid wall-detail" :aria-busy="busy">
+      <div v-else-if="!awaitingTopic" class="wall-grid wall-detail" :aria-busy="busy">
         <div class="wall-detail-main">
           <section class="card wall-card" aria-labelledby="wall-rank-title">
             <header><h2 id="wall-rank-title" ref="detailHeading" tabindex="-1">{{ data.detail.title }}</h2><span>{{ data.detail.boardLabel }}<template v-if="hasRankTrend"> · 排名轨迹</template></span></header>

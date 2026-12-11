@@ -33,7 +33,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', dismissAccount
           <span aria-hidden="true">⌄</span>
         </summary>
         <section id="student-account-panel" class="account-panel" aria-labelledby="student-account-heading">
-          <h2 id="student-account-heading">账号设置</h2>
+          <h2 id="student-account-heading">学生账号信息</h2>
           <dl><dt>账号</dt><dd>{{ profile.login }}</dd><dt>身份</dt><dd>学生</dd>
             <template v-if="profile.department"><dt>院系</dt><dd>{{ profile.department }}</dd></template>
           </dl>
