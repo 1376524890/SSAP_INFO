@@ -1,0 +1,19 @@
+CLAUDE.md
+  s_55f53f4eb94070::t_5a5bd2ab7a69be 130
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8-2612110018.113",
+  "base_commit_sha": "e0e2cbeef60dbaaa0cb9d48bc00c22c508bd660e7ab8926925edd352f9c51d8c",
+  "prompts": {},
+  "sessions": {
+    "s_55f53f4eb94070": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "3870a7c2-d400-43dd-a638-6e2d912442d6",
+        "model": "unknown"
+      },
+      "human_author": "didi <didi@bogon.didichuxing.com>"
+    }
+  }
+}
