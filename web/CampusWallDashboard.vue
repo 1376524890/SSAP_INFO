@@ -130,18 +130,15 @@ function switchDemo() {
       <p v-if="loadError" role="alert">{{ loadError }}</p>
       <p v-if="data.notice" class="wall-notice" role="status">{{ data.notice }}</p>
 
-      <div v-if="view === 'overview'" class="wall-grid">
+      <div v-if="view === 'overview'" class="wall-grid wall-overview">
         <section class="card wall-card" aria-labelledby="wall-trend-title">
           <header><h2 id="wall-trend-title">议题上榜趋势</h2><span>去重上榜条目</span></header>
           <WallChart :labels="data.labels" :series="data.trend" label="议题上榜趋势" />
         </section>
-        <section class="card wall-card" aria-labelledby="wall-cloud-title">
-          <header><h2 id="wall-cloud-title">关键词</h2><span>点击可筛选</span></header>
-          <div class="wall-cloud" aria-label="关键词词云">
-            <button v-for="item in data.keywords" :key="item.label" type="button"
-              :class="['word', 'weight-' + item.weight, 'tone-' + item.tone]"
-              :aria-pressed="topic === item.topicId" @click="selectTopic(topic === item.topicId ? '' : item.topicId)">{{ item.label }}</button>
-          </div>
+        <section class="card wall-card wall-agent" aria-labelledby="wall-summary-title">
+          <header><h2 id="wall-summary-title">✦ 态势研判 Agent</h2><span>{{ demo ? '模拟研判' : '已核验结果' }}</span></header>
+          <p>{{ data.summary }}</p>
+          <button v-if="data.detail.topicId" type="button" class="link-button" @click="selectTopic(data.detail.topicId, true)">查看议题 →</button>
         </section>
         <section class="card wall-card" aria-labelledby="wall-composition-title">
           <header><h2 id="wall-composition-title">主题构成</h2><span>按当前筛选</span></header>
@@ -153,10 +150,13 @@ function switchDemo() {
             </li>
           </ul>
         </section>
-        <section class="card wall-card wall-agent" aria-labelledby="wall-summary-title">
-          <header><h2 id="wall-summary-title">✦ 态势研判 Agent</h2><span>{{ demo ? '模拟研判' : '已核验结果' }}</span></header>
-          <p>{{ data.summary }}</p>
-          <button v-if="data.detail.topicId" type="button" class="link-button" @click="selectTopic(data.detail.topicId, true)">查看议题 →</button>
+        <section class="card wall-card" aria-labelledby="wall-cloud-title">
+          <header><h2 id="wall-cloud-title">关键词</h2><span>点击可筛选</span></header>
+          <div class="wall-cloud" aria-label="关键词词云">
+            <button v-for="item in data.keywords" :key="item.label" type="button"
+              :class="['word', 'weight-' + item.weight, 'tone-' + item.tone]"
+              :aria-pressed="topic === item.topicId" @click="selectTopic(topic === item.topicId ? '' : item.topicId)">{{ item.label }}</button>
+          </div>
         </section>
       </div>
 
@@ -202,17 +202,18 @@ function switchDemo() {
 .wall-toolbar,.wall-card header{justify-content:space-between}
 .wall-filters select,.wall-period{border:1px solid #cfdbeb;border-radius:8px;background:white;color:#172b48;font:inherit}
 .wall-filters select{padding:7px 26px 7px 10px;min-height:36px;max-width:100%}
+.wall-period{display:inline-flex;width:fit-content}
 .wall-period button{border:0;background:none;padding:7px 13px;color:#304969;font:inherit;cursor:pointer;border-radius:7px}
 .wall-period button[aria-pressed="true"]{background:#1e61c8;color:white}
 .wall-source,.wall-card header span,.wall-muted,.wall-foot{font-size:.84rem;color:#506783}
 .wall-tag{display:inline-flex;border-radius:5px;background:#e5efff;color:#174780;font-size:.79rem;padding:3px 7px;font-weight:650}
 .wall-grid{display:grid;grid-template-columns:minmax(0,1.72fr) minmax(0,1fr);gap:14px;align-items:start}
-.wall-card,.wall-empty{padding:16px 18px;min-width:0}
+.wall-card,.wall-empty{padding:14px 16px;min-width:0}
 .wall-card h2{font-size:1.04rem;margin:0;color:#172b48}
 .wall-empty h2{font-size:1.08rem;margin:10px 0 3px}
 .wall-empty p{color:#506783;margin:6px 0 15px}
 .wall-card header{min-height:26px;margin-bottom:7px}
-.wall-cloud{min-height:255px;display:flex;justify-content:center;align-content:center;align-items:baseline;flex-wrap:wrap;gap:11px 16px;padding:14px}
+.wall-cloud{min-height:164px;display:flex;justify-content:center;align-content:center;align-items:baseline;flex-wrap:wrap;gap:7px 11px;padding:8px}
 .word{border:1px solid transparent;border-radius:7px;background:transparent;cursor:pointer;font-weight:680;padding:3px 6px}
 .word[aria-pressed="true"],.word:hover{border-color:#bfd3f4;background:#edf4ff}
 .weight-1{font-size:.95rem}.weight-2{font-size:1.23rem}.weight-3{font-size:1.58rem}.weight-4{font-size:2.15rem}
@@ -223,8 +224,8 @@ function switchDemo() {
 .wall-bar{height:10px;background:#e9eff7;border-radius:4px;overflow:hidden}
 .wall-bar i{display:block;height:100%;border-radius:4px}
 .wall-bars strong{font-variant-numeric:tabular-nums;text-align:right}
-.wall-agent{background:#edf4ff;border-color:#d3e3fa}
-.wall-agent p{color:#203a58;line-height:1.75;margin:8px 0 13px}
+.wall-agent{background:linear-gradient(150deg,#eaf3ff,#f7faff);border-color:#cbdff7;border-left:3px solid #5685bc}
+.wall-agent p{color:#203a58;line-height:1.65;margin:7px 0 10px;overflow-wrap:anywhere}
 .wall-agent .wall-analysis{font-size:1rem;line-height:1.9}
 .wall-evidence-details{margin-top:12px;border-top:1px solid #cbdcf2;padding-top:3px}
 .wall-evidence-details p{font-size:.85rem;margin:4px 0}
@@ -235,6 +236,9 @@ function switchDemo() {
 .wall-table th{background:#f2f6fc}
 .wall-notice{margin:0;background:#fff7e9;color:#705018;border-radius:7px;padding:7px 10px;font-size:.85rem}
 .wall-foot{margin:0}
+.wall-empty > .wall-period { width: fit-content; }
+.wall-empty > button + button { margin-inline-start: 7px; }
+.wall-overview > :first-child { border-top: 3px solid #316ba3; }
 @media(max-width:900px){.wall-grid{grid-template-columns:1fr}.wall-cloud{min-height:145px}}
 @media(max-width:460px){.wall-tabs{gap:10px}.wall-toolbar{align-items:flex-start}.wall-card,.wall-empty{padding:12px}.wall-filters{gap:7px}}
 </style>

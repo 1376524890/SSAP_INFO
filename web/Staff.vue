@@ -59,7 +59,7 @@ const askPage = path === '/staff/ask'
 const catalogPage = path === '/staff/materials' && params.get('view') === 'catalog'
 const reviewPage = path === '/staff/materials' && params.get('view') === 'review'
 const uploadPage = path === '/staff/materials' && params.get('view') === 'submit'
-const desktopWorkspace = campusWallPage || askPage || path === '/staff/materials' || path === '/staff/reports'
+const desktopWorkspace = askPage || path === '/staff/materials'
 const insights = ref<Insights>()
 const boardLoading = ref(false)
 const library = ref<Material[]>()
@@ -594,9 +594,13 @@ onMounted(async () => {
 .report-method table { min-width: 440px; }
 @media (min-width: 851px) and (min-height: 620px) {
   .staff-viewport { height: calc(100dvh - 68px); }
+  .staff-shell:not(.staff-viewport) .staff-sidebar {
+    position: sticky; top: 0; align-self: start; height: calc(100dvh - 68px);
+    overflow-y: auto; scrollbar-width: thin;
+  }
   .staff-page-fill { display: flex; flex-direction: column; gap: 0; min-height: 0; padding-block: 23px; }
   .staff-page-fill > .page-heading, .staff-page-fill > .notice { flex: none; }
-  .staff-page-fill > .teacher-chat, .staff-page-fill > .document-workspace, .staff-page-fill > .archive-workspace { flex: 1; min-height: 0; }
+  .staff-page-fill > .teacher-chat-layout, .staff-page-fill > .document-workspace, .staff-page-fill > .archive-workspace { flex: 1; min-height: 0; }
   .document-workspace { display: flex; flex-direction: column; }
   .document-grid { flex: 1; min-height: 0; }
   .document-index, .report-index { display: flex; flex-direction: column; }
@@ -715,12 +719,13 @@ onMounted(async () => {
 .material-tabs { display:flex; flex-wrap: wrap; gap:6px; margin:0 0 12px; flex:none; }
 .material-tabs a { padding:8px 13px; border:1px solid #dae5f0; border-radius:7px; background:#fff; color:#334f69; font-size:.84rem; text-decoration:none; }
 .material-tabs a[aria-current="page"] { color:#174879; background:#e7f0fb; border-color:#a7c3e0; font-weight:700; }
-.staff-content .trend-panel { display:grid; gap:15px; min-height:clamp(385px,56dvh,520px); align-content:start; }
+.staff-content .trend-panel { display:grid; gap:10px; padding:14px 16px; align-content:start; }
+.staff-content .trend-panel > * + * { margin-top: 0; }
 .board-title { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; column-gap:16px; row-gap:8px; }
 .board-title .eyebrow { margin:0; color:#496989; font-size:.69rem; }.board-title h2 { margin:.25rem 0 0; }
 .board-select { display:flex; align-items:center; gap:6px; color:#405f7a; font-size:.76rem; }
 .board-select select { margin:0; max-width:min(210px,52vw); }
-.board-compare { margin:0; border:1px solid #dbe7f4; border-radius:9px; background:linear-gradient(120deg,#edf5fd,#f7faff); padding:clamp(11px,1.5vw,20px); }
+.board-compare { margin:0; border:1px solid #dbe7f4; border-radius:9px; background:linear-gradient(120deg,#edf5fd,#f7faff); padding:clamp(10px,1.2vw,16px); }
 .board-compare figcaption { display:flex; justify-content:space-between; align-items:baseline; flex-wrap:wrap; gap:3px 8px; margin-bottom:10px; color:#163963; }
 .board-compare figcaption strong { font-size:1.18rem; }.board-compare figcaption span { color:#285681; font-size:.83rem; font-weight:650; }
 .board-bar { display:grid; grid-template-columns:60px minmax(0,1fr) 3.4rem; align-items:center; gap:8px; margin:8px 0; color:#3c5877; font-size:.78rem; }
@@ -750,7 +755,7 @@ onMounted(async () => {
 .staff-dashboard .board-track { height: 18px; border-radius: 4px; }
 .staff-dashboard .board-bar { grid-template-columns: 63px minmax(0,1fr) 3.1rem; }
 .staff-dashboard .board-compare figcaption span { padding: 3px 7px; border-radius: 5px; background: #fff; border: 1px solid #d3e2f1; }
-.staff-dashboard .board-table-caption { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin: 1px 0 -7px; }
+.staff-dashboard .board-table-caption { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin: 0; }
 .board-table-caption h3 { color: #193e62; font-size: .94rem; margin: 0; }
 .board-table-caption span { font-size: .73rem; color: #516a83; }
 .staff-dashboard .topic-rank tr.selected { background: #edf5ff; }
