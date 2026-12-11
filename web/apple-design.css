@@ -396,3 +396,60 @@ body .student-shell.student-shell .attach { min-width: 44px; min-height: 44px; }
 body .reader-body a,
 body .teacher-answer a,
 body .wall-agent a { text-decoration: underline; text-underline-offset: .15em; }
+
+
+/* Normalize the remaining semibold values and keep the responsive rules above scoped styles. */
+body .staff-shell.staff-shell :is(h1, h2, h3),
+body .student-shell.student-shell :is(h1, h2, h3),
+body .sign-in.sign-in :is(h1, h2, h3) {
+  font-weight: 600;
+  letter-spacing: 0;
+}
+body .staff-shell.staff-shell .button,
+body .student-shell.student-shell .button,
+body .staff-shell.staff-shell .workspace-clock time,
+body .staff-shell.staff-shell .focus-facts dd,
+body .staff-shell.staff-shell .focus-action,
+body .staff-shell.staff-shell .board-topic,
+body .staff-shell.staff-shell .report-method summary,
+body .staff-shell.staff-shell .campus-wall-heading a,
+body .staff-shell.staff-shell .wall-tag,
+body .staff-shell.staff-shell .word,
+body .staff-shell.staff-shell .review-source summary,
+body .staff-shell.staff-shell .submit-mode-tabs button[aria-pressed="true"],
+body .staff-shell.staff-shell .teacher-sources summary,
+body .staff-shell.staff-shell .file-results summary,
+body .staff-shell.staff-shell .file-name { font-weight: 600; }
+body .student-shell.student-shell .account-avatar,
+body .portal-brand { font-weight: 700; }
+
+@media (max-width: 850px) {
+  body .staff-shell.staff-shell .staff-banner {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px;
+  }
+  body .staff-shell.staff-shell .staff-navigation {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    justify-content: flex-start;
+    flex-wrap: wrap;
+  }
+  body .staff-shell.staff-shell .staff-navigation a {
+    flex: 1 1 auto;
+    min-width: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  body .staff-shell.staff-shell .account-name {
+    max-width: min(30vw, 145px);
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  body .staff-shell.staff-shell .page-heading { align-items: flex-start; }
+  body .staff-shell.staff-shell .page-meta > * { white-space: normal; }
+  body .student-shell.student-shell .student-top { flex-wrap: wrap; }
+  body .student-shell.student-shell .account-login {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
