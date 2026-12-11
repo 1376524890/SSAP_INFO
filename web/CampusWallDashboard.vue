@@ -138,8 +138,13 @@ function switchDemo() {
         <div class="wall-source">
           <span class="wall-tag">{{ demo ? '模拟数据' : statuses[live?.status ?? 'published'] }}</span><span>{{ data.scope }}</span>
           <span v-if="live?.data">发布于 {{ time(live.data.updatedAt) }}</span>
-          <button v-if="demo" type="button" class="link-button" @click="switchDemo">退出预览</button>
-          <button v-else type="button" class="link-button" :disabled="busy" @click="refresh++">刷新</button>
+          <template v-if="demo">
+            <button type="button" class="link-button" @click="switchDemo">退出预览</button>
+          </template>
+          <template v-else>
+            <button type="button" class="link-button" :disabled="busy" @click="refresh++">刷新</button>
+            <button type="button" class="link-button" @click="switchDemo">查看模拟数据</button>
+          </template>
         </div>
       </div>
       <p v-if="live?.latestObservation" class="wall-notice" role="status">
