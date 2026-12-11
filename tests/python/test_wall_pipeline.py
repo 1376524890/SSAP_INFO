@@ -7,6 +7,8 @@ from fastapi import HTTPException
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
+import campus_dify
+import campus_indexing
 import campus_store
 import campus_wall_pipeline as wall
 import campus_wall_semantics as semantic
@@ -62,6 +64,95 @@ class WallPipelineTests(unittest.TestCase):
                                                             "position": "", "insights": False}, [version]))
             with self.assertRaises(ValueError):
                 wall.validate_result({"summary": "出现了123条事件", "details": {"实习证明": "建议核对资料"}}, fixed)
+            db.rollback()
+
+    def test_index_never_ready_stops_polling_and_can_be_retried(self):
+        now = wall.clock()
+        dataset, other_dataset = uuid4(), uuid4()
+        knowledge = campus_dify.Knowledge("http://localhost/v1", "", dataset, "", "", None)
+        entries = [wall.Entry(external_id=f"{rank:064x}", rank=rank, event_day=now.date(),
+                              text=f"咨询体育场开放时间 {rank}") for rank in range(1, semantic.MIN_EVENTS + 1)]
+        snapshot = wall.Observation(schema_version=2, scope=wall.SCHOOL, board="week", run_id=uuid4(),
+                                    observed_at=now, limit=150, status="complete", entries=entries)
+
+        def observation_row(db, run_id):
+            with db.cursor(row_factory=dict_row) as cursor:
+                return cursor.execute("SELECT * FROM campus_wall_observations WHERE run_id=%s", (run_id,)).fetchone()
+
+        with connect() as db:
+            previous = snapshot.model_copy(update={"run_id": uuid4(), "observed_at": now - timedelta(minutes=1),
+                                                   "entries": entries[:1]})
+            wall.receive(db, previous)
+            previous_row = observation_row(db, previous.run_id)
+            previous_row["semantic_state"] = {"tags": [{"rank": 1, "topic": "体育场开放",
+                "keywords": ["开放时间"], "summary": "咨询体育场开放时间"}], "taxonomy": {"体育场开放": "体育场开放"}}
+            wall.semantic_step(db, previous_row, "", "")
+            wall.receive(db, snapshot)
+            row = observation_row(db, snapshot.run_id)
+            topic = "体育场开放"
+            posts = list(semantic.classify_posts(row["raw_entries"]))
+            tags = [{"rank": post["rank"], "topic": topic, "keywords": ["开放时间"],
+                     "summary": "咨询体育场开放时间"} for post in posts]
+            row["semantic_state"] = {"tags": semantic.tags_from({"posts": tags}, posts), "taxonomy": {topic: topic}}
+            wall.semantic_step(db, row, "", "")
+            waiting = observation_row(db, snapshot.run_id)
+            self.assertEqual(waiting["index_wait_until"], db.execute("SELECT now()+%s", (wall.INDEX_WAIT,)).fetchone()[0])
+            catalog_id = waiting["catalog_id"]
+            self.assertIsNotNone(catalog_id)
+            # Register a genuine index job and leave it unready in the required knowledge base.
+            campus_indexing.next_job(db, knowledge)
+            ready = db.execute(
+                "SELECT ready FROM campus_dify_index WHERE version_id=%s AND dataset_id=%s",
+                (catalog_id, dataset)).fetchone()[0]
+            self.assertFalse(ready)
+            db.execute("""
+                INSERT INTO campus_dify_index(dataset_id,version_id,document_id,ready)
+                VALUES (%s,%s,%s,true)
+            """, (other_dataset, catalog_id, uuid4()))
+            self.assertIsNone(wall.next_semantic_observation(db, dataset))
+            self.assertIsNone(observation_row(db, snapshot.run_id)["index_timed_out_at"])
+
+            db.execute("UPDATE campus_wall_observations SET index_wait_until=now()-interval '1 second' WHERE id=%s",
+                       (waiting["id"],))
+            self.assertIsNone(wall.next_semantic_observation(db, dataset))
+            expired = observation_row(db, snapshot.run_id)
+            self.assertIsNotNone(expired["index_timed_out_at"])
+            self.assertEqual(expired["attempts"], 0)
+            self.assertFalse(expired["failed"])
+            self.assertEqual(expired["semantic_state"], waiting["semantic_state"])
+            self.assertIsNone(expired["result"])
+            dashboard = wall.dashboard(db, wall.SCHOOL, "week", "")
+            self.assertEqual(dashboard["status"], "index_timeout")
+            self.assertEqual(dashboard["indexWait"]["runId"], snapshot.run_id)
+            self.assertEqual(dashboard["data"]["sourceRunId"], previous.run_id)
+            # Make this index job due, with unrelated work deferred in this test transaction.
+            db.execute("UPDATE campus_dify_index SET next_attempt=now()+interval '1 minute' WHERE version_id<>%s",
+                       (catalog_id,))
+            self.assertIsNone(campus_indexing.next_job(db, knowledge))
+            with self.assertRaises(HTTPException) as stale:
+                wall.retry_index(db, wall.SCHOOL, "week", previous.run_id, dataset)
+            self.assertEqual(stale.exception.status_code, 409)
+            retry = wall.retry_index(db, wall.SCHOOL, "week", snapshot.run_id, dataset)
+            self.assertEqual(retry["deadline"], waiting["index_wait_until"])
+            self.assertEqual(campus_indexing.next_job(db, knowledge)["version_id"], catalog_id)
+            with self.assertRaises(HTTPException) as repeat:
+                wall.retry_index(db, wall.SCHOOL, "week", snapshot.run_id, dataset)
+            self.assertEqual(repeat.exception.status_code, 409)
+            self.assertIsNone(wall.next_semantic_observation(db, dataset))
+            db.execute("UPDATE campus_wall_observations SET index_wait_until=now()-interval '1 second' WHERE id=%s",
+                       (waiting["id"],))
+            self.assertIsNone(wall.next_semantic_observation(db, dataset))
+            self.assertIsNotNone(observation_row(db, snapshot.run_id)["index_timed_out_at"])
+            db.execute("""
+                UPDATE campus_dify_index SET ready=true,document_id=%s WHERE version_id=%s AND dataset_id=%s
+            """, (uuid4(), catalog_id, dataset))
+            self.assertIsNone(wall.next_semantic_observation(db, dataset))
+            wall.retry_index(db, wall.SCHOOL, "week", snapshot.run_id, dataset)
+            self.assertEqual(wall.next_semantic_observation(db, dataset)["id"], waiting["id"])
+            admitted = observation_row(db, snapshot.run_id)
+            self.assertIsNotNone(admitted["index_admitted_at"])
+            self.assertEqual(admitted["semantic_state"], waiting["semantic_state"])
+            self.assertEqual(admitted["attempts"], 0)
             db.rollback()
 
     def test_full_capture_keeps_uncertain_empty_and_duplicate_ranks(self):

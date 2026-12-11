@@ -387,6 +387,9 @@ CREATE TABLE IF NOT EXISTS campus_wall_observations (
 );
 ALTER TABLE campus_wall_observations ADD COLUMN IF NOT EXISTS raw_entries jsonb;
 ALTER TABLE campus_wall_observations ADD COLUMN IF NOT EXISTS semantic_state jsonb NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE campus_wall_observations ADD COLUMN IF NOT EXISTS index_wait_until timestamptz;
+ALTER TABLE campus_wall_observations ADD COLUMN IF NOT EXISTS index_timed_out_at timestamptz;
+ALTER TABLE campus_wall_observations ADD COLUMN IF NOT EXISTS index_admitted_at timestamptz;
 CREATE TABLE IF NOT EXISTS campus_wall_post_tags (
     scope text NOT NULL,
     cache_key text NOT NULL,
@@ -397,6 +400,9 @@ CREATE TABLE IF NOT EXISTS campus_wall_post_tags (
 CREATE INDEX IF NOT EXISTS campus_wall_post_tags_expiry ON campus_wall_post_tags(expires_at);
 CREATE INDEX IF NOT EXISTS campus_wall_semantic_due ON campus_wall_observations(next_attempt,id)
     WHERE raw_entries IS NOT NULL AND status='complete' AND result IS NULL AND NOT failed;
+CREATE INDEX IF NOT EXISTS campus_wall_index_deadline ON campus_wall_observations(index_wait_until)
+    WHERE raw_entries IS NOT NULL AND status='complete' AND result IS NULL AND NOT failed
+      AND index_admitted_at IS NULL AND index_timed_out_at IS NULL;
 CREATE INDEX IF NOT EXISTS campus_wall_observations_recent ON campus_wall_observations(scope,board,observed_at DESC,id DESC);
 CREATE INDEX IF NOT EXISTS campus_wall_observations_due ON campus_wall_observations(next_attempt)
     WHERE status='complete' AND result IS NULL AND NOT failed;

@@ -76,6 +76,14 @@ def next_job(db, knowledge):
             JOIN campus_documents d ON d.key = v.document JOIN campus_sources s ON s.key = d.source
             LEFT JOIN material_review_tickets t ON t.version_id=v.id
             WHERE i.dataset_id = ANY(%(datasets)s) AND i.next_attempt <= now()
+              AND NOT (
+                  NOT i.ready AND s.active AND v.state='published'
+                  AND v.effective_on<=%(day)s AND (v.expires_on IS NULL OR v.expires_on>=%(day)s)
+                  AND EXISTS (
+                      SELECT 1 FROM campus_wall_observations w
+                      WHERE w.catalog_id=i.version_id AND w.index_timed_out_at IS NOT NULL
+                  )
+              )
             ORDER BY (i.ready AND i.requested_by IS NULL AND s.active AND v.state = 'published'
                       AND (v.expires_on IS NULL OR v.expires_on >= %(day)s)),
                      i.next_attempt, i.version_id LIMIT 1
