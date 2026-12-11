@@ -4,11 +4,11 @@ import os
 import subprocess
 from pathlib import Path
 
-from PIL import Image
-
 
 def grab(rect=None):
     """The display, or the part inside ``rect`` (x, y, width, height), as an RGB image."""
+    # Imported here: parsing records must not need an image library, only taking a screenshot does.
+    from PIL import Image
     command = ["scrot", "-o"]
     command += ["-a", ",".join(str(int(value)) for value in rect)] if rect else []
     result = subprocess.run([*command, "-"], env=os.environ, capture_output=True)

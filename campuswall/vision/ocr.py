@@ -6,9 +6,6 @@ far from the accuracy the data needs. It is reliable on one isolated, already-lo
 is all it is used for: re-reading the time and count fields the page reports, to confirm that the
 page text is what the screen shows.
 """
-import numpy as np
-from PIL import Image
-
 RECOGNIZER_HEIGHT = 48
 
 
@@ -29,6 +26,7 @@ class Ocr:
 
     def lines(self, image):
         """[(text, score, (x, y, width, height))] for every line the detector finds, reading order."""
+        import numpy as np
         result, _ = self.engine(np.array(image.convert("RGB"))[:, :, ::-1])
         rows = []
         for box, text, score in result or []:
@@ -48,6 +46,8 @@ class Ocr:
         The rectangle comes from the page, so nothing has to be detected. Padding is kept to a
         pixel: the icons next to a count otherwise leak into the crop and read as a digit.
         """
+        import numpy as np
+        from PIL import Image
         x, y, width, height = rect
         crop = image.crop((x - padding, y - padding, x + width + padding, y + height + padding))
         if crop.width < 2 or crop.height < 2:
@@ -60,6 +60,7 @@ class Ocr:
     def has_qr(self, image):
         """True when a QR code fills part of the image: the sign-in page asks for a scan."""
         import cv2
+        import numpy as np
         gray = np.array(image.convert("L"))
         found, _ = cv2.QRCodeDetector().detect(gray)
         return bool(found)
