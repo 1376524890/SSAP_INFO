@@ -68,7 +68,7 @@ test('真实教师审核：退回、再提、同意；无索引时不能发布',
   await expect(page.getByText(/前一版本 v1，本次提交 v2.*正文/)).toBeVisible()
   await page.getByRole('radio', { name: '同意入库' }).check()
   await page.getByRole('button', { name: '确认提交' }).click()
-  await expect(page.getByText(/索引同步失败/)).toBeVisible()
+  await expect(page.getByText(/搜索内容更新失败/)).toBeVisible()
   const accepted = await page.request.get(base + '/api/staff/material-reviews/' + second.ticket_id)
   expect(await accepted.json()).toMatchObject({ status: 'approved', revision: 2, publication_status: 'index_failed' })
 })
