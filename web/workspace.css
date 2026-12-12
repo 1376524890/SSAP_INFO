@@ -75,7 +75,7 @@ body .student-shell .ask-mobile .ask-welcome .chip:hover { background:white; box
 @media(prefers-reduced-motion:no-preference) {
  .staff-navigation a,.focus-action,.access-button,.ask-welcome .chip { transition:background-color .18s,box-shadow .18s; }
 }
-body .staff-shell.overview { overflow-x:clip; }
+body .staff-shell.overview { min-height:calc(100dvh - 72px); overflow-x:clip; }
 body .student-shell .ask-mobile .ask-welcome .chips .chip { font-weight:400; }
 body .staff-banner .staff-navigation { min-width:0; }
 body .staff-banner .staff-navigation a { min-width:44px; min-height:44px; }

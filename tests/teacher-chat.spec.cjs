@@ -205,7 +205,12 @@ async function mockTeacherProfile(page, insights) {
   }}))
 }
 async function mockReports(page, fulfill, insights=true) {
-  if (!process.env.SSAP_UI_PREVIEW_URL && insights) await login(page, 'teacher01')
+  if (!process.env.SSAP_UI_PREVIEW_URL && insights) {
+    await login(page, 'teacher01')
+    // Finish the landing page request before intercepting the first report request.
+    await page.waitForURL('**/staff/')
+    await page.goto('about:blank')
+  }
   if (process.env.SSAP_UI_PREVIEW_URL || !insights) await mockTeacherProfile(page, insights)
   await page.route('**/api/staff/insights', fulfill)
 }
