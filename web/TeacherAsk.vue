@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref} from 'vue'
-import {api, params, type AnalysisQuery, type Answer, type Profile} from './api'
+import { onDeactivated, onActivated, ref} from 'vue'
+import {api, type AnalysisQuery, type Answer, type Profile} from './api'
 import {isAtLatest, showLatest} from './conversation-scroll'
 import Icon from './Icon.vue'
 import ChatFiles from './ChatFiles.vue'
@@ -16,6 +16,7 @@ const examples = [
   ['理解统计口径', '议题事件数是怎么算出来的？'],
   ['核对工作资料', '实习证明的适用范围和办理渠道是什么？'],
 ]
+const params = new URLSearchParams(location.search)
 const draft = ref((params.get('q') ?? '').slice(0, 600))
 const documentKey = params.get('document') ?? ''
 const useDocument = ref(Boolean(documentKey))
@@ -31,8 +32,8 @@ function closeScope(restore = false) {
 function dismissScope(event: PointerEvent) {
   if (event.target instanceof Node && !scopeMenu.value?.contains(event.target)) closeScope()
 }
-onMounted(() => document.addEventListener('pointerdown', dismissScope))
-onBeforeUnmount(() => document.removeEventListener('pointerdown', dismissScope))
+onActivated(() => document.addEventListener('pointerdown', dismissScope))
+onDeactivated(() => document.removeEventListener('pointerdown', dismissScope))
 const turns = ref<Turn[]>([])
 const conversation = ref('')
 const analysis = ref<AnalysisQuery>()
@@ -151,7 +152,7 @@ function answerTitle(answer: Answer) { return (answer.status && outcomeTitles[an
         <ChatFiles ref="files" v-model="conversation" teacher :disabled="Boolean(pending)"
           @table="analysisPanel?.useAttachment($event)" />
       </div>
-      <div class="teacher-input-row">
+      <div class="teacher-input-row chat-composer">
         <button type="button" class="attach" aria-label="添加附件" :disabled="Boolean(pending)" @click="files?.open()">+</button>
         <label class="sr-only" for="teacher-question">输入问题</label>
         <input id="teacher-question" ref="input" v-model="draft" maxlength="600" minlength="2" placeholder="输入问题" required>
@@ -205,13 +206,9 @@ function answerTitle(answer: Answer) { return (answer.status && outcomeTitles[an
 .answer-to-verify { margin: 8px 0 0; padding: 6px 8px; background: #fcf3e4; border-radius: 6px; color: #795419; font-size: .82rem; }
 .teacher-composer { flex: none; padding: 11px clamp(12px, 2.4vw, 29px); border-top: 1px solid var(--surface); background: var(--paper); }
 .teacher-input-row { display: grid; grid-template-columns: 42px minmax(0, 1fr) auto; gap: 6px; align-items: center;
-  padding: 6px; border-radius: 28px; background: var(--navy); color: var(--paper); }
+  padding: 6px; border-radius: 28px; }
 .teacher-input-row input { min-width: 0; width: 100%; color: inherit; background: transparent; border-color: transparent; }
-.teacher-input-row input::placeholder { color: #d1d7cf; }
-.attach { min-height: 40px; padding: 0; border: 1px solid transparent; border-radius: 50%; color: var(--paper); background: #383e33; font-size: 1.35rem; }
-.attach:hover:not(:disabled) { background: #4b584d; }
-.teacher-input-row .send { min-width: 66px; background: var(--accent); color: var(--navy); border-color: transparent; }
-.teacher-input-row .send:hover:not(:disabled) { background: #d9efb2; }
+.attach { min-height: 40px; padding: 0; border: 1px solid transparent; border-radius: 50%; font-size: 1.35rem; }
 .composer-foot { display: flex; flex-wrap: wrap; align-items: start; justify-content: space-between; gap: 0 8px; }
 .attachment-help { margin-top: 5px; font-size: .71rem; color: var(--muted); }
 .attachment-help summary { cursor: pointer; }

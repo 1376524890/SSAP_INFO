@@ -4,7 +4,7 @@ import TeacherAsk from './TeacherAsk.vue'
 import MaterialCatalog from './MaterialCatalog.vue'
 import CampusWall from './CampusWall.vue'
 import Icon from './Icon.vue'
-import { api, params, route, type Insights, type Material, type Profile, type Topic } from './api'
+import { api, route, type Insights, type Material, type Profile, type Topic } from './api'
 
 const Trend = defineAsyncComponent(() => import('./Trend.vue'))
 const MaterialReview = defineAsyncComponent(() => import('./MaterialReview.vue'))
@@ -49,8 +49,10 @@ onBeforeUnmount(() => {
   window.clearTimeout(clockTimer)
 })
 
-const path = location.pathname
-const campusWallPage = path === '/staff/' && params.get('view') === 'campus-wall'
+const current = ref(new URL(location.href))
+const path = computed(() => current.value.pathname)
+const params = computed(() => current.value.searchParams)
+const campusWallPage = computed(() => path.value === '/staff/' && params.value.get('view') === 'campus-wall')
 const menu = [
   {path: '/staff/', title: '议题看板', short: '看板', icon: 'topics', detail: '快速查看本周议题分布与需要跟进的事项。'},
   ...(props.profile.insights ? [{path: '/staff/?view=campus-wall', title: '校园议题观察', short: '校园议题', icon: 'trend', detail: '查看榜单样本的议题变化与研判依据。'}] : []),
@@ -58,14 +60,14 @@ const menu = [
   {path: '/staff/materials', title: '工作资料库', short: '资料库', icon: 'guide', detail: '按标题、发布部门或主题查找当前岗位可见资料。'},
   {path: '/staff/reports', title: '周报与趋势', short: '周报', icon: 'calendar', detail: '在同一口径下比较近期变化，并回看各周简报。'},
 ]
-const page = menu.find(item => item.path === (campusWallPage ? '/staff/?view=campus-wall' : path))
+const page = computed(() => menu.find(item => item.path === (campusWallPage.value ? '/staff/?view=campus-wall' : path.value)))
 const methodLink = '/staff/reports?view=method#statistical-method'
-const isDashboard = path === '/staff/' && !campusWallPage
-const reportsPage = path === '/staff/reports'
-const askPage = path === '/staff/ask'
-const catalogPage = path === '/staff/materials' && params.get('view') === 'catalog'
-const reviewPage = path === '/staff/materials' && params.get('view') === 'review'
-const uploadPage = path === '/staff/materials' && params.get('view') === 'submit'
+const isDashboard = computed(() => path.value === '/staff/' && !campusWallPage.value)
+const reportsPage = computed(() => path.value === '/staff/reports')
+const askPage = computed(() => path.value === '/staff/ask')
+const catalogPage = computed(() => path.value === '/staff/materials' && params.value.get('view') === 'catalog')
+const reviewPage = computed(() => path.value === '/staff/materials' && params.value.get('view') === 'review')
+const uploadPage = computed(() => path.value === '/staff/materials' && params.value.get('view') === 'submit')
 const desktopWorkspace = askPage
 const insights = ref<Insights>()
 const boardLoading = ref(false)
@@ -97,7 +99,7 @@ async function selectReport(index: number) {
 const topicFilter = ref('')
 const trendView = ref('topics')
 const activeReport = computed(() => insights.value?.reports[period.value])
-const selectedTopic = computed(() => activeReport.value?.topics.find(topic => topic.topic === params.get('name')))
+const selectedTopic = computed(() => activeReport.value?.topics.find(topic => topic.topic === params.value.get('name')))
 const preview = computed(() => topicFilter.value
   ? activeReport.value?.topics.find(topic => topic.topic === topicFilter.value)
   : visibleTopics.value[0])
@@ -152,12 +154,18 @@ const trendSeries = computed(() => {
 const detailUrl = (name: string) => route('/staff/topic', {name})
 const askUrl = (q: string) => route('/staff/ask', {q})
 
+let loadedAt = 0
 async function loadDashboard() {
+  if (insights.value && Date.now() - loadedAt < 30000) return
   if (!props.profile.insights || boardLoading.value) return
   boardLoading.value = true
   error.value = ''
-  try { insights.value = await api<Insights>('/api/staff/insights') }
-  catch (failure) { error.value = (failure as Error).message }
+  try {
+    insights.value = await api<Insights>('/api/staff/insights')
+    if (!insights.value.reports[0]?.topics.some(item => item.topic === topicFilter.value)) topicFilter.value = ''
+    loadedAt = Date.now()
+  }
+  catch (failure) { insights.value = undefined; error.value = (failure as Error).message }
   finally { boardLoading.value = false }
 }
 
@@ -170,24 +178,45 @@ async function loadLibrary() {
   finally { libraryLoading.value = false }
 }
 
-async function loadReports() {
-  await loadDashboard()
-  if (insights.value && params.get('view') === 'method') {
-    await nextTick()
+watch([current, insights], () => {
+  if (reportsPage.value && params.value.get('view') === 'method' && insights.value) {
     document.getElementById('statistical-method')?.scrollIntoView({block: 'nearest'})
   }
-}
+}, {flush: 'post'})
 
-onMounted(async () => {
-  if (path === '/staff/materials' && !reviewPage && !uploadPage && !catalogPage) { await loadLibrary(); return }
-  if (isDashboard) { await loadDashboard(); return }
-  if (reportsPage) { await loadReports(); return }
-  if (path === '/staff/topic') await loadDashboard()
-})
+// Keep the shell and session mounted for internal links. Native link gestures
+// (new tabs, downloads and external resources) stay with the browser.
+function syncLocation() {
+  closeAccount()
+  current.value = new URL(location.href)
+}
+function navigate(event: MouseEvent) {
+  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+  const link = event.target instanceof Element && event.target.closest('a[href]')
+  if (!(link instanceof HTMLAnchorElement) || link.target || link.hasAttribute('download')) return
+  const url = new URL(link.href)
+  if (url.origin !== location.origin || !['/staff/', '/staff/topic', '/staff/materials', '/staff/reports', '/staff/ask'].includes(url.pathname)) return
+  event.preventDefault()
+  if (link.closest('.staff-navigation') && link.getAttribute('aria-current') && path.value === '/staff/materials') return
+  if (url.href === location.href) return
+  history.pushState(null, '', url)
+  syncLocation()
+  window.scrollTo({top: 0, behavior: 'instant'})
+}
+onMounted(() => window.addEventListener('popstate', syncLocation))
+onBeforeUnmount(() => window.removeEventListener('popstate', syncLocation))
+
+watch(current, () => {
+  document.title = (path.value === '/staff/topic' ? '专题研判详情' : page.value?.title || '教师工作台') + ' · 智汇学工'
+  period.value = 0
+  if (path.value === '/staff/materials' && !reviewPage.value && !uploadPage.value && !catalogPage.value) void loadLibrary()
+  if (isDashboard.value || path.value === '/staff/topic') void loadDashboard()
+  if (reportsPage.value) void loadDashboard()
+}, {immediate: true})
 </script>
 
 <template>
-  <header class="staff-banner">
+  <header class="staff-banner" @click="navigate">
     <a href="/staff/" class="wordmark"><span class="brand-mark"><Icon name="topics" /></span>智汇学工</a>
     <nav class="staff-navigation" aria-label="教师工作台导航">
       <a v-for="item in menu" :key="item.path" :href="item.path" :aria-label="item.title"
@@ -213,41 +242,46 @@ onMounted(async () => {
       </section>
     </details>
   </header>
-  <div class="staff-shell" :class="{'staff-viewport': desktopWorkspace && !campusWallPage}">
+  <div class="staff-shell" @click="navigate" :class="{'overview': isDashboard, 'staff-viewport': desktopWorkspace && !campusWallPage}">
     <main class="staff-content" :class="{'staff-page-fill': desktopWorkspace && !campusWallPage}">
       <header class="page-heading dashboard-heading">
+        <img v-if="isDashboard" src="./folio.webp" class="overview-art" alt="">
         <div>
-          <p class="page-scope">教师工作台 <span aria-hidden="true">/</span> {{ profile.department || '部门待授权' }}</p>
+          <p v-if="isDashboard" class="page-scope">教师工作台 <span aria-hidden="true">/</span> {{ profile.department || '部门待授权' }}</p>
           <h1>{{ path === '/staff/topic' ? '专题研判详情' : page?.title }}</h1>
-          <p v-if="!isDashboard && !campusWallPage" class="page-description">{{ page?.detail || '查看议题证据、统计范围与工作参考。' }}</p>
+          <p v-if="!isDashboard && !campusWallPage && !askPage && path !== '/staff/materials'" class="page-description">{{ page?.detail || '查看议题证据、统计范围与工作参考。' }}</p>
         </div>
-        <div class="page-meta">
-          <p v-if="isDashboard && activeReport" class="summary-window">
+        <div v-if="isDashboard" class="page-meta">
+          <p v-if="activeReport" class="summary-window">
             <Icon name="calendar" /><span class="sr-only">统计窗口</span>
             <time :datetime="activeReport.start">{{ activeReport.start }}</time><span>至</span><time :datetime="activeReport.end">{{ activeReport.end }}</time>
           </p>
           <span class="workspace-clock"><time :datetime="wallClock.toISOString()">{{ beijingTime.format(wallClock) }}</time><span>北京时间</span></span>
         </div>
       </header>
-      <p v-if="error && !isDashboard && !reportsPage" role="alert" class="notice">{{ error }}</p>
-      <CampusWallDashboard v-if="campusWallPage" :authorized="profile.insights" />
-      <TeacherAsk v-else-if="askPage" :profile="profile" />
-      <section v-else-if="path === '/staff/materials'" class="document-workspace">
-        <nav class="material-tabs" aria-label="工作资料库视图">
+      <p v-if="error && path === '/staff/topic'" role="alert" class="notice">{{ error }}</p>
+      <KeepAlive :max="2">
+        <TeacherAsk v-if="askPage" :key="current.search" :profile="profile" />
+      </KeepAlive>
+        <nav v-if="path === '/staff/materials'" class="material-tabs" aria-label="工作资料库视图">
           <a href="/staff/materials" :aria-current="!reviewPage && !uploadPage && !catalogPage ? 'page' : undefined">已发布资料</a>
           <a href="/staff/materials?view=catalog" :aria-current="catalogPage ? 'page' : undefined">版本与索引</a>
           <a href="/staff/materials?view=review" :aria-current="reviewPage ? 'page' : undefined">待审核</a>
           <a href="/staff/materials?view=submit" :aria-current="uploadPage ? 'page' : undefined">提交资料</a>
         </nav>
+      <KeepAlive>
+        <MaterialSubmit v-if="uploadPage" />
+      </KeepAlive>
+      <CampusWallDashboard v-if="campusWallPage" :key="current.search" :authorized="profile.insights" />
+      <section v-else-if="path === '/staff/materials'" class="document-workspace">
         <MaterialCatalog v-if="catalogPage" />
-        <MaterialReview v-else-if="reviewPage" />
-        <MaterialSubmit v-else-if="uploadPage" />
-        <div v-else class="document-grid">
+        <MaterialReview :key="current.search" v-else-if="reviewPage" />
+        <div v-else-if="!uploadPage" class="document-grid" :class="{'library-blank': !selected}">
           <section class="card document-index" aria-labelledby="document-index-title" :aria-busy="libraryLoading">
             <div class="work-section-header"><h2 id="document-index-title">资料检索结果</h2>
               <span v-if="library" role="status">{{ matches.length }} 份</span>
             </div>
-            <div class="document-filters">
+            <div v-if="library?.length || filter || category" class="document-filters">
               <label class="sr-only" for="material-search">搜索工作资料</label>
               <input id="material-search" ref="materialSearch" v-model="filter" type="search" placeholder="搜索标题、部门或关键词">
               <label class="sr-only" for="material-category">资料类型</label>
@@ -274,7 +308,8 @@ onMounted(async () => {
             </ul>
             <div v-else-if="library" class="material-state" role="status">
               <strong>{{ library.length ? '没有匹配的资料' : '当前暂无已发布资料' }}</strong>
-              <p>{{ library.length ? '试试换个关键词，或切回全部类型。' : '资料发布后会显示在这里。' }}</p>
+              <p>{{ library.length ? '试试换个关键词，或切回全部类型。' : '审核通过的资料会显示在这里。' }}</p>
+              <a v-if="!library.length" class="button" href="/staff/materials?view=submit">提交第一份资料</a>
             </div>
           </section>
           <article v-if="selected" :key="selected.document" ref="reader" class="card document-reader" aria-labelledby="material-reader-title">
@@ -297,13 +332,9 @@ onMounted(async () => {
               <h3>资料正文</h3><p class="preserve reader-body">{{ selected.body }}</p>
             </section>
           </article>
-          <div v-else class="card document-reader reader-empty">
-            <Icon name="guide" /><strong>资料预览</strong>
-            <p>{{ libraryLoading ? '正在准备预览。' : libraryError ? '重新加载后可查看资料。' : '有可读资料时，正文与原文入口会显示在这里。' }}</p>
-          </div>
         </div>
       </section>
-      <p v-else-if="!profile.insights" role="status" class="card">当前账号未获本院研判数据授权。</p>
+      <p v-else-if="!askPage && !profile.insights" role="status" class="card">当前账号未获本院研判数据授权。</p>
       <section v-else-if="isDashboard && !activeReport" class="staff-dashboard">
         <div class="card trend-panel dashboard-placeholder" :aria-busy="boardLoading">
           <template v-if="error">
@@ -323,31 +354,31 @@ onMounted(async () => {
       <section v-else-if="reportsPage" class="archive-workspace" aria-label="周报与趋势内容">
         <section class="card report-chart" aria-labelledby="report-chart-title" :aria-busy="boardLoading">
           <header class="report-chart-header">
-            <div><p class="eyebrow">跨周观察 · {{ profile.department || '当前授权范围' }}</p><h2 id="report-chart-title">最近四个统计周</h2></div>
-            <label v-if="insights && chartReports.length" class="report-filter" for="weekly-topic">
+            <div><h2 id="report-chart-title">最近四个统计周</h2></div>
+            <label v-if="topicOptions.length" class="report-filter" for="weekly-topic">
               <span>趋势议题</span><select id="weekly-topic" v-model="trendView"><option value="topics">按议题对比</option><option value="total">全部议题合计</option><option v-for="name in topicOptions" :key="name" :value="'topic:' + name">{{ name }}</option></select>
             </label>
           </header>
           <template v-if="error">
             <div class="report-state" role="alert"><p>周报暂未加载：{{ error }}</p>
-              <button type="button" class="button secondary" @click="loadReports">重新加载</button>
+              <button type="button" class="button secondary" @click="loadDashboard">重新加载</button>
             </div>
           </template>
           <template v-else-if="!insights">
             <div class="empty-trend"><div class="empty-trend-plot" aria-hidden="true"></div><p class="empty-trend-label" role="status">正在加载周报与趋势…</p></div>
           </template>
           <template v-else>
-            <p class="trend-subtitle">单位：事件。未达到门槛的周期留空，不当作零；本周为截至统计日的累计。</p>
+            <p v-if="topicOptions.length" class="trend-subtitle">单位：事件。未达到门槛的周期留空，不当作零；本周为截至统计日的累计。</p>
             <Trend v-if="trendSeries.some(item => item.values.some(value => value !== null))" :key="trendView" :labels="labels" :series="trendSeries" />
-            <div v-else class="empty-trend"><div class="empty-trend-plot" aria-hidden="true"></div><p class="empty-trend-label" role="status">{{ chartReports.length ? '暂无可展示的周趋势。' : '当前没有可显示的统计周期。' }}</p></div>
+            <div v-else class="empty-trend"><div class="empty-trend-plot" aria-hidden="true"></div><p class="empty-trend-label" role="status">{{ chartReports.length ? '近四周暂无达到展示门槛的议题。' : '当前没有可显示的统计周期。' }}</p></div>
           </template>
         </section>
-        <div v-if="activeReport && insights" class="report-grid">
+        <div v-if="activeReport && insights && topicOptions.length" class="report-grid">
           <aside class="card report-index" aria-labelledby="report-index-title">
             <div class="work-section-header"><h2 id="report-index-title">简报存档</h2><span>{{ insights.reports.length }} 期</span></div>
             <ol><li v-for="(report, index) in insights.reports" :key="report.start">
               <button type="button" :aria-pressed="index === period" @click="selectReport(index)">
-                <strong>{{ index === 0 ? '本周研判简报' : report.start + ' 起 · 历史简报' }}</strong>
+                <strong>{{ index === 0 ? '本周研判简报' : '历史简报' }}</strong>
                 <span>{{ timeRange(report) }}</span>
               </button>
             </li></ol>
@@ -364,18 +395,18 @@ onMounted(async () => {
           <div class="table-wrap"><table><thead><tr><th scope="col">来源类型</th><th scope="col">数据用途</th><th scope="col">计数方式</th></tr></thead><tbody><tr v-for="row in insights.definitions" :key="row[0]"><th scope="row">{{ row[0] }}</th><td v-for="(cell, i) in row.slice(1)" :key="i">{{ cell }}</td></tr></tbody></table></div>
         </details>
       </section>
-      <p v-else-if="!activeReport && !error" role="status">正在加载研判数据</p>
-      <template v-else-if="activeReport && insights">
+      <p v-else-if="path === '/staff/topic' && !activeReport && !error" role="status">正在加载研判数据</p>
+      <template v-else-if="!askPage && activeReport && insights">
         <section v-if="path === '/staff/'" class="staff-dashboard">
           <div class="dashboard-grid">
             <section class="card trend-panel" aria-labelledby="board-title">
               <header class="board-title">
                 <h2 id="board-title" ref="boardHeading" tabindex="-1">本周议题分布</h2>
-                <div class="board-select"><label for="dashboard-topic">观察议题</label>
+                <div v-if="visibleTopics.length" class="board-select"><label for="dashboard-topic">观察议题</label>
                   <select id="dashboard-topic" v-model="topicFilter" aria-label="选择观察议题"><option value="">最多事件议题</option><option v-for="topic in visibleTopics" :key="topic.topic">{{ topic.topic }}</option></select>
                 </div>
               </header>
-              <div class="board-total" aria-label="本周统计概览">
+              <div v-if="preview" class="board-total" aria-label="本周统计概览">
                 <strong>{{ activeReport.total.toLocaleString('zh-CN') }}</strong>
                 <span>纳入展示的事件</span>
                 <span class="board-total-context">{{ activeReport.topics.length }} 项议题达到门槛</span>
@@ -392,11 +423,14 @@ onMounted(async () => {
                   </div>
                 </div>
               </figure>
-              <p v-else class="board-empty" role="status">本周暂无达到展示门槛的议题。</p>
+              <div v-else class="quiet-week" role="status">
+                <strong>本周暂无达到展示门槛的议题</strong>
+                <a href="/staff/reports">查看周报与趋势 <Icon name="arrow" /></a>
+              </div>
             </section>
             <aside class="card topic-focus">
-              <p class="focus-label">当前议题</p>
-              <h2>{{ preview?.topic || topicFilter || '本期暂无可展示议题' }}</h2>
+              <p class="focus-label">{{ preview ? '当前议题' : '统计范围 · ' + profile.department }}</p>
+              <h2>{{ preview?.topic || '如何解读本周数据？' }}</h2>
               <template v-if="preview">
                 <div v-if="preview.work" class="focus-work"><h3>工作参考</h3><p>{{ preview.work }}</p></div>
                 <dl class="focus-facts">
@@ -409,7 +443,7 @@ onMounted(async () => {
                 </details>
               </template>
               <template v-else>
-                <p class="focus-note">当前范围内没有达到展示门槛的议题。可调整筛选，或查看其他统计周。</p>
+                <p class="focus-note">为保护学生隐私，样本量较小的议题会隐藏。没有展示的议题仍可能有学生咨询。</p>
                 <dl class="focus-facts">
                   <div><dt>展示门槛</dt><dd>{{ insights.threshold }} 个合格事件</dd></div>
                   <div><dt>统计单位</dt><dd>事件，不是人数</dd></div>
@@ -422,8 +456,8 @@ onMounted(async () => {
               </div>
             </aside>
           </div>
-          <section class="card board-detail" aria-labelledby="board-detail-title">
-            <div class="board-table-caption"><h2 id="board-detail-title">本周议题明细</h2><span>点一行切换上方对比</span></div>
+          <section v-if="visibleTopics.length" class="card board-detail" aria-labelledby="board-detail-title">
+            <div class="board-table-caption"><h2 id="board-detail-title">本周议题明细</h2><span v-if="visibleTopics.length">点一行切换上方对比</span></div>
             <div class="board-table-wrap">
               <table class="topic-rank">
                 <caption class="sr-only">本周议题明细</caption>
@@ -438,7 +472,7 @@ onMounted(async () => {
                   <td><span class="rank-bar" aria-hidden="true"><span :style="{width: share(topic.count) + '%'}"></span></span>{{ share(topic.count).toFixed(1) }}%</td>
                   <td>{{ formatChange(topic) }}</td>
                 </tr>
-                <tr v-if="!visibleTopics.length"><td colspan="4">暂无可展示数据</td></tr></tbody>
+                </tbody>
               </table>
             </div>
             <footer class="board-footer"><span>占比以本期纳入展示的事件为分母。</span><a href="/staff/reports">查看跨周趋势 ›</a></footer>

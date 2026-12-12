@@ -2,17 +2,14 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { api } from './api'
 import WallChart from './WallChart.vue'
-import { campusWallDemo, type WallPeriod, type WallResult } from './campus-wall-demo'
+import type { WallPeriod, WallResult } from './campus-wall-types'
 
 const props = defineProps<{authorized: boolean}>()
-const demo = ref(false)
 const view = ref<'overview' | 'detail'>('overview')
 const period = ref<WallPeriod>(new URLSearchParams(location.search).get('board') === 'week' ? 'week' : 'today')
-const board = ref('')
 const topic = ref('')
 const loadedTopic = ref('')
 const focusDetail = ref(false)
-let liveSelection = {view: view.value, topic: ''}
 const evidence = ref<HTMLElement>()
 const formatTime = new Intl.DateTimeFormat('zh-CN', {
   timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
@@ -39,8 +36,8 @@ const busy = ref(false)
 const loadError = ref('')
 const refresh = ref(0)
 let timer: ReturnType<typeof setInterval> | undefined
-watch([() => props.authorized, period, topic, demo, refresh], async (_, previous, cleanup) => {
-  if (!props.authorized || demo.value) {
+watch([() => props.authorized, period, topic, refresh], async (_, previous, cleanup) => {
+  if (!props.authorized) {
     live.value = undefined
     busy.value = false
     return
@@ -68,9 +65,8 @@ onMounted(() => { timer = setInterval(() => {
   if (!busy.value && ['analyzing', 'indexing'].includes(live.value?.status ?? '')) refresh.value++
 }, 10000) })
 onUnmounted(() => clearInterval(timer))
-const data = computed<WallResult | undefined>(() => demo.value
-  ? campusWallDemo(period.value, board.value, topic.value) : live.value?.data ?? undefined)
-const awaitingTopic = computed(() => !demo.value && loadedTopic.value !== topic.value)
+const data = computed(() => live.value?.data)
+const awaitingTopic = computed(() => loadedTopic.value !== topic.value)
 const topicOptions = computed(() => data.value?.topics ?? [])
 const composition = computed(() => data.value?.composition ?? [])
 const hasTrend = computed(() => data.value?.trend.some(series => series.values.filter(value => value !== null).length > 1))
@@ -94,32 +90,14 @@ function changePeriod(value: WallPeriod) {
   if (period.value === value) return
   period.value = value
   focusDetail.value = false
-  if (!demo.value) {
-    const url = new URL(location.href)
-    url.searchParams.set('board', value)
-    history.replaceState(history.state, '', url)
-  }
+  const url = new URL(location.href)
+  url.searchParams.set('board', value)
+  history.replaceState(history.state, '', url)
   resetFocus()
 }
 function selectTopic(value: string, openDetail = false) {
   topic.value = value
   if (openDetail) changeView('detail', true)
-}
-function switchDemo() {
-  focusDetail.value = false
-  if (demo.value) {
-    demo.value = false
-    view.value = liveSelection.view
-    topic.value = liveSelection.topic
-    period.value = new URLSearchParams(location.search).get('board') === 'week' ? 'week' : 'today'
-  } else {
-    liveSelection = {view: view.value, topic: topic.value}
-    demo.value = true
-    view.value = 'overview'
-    topic.value = ''
-    period.value = 'today'
-  }
-  board.value = ''
 }
 </script>
 
@@ -135,18 +113,13 @@ function switchDemo() {
           <button type="button" :aria-pressed="period === 'today'" @click="changePeriod('today')">今日</button>
           <button type="button" :aria-pressed="period === 'week'" @click="changePeriod('week')">本周</button>
         </div>
-        <label v-if="demo && data"><span class="sr-only">来源榜单</span><select v-model="board" @change="resetFocus">
-          <option value="">全部榜单</option>
-          <option v-for="item in data.boards" :key="item.id" :value="item.id">{{ item.label }}</option>
-        </select></label>
         <label v-if="topicOptions.length"><span class="sr-only">议题筛选</span><select :value="topic" @change="selectTopic(($event.target as HTMLSelectElement).value)">
           <option value="">全部议题</option>
           <option v-for="item in topicOptions" :key="item.id" :value="item.id">{{ item.label }}</option>
         </select></label>
       </div>
       <div class="wall-actions">
-        <button v-if="!demo" type="button" class="button secondary" :disabled="busy" @click="refresh++">刷新</button>
-        <button type="button" class="button secondary" @click="switchDemo">{{ demo ? '退出预览' : '查看模拟数据' }}</button>
+        <button type="button" class="button secondary" :disabled="busy" @click="refresh++">刷新</button>
       </div>
     </header>
 
@@ -158,7 +131,7 @@ function switchDemo() {
 
     <template v-else>
       <div class="wall-publication">
-        <span class="wall-tag">{{ demo ? '模拟数据' : statuses[live?.status ?? 'published'] }}</span>
+        <span class="wall-tag">{{ statuses[live?.status ?? 'published'] }}</span>
         <span>{{ data.scope }}</span>
         <span v-if="live?.data">发布于 {{ time(live.data.updatedAt) }}</span>
       </div>
@@ -193,7 +166,7 @@ function switchDemo() {
           <p v-if="!hasTrend && composition.length" class="wall-muted">尚无足够的可比观测。获得同口径的后续数据后可查看趋势。</p>
         </section>
         <section class="card wall-card wall-agent" aria-labelledby="wall-summary-title">
-          <header><h2 id="wall-summary-title">态势研判</h2><span>{{ demo ? '模拟研判' : '关联榜单证据' }}</span></header>
+          <header><h2 id="wall-summary-title">态势研判</h2><span>关联榜单证据</span></header>
           <p>{{ data.summary }}</p>
           <button v-if="data.detail.topicId" type="button" class="link-button" @click="selectTopic(data.detail.topicId, true)">查看议题 →</button>
         </section>
@@ -220,14 +193,14 @@ function switchDemo() {
             <div v-if="data.detail.evidence.length" class="wall-table" tabindex="0" role="region" aria-label="榜单证据表">
               <table>
                 <thead><tr><th scope="col">榜单</th><th scope="col">观测时点</th><th scope="col">记录</th></tr></thead>
-                <tbody><tr v-for="row in data.detail.evidence" :key="row.id"><td>{{ row.board }}</td><td>{{ demo ? row.time : time(row.time) }}</td><td>{{ row.display }}</td></tr></tbody>
+                <tbody><tr v-for="row in data.detail.evidence" :key="row.id"><td>{{ row.board }}</td><td>{{ time(row.time) }}</td><td>{{ row.display }}</td></tr></tbody>
               </table>
             </div>
             <p v-else class="wall-muted">暂无可展开的快照。</p>
           </section>
         </div>
         <section class="card wall-card wall-agent" aria-labelledby="wall-analysis-title">
-          <header><h2 id="wall-analysis-title">态势研判</h2><span>{{ demo ? '模拟议题解读' : '关联榜单证据' }}</span></header>
+          <header><h2 id="wall-analysis-title">态势研判</h2><span>关联榜单证据</span></header>
           <p class="wall-analysis">{{ data.detail.analysis }}</p>
           <button v-if="data.detail.evidence.length" type="button" class="link-button" @click="showEvidence">查看依据</button>
         </section>
