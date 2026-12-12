@@ -181,7 +181,7 @@ async function send() {
       </div>
       <ChatFiles v-if="student" ref="attachments" v-model="conversation" :disabled="busy" />
       <label class="sr-only" for="question">输入问题</label>
-      <div class="input-row">
+      <div class="input-row chat-composer">
         <button v-if="student" type="button" class="button secondary attach" aria-label="添加附件" :disabled="busy"
           @click="attachments?.open()">＋</button>
         <input id="question" ref="composer" v-model="draft" maxlength="600" minlength="2" placeholder="输入问题" required>
@@ -227,12 +227,8 @@ async function send() {
   .ask-mobile:has(.welcome-state) .ask-form { margin-block: 16px auto; }
 }
 .ask-mobile .input-row {
-  gap: 6px; padding: 6px; border-radius: 28px; background: var(--navy); color: var(--paper);
+  gap: 6px; padding: 6px; border-radius: 28px;
 }
 .ask-mobile .input-row input { min-width: 0; color: inherit; background: transparent; border-color: transparent; }
-.ask-mobile .input-row input::placeholder { color: #d1d7cf; }
-.ask-mobile .input-row .button { min-width: 62px; background: var(--accent); border-color: transparent; color: var(--navy); }
-.ask-mobile .input-row .button:hover:not(:disabled) { background: #d9efb2; }
-.ask-mobile .input-row .attach { width: 40px; min-width: 40px; padding: 0; background: #39433b; color: var(--paper); font-size: 1.2rem; }
-.ask-mobile .input-row .attach:hover:not(:disabled) { background: #4b584d; }
+.ask-mobile .input-row .attach { width: 40px; min-width: 40px; padding: 0; font-size: 1.2rem; }
 </style>

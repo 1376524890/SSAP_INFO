@@ -10,7 +10,7 @@ async function signIn(page, role = 'teacher') {
   await page.waitForURL(base + (role === 'teacher' ? '/staff/' : '/'))
 }
 
-test('校园议题未采集时显示空状态，模拟预览显式开启并可退出', async ({page}) => {
+test('校园议题未采集时显示空状态，只提供真实数据刷新', async ({page}) => {
   await signIn(page)
   const calls = []
   page.on('request', r => { if (new URL(r.url()).pathname.startsWith('/api/')) calls.push(new URL(r.url()).pathname) })
@@ -19,14 +19,8 @@ test('校园议题未采集时显示空状态，模拟预览显式开启并可�
   await expect(page.getByText('模拟数据',{exact:true})).toHaveCount(0)
   await page.getByRole('button',{name:'本周',exact:true}).click()
   await page.getByRole('button',{name:'议题深挖'}).click()
-  await page.getByRole('button',{name:'查看模拟数据'}).click()
-  await expect(page.getByText('模拟数据',{exact:true})).toBeVisible()
-  await expect(page.getByRole('img',{name:'议题上榜趋势'})).toBeVisible()
-  await expect(page.getByRole('heading',{name:'关键词'})).toBeVisible()
-  await expect(page.getByRole('heading',{name:'主题构成'})).toBeVisible()
-  await expect(page.getByRole('button',{name:'数据覆盖',exact:true})).toHaveCount(0)
-  if (process.env.SSAP_WALL_SCREENSHOTS) await page.screenshot({path:process.env.SSAP_WALL_SCREENSHOTS + '/overview.png',fullPage:true})
-  await page.getByRole('button',{name:'退出预览'}).click()
+  await expect(page.getByRole('button',{name:/模拟数据|退出预览/})).toHaveCount(0)
+  await page.getByRole('button',{name:'刷新',exact:true}).click()
   await expect(page.getByRole('button',{name:'本周',exact:true})).toHaveAttribute('aria-pressed','true')
   await expect(page.getByRole('button',{name:'议题深挖'})).toHaveAttribute('aria-current','page')
   await expect(page.getByRole('heading',{name:'尚未收到榜单数据'})).toBeVisible()
@@ -34,15 +28,15 @@ test('校园议题未采集时显示空状态，模拟预览显式开启并可�
   expect(calls.every(path => ['/api/me', '/api/staff/campus-wall/dashboard'].includes(path))).toBeTruthy()
 })
 
-test('视图、时间、榜单与关键词联动，缺测断开且依据与段落一致', async ({page}) => {
+test('视图、时间与关键词联动，缺测断开且依据与段落一致', async ({page}) => {
   await signIn(page)
+  await page.route('**/api/staff/campus-wall/dashboard*', route =>
+    route.fulfill({json:require('./wall-response.cjs')(new URL(route.request().url()))}))
   await page.goto(base + wall)
-  await page.getByRole('button',{name:'查看模拟数据'}).click()
   await page.getByRole('button',{name:'自习室',exact:true}).click()
   await expect(page.getByLabel('议题筛选')).toHaveValue('study')
   await page.getByRole('button',{name:'本周',exact:true}).click()
   await expect(page.getByRole('img',{name:'议题上榜趋势'})).toContainText('周一')
-  await page.getByLabel('来源榜单').selectOption('b')
   await page.getByRole('button',{name:'今日',exact:true}).click()
   await page.getByRole('button',{name:'讲座',exact:true}).click()
   await page.getByRole('button',{name:'查看议题'}).click()
@@ -50,7 +44,7 @@ test('视图、时间、榜单与关键词联动，缺测断开且依据与段�
   await expect(page.getByLabel('议题筛选')).toHaveValue('event')
   const graphic = page.getByRole('img',{name:'排名轨迹'})
   await expect(graphic).toBeVisible()
-  // The demo deliberately omits the second observation and the final one for this series.
+  // The test response deliberately omits the second observation and the final one for this series.
   const path = await graphic.locator('path').getAttribute('d')
   expect((path.match(/M/g) || []).length).toBe(2)
   await expect(page.locator('.wall-analysis')).toContainText('最后一个时点未上报')
@@ -58,8 +52,6 @@ test('视图、时间、榜单与关键词联动，缺测断开且依据与段�
   await page.getByRole('button',{name:'查看依据'}).click()
   await expect(page.locator('.wall-evidence-details')).toContainText('14:30')
   await expect(page.getByRole('region', {name:'榜单证据',exact:true})).toBeFocused()
-  await page.getByLabel('来源榜单').selectOption('a')
-  await expect(page.locator('.wall-analysis')).toContainText('从09:00的第 7 名变化到14:30的第 2 名')
   if (process.env.SSAP_WALL_SCREENSHOTS) await page.screenshot({path:process.env.SSAP_WALL_SCREENSHOTS + '/detail.png',fullPage:true})
   for (const width of [320, 390, 768]) {
     await page.setViewportSize({width,height:844})
