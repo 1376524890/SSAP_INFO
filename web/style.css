@@ -196,7 +196,7 @@ dd { margin: 0; }
   .student-conversation { height: 100dvh; }
   .student-conversation .student-content { display: flex; min-height: 0; flex-direction: column; }
   .student-conversation .student-content > .compact-hero { flex: none; }
-  .student-conversation .ask-mobile { flex: 1; overflow: auto; }
+  .student-conversation .ask-mobile { flex: 1; overflow: hidden; }
   .student-conversation .ask-mobile .ask-form { flex: none; }
 }
 .staff-banner {

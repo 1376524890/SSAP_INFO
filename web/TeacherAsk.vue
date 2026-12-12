@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref} from 'vue'
+import { onBeforeUnmount, onMounted, ref} from 'vue'
 import {api, params, type AnalysisQuery, type Answer, type Profile} from './api'
+import {isAtLatest, showLatest} from './conversation-scroll'
 import Icon from './Icon.vue'
 import ChatFiles from './ChatFiles.vue'
 import ConversationHistory from './ConversationHistory.vue'
@@ -41,11 +42,6 @@ const pending = ref('')
 const submitError = ref('')
 function suggest(question: string) { draft.value = question; input.value?.focus() }
 
-async function scrollLatest() {
-  await nextTick()
-  if (timeline.value) timeline.value.scrollTop = timeline.value.scrollHeight
-}
-
 function resetConversation() {
   turns.value = []
   files.value?.clear()
@@ -56,7 +52,7 @@ function resetConversation() {
 
 function restoreConversation(saved: {question: string; answer: Answer}[]) {
   turns.value = saved
-  void scrollLatest()
+  void showLatest(() => timeline.value, '.teacher-turn:last-child')
 }
 
 async function send() {
@@ -66,7 +62,7 @@ async function send() {
   pending.value = question
   draft.value = ''
   submitError.value = ''
-  void scrollLatest()
+  await showLatest(() => timeline.value, '.teacher-turn:last-child')
   try {
     const answer = await api<Answer>('/api/questions', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
@@ -74,7 +70,10 @@ async function send() {
         save_history: true, conversation_id: conversation.value || undefined, analysis: analysis.value,
         attachment_ids: files.value?.ids ?? []}),
     })
+    const followLatest = isAtLatest(timeline.value)
     turns.value.push({question, answer})
+    pending.value = ''
+    if (followLatest) void showLatest(() => timeline.value, '.teacher-turn:last-child')
     if (answer.conversation_id) {
       conversation.value = answer.conversation_id
       void historyPanel.value?.refreshHistory()
@@ -84,7 +83,6 @@ async function send() {
     submitError.value = (failure as Error).message
   } finally {
     pending.value = ''
-    void scrollLatest()
   }
 }
 
@@ -100,7 +98,7 @@ function answerTitle(answer: Answer) { return (answer.status && outcomeTitles[an
 </script>
 
 <template>
-  <ConversationHistory ref="historyPanel" v-model="conversation" :busy="Boolean(pending)" panel-id="teacher-history-panel"
+  <ConversationHistory ref="historyPanel" v-model="conversation" :busy="Boolean(pending)" panel-id="teacher-history-panel" class="teacher-chat-layout"
     @reset="resetConversation" @restore="restoreConversation" @failure="submitError = $event">
   <section class="teacher-chat card" aria-label="教师工作助手">
     <header class="chat-top">
@@ -116,7 +114,7 @@ function answerTitle(answer: Answer) { return (answer.status && outcomeTitles[an
       </details>
     </header>
 
-    <div ref="timeline" class="teacher-timeline">
+    <div ref="timeline" class="teacher-timeline" role="region" aria-label="对话消息" tabindex="0">
       <div v-if="!turns.length && !pending" class="chat-start">
         <h2>今天想核查什么？</h2>
         <p>从本院议题、统计口径或工作资料入手。答复中的出处可以直接打开。</p>
@@ -147,11 +145,13 @@ function answerTitle(answer: Answer) { return (answer.status && outcomeTitles[an
     </div>
 
     <form class="teacher-composer" @submit.prevent="send">
-      <AnalysisOptions @imported="files?.refresh()" v-if="profile.insights" ref="analysisPanel" v-model="analysis" />
-      <p v-if="submitError" class="composer-error" role="alert">{{ submitError }} 可保留问题后重试。</p>
-      <div v-if="useDocument" class="document-context">已带入工作资料 <button type="button" :disabled="Boolean(pending)" @click="useDocument = false">移除</button></div>
-      <ChatFiles ref="files" v-model="conversation" teacher :disabled="Boolean(pending)"
-        @table="analysisPanel?.useAttachment($event)" />
+      <div class="composer-tools">
+        <AnalysisOptions @imported="files?.refresh()" v-if="profile.insights" ref="analysisPanel" v-model="analysis" />
+        <p v-if="submitError" class="composer-error" role="alert">{{ submitError }} 可保留问题后重试。</p>
+        <div v-if="useDocument" class="document-context">已带入工作资料 <button type="button" :disabled="Boolean(pending)" @click="useDocument = false">移除</button></div>
+        <ChatFiles ref="files" v-model="conversation" teacher :disabled="Boolean(pending)"
+          @table="analysisPanel?.useAttachment($event)" />
+      </div>
       <div class="teacher-input-row">
         <button type="button" class="attach" aria-label="添加附件" :disabled="Boolean(pending)" @click="files?.open()">+</button>
         <label class="sr-only" for="teacher-question">输入问题</label>
@@ -164,7 +164,7 @@ function answerTitle(answer: Answer) { return (answer.status && outcomeTitles[an
 </template>
 
 <style scoped>
-.teacher-chat { display: flex; flex-direction: column; min-height: 530px; padding: 0 !important; overflow: hidden; border-top: 3px solid #316ba3 !important; background: #fff; }
+.teacher-chat { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 360px; padding: 0 !important; overflow: hidden; border-top: 3px solid #316ba3 !important; background: #fff; }
 .teacher-chat > * + * { margin-top: 0; }
 .chat-top { display: flex; align-items: center; gap: 10px; flex: none; padding: 11px clamp(12px, 2.4vw, 29px); border-bottom: 1px solid #e3ebf4; }
 .chat-mark { display: grid; place-items: center; width: 33px; height: 33px; border-radius: 8px; color: #295c91; background: #eaf3fe; flex: none; }
@@ -182,7 +182,8 @@ function answerTitle(answer: Answer) { return (answer.status && outcomeTitles[an
 .scope-panel ul { margin: 5px 0 0; padding-inline-start: 1.2em; }
 .scope-panel li + li { margin-top: 3px; }
 .teacher-timeline { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: clamp(13px, 2.25vw, 31px); background: linear-gradient(155deg,#f1f6fc,#fff 50%); }
-.chat-start { max-width: 900px; margin-inline: auto; padding: clamp(12px, 4vh, 42px) 0; }
+.teacher-timeline:has(.chat-start) { display: grid; align-content: safe center; }
+.chat-start { width: 100%; max-width: 900px; margin-inline: auto; padding: 4px 0; }
 .chat-start h2 { font-size: clamp(1.1rem, 2vw, 1.65rem); margin: 5px 0; line-height: 1.25; }
 .chat-start p { color: #49627d; font-size: .84rem; }
 .example-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(190px, 100%), 1fr)); margin-top: 16px; gap: 8px; }
@@ -226,6 +227,14 @@ function answerTitle(answer: Answer) { return (answer.status && outcomeTitles[an
 .composer-files button, .document-context button { background: #fff; color: #20486d; border: 1px solid #d5e2f0; padding: 3px 5px; border-radius: 5px; }
 .document-context { width: fit-content; margin-bottom: 6px; }
 .composer-error { margin-bottom: 6px; font-size: .82rem; color: #952c22; overflow-wrap: anywhere; }
-@media (max-width: 850px) { .teacher-timeline { max-height: max(300px, 53dvh); } }
-@media (max-width: 450px) { .teacher-chat { min-height: min(530px, 73dvh); } }
+/* Large forms can scroll without consuming the message area or hiding the input. */
+@media (min-width: 851px) and (min-height: 620px) {
+  .teacher-chat { min-height: 0; }
+  .composer-tools { max-height: min(30dvh, 320px); overflow: auto; overscroll-behavior-y: contain; }
+}
+@media (max-width: 850px), (max-height: 619px) {
+  .teacher-timeline { max-height: min(53dvh, 520px); }
+  .composer-tools { max-height: min(31dvh, 250px); overflow: auto; overscroll-behavior-y: contain; }
+}
+
 </style>

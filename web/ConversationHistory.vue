@@ -141,8 +141,8 @@ defineExpose({refreshHistory, historyBusy})
 .history-panel .new-conversation { width: 100%; display: flex; justify-content: flex-start; gap: 6px; min-height: 40px; padding: 5px 10px; }
 .history-list-label span, .history-panel li span, .history-status, .history-panel p { color: #516984; font-size: .76rem; }
 .history-panel p { margin: 0; padding: 4px 5px; }
-.history-panel ul { flex: 0 1 auto; min-height: 0; max-height: min(68dvh, 760px); margin: 0; padding: 0 2px 0 0; list-style: none; overflow: auto; overscroll-behavior: contain; }
-.history-panel li button { width: 100%; padding: 8px; display: grid; gap: 1px; text-align: left; border: 0; border-radius: 7px; color: #234366; background: transparent; font-size: .82rem; }
+.history-panel ul { flex: 0 1 auto; min-height: 0; max-height: min(72dvh, 810px); margin: 0; padding: 0 2px 0 0; list-style: none; overflow: auto; scrollbar-width: thin; overscroll-behavior: contain; }
+.history-panel li button { width: 100%; padding: 6px 8px; display: grid; gap: 1px; text-align: left; border: 0; border-radius: 7px; color: #234366; background: transparent; font-size: .82rem; }
 .history-panel li button:hover, .history-panel li button[aria-current] { background: #dceafb; }
 .remove-conversation { font-size: .8rem; align-self: flex-start; color: #854f4e; }
 .mobile-history, .close-history, .history-scrim, .desktop-history { display: none; }

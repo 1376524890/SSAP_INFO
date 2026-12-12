@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { nextTick, ref } from 'vue'
+import { ref } from 'vue'
+import { isAtLatest, showLatest } from './conversation-scroll'
 import Icon from './Icon.vue'
 import ChatFiles from './ChatFiles.vue'
 import ConversationHistory from './ConversationHistory.vue'
@@ -52,8 +53,7 @@ function resetConversation() {
 
 async function restoreConversation(saved: Turn[]) {
   turns.value = saved
-  await nextTick()
-  if (history.value) history.value.scrollTop = history.value.scrollHeight
+  await showLatest(() => history.value, '.turn:last-child')
 }
 
 async function send() {
@@ -65,7 +65,7 @@ async function send() {
   pendingQuestion.value = text
   draft.value = ''
   error.value = ''
-  void nextTick(() => { if (history.value) history.value.scrollTop = history.value.scrollHeight })
+  await showLatest(() => history.value, '.pending-turn')
   try {
     const answer = await api<Answer>('/api/questions', {
       method: 'POST',
@@ -77,17 +77,14 @@ async function send() {
         event_id: props.student && !attachments.value?.ids.length && props.collectStatistics ? crypto.randomUUID() : undefined,
       }),
     })
+    const followLatest = isAtLatest(history.value)
     turns.value.push({question: text, answer})
+    pendingQuestion.value = ''
+    if (followLatest) void showLatest(() => history.value, '.turn:last-child')
     if (answer.conversation_id) {
       conversation.value = answer.conversation_id
       // History refresh failure should not turn a successfully stored answer into a retry.
       void historyPanel.value?.refreshHistory()
-    }
-    await nextTick()
-    if (props.student && history.value?.lastElementChild) {
-      const box = history.value.getBoundingClientRect()
-      const latest = history.value.lastElementChild.getBoundingClientRect()
-      history.value.scrollTop += latest.top - box.top
     }
   } catch (failure) {
     // Restore a failed question only if the user has not started the next one.
@@ -107,18 +104,19 @@ async function send() {
       <div v-if="student" class="conversation-bar">
         <div><h1>学工问答</h1><p>政策 · 办事 · 实习就业 · 学院活动</p></div>
       </div>
-    <div v-if="!turns.length && !pendingQuestion" class="card ask-welcome">
-      <span class="shortcut-icon"><Icon name="ask" /></span>
-      <h2>{{ student ? '今天想办什么？' : '查询本院议题和授权工作资料' }}</h2>
-      <div class="chips">
-        <button type="button" class="chip" v-for="example in (student
-          ? ['实习证明需要准备哪些材料？', '就业协议与实习协议有什么区别？', '学院活动怎么报名？']
-          : ['本院近期有哪些实习就业议题？', '议题事件数是怎么算出来的？'])"
-          :key="example" @click="suggest(example)">{{ example }}</button>
-      </div>
-    </div>
     <p v-if="student && pendingQuestion" class="sr-only" role="status">正在查找相关资料</p>
-    <div ref="history" class="turns" aria-live="polite" :aria-busy="busy">
+    <div ref="history" class="turns" :class="{'welcome-state': !turns.length && !pendingQuestion}"
+      role="region" aria-label="对话消息" tabindex="0" aria-live="polite" :aria-busy="busy">
+      <div v-if="!turns.length && !pendingQuestion" class="card ask-welcome">
+        <span class="shortcut-icon"><Icon name="ask" /></span>
+        <h2>{{ student ? '今天想办什么？' : '查询本院议题和授权工作资料' }}</h2>
+        <div class="chips">
+          <button type="button" class="chip" v-for="example in (student
+            ? ['实习证明需要准备哪些材料？', '就业协议与实习协议有什么区别？', '学院活动怎么报名？']
+            : ['本院近期有哪些实习就业议题？', '议题事件数是怎么算出来的？'])"
+            :key="example" @click="suggest(example)">{{ example }}</button>
+        </div>
+      </div>
       <article v-for="(turn, index) in turns" :key="index" class="turn">
         <p class="question">{{ turn.question }}</p>
         <div class="card answer-card" :class="{ notice: ['unanswered', 'unavailable'].includes(turn.answer.mode) || turn.answer.status === 'conflict' }">
@@ -184,7 +182,7 @@ async function send() {
       <ChatFiles v-if="student" ref="attachments" v-model="conversation" :disabled="busy" />
       <label class="sr-only" for="question">输入问题</label>
       <div class="input-row">
-        <button v-if="student" type="button" class="button secondary" aria-label="添加附件" :disabled="busy"
+        <button v-if="student" type="button" class="button secondary attach" aria-label="添加附件" :disabled="busy"
           @click="attachments?.open()">＋</button>
         <input id="question" ref="composer" v-model="draft" maxlength="600" minlength="2" placeholder="输入问题" required>
         <button class="button" :disabled="busy || historyPanel?.historyBusy || attachments?.blocked">{{ busy ? '查询中' : '发送' }}</button>
@@ -205,6 +203,11 @@ async function send() {
 .ask-mobile .ask-welcome .chip:hover { background: #e9f2fb; }
 
 .ask-mobile { width: min(100%, 1050px); margin-inline: auto; padding: clamp(16px, 2.3vw, 32px); overflow: visible; }
+.ask-mobile .turns { flex: 1 1 auto; min-height: 0; }
+.ask-mobile .welcome-state { display: grid; align-content: safe center; }
+.ask-mobile .welcome-state .ask-welcome { padding: clamp(10px, 2vw, 22px) 2px; }
+.ask-mobile .conversation-bar { flex: none; }
+@media (max-height: 499px) { .ask-mobile .welcome-state { min-height: 150px; } }
 .conversation-bar { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; padding-bottom: 10px; border-bottom: 1px solid #d8e4f0; color: #143555; }
 .conversation-bar h1 { margin: 0; font-size: clamp(1.12rem, 2vw, 1.5rem); }
 .conversation-bar p { color: #506a84; font-size: .82rem; margin: 2px 0 0; }
@@ -216,4 +219,6 @@ async function send() {
 .ask-mobile .input-row input { border-color: #d1dfed; min-width: 0; }
 .ask-mobile .input-row .button { min-width: 66px; background: #1c4c80; }
 .ask-mobile .input-row .button:hover:not(:disabled) { background: #153c65; }
+.ask-mobile .input-row .attach { width: 44px; min-width: 44px; padding: 0; background: #eef5fd; color: #204d7d; border: 1px solid #c4d9ef; font-size: 1.2rem; }
+.ask-mobile .input-row .attach:hover:not(:disabled) { background: #dfeefc; }
 </style>

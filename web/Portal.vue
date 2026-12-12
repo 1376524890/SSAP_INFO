@@ -1,11 +1,14 @@
 <script setup lang="ts">
-import { defineAsyncComponent, onMounted, onUnmounted, ref } from 'vue'
+import { onMounted, onUnmounted, ref, shallowRef, type Component } from 'vue'
+import Icon from './Icon.vue'
 import { api, type Profile } from './api'
-const Student = defineAsyncComponent(() => import('./Student.vue'))
-const Staff = defineAsyncComponent(() => import('./Staff.vue'))
 
 const profile = ref<Profile>()
+const workspace = shallowRef<Component>()
+const phase = ref<'identity' | 'workspace'>('identity')
+const pending = ref<'switch' | 'logout'>()
 const error = ref('')
+const bootError = ref(false)
 function revalidateRestoredPage(event: PageTransitionEvent) {
   if (event.persisted) window.location.reload()
 }
@@ -13,13 +16,21 @@ onUnmounted(() => window.removeEventListener('pageshow', revalidateRestoredPage)
 onMounted(async () => {
   window.addEventListener('pageshow', revalidateRestoredPage)
   try {
-    profile.value = await api<Profile>('/api/me')
-  } catch (failure) {
-    error.value = (failure as Error).message
+    const account = await api<Profile>('/api/me')
+    const load = account.role === 'student' ? () => import('./Student.vue') : () => import('./Staff.vue')
+    profile.value = account
+    phase.value = 'workspace'
+    workspace.value = (await load()).default
+  } catch {
+    bootError.value = true
   }
 })
+function retry() {
+  window.location.reload()
+}
 async function switchSpace(role: Profile['role']) {
-  if (role === profile.value?.role) return
+  if (pending.value || role === profile.value?.role) return
+  pending.value = 'switch'
   error.value = ''
   try {
     const {home} = await api<{home: string}>('/api/session/space', {
@@ -28,23 +39,86 @@ async function switchSpace(role: Profile['role']) {
     window.location.replace(home)
   } catch (failure) {
     error.value = (failure as Error).message
+    pending.value = undefined
   }
 }
 async function logout() {
+  if (pending.value) return
+  pending.value = 'logout'
+  error.value = ''
   try {
     await api('/api/logout', { method: 'POST' })
     window.location.replace('/login')
   } catch (failure) {
     error.value = (failure as Error).message
+    pending.value = undefined
   }
 }
 </script>
 
 <template>
+  <div v-if="pending" class="portal-route-progress" role="status">
+    <span class="visually-hidden">{{ pending === 'switch' ? '正在切换工作区' : '正在退出登录' }}</span>
+    <span aria-hidden="true"></span>
+  </div>
   <p v-if="error" role="alert" class="global-error">{{ error }}</p>
-  <template v-if="profile">
-    <Student v-if="profile.role === 'student'" :profile="profile" @logout="logout" @switch-space="switchSpace" />
-    <Staff v-else :profile="profile" @logout="logout" @switch-space="switchSpace" />
-  </template>
-  <p v-else-if="!error" class="global-error" role="status">正在加载学工服务</p>
+  <section v-if="!workspace" class="portal-boot" aria-label="智汇学工">
+    <div class="portal-card">
+      <div class="portal-emblem" aria-hidden="true"><Icon name="topics" /></div>
+      <p class="portal-brand">智汇学工</p>
+      <template v-if="bootError">
+        <p class="portal-status" role="alert">暂时无法打开工作区</p>
+        <p class="portal-note">请检查网络后重试。</p>
+        <button class="button secondary portal-retry" type="button" @click="retry">重新加载</button>
+      </template>
+      <template v-else>
+        <p class="portal-status" role="status">{{ phase === 'identity' ? '正在连接学工平台' : profile?.role === 'teacher' ? '正在打开教师工作台' : '正在打开学生服务' }}</p>
+        <div class="portal-track" aria-hidden="true"><span></span></div>
+      </template>
+    </div>
+  </section>
+  <Transition name="portal-reveal">
+    <component v-if="workspace && profile" :is="workspace" :profile="profile" @logout="logout" @switch-space="switchSpace" />
+  </Transition>
 </template>
+
+<style scoped>
+.portal-boot {
+  min-height: 100vh; min-height: 100dvh; display: grid; place-items: center;
+  padding: 24px; color: #183451;
+  background: radial-gradient(ellipse at 68% 20%, #dcecff 0%, transparent 56%), #f0f5fa;
+}
+.portal-card {
+  width: min(100%, 356px); padding: 32px 24px 29px; text-align: center;
+  border: 1px solid #d6e4f1; border-radius: 20px; background: #fffffff2;
+  box-shadow: 0 16px 48px #173c6520;
+}
+.portal-emblem {
+  display: grid; place-items: center; width: 48px; height: 48px; margin: 0 auto 13px;
+  border-radius: 13px; background: #173b66; color: #e7f2ff;
+  box-shadow: 0 7px 16px #234b7840;
+}
+.portal-emblem :deep(svg) { width: 25px; height: 25px; }
+.portal-brand { font-size: 1.16rem; font-weight: 750; letter-spacing: .04em; }
+.portal-status { margin-top: 5px; color: #4c6783; font-size: .87rem; }
+.portal-note { font-size: .8rem; color: #4c6783; }
+.portal-retry { margin-top: 14px; }
+.portal-track, .portal-route-progress {
+  overflow: hidden; background: #dbe8f5;
+}
+.portal-track { width: min(100%, 148px); height: 4px; margin: 18px auto 0; border-radius: 99px; }
+.portal-route-progress { position: fixed; inset: 0 0 auto; height: 3px; z-index: 1000; pointer-events: none; }
+.portal-track > span, .portal-route-progress > span:last-child {
+  display: block; height: 100%; width: 42%; border-radius: inherit;
+  background: linear-gradient(90deg, #1d68b9, #54a9e2);
+  animation: portal-progress 1.25s ease-in-out infinite;
+}
+@keyframes portal-progress { from { transform: translateX(-105%); } to { transform: translateX(345%); } }
+.portal-reveal-enter-active { transition: opacity .17s ease-out; }
+.portal-reveal-enter-from { opacity: 0; }
+@media (prefers-reduced-motion: reduce) {
+  .portal-track > span, .portal-route-progress > span:last-child { animation: none; margin-inline: auto; }
+  .portal-reveal-enter-active { transition: none; }
+  .portal-reveal-enter-from { opacity: 1; }
+}
+</style>
