@@ -22,7 +22,7 @@ function path(values: Series['values']) {
     <div class="wall-chart-legend"><span v-for="s in series" :key="s.label"><i :style="{background: s.color}" />{{ s.label }}</span></div>
     <svg viewBox="0 0 600 194" role="img" :aria-label="label" class="wall-chart-svg">
       <g v-for="m in marks" :key="m">
-        <line x1="43" x2="568" :y1="y(m)" :y2="y(m)" stroke="#dce6f2" />
+        <line x1="43" x2="568" :y1="y(m)" :y2="y(m)" stroke="var(--border)" />
         <text x="34" :y="y(m) + 4" text-anchor="end">{{ m }}</text>
       </g>
       <template v-for="(name, i) in labels" :key="i">
@@ -45,12 +45,12 @@ function path(values: Series['values']) {
 </template>
 
 <style scoped>
-.wall-chart-legend{display:flex;gap:10px;flex-wrap:wrap;justify-content:flex-end;color:#415c7e;font-size:.82rem}
+.wall-chart-legend{display:flex;gap:10px;flex-wrap:wrap;justify-content:flex-end;color:var(--navy);font-size:.82rem}
 .wall-chart-legend span{display:inline-flex;align-items:center;gap:5px}
 .wall-chart-legend i{width:9px;height:9px;border-radius:50%}
 .wall-chart-svg{display:block;width:100%;height:auto;min-height:125px;max-height:240px}
-.wall-chart-svg text{fill:#455e7d;font:12px system-ui,sans-serif}
-.wall-chart-data,.wall-chart-empty{color:#506783;font-size:.84rem}
+.wall-chart-svg text{fill:var(--muted);font:12px system-ui,sans-serif}
+.wall-chart-data,.wall-chart-empty{color:var(--muted);font-size:.84rem}
 .wall-chart-data summary{cursor:pointer}
 .wall-chart-data div{margin-top:5px}
 </style>
