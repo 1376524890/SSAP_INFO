@@ -240,9 +240,9 @@ body .staff-shell.staff-shell .wall-metric strong {
   letter-spacing: 0;
   font-variant-numeric: tabular-nums;
 }
-body .staff-shell.staff-shell .topic-focus h2,
+body .staff-shell.staff-shell .topic-focus h2 { font-size: var(--type-title-2); font-weight: 600; line-height: 1.25; }
 body .staff-shell.staff-shell .reader-heading h2 {
-  font-size: var(--type-title-2);
+  font-size: 1.125rem;
   font-weight: 600;
   line-height: 1.25;
 }
@@ -260,8 +260,8 @@ body .staff-shell.staff-shell .review-evidence h3 {
   font-weight: 600;
   line-height: 1.35;
 }
+body .staff-shell.staff-shell .reader-body { font-size: var(--type-body); line-height: var(--line-body); }
 body .staff-shell.staff-shell .submit-lede,
-body .staff-shell.staff-shell .reader-body,
 body .staff-shell.staff-shell .teacher-answer,
 body .staff-shell.staff-shell .wall-agent p {
   font-size: 1rem;

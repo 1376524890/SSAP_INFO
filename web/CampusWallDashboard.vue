@@ -29,7 +29,7 @@ type LiveResponse = {
 }
 const statuses: Record<string, string> = {
   missing: '尚未收到榜单数据', partial: '本次采集不完整', failed: '本次采集失败',
-  empty: '本次榜单为空', needs_collection: '等待采集包含正文的榜单', unconfigured: '等待配置 Dify 工作流', analyzing: '正在整理或研判',
+  empty: '本次榜单为空', needs_collection: '等待采集包含正文的榜单', unconfigured: '分析服务尚未配置', analyzing: '正在整理或研判',
   indexing: '等待知识库索引', index_timeout: '知识库索引超时', analysis_failed: '研判失败', published: '已发布',
 }
 const live = ref<LiveResponse>()
