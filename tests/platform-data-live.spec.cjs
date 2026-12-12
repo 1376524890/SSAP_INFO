@@ -12,10 +12,12 @@ async function signIn(page, login) {
   await page.waitForURL(base + (login === 'teacher01' ? '/staff/' : '/'))
 }
 
-test('校园墙真实批次在教师看板区分未到数、成功空批次和热点', async ({page, request}) => {
+test('校园墙保留学院批次记录，未收到批次时只展示榜单入口', async ({page, request}) => {
   await signIn(page, 'teacher01')
   const card = page.getByRole('region', {name:'校园墙热点'})
-  await expect(card.getByText(/本期没收到数据/).first()).toBeVisible()
+  const archive = card.getByText('查看已收到的学院批次', {exact:true})
+  await expect(card.getByRole('link', {name:'查看今日与本周榜单'})).toBeVisible()
+  await expect(archive).toHaveCount(0)
   const today = new Intl.DateTimeFormat('en-CA', {timeZone:'Asia/Shanghai', year:'numeric', month:'2-digit', day:'2-digit'})
     .format(new Date())
   const monday = new Date(today + 'T00:00:00Z')
@@ -29,10 +31,12 @@ test('校园墙真实批次在教师看板区分未到数、成功空批次和�
   expect((await request.post(url, {headers, data:batch})).ok()).toBeTruthy()
   expect(await (await request.post(url, {headers, data:batch})).json()).toMatchObject({duplicate:true})
   await page.reload()
+  await archive.click()
   await expect(card.getByText(/本期无热点/).first()).toBeVisible()
   const posts = Array.from({length:12}, (_,i) => ({external_id:String(i), event_day:today, text:'活动报名事项' + i}))
   expect((await request.post(url, {headers, data:{...batch, batch_id:randomUUID(), revision:2, posts}})).ok()).toBeTruthy()
   await page.reload()
+  await archive.click()
   await expect(card.getByText('学院活动 · 12 个事件')).toBeVisible()
   await expect(card.getByText(/活动报名事项/)).toHaveCount(0)
 })

@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref} from 'vue'
-import {api, params, type AnalysisQuery, type Answer, type Profile} from './api'
+import { onDeactivated, onActivated, ref} from 'vue'
+import {api, type AnalysisQuery, type Answer, type Profile} from './api'
 import {isAtLatest, showLatest} from './conversation-scroll'
 import Icon from './Icon.vue'
 import ChatFiles from './ChatFiles.vue'
@@ -16,6 +16,7 @@ const examples = [
   ['理解统计口径', '议题事件数是怎么算出来的？'],
   ['核对工作资料', '实习证明的适用范围和办理渠道是什么？'],
 ]
+const params = new URLSearchParams(location.search)
 const draft = ref((params.get('q') ?? '').slice(0, 600))
 const documentKey = params.get('document') ?? ''
 const useDocument = ref(Boolean(documentKey))
@@ -31,8 +32,8 @@ function closeScope(restore = false) {
 function dismissScope(event: PointerEvent) {
   if (event.target instanceof Node && !scopeMenu.value?.contains(event.target)) closeScope()
 }
-onMounted(() => document.addEventListener('pointerdown', dismissScope))
-onBeforeUnmount(() => document.removeEventListener('pointerdown', dismissScope))
+onActivated(() => document.addEventListener('pointerdown', dismissScope))
+onDeactivated(() => document.removeEventListener('pointerdown', dismissScope))
 const turns = ref<Turn[]>([])
 const conversation = ref('')
 const analysis = ref<AnalysisQuery>()
@@ -87,7 +88,7 @@ async function send() {
 }
 
 const headings: Record<Answer['mode'], string> = {
-  generated: '教师 Agent 答复', evidence: '已审核依据', statistics: '本院数据答复',
+  generated: '教师助手答复', evidence: '已审核依据', statistics: '本院数据答复',
   unanswered: '暂未找到依据', unavailable: '服务暂不可用',
 }
 const outcomeTitles: Partial<Record<NonNullable<Answer['status']>, string>> = {
@@ -102,8 +103,7 @@ function answerTitle(answer: Answer) { return (answer.status && outcomeTitles[an
     @reset="resetConversation" @restore="restoreConversation" @failure="submitError = $event">
   <section class="teacher-chat card" aria-label="教师工作助手">
     <header class="chat-top">
-      <span class="chat-mark"><Icon name="ask" /></span>
-      <div class="chat-identity"><strong>工作会话</strong><p>{{ profile.department || '当前岗位' }}</p></div>
+      <div class="chat-identity"><strong>{{ profile.department || '当前岗位' }}</strong></div>
       <details ref="scopeMenu" class="chat-scope" @keydown.esc.stop="closeScope(true)">
         <summary aria-controls="teacher-chat-scope">当前可查范围 <span aria-hidden="true">⌄</span></summary>
         <div id="teacher-chat-scope" class="scope-panel">
@@ -152,7 +152,7 @@ function answerTitle(answer: Answer) { return (answer.status && outcomeTitles[an
         <ChatFiles ref="files" v-model="conversation" teacher :disabled="Boolean(pending)"
           @table="analysisPanel?.useAttachment($event)" />
       </div>
-      <div class="teacher-input-row">
+      <div class="teacher-input-row chat-composer">
         <button type="button" class="attach" aria-label="添加附件" :disabled="Boolean(pending)" @click="files?.open()">+</button>
         <label class="sr-only" for="teacher-question">输入问题</label>
         <input id="teacher-question" ref="input" v-model="draft" maxlength="600" minlength="2" placeholder="输入问题" required>
@@ -164,67 +164,64 @@ function answerTitle(answer: Answer) { return (answer.status && outcomeTitles[an
 </template>
 
 <style scoped>
-.teacher-chat { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 360px; padding: 0 !important; overflow: hidden; border-top: 3px solid #316ba3 !important; background: #fff; }
+.teacher-chat { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 360px; padding: 0 !important; overflow: hidden; background: #fff; }
 .teacher-chat > * + * { margin-top: 0; }
-.chat-top { display: flex; align-items: center; gap: 10px; flex: none; padding: 11px clamp(12px, 2.4vw, 29px); border-bottom: 1px solid #e3ebf4; }
-.chat-mark { display: grid; place-items: center; width: 33px; height: 33px; border-radius: 8px; color: #295c91; background: #eaf3fe; flex: none; }
-.chat-mark .ui-icon { width: 18px; height: 18px; }
+.chat-top { display: flex; align-items: center; gap: 10px; flex: none; padding: 11px clamp(12px, 2.4vw, 29px); border-bottom: 1px solid var(--surface); }
 .chat-top strong { font-size: .9rem; }
-.chat-top p, .chat-scope { color: #47657f; font-size: .75rem; }
+.chat-top p, .chat-scope { color: var(--muted); font-size: .75rem; }
 .chat-scope { position: relative; margin-left: auto; }
 .chat-scope summary { cursor: pointer; padding: 7px 8px; background: #f0f6fd; border-radius: 6px; }
 .chat-identity { min-width: 0; }
 .chat-scope summary { display: flex; align-items: center; gap: 6px; list-style: none; min-height: 34px; }
 .chat-scope summary::-webkit-details-marker { display: none; }
 .chat-scope[open] summary span { transform: rotate(180deg); }
-.scope-panel { position: absolute; right: 0; top: calc(100% + 6px); z-index: 2; width: min(265px, calc(100vw - 60px)); padding: 11px; border: 1px solid #d8e4f1; background: #fff; border-radius: 8px; box-shadow: 0 6px 20px #18355320; }
-.scope-panel strong { color: #21446b; }
+.scope-panel { position: absolute; right: 0; top: calc(100% + 6px); z-index: 2; width: min(265px, calc(100vw - 60px)); padding: 11px; border: 1px solid var(--border); background: #fff; border-radius: 8px; box-shadow: 0 6px 20px #18355320; }
+.scope-panel strong { color: var(--blue); }
 .scope-panel ul { margin: 5px 0 0; padding-inline-start: 1.2em; }
 .scope-panel li + li { margin-top: 3px; }
-.teacher-timeline { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: clamp(13px, 2.25vw, 31px); background: linear-gradient(155deg,#f1f6fc,#fff 50%); }
-.teacher-timeline:has(.chat-start) { display: grid; align-content: safe center; }
+.teacher-timeline { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: clamp(13px, 2.25vw, 31px); background: var(--paper); }
+.teacher-timeline:has(.chat-start) { display: grid; align-content: safe center; background: var(--surface); }
 .chat-start { width: 100%; max-width: 900px; margin-inline: auto; padding: 4px 0; }
-.chat-start h2 { font-size: clamp(1.1rem, 2vw, 1.65rem); margin: 5px 0; line-height: 1.25; }
-.chat-start p { color: #49627d; font-size: .84rem; }
-.example-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(190px, 100%), 1fr)); margin-top: 16px; gap: 8px; }
-.example-list button { position: relative; text-align: start; background: #f4f8fd; color: #1f4164; border: 1px solid #dde8f4; border-radius: 8px; min-height: 58px; padding: 7px 26px 7px 10px; }
-.example-list button:hover { background: #eaf3fe; border-color: #a9c8e9; }
+.chat-start h2 { font-size: clamp(1.8rem, 4vw, 3rem); font-weight: 560; letter-spacing: -.045em; margin: 5px 0; line-height: 1.2; }
+.chat-start p { color: var(--muted); font-size: .84rem; }
+.example-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(175px, 100%), 1fr)); margin-top: 16px; gap: 8px; }
+.example-list button { position: relative; text-align: start; background: var(--paper); color: var(--navy); border: 1px solid var(--border); border-radius: 14px; min-height: 66px; padding: 7px 26px 7px 10px; }
+.example-list button:hover { background: var(--surface); border-color: var(--muted); }
 .example-list strong, .example-list span { display: block; font-size: .78rem; }
-.example-list span { margin-top: 3px; color: #49627d; }
+.example-list span { margin-top: 3px; color: var(--muted); }
 .example-list .ui-icon { position: absolute; right: 8px; top: 12px; width: 14px; }
 .messages { max-width: 900px; margin-inline: auto; }
 .teacher-turn + .teacher-turn { margin-top: 22px; padding-top: 18px; border-top: 1px solid #e7eef5; }
-.teacher-question { margin: 0 0 9px auto; width: fit-content; max-width: 92%; padding: 8px 12px; background: #eaf2fb; border-radius: 9px 9px 2px 9px; color: #1a436b; overflow-wrap: anywhere; }
-.teacher-answer, .file-results { padding: 11px 14px; border: 1px solid #dfe9f4; border-radius: 9px; background: #fff; }
+.teacher-question { margin: 0 0 9px auto; width: fit-content; max-width: 92%; padding: 8px 12px; background: var(--surface); border-radius: 9px 9px 2px 9px; color: var(--blue); overflow-wrap: anywhere; }
+.teacher-answer, .file-results { padding: 11px 14px; border: 1px solid var(--surface); border-radius: 9px; background: #fff; }
 .teacher-answer.warning { border-left: 3px solid #a77a22; }
-.teacher-answer h2, .file-results h2 { font-size: .86rem; margin-bottom: 7px; color: #254a6d; }
+.teacher-answer h2, .file-results h2 { font-size: .86rem; margin-bottom: 7px; color: var(--blue); }
 .teacher-sources, .file-results { margin-top: 10px; font-size: .82rem; }
-.teacher-sources summary, .file-results summary { color: #294d72; cursor: pointer; font-weight: 650; overflow-wrap: anywhere; }
+.teacher-sources summary, .file-results summary { color: var(--blue); cursor: pointer; font-weight: 650; overflow-wrap: anywhere; }
 .teacher-sources ol { padding-inline-start: 1.3em; }
 .teacher-sources li + li, .file-results details + details { margin-top: 9px; }
-.teacher-sources li span { display: block; color: #536d88; overflow-wrap: anywhere; }
+.teacher-sources li span { display: block; color: var(--muted); overflow-wrap: anywhere; }
 .teacher-sources li p, .file-results details p { white-space: pre-wrap; overflow-wrap: anywhere; }
-.waiting { width: fit-content; max-width: 100%; padding: 7px 10px; border-radius: 6px; background: #eaf3fc; font-size: .82rem; color: #315a84; }
+.waiting { width: fit-content; max-width: 100%; padding: 7px 10px; border-radius: 6px; background: var(--surface); font-size: .82rem; color: var(--blue); }
 .answer-to-verify { margin: 8px 0 0; padding: 6px 8px; background: #fcf3e4; border-radius: 6px; color: #795419; font-size: .82rem; }
-.teacher-composer { flex: none; padding: 11px clamp(12px, 2.4vw, 29px); border-top: 1px solid #dfe9f4; background: #f6f9fd; }
-.teacher-input-row { display: grid; grid-template-columns: 42px minmax(0, 1fr) auto; gap: 7px; align-items: center; }
-.teacher-input-row input { min-width: 0; width: 100%; }
-.attach { min-height: 40px; padding: 0; border: 1px solid #bacfe6; border-radius: 7px; color: #25537c; background: #fff; font-size: 1.35rem; }
-.attach:hover:not(:disabled) { background: #eaf3fe; }
-.teacher-input-row .send { min-width: 66px; }
+.teacher-composer { flex: none; padding: 11px clamp(12px, 2.4vw, 29px); border-top: 1px solid var(--surface); background: var(--paper); }
+.teacher-input-row { display: grid; grid-template-columns: 42px minmax(0, 1fr) auto; gap: 6px; align-items: center;
+  padding: 6px; border-radius: 28px; }
+.teacher-input-row input { min-width: 0; width: 100%; color: inherit; background: transparent; border-color: transparent; }
+.attach { min-height: 40px; padding: 0; border: 1px solid transparent; border-radius: 50%; font-size: 1.35rem; }
 .composer-foot { display: flex; flex-wrap: wrap; align-items: start; justify-content: space-between; gap: 0 8px; }
-.attachment-help { margin-top: 5px; font-size: .71rem; color: #385b7e; }
+.attachment-help { margin-top: 5px; font-size: .71rem; color: var(--muted); }
 .attachment-help summary { cursor: pointer; }
-.attachment-help p { margin: 4px 0 0; color: #496481; text-align: end; }
+.attachment-help p { margin: 4px 0 0; color: var(--muted); text-align: end; }
 .file-state { overflow-wrap: anywhere; }
 .file-state[data-state="ready"] { color: #176251; }
 .file-state[data-state="failed"] { color: #952c22; }
 @media (max-width: 450px) { .composer-foot { justify-content: flex-start; } .attachment-help p { text-align: start; } }
-.composer-hint { margin-top: 5px; font-size: .71rem; color: #486582; }
+.composer-hint { margin-top: 5px; font-size: .71rem; color: var(--muted); }
 .composer-files { display: flex; flex-wrap: wrap; gap: 5px; max-height: 140px; overflow: auto; list-style: none; padding: 0; margin: 0 0 7px; }
-.composer-files li, .document-context { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; max-width: 100%; padding: 3px 6px; background: #eef4fc; border: 1px solid #d5e2f0; border-radius: 6px; color: #305577; font-size: .75rem; }
+.composer-files li, .document-context { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; max-width: 100%; padding: 3px 6px; background: var(--surface); border: 1px solid var(--border); border-radius: 6px; color: var(--blue); font-size: .75rem; }
 .file-name { font-weight: 650; overflow-wrap: anywhere; }
-.composer-files button, .document-context button { background: #fff; color: #20486d; border: 1px solid #d5e2f0; padding: 3px 5px; border-radius: 5px; }
+.composer-files button, .document-context button { background: #fff; color: var(--blue); border: 1px solid var(--border); padding: 3px 5px; border-radius: 5px; }
 .document-context { width: fit-content; margin-bottom: 6px; }
 .composer-error { margin-bottom: 6px; font-size: .82rem; color: #952c22; overflow-wrap: anywhere; }
 /* Large forms can scroll without consuming the message area or hiding the input. */

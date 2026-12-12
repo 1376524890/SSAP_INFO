@@ -46,8 +46,8 @@ function draw() {
     animation: false,
     grid: {left: 42, right: 24, top: 26, bottom: 28},
     tooltip: {trigger: 'axis', renderMode: 'richText', confine: true},
-    xAxis: {type: 'category', data: props.labels, axisLabel: {color: '#52697e'}},
-    yAxis: {type: 'value', min: 0, minInterval: props.unit === '%' ? undefined : 1, axisLabel: {color: '#52697e', formatter: '{value}' + (props.unit ?? '')}},
+    xAxis: {type: 'category', data: props.labels, axisLabel: {color: '#565a51'}},
+    yAxis: {type: 'value', min: 0, minInterval: props.unit === '%' ? undefined : 1, axisLabel: {color: '#565a51', formatter: '{value}' + (props.unit ?? '')}},
     series,
   }, {replaceMerge: ['series']})
 }
@@ -96,8 +96,8 @@ watch(() => [props.labels, shown.value, props.type, props.unit], draw)
 
 <style scoped>
 .trend-legend { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 0; }
-.trend-legend button { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 4px 8px; border: 1px solid #d5e2ef; border-radius: 7px; background: #f5f8fc; color: #27445e; font-size: .8rem; text-align: left; overflow-wrap: anywhere; }
-.trend-legend button[aria-pressed="false"] { background: transparent; color: #5d7286; text-decoration: line-through; }
+.trend-legend button { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 4px 8px; border: 1px solid var(--border); border-radius: 7px; background: var(--paper); color: var(--navy); font-size: .8rem; text-align: left; overflow-wrap: anywhere; }
+.trend-legend button[aria-pressed="false"] { background: transparent; color: var(--muted); text-decoration: line-through; }
 .trend-legend button[aria-pressed="false"] .legend-mark { opacity: .42; }
 .legend-mark { position: relative; width: 16px; flex: none; border-top: 2px solid var(--series-color); }
 .legend-mark[data-stroke="dashed"] { border-top-style: dashed; }
@@ -107,9 +107,9 @@ watch(() => [props.labels, shown.value, props.type, props.unit], draw)
 .legend-mark[data-point="triangle"]::after { border-radius: 0; clip-path: polygon(50% 0, 100% 100%, 0 100%); }
 .legend-mark[data-point="rect"]::after { border-radius: 0; }
 .legend-mark[data-point="roundRect"]::after { border-radius: 2px; }
-.trend-legend-empty { display: grid; place-items: center; min-height: 145px; color: #4f667d; font-size: .85rem; }
-.trend-values { font-size: .82rem; padding-top: 9px; border-top: 1px solid #dce7f2; }
-.trend-values summary { color: #285780; cursor: pointer; }
+.trend-legend-empty { display: grid; place-items: center; min-height: 145px; color: var(--muted); font-size: .85rem; }
+.trend-values { font-size: .82rem; padding-top: 9px; border-top: 1px solid var(--border); }
+.trend-values summary { color: var(--blue); cursor: pointer; }
 .trend-table { overflow-x: auto; }
 .trend-table table { min-width: 410px; width: 100%; margin-top: 8px; font-variant-numeric: tabular-nums; }
 .trend-table th, .trend-table td { padding: 6px 8px; }
