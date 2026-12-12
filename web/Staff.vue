@@ -416,8 +416,8 @@ watch(current, () => {
                 <div class="board-plot">
                   <div v-for="(bar, i) in comparison" :key="bar.label" class="board-bar" :class="{'is-current': i === 1}">
                     <div class="board-track" :class="{'missing-value': bar.value === null}">
-                      <i v-if="bar.value !== null && bar.value > 0" :style="{height: (bar.value / comparisonMax * 82) + '%'}" aria-hidden="true"></i>
-                      <strong :style="{bottom: ((bar.value ?? 0) / comparisonMax * 82) + '%'}">{{ bar.value === null ? '不可比' : bar.value }}</strong>
+                      <i v-if="bar.value !== null && bar.value > 0" :style="{height: (bar.value / comparisonMax * 100) + '%'}" aria-hidden="true"></i>
+                      <strong :style="{bottom: ((bar.value ?? 0) / comparisonMax * 100) + '%'}">{{ bar.value === null ? '不可比' : bar.value }}</strong>
                     </div>
                     <span>{{ bar.label }}</span>
                   </div>

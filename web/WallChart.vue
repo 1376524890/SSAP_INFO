@@ -49,7 +49,7 @@ function path(values: Series['values']) {
 .wall-chart-legend span{display:inline-flex;align-items:center;gap:5px}
 .wall-chart-legend i{width:9px;height:9px;border-radius:50%}
 .wall-chart-svg{display:block;width:100%;height:auto;min-height:125px;max-height:240px}
-.wall-chart-svg text{fill:var(--muted);font:12px system-ui,sans-serif}
+.wall-chart-svg text{fill:var(--muted);font-size:12px}
 .wall-chart-data,.wall-chart-empty{color:var(--muted);font-size:.84rem}
 .wall-chart-data summary{cursor:pointer}
 .wall-chart-data div{margin-top:5px}

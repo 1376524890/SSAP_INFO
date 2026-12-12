@@ -44,10 +44,11 @@ function draw() {
   })
   chart?.setOption({
     animation: false,
+    textStyle: {fontFamily: root.value && getComputedStyle(root.value).fontFamily},
     grid: {left: 42, right: 24, top: 26, bottom: 28},
     tooltip: {trigger: 'axis', renderMode: 'richText', confine: true},
-    xAxis: {type: 'category', data: props.labels, axisLabel: {color: '#565a51'}},
-    yAxis: {type: 'value', min: 0, minInterval: props.unit === '%' ? undefined : 1, axisLabel: {color: '#565a51', formatter: '{value}' + (props.unit ?? '')}},
+    xAxis: {type: 'category', data: props.labels, axisLabel: {color: '#505c6c'}},
+    yAxis: {type: 'value', min: 0, minInterval: props.unit === '%' ? undefined : 1, axisLabel: {color: '#505c6c', formatter: '{value}' + (props.unit ?? '')}},
     series,
   }, {replaceMerge: ['series']})
 }

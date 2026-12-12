@@ -113,6 +113,23 @@ test('议题看板小表随内容定高，主图和明细首屏可见',async({pa
   expect((await table.boundingBox()).y + (await table.boundingBox()).height).toBeLessThan(810)
 })
 
+test('手机看板使用渐变柱，切换到缺少同期数据的议题时保留提示', async ({page}) => {
+  await page.setViewportSize({width:320,height:800})
+  await mock(page,'teacher')
+  await page.goto(base+'/staff/')
+  const bars = page.locator('.board-track i')
+  await expect(bars).toHaveCount(2)
+  for (const bar of await bars.all()) {
+    await expect(bar).toHaveCSS('background-image', /^linear-gradient\(/)
+  }
+  const plot = page.locator('.board-plot')
+  expect(await plot.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+  await page.locator('#dashboard-topic').selectOption({label:'其他议题'})
+  await expect(page.locator('.board-track.missing-value')).toHaveText('不可比')
+  await expect(bars).toHaveCount(1)
+  await expect(page.locator('.board-bar.is-current strong')).toHaveText('19')
+})
+
 test('读旧消息时，新回复不会把阅读位置拉走',async({page})=>{
   await page.setViewportSize(size); await mock(page,'teacher')
   let finish
