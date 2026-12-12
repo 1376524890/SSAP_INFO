@@ -27,6 +27,8 @@ BOARDS = {"today": "校友圈今日榜", "week": "校友圈本周榜"}
 SCHOOL = "全校"
 COLORS = ("#235ec7", "#087d75", "#7049aa", "#a85d1b", "#52657b")
 CLOCK = campus_store.CAMPUS_TIME
+INDEX_WAIT = timedelta(minutes=15)
+NO_VISIBLE_TOPICS = {"summary": "本次采集没有达到展示门槛的议题，可继续观察后续榜单。", "details": {}}
 logger = logging.getLogger(__name__)
 
 
@@ -219,6 +221,40 @@ def catalog(db, row, fixed):
     return version
 
 
+def tag_posts(db, scope, batch, raw_entries, info_key, state):
+    """Reuse validated classifications and request only previously unseen content."""
+    namespace = semantic.classification_namespace(os.getenv("DIFY_CHAT_BASE_URL", ""), info_key)
+    contents = {entry["rank"]: entry["content"] for entry in raw_entries}
+    keys = {post["rank"]: semantic.classification_key(namespace, post, contents[post["rank"]])
+            for post in batch}
+    cache = dict(db.execute("""
+        SELECT cache_key,tag FROM campus_wall_post_tags
+        WHERE scope=%s AND cache_key=ANY(%s) AND expires_at>now()
+    """, (scope, list(keys.values()))).fetchall())
+    missing = [semantic.classification_input(post) for post in batch if keys[post["rank"]] not in cache]
+    if missing:
+        output, run = campus_intake.run_workflow({"phase": "posts", "posts": missing},
+                                                 api_key=info_key, schema_only=True)
+        fresh = {tag["rank"]: tag for tag in semantic.tags_from(output, missing)}
+        with db.cursor() as cursor:
+            cursor.executemany("""
+                INSERT INTO campus_wall_post_tags(scope,cache_key,tag,expires_at)
+                VALUES (%s,%s,%s,now()+interval '7 days')
+                ON CONFLICT (scope,cache_key) DO UPDATE
+                SET tag=EXCLUDED.tag,expires_at=EXCLUDED.expires_at
+            """, [(scope, keys[rank], Jsonb(tag)) for rank, tag in fresh.items()])
+        state.setdefault("information_runs", []).append(run)
+    else:
+        fresh = {}
+    state["reused_tags"] = state.get("reused_tags", 0) + len(batch) - len(missing)
+    return [fresh[rank] if rank in fresh else dict(cache[key], rank=rank) for rank, key in keys.items()]
+
+
+def publish_result(db, row, result):
+    db.execute("UPDATE campus_wall_observations SET result=%s,published_at=now() WHERE id=%s",
+               (Jsonb(result), row["id"]))
+
+
 def semantic_step(db, row, info_key, analysis_key):
     state = row["semantic_state"]
     posts = list(semantic.classify_posts(row["raw_entries"]))
@@ -235,12 +271,8 @@ def semantic_step(db, row, info_key, analysis_key):
                 ORDER BY observed_at DESC,id DESC LIMIT 1
             """, (row["scope"], row["board"], row["observed_at"], row["id"])).fetchone()
             state["prior_topics"] = list(prior[0]) if prior else []
-        names = list(Counter(tag["topic"] for tag in tags).most_common(32))
-        payload = {"phase": "posts", "board": BOARDS[row["board"]], "posts": batch,
-                   "topic_hints": list(dict.fromkeys([*state["prior_topics"], *(name for name, _ in names)]))}
-        output, run = campus_intake.run_workflow(payload, api_key=info_key, schema_only=True)
-        tags.extend(semantic.tags_from(output, batch))
-        state.setdefault("information_runs", []).append(run)
+            db.execute("DELETE FROM campus_wall_post_tags WHERE expires_at<=now()")
+        tags.extend(tag_posts(db, row["scope"], batch, row["raw_entries"], info_key, state))
     elif unmerged:
         names = dict(unmerged.most_common(40))
         previous = Counter(taxonomy.get(tag["topic"]) for tag in tags if tag["topic"] in taxonomy)
@@ -251,62 +283,106 @@ def semantic_step(db, row, info_key, analysis_key):
         state.setdefault("information_runs", []).append(run)
     elif not row["info"]:
         fixed = facts(db, row)
-        version = catalog(db, row, fixed)
+        version = catalog(db, row, fixed) if fixed["topics"] else None
         info = {"facts": fixed, "information": {"topics": list(fixed["topics"])}}
-        db.execute("UPDATE campus_wall_observations SET info=%s,catalog_id=%s WHERE id=%s",
-                   (Jsonb(info), version, row["id"]))
+        db.execute("""
+            UPDATE campus_wall_observations SET info=%s,catalog_id=%s,index_wait_until=now()+%s
+            WHERE id=%s
+        """, (Jsonb(info), version, INDEX_WAIT if version else None, row["id"]))
+        if not fixed["topics"]:
+            publish_result(db, row, NO_VISIBLE_TOPICS)
+    elif not row["info"]["facts"]["topics"]:
+        publish_result(db, row, NO_VISIBLE_TOPICS)
     else:
         fixed = row["info"]["facts"]
         by_rank = {tag["rank"]: tag for tag in semantic.resolved_tags(state)}
         visited = state.get("analyzed", 0)
         if visited < len(posts):
-            batch = next(semantic.batches([dict(post, **{
-                key: by_rank[post["rank"]][key] for key in ("topic", "summary", "keywords")
-            }) for post in posts[visited:]]))
-            state.setdefault("findings", {})
-            state.setdefault("evidence_batches", {})
-            topics = {post["topic"] for post in batch if post["topic"] in fixed["topics"]}
-            previous = {topic: state["findings"][topic] for topic in sorted(topics)
-                        if topic in state["findings"]}
-            payload = {"phase": "evidence", "posts": batch,
-                       "display_topics": sorted(topics), "previous": previous}
-            output, run = campus_intake.run_workflow(payload, api_key=analysis_key, schema_only=True)
-            for finding in semantic.findings_from(output, batch, topics, previous):
-                topic = finding["topic"]
-                state["findings"][topic] = finding
-                counts = state["evidence_batches"]
-                counts[topic] = counts.get(topic, 0) + 1
-            state.setdefault("analysis_runs", []).append(run)
+            enriched = (dict(post, **{field: by_rank[post["rank"]][field]
+                                      for field in ("topic", "summary", "keywords")})
+                        for post in posts[visited:])
+            batch = next(semantic.batches(enriched))
+            selected = [post for post in batch if post["topic"] in fixed["topics"]]
             state["analyzed"] = visited + len(batch)
+            if selected:
+                findings = state.setdefault("findings", {})
+                counts = state.setdefault("evidence_batches", {})
+                topics = {post["topic"] for post in selected}
+                previous = {topic: findings[topic] for topic in sorted(topics) if topic in findings}
+                payload = {"phase": "evidence", "posts": selected,
+                           "display_topics": sorted(topics), "previous": previous}
+                output, run = campus_intake.run_workflow(payload, api_key=analysis_key, schema_only=True)
+                for finding in semantic.findings_from(output, selected, topics, previous):
+                    topic = finding["topic"]
+                    findings[topic] = finding
+                    counts[topic] = counts.get(topic, 0) + 1
+                state.setdefault("analysis_runs", []).append(run)
         else:
             payload = {"phase": "report", "facts": fixed, "findings": state.get("findings", {}),
                        "evidence_batches": state.get("evidence_batches", {})}
-            if fixed["topics"]:
-                output, run = campus_intake.run_workflow(payload, api_key=analysis_key, schema_only=True)
-                result = dict(validate_result(output, fixed), run_id=run)
-            else:
-                result = {"summary": "本次采集没有达到展示门槛的议题，可继续观察后续榜单。", "details": {}}
-            db.execute("UPDATE campus_wall_observations SET result=%s,published_at=now() WHERE id=%s",
-                       (Jsonb(result), row["id"]))
+            output, run = campus_intake.run_workflow(payload, api_key=analysis_key, schema_only=True)
+            publish_result(db, row, dict(validate_result(output, fixed), run_id=run))
     db.execute("UPDATE campus_wall_observations SET semantic_state=%s,attempts=0 WHERE id=%s",
                (Jsonb(state), row["id"]))
 
 
-def process_one(info_key, analysis_key):
+def next_semantic_observation(db, dataset):
+    # In-flight catalogs from earlier releases receive a deadline when the worker resumes.
+    db.execute("""
+        UPDATE campus_wall_observations SET index_wait_until=now()+%s
+        WHERE status='complete' AND raw_entries IS NOT NULL AND catalog_id IS NOT NULL
+          AND result IS NULL AND NOT failed AND index_wait_until IS NULL AND index_admitted_at IS NULL
+    """, (INDEX_WAIT,))
+    db.execute("""
+        UPDATE campus_wall_observations w SET index_timed_out_at=now()
+        WHERE w.status='complete' AND w.raw_entries IS NOT NULL AND w.result IS NULL AND NOT w.failed
+          AND w.index_admitted_at IS NULL AND w.index_timed_out_at IS NULL AND w.index_wait_until<=now()
+          AND NOT EXISTS (
+              SELECT 1 FROM campus_dify_index i
+              WHERE i.version_id=w.catalog_id AND i.dataset_id=%s AND i.ready
+          )
+    """, (dataset,))
+    with db.cursor(row_factory=dict_row) as cur:
+        row = cur.execute("""
+            SELECT w.* FROM campus_wall_observations w WHERE w.raw_entries IS NOT NULL
+              AND w.status='complete' AND w.result IS NULL AND NOT w.failed
+              AND w.index_timed_out_at IS NULL AND w.raw_entries <> '[]'::jsonb AND w.next_attempt<=now()
+              AND (w.catalog_id IS NULL OR w.index_admitted_at IS NOT NULL OR EXISTS (
+                  SELECT 1 FROM campus_dify_index i
+                  WHERE i.version_id=w.catalog_id AND i.dataset_id=%s AND i.ready
+              ))
+            ORDER BY w.next_attempt,w.id LIMIT 1
+        """, (dataset,)).fetchone()
+    if row and row["catalog_id"] and not row["index_admitted_at"]:
+        db.execute("UPDATE campus_wall_observations SET index_admitted_at=now() WHERE id=%s", (row["id"],))
+    return row
+
+
+def retry_index(db, scope, board, run_id, dataset):
+    row = db.execute("""
+        UPDATE campus_wall_observations w
+        SET index_timed_out_at=NULL,index_wait_until=now()+%s,next_attempt=now()
+        WHERE w.id=(
+            SELECT id FROM campus_wall_observations WHERE scope=%s AND board=%s AND status='complete'
+            ORDER BY observed_at DESC,id DESC LIMIT 1
+        ) AND w.run_id=%s AND w.result IS NULL AND w.index_timed_out_at IS NOT NULL
+        RETURNING catalog_id,index_wait_until
+    """, (INDEX_WAIT, scope, board, run_id)).fetchone()
+    if not row:
+        raise HTTPException(409, "当前快照已变化或已重试，请刷新查看最新状态")
+    db.execute("""
+        UPDATE campus_dify_index SET next_attempt=now()
+        WHERE version_id=%s AND dataset_id=%s AND NOT ready
+    """, (row[0], dataset))
+    return {"runId": run_id, "deadline": row[1]}
+
+
+def process_one(info_key, analysis_key, dataset):
     # Session advisory lock keeps duplicate workers from publishing the same result.
     with connect() as db:
         if not db.execute("SELECT pg_try_advisory_lock(861913, 21)").fetchone()[0]:
             return False
-        with db.cursor(row_factory=dict_row) as cur:
-            row = cur.execute("""
-                SELECT * FROM campus_wall_observations WHERE raw_entries IS NOT NULL
-                  AND status='complete' AND result IS NULL AND NOT failed
-                  AND raw_entries <> '[]'::jsonb AND next_attempt<=now()
-                  AND (info IS NULL OR EXISTS (
-                    SELECT 1 FROM campus_dify_index i WHERE i.version_id=campus_wall_observations.catalog_id AND i.ready
-                  ))
-                ORDER BY next_attempt,id LIMIT 1
-            """).fetchone()
+        row = next_semantic_observation(db, dataset)
         if not row:
             return False
         db.commit()
@@ -328,7 +404,7 @@ def configuration():
     if not os.getenv("DIFY_CHAT_BASE_URL") or not all(keys):
         return None
     knowledge = campus_dify.configuration()
-    return keys if knowledge and knowledge.manages("工作资料") else None
+    return (*keys, knowledge.dataset_for("工作资料")) if knowledge and knowledge.manages("工作资料") else None
 
 
 async def run(keys, stopped):
@@ -352,7 +428,8 @@ def dashboard(db, scope, board, topic):
             ORDER BY observed_at DESC,id DESC LIMIT 1
         """, (scope, board)).fetchone()
         complete = cur.execute("""
-            SELECT id,run_id,observed_at,info,result,failed,published_at,catalog_id,entries,raw_entries IS NOT NULL AS has_content
+            SELECT id,run_id,observed_at,result,failed,catalog_id,entries,raw_entries IS NOT NULL AS has_content,
+                   index_wait_until,index_timed_out_at,index_admitted_at
             FROM campus_wall_observations WHERE scope=%s AND board=%s AND status='complete'
             ORDER BY observed_at DESC,id DESC LIMIT 1
         """, (scope, board)).fetchone()
@@ -362,6 +439,7 @@ def dashboard(db, scope, board, topic):
             ORDER BY observed_at DESC,id DESC LIMIT 1
         """, (scope, board)).fetchone()
     status = latest["status"] if latest else "missing"
+    index_wait = None
     if complete:
         if not complete["entries"]:
             status = "empty"
@@ -372,15 +450,19 @@ def dashboard(db, scope, board, topic):
                 status = "needs_collection"
             elif complete["failed"]:
                 status = "analysis_failed"
-            elif not configuration():
+            elif complete["index_timed_out_at"]:
+                status = "index_timeout"
+                index_wait = {"runId": complete["run_id"], "deadline": complete["index_wait_until"]}
+            elif not (config := configuration()):
                 status = "unconfigured"
-            elif complete["info"] and not db.execute(
-                "SELECT 1 FROM campus_dify_index WHERE version_id=%s AND ready LIMIT 1", (complete["catalog_id"],)
-            ).fetchone():
+            elif complete["catalog_id"] and not complete["index_admitted_at"] and not db.execute("""
+                SELECT 1 FROM campus_dify_index WHERE version_id=%s AND dataset_id=%s AND ready
+            """, (complete["catalog_id"], config[2])).fetchone():
                 status = "indexing"
+                index_wait = {"runId": complete["run_id"], "deadline": complete["index_wait_until"]}
             else:
                 status = "analyzing"
-    response = {"status": status, "latestObservation": latest, "data": None}
+    response = {"status": status, "latestObservation": latest, "indexWait": index_wait, "data": None}
     if not published or status == "empty":
         return response
     fixed = published["info"]["facts"]

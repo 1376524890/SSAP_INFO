@@ -20,21 +20,44 @@ function showEvidence() {
   evidence.value?.scrollIntoView({block: 'nearest'})
 }
 
-type LiveResult = WallResult & {resultId: number; updatedAt: string; sourceRunId: string; catalogId: number; method?: 'semantic' | 'legacy'}
+type LiveResult = WallResult & {resultId: number; updatedAt: string; sourceRunId: string; catalogId: number | null; method?: 'semantic' | 'legacy'}
 type LiveResponse = {
   status: string
   latestObservation: {observed_at: string; status: string; run_id: string} | null
+  indexWait: {runId: string; deadline: string | null} | null
   data: LiveResult | null
 }
 const statuses: Record<string, string> = {
   missing: '尚未收到榜单数据', partial: '本次采集不完整', failed: '本次采集失败',
-  empty: '本次榜单为空', needs_collection: '等待采集包含正文的榜单', unconfigured: '分析服务尚未配置', analyzing: '正在整理或研判',
-  indexing: '等待搜索内容更新', analysis_failed: '研判失败', published: '已发布',
+  empty: '本次榜单为空', needs_collection: '等待采集包含正文的榜单', unconfigured: '等待配置 Dify 工作流', analyzing: '正在整理或研判',
+  indexing: '等待知识库索引', index_timeout: '知识库索引超时', analysis_failed: '研判失败', published: '已发布',
 }
 const live = ref<LiveResponse>()
 const busy = ref(false)
 const loadError = ref('')
 const refresh = ref(0)
+const retrying = ref(false)
+const retryError = ref<{period: WallPeriod; message: string}>()
+async function retryIndex() {
+  const runId = live.value?.indexWait?.runId
+  if (!runId || retrying.value) return
+  const selectedPeriod = period.value
+  retrying.value = true
+  retryError.value = undefined
+  try {
+    await api('/api/staff/campus-wall/index-retry', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({board: selectedPeriod, run_id: runId}),
+    })
+    refresh.value++
+  } catch (error) {
+    retryError.value = {period: selectedPeriod, message: (error as Error).message}
+    refresh.value++
+  } finally {
+    retrying.value = false
+  }
+}
 let timer: ReturnType<typeof setInterval> | undefined
 watch([() => props.authorized, period, topic, refresh], async (_, previous, cleanup) => {
   if (!props.authorized) {
@@ -42,7 +65,10 @@ watch([() => props.authorized, period, topic, refresh], async (_, previous, clea
     busy.value = false
     return
   }
-  if (previous?.[1] !== period.value) live.value = undefined
+  if (previous?.[1] !== period.value) {
+    live.value = undefined
+    retryError.value = undefined
+  }
   const controller = new AbortController()
   cleanup(() => controller.abort())
   busy.value = true
@@ -122,6 +148,16 @@ function selectTopic(value: string, openDetail = false) {
         <button type="button" class="button secondary" :disabled="busy" @click="refresh++">刷新</button>
       </div>
     </header>
+
+    <div v-if="live?.status === 'index_timeout'" class="wall-notice wall-index">
+      <p role="status">知识库索引超时，本次研判已暂停。{{ data ? '下方仍显示上一次已发布的结果。' : '' }}</p>
+      <button type="button" class="button secondary" :disabled="busy || retrying || !live.indexWait"
+        @click="retryIndex">{{ retrying ? '正在重试索引' : '重试知识库索引' }}</button>
+    </div>
+    <p v-if="retryError?.period === period" class="wall-notice" role="alert">{{ retryError.message }}</p>
+    <p v-if="live?.status === 'indexing' && live.indexWait?.deadline" class="wall-notice" role="status">
+      等待知识库索引，截止时间 {{ time(live.indexWait.deadline) }}（北京时间）。
+    </p>
 
     <section v-if="!data" class="card wall-empty" aria-label="数据接入状态" :aria-busy="busy" aria-live="polite">
       <h2>{{ busy ? '正在读取校园议题研判' : loadError ? '读取校园议题失败' : statuses[live?.status ?? 'missing'] }}</h2>
@@ -260,6 +296,8 @@ function selectTopic(value: string, openDetail = false) {
 .wall-table { overflow: auto; }
 .wall-table table { border-collapse: collapse; }
 .wall-table th, .wall-table td { border-bottom: 1px solid var(--border); }
+.wall-index { display:flex; align-items:center; justify-content:space-between; gap:8px 14px; flex-wrap:wrap; }
+.wall-index p { margin:0; }
 .wall-notice { margin: 0; color: var(--muted); font-size: .84rem; }
 .wall-sample { margin: 0; }
 @media (max-width: 850px) {
