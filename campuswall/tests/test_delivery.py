@@ -82,7 +82,7 @@ class ReportTest(unittest.TestCase):
         report = build_report(state, "today", SCOPE, 150)
         self.assertEqual(tuple(report), REPORT_FIELDS)
         self.assertEqual(tuple(report["entries"][0]), ENTRY_FIELDS)
-        self.assertEqual((report["schema_version"], report["run_id"], report["scope"], report["board"]), (2, state["run_id"], SCOPE, "today"))
+        self.assertEqual((report["schema_version"], report["run_id"], report["scope"], report["board"]), (3, state["run_id"], SCOPE, "today"))
         self.assertEqual((report["limit"], report["status"]), (150, "complete"))
         self.assertEqual([entry["rank"] for entry in report["entries"]], [1, 2], "按名次升序")
         self.assertEqual(report["observed_at"], max(post["collected_at"] for post in state["boards"]["today"]["posts"]),
@@ -94,14 +94,14 @@ class ReportTest(unittest.TestCase):
         state = run_state("succeeded", {"today": ("complete", [record])})
         entry = build_report(state, "today", SCOPE, 150)["entries"][0]
         self.assertEqual(entry["external_id"], record["post_key"])
-        self.assertEqual(entry["event_day"], datetime.now(CAMPUS_TIME).date().isoformat())
-        self.assertEqual(entry["text"], record["content"])
+        self.assertEqual(entry["published_at"], record["published_at"])
+        self.assertEqual(entry["content"], record["content"])
 
-    def test_only_posts_read_with_certainty_are_entries(self):
+    def test_uncertain_and_empty_posts_are_preserved(self):
         posts = [post(rank=1), post(rank=2, flags=["unreadable_time"]), post(rank=3, published=False),
                  post(rank=4, content="  "), post("第二", rank=5)]
         keys = [entry["rank"] for entry in entries_of({"posts": posts})]
-        self.assertEqual(keys, [1, 5], "读不准、没有发布日期或空正文的帖子不上报")
+        self.assertEqual(keys, [1, 2, 3, 4, 5])
 
     def test_a_board_that_ended_with_nothing_read_is_failed(self):
         state = run_state("failed", {"today": ("failed", []), "week": ("pending", [])})

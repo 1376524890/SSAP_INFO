@@ -15,9 +15,10 @@ async function mock(page,role) {
       path === '/api/conversations' ? history :
       path.endsWith('/attachments') ? [] :
       path.startsWith('/api/conversations/') ? {id:path.split('/').pop(),turns} :
+      path === '/api/staff/material-sources' ? {items:[],departments:[],intake_configured:true,next_version:'1'} :
       path === '/api/staff/insights' ? {reports:[report], threshold:5, definitions:[]} :
       path === '/api/staff/campus-wall' ? {source:'合成测试样本',threshold:5,periods:[{start:report.start,end:report.end,status:'missing',received_at:null,displayed_count:null,topics:[]}]} :
-      path.endsWith('/dashboard') ? {status:'empty', observation:null, data:null} : []
+      path.endsWith('/dashboard') ? require('./wall-response.cjs')(new URL(route.request().url())) : []
     return route.fulfill({json})
   })
 }
@@ -68,9 +69,9 @@ test('教师展开分析和字段映射时，输入栏仍在视口内', async ({
 test('校园观察让趋势和研判优先，页面滚动保留导航',async ({page})=>{
   await page.setViewportSize(size); await mock(page,'teacher')
   await page.goto(base+'/staff/?view=campus-wall')
-  await page.getByRole('button',{name:'查看模拟数据'}).click()
+  await expect(page.getByRole('button',{name:/模拟数据|退出预览/})).toHaveCount(0)
   const trend = page.getByRole('heading',{name:'议题上榜趋势'})
-  const analysis = page.getByRole('heading',{name:/态势研判 Agent/})
+  const analysis = page.getByRole('heading',{name:'态势研判'})
   const cloud = page.getByRole('heading',{name:'关键词'})
   await screenshot(page,'wall-desktop')
   expect(Math.abs((await analysis.boundingBox()).y-(await trend.boundingBox()).y)).toBeLessThan(10)
@@ -105,10 +106,10 @@ test('议题看板小表随内容定高，主图和明细首屏可见',async({pa
   await page.goto(base+'/staff/')
   const card = page.locator('.trend-panel').filter({has:page.getByRole('heading',{name:'本周议题分布'})})
   await expect(card).toBeVisible()
-  await expect(page.getByText(/本期没收到数据/).first()).toBeVisible()
+  await expect(page.getByRole('link',{name:'查看今日与本周榜单'})).toBeVisible()
   await screenshot(page,'staff-board')
   expect((await card.boundingBox()).height).toBeLessThan(470)
-  const table = card.getByRole('table')
+  const table = page.getByRole('table', {name:'本周议题明细'})
   expect((await table.boundingBox()).y + (await table.boundingBox()).height).toBeLessThan(810)
 })
 
@@ -130,4 +131,42 @@ test('读旧消息时，新回复不会把阅读位置拉走',async({page})=>{
   finish()
   await expect(timeline.getByText('新的测试回复')).toBeAttached()
   expect(await timeline.evaluate(e=>e.scrollTop)).toBeLessThan(5)
+})
+
+
+test('教师切换标签、资料子页及前进后退保持同一工作台和问答草稿', async ({page}) => {
+  await mock(page,'teacher')
+  let documents = 0, identities = 0
+  page.on('request', r => {
+    if (r.isNavigationRequest()) documents++
+    if (new URL(r.url()).pathname === '/api/me') identities++
+  })
+  await page.goto(base+'/staff/')
+  const nav = page.getByRole('navigation',{name:'教师工作台导航'})
+  const open = name => nav.getByRole('link',{name,exact:true}).click()
+  await open('教师问答')
+  const draft = page.getByLabel('输入问题')
+  await draft.fill('未发送的问题')
+  await open('工作资料库')
+  await page.getByRole('link',{name:'提交资料',exact:true}).click()
+  await expect(page).toHaveURL(/materials\?view=submit$/)
+  await open('工作资料库')
+  await expect(page).toHaveURL(/materials\?view=submit$/)
+  await page.getByRole('button',{name:'粘贴正文'}).click()
+  const bodyDraft = page.locator('.submit-form textarea').first()
+  await bodyDraft.fill('尚未提交的资料')
+  await page.goBack()
+  await expect(page).toHaveURL(/materials$/)
+  await page.goForward()
+  await expect(page).toHaveURL(/materials\?view=submit$/)
+  await expect(bodyDraft).toHaveValue('尚未提交的资料')
+  await open('校园议题观察')
+  await expect(page.getByRole('heading',{name:'关键词'})).toBeVisible()
+  await open('周报与趋势')
+  await expect(page.getByRole('heading',{name:'最近四个统计周'})).toBeVisible()
+  await open('议题看板')
+  await expect(page.getByRole('heading',{name:'本周议题分布'})).toBeVisible()
+  await open('教师问答')
+  await expect(draft).toHaveValue('未发送的问题')
+  expect([documents,identities]).toEqual([1,1])
 })

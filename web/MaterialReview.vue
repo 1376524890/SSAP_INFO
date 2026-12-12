@@ -5,7 +5,7 @@ import { dateTime } from './api'
 import { decideReview, getReview, listReviews, ReviewError, type ReviewDecision, type ReviewRow, type ReviewStatus, type ReviewTicket, type ReviewUpdate, type MaterialRelation } from './materialReview'
 
 const label: Record<ReviewStatus, string> = {pending: '待审核', approved: '已同意', needs_edit: '已退回', rejected: '已拒绝'}
-const publication = {not_published: '未发布', indexing: '正在同步索引', published: '已发布并可检索', index_failed: '索引同步失败', scheduled: '已安排定时生效'}
+const publication = {not_published: '未发布', indexing: '正在更新搜索内容', published: '已发布，可搜索', index_failed: '搜索内容更新失败', scheduled: '已安排定时生效'}
 const relationNames: Record<MaterialRelation, string> = {
   new_material: '首次收录', new_version: '新版本', duplicate: '重复投递', supersede_pending: '新版本，待生效或已有待审版本',
 }
@@ -205,7 +205,7 @@ onBeforeUnmount(() => { queueRequest?.abort(); detailRequest?.abort(); writeRequ
 <template>
   <div class="review-grid" aria-label="资料审核工作区">
     <section class="card review-queue" aria-labelledby="review-queue-title">
-      <header class="review-header"><div><p class="eyebrow">资料质量</p><h2 id="review-queue-title">审核工单</h2></div>
+      <header class="review-header"><h2 id="review-queue-title">审核工单</h2>
         <button class="button secondary" type="button" :disabled="loading || busy" @click="load()">刷新</button>
       </header>
       <label class="review-filter">工单状态
@@ -240,7 +240,7 @@ onBeforeUnmount(() => { queueRequest?.abort(); detailRequest?.abort(); writeRequ
           <dt>资料编号及版本</dt><dd>{{ ticket.document }} · {{ ticket.version }}</dd>
           <dt>比对版本</dt><dd>{{ ticket.version_note || '暂无说明' }}</dd>
           <template v-if="ticket.version_evidence?.relation">
-            <dt>{{ ticket.version_evidence.relation_origin === 'agent' ? 'Agent 判定' : '代码初判' }}</dt>
+            <dt>{{ ticket.version_evidence.relation_origin === 'agent' ? '资料整理结果' : '规则检查结果' }}</dt>
             <dd>{{ relationNames[ticket.version_evidence.relation] }}<template v-if="ticket.version_evidence.relation_confidence">
               · 置信度{{ confidenceNames[ticket.version_evidence.relation_confidence] }}
             </template></dd>
@@ -253,7 +253,7 @@ onBeforeUnmount(() => { queueRequest?.abort(); detailRequest?.abort(); writeRequ
             </dd>
           </template>
         </dl>
-        <section class="review-evidence"><h3>信息 Agent 摘要</h3><p class="preserve">{{ ticket.summary || '暂无摘要' }}</p>
+        <section class="review-evidence"><h3>资料整理摘要</h3><p class="preserve">{{ ticket.summary || '暂无摘要' }}</p>
           <template v-if="ticket.quality_flags.length"><h3>需核对</h3><ul><li v-for="(flag, i) in ticket.quality_flags" :key="i">{{ flag }}</li></ul></template>
         </section>
         <section v-if="ticket.version_evidence?.relation" class="review-evidence">
@@ -296,7 +296,7 @@ onBeforeUnmount(() => { queueRequest?.abort(); detailRequest?.abort(); writeRequ
             <template v-if="action === 'approved'">
               <div class="review-fields">
                 <label>修正资料关系
-                  <select v-model="relation"><option value="">沿用 Agent 判定</option>
+                  <select v-model="relation"><option value="">沿用整理结果</option>
                     <option v-for="item in relations" :key="item" :value="item">{{ relationNames[item] }}</option>
                   </select>
                 </label>
@@ -354,24 +354,23 @@ onBeforeUnmount(() => { queueRequest?.abort(); detailRequest?.abort(); writeRequ
 
 <style scoped>
 .review-grid { display:grid; grid-template-columns:minmax(225px, .78fr) minmax(0, 2fr); gap:14px; align-items:stretch; min-height:360px; flex:1; }
-.review-queue,.review-detail { min-width:0; min-height:0; overflow-wrap:anywhere; border:1px solid #d8e4f1; border-radius:12px; padding:clamp(13px,1.8vw,23px); background:#fff; }
-.review-detail { border-top:3px solid #31669d; }
+.review-queue,.review-detail { min-width:0; min-height:0; overflow-wrap:anywhere; border:1px solid var(--border); border-radius:12px; padding:clamp(13px,1.8vw,23px); background:#fff; }
 .review-header { display:flex; justify-content:space-between; align-items:flex-start; gap:10px; margin-bottom:13px; }
 .review-header h2 { margin:2px 0; font-size:1.12rem; }
-.review-header .eyebrow { margin:0; font-size:.72rem; color:#496987; }
+.review-header .eyebrow { margin:0; font-size:.72rem; color:var(--muted); }
 .review-header .button,.review-grid > section > .button { min-height:34px; padding:4px 10px; flex:none; }
-.review-filter { display:grid; gap:4px; color:#375473; font-size:.8rem; }
+.review-filter { display:grid; gap:4px; color:var(--muted); font-size:.8rem; }
 .review-filter select { width:100%; }
 .review-list { padding:0; list-style:none; display:grid; gap:5px; margin:10px 0; }
-.review-list button { width:100%; text-align:left; display:grid; gap:4px; padding:10px; color:#234160; background:#f4f7fc; border:1px solid #e6eef7; border-radius:7px; overflow-wrap:anywhere; }
-.review-list button[aria-pressed="true"] { background:#e7f0fb; border-color:#9fbddd; }
-.review-list span,.review-note span { font-size:.75rem; color:#4d6481; }
-.review-badge { flex:none; border-radius:5px; padding:4px 8px; background:#e9f1fb; color:#214c77; font-size:.76rem; }
+.review-list button { width:100%; text-align:left; display:grid; gap:4px; padding:10px; color:var(--blue); background:var(--surface); border:1px solid transparent; border-radius:7px; overflow-wrap:anywhere; }
+.review-list button[aria-pressed="true"] { background:var(--surface); border-color:var(--muted); }
+.review-list span,.review-note span { font-size:.75rem; color:var(--muted); }
+.review-badge { flex:none; border-radius:5px; padding:4px 8px; background:var(--surface); color:var(--blue); font-size:.76rem; }
 .ticket-meta { display:grid; grid-template-columns:auto 1fr; gap:7px 14px; background:#f3f7fc; padding:11px; margin-block:10px; border-radius:7px; font-size:.86rem; }
-.ticket-meta dt { color:#486582; }.ticket-meta dd { margin:0; }
-.review-evidence,.review-source { padding:10px 0; border-bottom:1px solid #e4edf6; font-size:.88rem; line-height:1.65; }
+.ticket-meta dt { color:var(--muted); }.ticket-meta dd { margin:0; }
+.review-evidence,.review-source { padding:10px 0; border-bottom:1px solid var(--surface); font-size:.88rem; line-height:1.65; }
 .review-evidence h3 { font-size:.9rem; margin:0 0 5px; }.review-evidence p,.review-source p { margin-top:5px; }
-.review-source summary { cursor:pointer; font-weight:650; color:#244e76; }
+.review-source summary { cursor:pointer; font-weight:650; color:var(--blue); }
 .review-form fieldset { min-inline-size:0; border:0; margin:12px 0 0; padding:0; }
 .review-form legend { font-weight:700; font-size:.9rem; }
 .review-fields { display:flex; gap:10px; flex-wrap:wrap; margin:10px 0; }
@@ -380,10 +379,10 @@ onBeforeUnmount(() => { queueRequest?.abort(); detailRequest?.abort(); writeRequ
 .review-decisions { display:flex; flex-wrap:wrap; gap:6px; margin:7px 0; }
 .review-decisions label { display:inline-flex; align-items:center; gap:3px; font-size:.85rem; padding:6px 8px; background:#f3f7fc; border-radius:6px; }
 .review-note { display:grid; gap:4px; font-size:.83rem; margin:9px 0; }.review-note textarea { width:100%; resize:vertical; }
-.review-message,.review-success { padding:9px; border-radius:7px; margin:10px 0; background:#f3f7fc; color:#405975; font-size:.83rem; }
+.review-message,.review-success { padding:9px; border-radius:7px; margin:10px 0; background:#f3f7fc; color:var(--muted); font-size:.83rem; }
 .review-message[role="alert"], .review-message [role="alert"] { color:#8d3d23; }
 .review-success { background:#eaf7f1; color:#1e5b47; }
-.review-empty { min-height:230px; display:grid; place-content:center; justify-items:center; padding:10px; color:#496582; text-align:center; }
+.review-empty { min-height:230px; display:grid; place-content:center; justify-items:center; padding:10px; color:var(--muted); text-align:center; }
 .review-empty .ui-icon { width:30px; height:30px; }.review-empty h2 { margin:8px 0 4px; }.review-empty p { margin:0; }
 @media (min-width:851px) and (min-height:620px) { .review-queue,.review-detail { overflow:auto; overscroll-behavior:contain; } }
 @media (max-width:760px) { .review-grid { grid-template-columns:minmax(0,1fr); } }

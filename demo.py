@@ -341,12 +341,13 @@ async def receive_campus_wall(request: Request):
         raise HTTPException(401, "无效的校园墙接收凭据")
     if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
         raise HTTPException(415, "批次须以 JSON 提交")
+    ranked = request.url.path.endswith("/observations")
+    max_body = 32 * 1024 * 1024 if ranked else campus_wall.MAX_BODY
     data = bytearray()
     async for chunk in request.stream():
-        if len(data) + len(chunk) > campus_wall.MAX_BODY:
-            raise HTTPException(413, "校园墙批次最大 4 MiB")
+        if len(data) + len(chunk) > max_body:
+            raise HTTPException(413, f"校园墙批次最大 {max_body // (1024 * 1024)} MiB")
         data.extend(chunk)
-    ranked = request.url.path.endswith("/observations")
     schema = campus_wall_pipeline.Observation if ranked else campus_wall.Batch
     try:
         batch = schema.model_validate_json(data)
@@ -383,6 +384,25 @@ def staff_wall_dashboard(request: Request, board: Literal["today", "week"] = "to
         if scope not in (campus_wall_pipeline.SCHOOL, profile["department"]):
             raise HTTPException(403, "当前账号无权查看此校园墙范围")
         return campus_wall_pipeline.dashboard(db, scope, board, topic)
+
+
+class WallIndexRetry(BaseModel):
+    run_id: UUID
+    board: Literal["today", "week"]
+    scope: str = Field(default="全校", min_length=1, max_length=100)
+
+
+@app.post("/api/staff/campus-wall/index-retry")
+def staff_wall_index_retry(item: WallIndexRetry, request: Request, user=Depends(teacher)):
+    with connect() as db:
+        locked_session(db, request, user)
+        profile = campus_store.profile(db, user, insights=True)
+        if item.scope not in (campus_wall_pipeline.SCHOOL, profile["department"]):
+            raise HTTPException(403, "当前账号无权重试此校园墙范围")
+        config = campus_wall_pipeline.configuration()
+        if config is None:
+            raise HTTPException(503, "请恢复 Dify 工作流和知识库配置后重试")
+        return campus_wall_pipeline.retry_index(db, item.scope, item.board, item.run_id, config[2])
 
 
 @app.get("/api/citations/{version_id}")

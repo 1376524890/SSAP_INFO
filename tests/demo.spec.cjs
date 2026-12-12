@@ -2,6 +2,7 @@ const { test, expect } = require('@playwright/test')
 const { execFileSync } = require('node:child_process')
 const { readFileSync } = require('node:fs')
 const { randomUUID } = require('node:crypto')
+const { resolve } = require('node:path')
 
 test.describe.configure({mode: 'serial'})
 
@@ -274,7 +275,7 @@ test('真实问答事件按同意入库、去重，教师在看板和 Agent 查�
   const last = randomUUID()
   const teacher = await browser.newPage({viewport: {width: 1280, height: 800}})
   await login(teacher, 'teacher01')
-  await expect(teacher.getByText('本周暂无达到展示门槛的议题。')).toBeVisible()
+  await expect(teacher.getByText('本周暂无达到展示门槛的议题')).toBeVisible()
   expect((await submit(last)).ok()).toBeTruthy()
   expect((await submit(last)).ok()).toBeTruthy()
   await teacher.reload()
@@ -282,14 +283,14 @@ test('真实问答事件按同意入库、去重，教师在看板和 Agent 查�
   await expect(teacher.locator('.topic-rank tbody')).toContainText('10')
   await expect(teacher.locator('.trend-periods')).toHaveCount(0)
   await teacher.getByRole('combobox', {name: '选择观察议题'}).selectOption('实习证明')
-  const askTopic = teacher.getByRole('link', {name: '问教师 Agent', exact: true})
+  const askTopic = teacher.getByRole('link', {name: '向教师助手提问', exact: true})
   const askPath = await askTopic.getAttribute('href')
   expect(new URL(askPath, base).searchParams.get('q')).toContain('实习证明')
   await teacher.getByRole('link', {name: '查看议题简报', exact: true}).click()
   await expect(teacher.getByRole('heading', {name: '专题研判详情'})).toBeVisible()
   await expect(teacher.getByText('共 10 个事件。', {exact: false})).toBeVisible()
   await expect(teacher.getByRole('cell', {name: '自愿纳入的问答'})).toBeVisible()
-  await teacher.getByRole('navigation').getByRole('link', {name: '教师 Agent 问答'}).click()
+  await teacher.getByRole('navigation').getByRole('link', {name: '教师问答'}).click()
   await ask(teacher, '本院实习证明议题有多少事件？')
   await expect(teacher.getByText('实习证明：10 个事件。', {exact: false})).toBeVisible()
   await ask(teacher, '这个数是怎么算出来的？')
@@ -302,7 +303,7 @@ test('真实问答事件按同意入库、去重，教师在看板和 Agent 查�
   await expect(teacher.locator('.trend-periods')).toContainText('10 个事件')
   await expect(teacher.getByText('当前仅一期有可展示数据，暂不比较趋势。')).toBeVisible()
   await expect(teacher.locator('.trend-periods')).toContainText('暂无可展示')
-  await expect(teacher.getByRole('navigation').getByRole('link')).toHaveCount(4)
+  await expect(teacher.getByRole('navigation').getByRole('link')).toHaveCount(5)
   await teacher.getByText('统计口径与来源', {exact: true}).click()
   await expect(teacher.getByRole('columnheader', {name: '来源类型'})).toBeVisible()
   await teacher.goto(base + '/staff/definitions')
@@ -318,7 +319,7 @@ test('教师岗位资料能带入问答，资料撤回后旧引用失效', async
   await page.getByRole('link', {name: '工作资料库', exact: true}).click()
   await page.getByLabel('搜索工作资料').fill('开发说明')
   await expect(page.getByRole('heading', {name: projectTitle})).toBeVisible()
-  await page.getByRole('link', {name: '带入教师 Agent'}).click()
+  await page.getByRole('link', {name: '带入教师问答'}).click()
   await page.getByRole('button', {name: '发送', exact: true}).click()
   const citation = page.getByRole('link', {name: '查看原文'})
   await expect(citation).toBeVisible()
@@ -326,6 +327,7 @@ test('教师岗位资料能带入问答，资料撤回后旧引用失效', async
   expect((await request.get(url, {maxRedirects: 0})).status()).toBe(401)
   operations('withdraw', ['project-development'])
   expect((await page.request.get(url, {maxRedirects: 0})).status()).toBe(404)
+  await page.getByLabel('账号设置').click()
   await page.getByRole('button', {name: '退出登录'}).click()
   await expect(page).toHaveURL(base + '/login')
 })
@@ -513,6 +515,7 @@ test('同一账号切换身份不串历史、旧会话撤销、Dify 匿名标识
     const teacher = await (await apiPost(page, '/api/questions', {text:'一键启动说明',save_history:true})).json()
     expect(teacher.conversation_id).not.toBe(studentResult.conversation_id)
     expect((await page.request.get(base + '/api/conversations/' + teacher.conversation_id)).ok()).toBeTruthy()
+    await page.getByLabel('账号设置').click()
     await page.getByRole('button', {name:'切换为学生'}).click()
     await expect(page).toHaveURL(base + '/')
     expect((await page.request.get(base + studentPath)).ok()).toBeTruthy()
@@ -544,4 +547,69 @@ test('暂停账号撤销已有会话', async ({page}) => {
   } finally {
     manage('enable')
   }
+})
+
+
+test('Apple Design 字体规范使用统一比例和清晰层级', () => {
+  const root = resolve(__dirname, '..')
+  const design = readFileSync(resolve(root, 'web/apple-design.css'), 'utf8')
+  expect(design).toContain('--type-large-title: 2.125rem')
+  expect(design).toContain('--type-title-2: 1.375rem')
+  expect(design).toContain('--type-body: 1.0625rem')
+  expect(design).toContain('--type-footnote: .8125rem')
+  expect(design).toContain('--type-caption: .75rem')
+  expect(design).toContain('font-weight: 600')
+  expect(design).toContain('font-variant-numeric: tabular-nums')
+  expect(design).toContain('text-wrap: balance')
+  expect(design).toContain('line-height: var(--line-body)')
+})
+
+test('Apple Design 无障碍偏好均有对应样式', () => {
+  const root = resolve(__dirname, '..')
+  const design = readFileSync(resolve(root, 'web/apple-design.css'), 'utf8')
+  expect(design).toContain('prefers-contrast: more')
+  expect(design).toContain('prefers-reduced-motion: reduce')
+  expect(design).toContain('prefers-reduced-transparency: reduce')
+  expect(design).toContain('forced-colors: active')
+  expect(design).toContain(':focus-visible')
+})
+
+test('触摸控件具有至少 44px 的目标区域', () => {
+  const root = resolve(__dirname, '..')
+  const design = readFileSync(resolve(root, 'web/apple-design.css'), 'utf8')
+  expect(design).toContain('min-height: 44px')
+  expect(design).toContain('min-width: 44px')
+  expect(design).toContain('.wall-tabs button')
+  expect(design).toContain('.review-decisions label')
+  expect(design).toContain('.submit-form :is(input, select, textarea)')
+})
+
+test('普通用户界面不暴露内部智能体和编排实现名称', () => {
+  const root = resolve(__dirname, '..')
+  const files = [
+    'web/Staff.vue',
+    'web/TeacherAsk.vue',
+    'web/MaterialSubmit.vue',
+    'web/MaterialReview.vue',
+    'web/CampusWallDashboard.vue'
+  ]
+  const internalTerms = [
+    /\bDify\b/,
+    /教师 Agent/,
+    /信息 Agent/,
+    /Agent 判定/,
+    /智能体已提单/,
+    /未答量/,
+    /去重上榜条目/
+  ]
+  for (const file of files) {
+    const source = readFileSync(resolve(root, file), 'utf8')
+    for (const term of internalTerms) expect(source, file + ': ' + term).not.toMatch(term)
+  }
+})
+
+test('应用入口加载统一设计规范', () => {
+  const root = resolve(__dirname, '..')
+  const entry = readFileSync(resolve(root, 'web/main.ts'), 'utf8')
+  expect(entry).toContain("import './apple-design.css'")
 })

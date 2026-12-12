@@ -87,20 +87,18 @@ test('富文本渲染、提交状态及重试，并且 HTML 仅作为文本', as
   await expect(page.locator('.rich-answer img')).toHaveCount(0)
 })
 
-test('侧栏北京时间按分钟更新，移动端不占空间', async ({page}) => {
+test('页面北京时间按分钟更新，移动端不占空间', async ({page}) => {
   await page.setViewportSize({width:1440, height:900})
   await page.clock.install({time: new Date('2026-12-08T15:59:58Z')})
   await page.clock.pauseAt(new Date('2026-12-08T15:59:59Z'))
   await login(page, 'teacher01')
-  await page.goto(base + '/staff/reports')
+  await page.goto(base + '/staff/')
   const clock = page.locator('.workspace-clock')
   await expect(clock).toContainText('北京时间')
-  await expect(clock.locator('time strong')).toHaveText('23:59')
-  await expect(clock.locator('time span')).toContainText('12月8日')
+  await expect(clock.locator('time')).toHaveText('23:59')
   await page.clock.runFor(1000)
-  await expect(clock.locator('time strong')).toHaveText('00:00')
-  await expect(clock.locator('time span')).toContainText('12月9日')
-  await expect(page.locator('.staff-sidebar')).not.toContainText('辅导员')
+  await expect(clock.locator('time')).toHaveText('00:00')
+  await expect(page.getByRole('navigation', {name:'教师工作台导航'})).not.toContainText('辅导员')
   await page.getByLabel('账号设置').click()
   await expect(page.getByRole('region', {name:'教师账号信息'})).toContainText('辅导员')
   await page.setViewportSize({width:390, height:844})
@@ -149,7 +147,7 @@ test('工作资料库：加载失败可就地重试，筛选和正文同步', as
   await page.getByRole('button',{name:'重新加载'}).click()
   await expect(page.getByRole('heading',{name:'实习证明办理指引'})).toBeVisible()
   await expect(page.getByRole('link',{name:/打开原文/})).toHaveAttribute('href','/api/citations/12')
-  await expect(page.getByRole('link',{name:'带入教师 Agent'})).toHaveAttribute('href',/document=internship/)
+  await expect(page.getByRole('link',{name:'带入教师问答'})).toHaveAttribute('href',/document=internship/)
   if (process.env.SSAP_UI_PREVIEW_URL) await page.screenshot({path:'/tmp/ssap-library-desktop.png'})
   await page.getByLabel('搜索工作资料').fill('国际合作')
   await expect(page.getByRole('heading',{name:'交换生申请说明'})).toBeVisible()
@@ -159,7 +157,7 @@ test('工作资料库：加载失败可就地重试，筛选和正文同步', as
   await expect(page.getByLabel('搜索工作资料')).toBeFocused()
   await page.getByRole('button',{name:/学院办事服务入口/}).click()
   await expect(page.getByRole('heading',{name:'学院办事服务入口'})).toBeVisible()
-  await expect(page.getByRole('link',{name:'带入教师 Agent'})).toHaveCount(0)
+  await expect(page.getByRole('link',{name:'带入教师问答'})).toHaveCount(0)
   expect(count).toEqual(2)
 })
 
@@ -207,7 +205,12 @@ async function mockTeacherProfile(page, insights) {
   }}))
 }
 async function mockReports(page, fulfill, insights=true) {
-  if (!process.env.SSAP_UI_PREVIEW_URL && insights) await login(page, 'teacher01')
+  if (!process.env.SSAP_UI_PREVIEW_URL && insights) {
+    await login(page, 'teacher01')
+    // Finish the landing page request before intercepting the first report request.
+    await page.waitForURL('**/staff/')
+    await page.goto('about:blank')
+  }
   if (process.env.SSAP_UI_PREVIEW_URL || !insights) await mockTeacherProfile(page, insights)
   await page.route('**/api/staff/insights', fulfill)
 }
@@ -250,7 +253,7 @@ test('周报与趋势：跨周图为首屏、过滤与简报切换相互独立',
     await page.getByLabel('趋势议题').selectOption({label:'实习就业'})
     await expect(values).toHaveText(['暂无可展示','暂无可展示','10 个事件','16 个事件'])
     await expect(brief).toBeVisible()
-    await page.getByRole('button',{name:/2026-11-30 起/}).click()
+    await page.getByRole('button',{name:/2026-11-30/}).click()
     const historical = page.getByRole('heading',{name:'历史工作参考'})
     await expect(historical).toBeVisible()
     if(width<=850) await expect(historical).toBeFocused()

@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { isAtLatest, showLatest } from './conversation-scroll'
-import Icon from './Icon.vue'
 import ChatFiles from './ChatFiles.vue'
 import ConversationHistory from './ConversationHistory.vue'
 import AnswerText from './TeacherAnswerText.vue'
@@ -102,14 +101,15 @@ async function send() {
     class="ask-layout" @reset="resetConversation" @restore="restoreConversation" @failure="error = $event">
     <div class="ask-card" :class="{'ask-mobile': student}">
       <div v-if="student" class="conversation-bar">
-        <div><h1>学工问答</h1><p>政策 · 办事 · 实习就业 · 学院活动</p></div>
+        <h1 :class="{'sr-only': !turns.length && !pendingQuestion}">学工问答</h1>
       </div>
     <p v-if="student && pendingQuestion" class="sr-only" role="status">正在查找相关资料</p>
     <div ref="history" class="turns" :class="{'welcome-state': !turns.length && !pendingQuestion}"
       role="region" aria-label="对话消息" tabindex="0" aria-live="polite" :aria-busy="busy">
       <div v-if="!turns.length && !pendingQuestion" class="card ask-welcome">
-        <span class="shortcut-icon"><Icon name="ask" /></span>
+        <p v-if="student" class="chat-caption">学生服务</p>
         <h2>{{ student ? '今天想办什么？' : '查询本院议题和授权工作资料' }}</h2>
+        <p v-if="student">查政策、办事流程、实习就业或学院活动。</p>
         <div class="chips">
           <button type="button" class="chip" v-for="example in (student
             ? ['实习证明需要准备哪些材料？', '就业协议与实习协议有什么区别？', '学院活动怎么报名？']
@@ -181,7 +181,7 @@ async function send() {
       </div>
       <ChatFiles v-if="student" ref="attachments" v-model="conversation" :disabled="busy" />
       <label class="sr-only" for="question">输入问题</label>
-      <div class="input-row">
+      <div class="input-row chat-composer">
         <button v-if="student" type="button" class="button secondary attach" aria-label="添加附件" :disabled="busy"
           @click="attachments?.open()">＋</button>
         <input id="question" ref="composer" v-model="draft" maxlength="600" minlength="2" placeholder="输入问题" required>
@@ -197,10 +197,14 @@ async function send() {
 .student-attachments li { display: flex; gap: 8px; flex-wrap: wrap; overflow-wrap: anywhere; }
 .ask-mobile { min-width: 0; }
 .ask-mobile .ask-welcome { border: 0; padding: clamp(16px, 3vw, 32px); background: transparent; gap: 8px; }
-.ask-mobile .ask-welcome h2 { color: #173b60; font-size: clamp(1.22rem, 3vw, 1.7rem); }
+.ask-mobile .ask-welcome { justify-items: center; text-align: center; }
+.ask-mobile .ask-welcome .chips { justify-content: center; }
+.ask-mobile .ask-welcome h2 { color: var(--navy); font-size: clamp(2.1rem, 6vw, 4.75rem); letter-spacing: -.055em; font-weight: 560; line-height: 1.12; }
+.ask-mobile .ask-welcome .chat-caption { color: var(--blue); font-size: .78rem; background: var(--insight); border-radius: 18px; padding: 3px 10px; }
+.ask-mobile .ask-welcome p { color: var(--muted); font-size: .9rem; }
 .ask-mobile .ask-welcome .chips { gap: 7px; margin-top: 4px; }
-.ask-mobile .ask-welcome .chip { color: #254d77; background: #fff; border: 1px solid #ceddf0; border-radius: 8px; }
-.ask-mobile .ask-welcome .chip:hover { background: #e9f2fb; }
+.ask-mobile .ask-welcome .chip { color: var(--blue); background: var(--surface); border: 1px solid transparent; border-radius: 7px; }
+.ask-mobile .ask-welcome .chip:hover { background: var(--surface); }
 
 .ask-mobile { width: min(100%, 1050px); margin-inline: auto; padding: clamp(16px, 2.3vw, 32px); overflow: visible; }
 .ask-mobile .turns { flex: 1 1 auto; min-height: 0; }
@@ -208,17 +212,23 @@ async function send() {
 .ask-mobile .welcome-state .ask-welcome { padding: clamp(10px, 2vw, 22px) 2px; }
 .ask-mobile .conversation-bar { flex: none; }
 @media (max-height: 499px) { .ask-mobile .welcome-state { min-height: 150px; } }
-.conversation-bar { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; padding-bottom: 10px; border-bottom: 1px solid #d8e4f0; color: #143555; }
+.conversation-bar { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; padding-bottom: 10px; border-bottom: 1px solid var(--border); color: var(--blue); }
+.conversation-bar:has(.sr-only) { padding: 0; border: 0; }
 .conversation-bar h1 { margin: 0; font-size: clamp(1.12rem, 2vw, 1.5rem); }
-.conversation-bar p { color: #506a84; font-size: .82rem; margin: 2px 0 0; }
 .ask-mobile .answer-card { border-radius: 12px; border-left-width: 2px; padding: clamp(12px, 2vw, 20px); }
-.ask-mobile .answer-card > h2 { color: #234a72; font-size: .9rem; }
-.answer-progress { display: flex; align-items: center; gap: 8px; padding: 10px 12px; color: #476580; background: #edf4fb; border-radius: 9px; font-size: .84rem; }
-.answer-progress span { width: 8px; height: 8px; border-radius: 50%; background: #3e7bab; box-shadow: 0 0 0 3px #d2e3f4; }
-.ask-mobile .ask-form { border-color: #c5d8ec; padding: 9px; }
-.ask-mobile .input-row input { border-color: #d1dfed; min-width: 0; }
-.ask-mobile .input-row .button { min-width: 66px; background: #1c4c80; }
-.ask-mobile .input-row .button:hover:not(:disabled) { background: #153c65; }
-.ask-mobile .input-row .attach { width: 44px; min-width: 44px; padding: 0; background: #eef5fd; color: #204d7d; border: 1px solid #c4d9ef; font-size: 1.2rem; }
-.ask-mobile .input-row .attach:hover:not(:disabled) { background: #dfeefc; }
+.ask-mobile .answer-card > h2 { color: var(--blue); font-size: .9rem; }
+.answer-progress { display: flex; align-items: center; gap: 8px; padding: 10px 12px; color: var(--muted); background: #edf4fb; border-radius: 9px; font-size: .84rem; }
+.answer-progress span { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); box-shadow: 0 0 0 3px var(--border); }
+.ask-mobile .ask-form { border-color: var(--border); padding: 6px; border-radius: 34px; background: var(--surface); box-shadow: var(--panel-shadow); }
+.ask-mobile .ask-form:focus-within { border-color: var(--muted); }
+@media (min-width: 851px) and (min-height: 650px) {
+  .ask-mobile:has(.welcome-state) .conversation-bar { margin-bottom: auto; }
+  .ask-mobile .welcome-state { flex: 0 1 auto; }
+  .ask-mobile:has(.welcome-state) .ask-form { margin-block: 16px auto; }
+}
+.ask-mobile .input-row {
+  gap: 6px; padding: 6px; border-radius: 28px;
+}
+.ask-mobile .input-row input { min-width: 0; color: inherit; background: transparent; border-color: transparent; }
+.ask-mobile .input-row .attach { width: 40px; min-width: 40px; padding: 0; font-size: 1.2rem; }
 </style>
