@@ -58,9 +58,9 @@ def main():
             run([str(python_path), "-m", "pip", "install", "-r", str(ROOT / "dify/deploy/requirements.txt")],
                 "安装 Dify 部署依赖失败。")
         run([str(python_path), str(ROOT / "scripts/dify_deploy.py"), "--config", config, "--docker", docker],
-            "学生端 Dify 初始化或验收未通过。")
+            "Dify 部署或平台验收未通过，请查看上方失败阶段。")
     else:
-        print("构建镜像并等待应用与数据库就绪", flush=True)
+        print("未设置 DIFY_DEPLOY_CONFIG，仅构建平台并等待应用与数据库就绪，跳过 Dify 部署与双端验收", flush=True)
         run([*compose, "up", "--build", "--wait"],
             "启动失败。请在项目根目录运行 docker compose logs 查看日志。")
     print("登录入口    http://localhost:8080/login")

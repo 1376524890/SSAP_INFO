@@ -5,6 +5,7 @@ x-ssap-api: &ssap-api
     args:
       DIFY_IMAGE: langgenius/dify-api:1.20.0
       COMPONENT: api
+      SSAP_RUNTIME_REVISION: ${SSAP_RUNTIME_REVISION:-manual}
   environment:
     HTTP_REQUEST_NODE_MAX_TEXT_SIZE: "12582912"
 
@@ -18,5 +19,6 @@ services:
       args:
         DIFY_IMAGE: langgenius/dify-agent-backend:1.20.0
         COMPONENT: backend
+        SSAP_RUNTIME_REVISION: ${SSAP_RUNTIME_REVISION:-manual}
     environment:
       SSAP_AGENT_MAX_ROUNDS: ${SSAP_AGENT_MAX_ROUNDS:-12}

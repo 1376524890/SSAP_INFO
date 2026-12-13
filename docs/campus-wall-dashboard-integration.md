@@ -15,13 +15,7 @@ PR #22 的采集服务在采集主机上单独运行，通过 `POST /api/intake/
 
 ## 部署与恢复
 
-在项目根目录执行 `export SSAP_DIFY_RUNTIME_DIR="$PWD/dify/deploy/agent-runtime"`。同一终端切换到 Dify 1.20.0 的 Compose 目录，沿用原项目名和环境变量，执行以下命令更新运行时。
-
-```bash
-docker compose -f docker-compose.yaml -f "$SSAP_DIFY_RUNTIME_DIR/compose.yaml" up -d --build agent_backend api worker
-```
-
-回到项目根目录执行 `./start.sh`，由现有 Dify 部署流程发布两个工作流并配置服务密钥。平台启动时自动增加可空字段 `analysis_error`。运行时重建独立于平台启动，后续维护 Dify 时应继续使用同一份 Compose 覆盖配置。综合报告的 wall_agent 最多请求模型 8 次，执行期限取原后端配置与 270 秒中较短的一项。平台等待综合报告最多 300 秒，其他校园墙阶段最多 150 秒。实际期限还受 Dify 和网络代理配置限制。
+按 [双端自动部署说明](../dify/README.md#双端自动部署与验收) 配置本机 Dify 项目后，在平台目录执行 `git pull && ./start.sh`。程序会检查运行时补丁、发布两个工作流并配置服务密钥。平台启动时自动增加可空字段 `analysis_error`。如果报告提示未接管本机 Dify，请核对私有配置中的 `runtime` 字段。综合报告的 wall_agent 最多请求模型 8 次，执行期限取原后端配置与 270 秒中较短的一项。平台等待综合报告最多 300 秒，其他校园墙阶段最多 150 秒。实际期限还受 Dify 和网络代理配置限制。
 
 - 分类和证据整理每批最多 8 条，超时或校验失败后缩小重试批次。已提交的批次保留。本次工作流定义变化会使旧的跨快照分类缓存失效。
 - 只有 succeeded 且通过 JSON 和业务校验的结果才能推进任务。模型繁忙、超时等故障按 30、60、120、300、600 秒间隔自动重试，连续第六次失败时暂停。凭据错误或 Agent 请求次数耗尽时直接暂停。每个步骤成功后清除连续失败计数。
