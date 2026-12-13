@@ -385,6 +385,7 @@ CREATE TABLE IF NOT EXISTS campus_wall_observations (
     published_at timestamptz,
     UNIQUE (scope,board,run_id)
 );
+ALTER TABLE campus_wall_observations ADD COLUMN IF NOT EXISTS analysis_error jsonb;
 ALTER TABLE campus_wall_observations ADD COLUMN IF NOT EXISTS raw_entries jsonb;
 ALTER TABLE campus_wall_observations ADD COLUMN IF NOT EXISTS semantic_state jsonb NOT NULL DEFAULT '{}'::jsonb;
 ALTER TABLE campus_wall_observations ADD COLUMN IF NOT EXISTS index_wait_until timestamptz;

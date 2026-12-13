@@ -49,6 +49,9 @@ def patch(package, component, workflow_entry):
             f"        material_run = execution_context.node_id == {INFO_NODE!r}\n"
             "        request_limit = _MATERIAL_AGENT_ROUNDS if material_run else _MAX_AGENT_STEPS_PER_RUN\n"
             "        run_timeout_seconds = min(self.run_timeout_seconds, 95) if material_run else self.run_timeout_seconds\n"
+            "        if execution_context.node_id == 'wall_agent':\n"
+            "            request_limit = 8\n"
+            "            run_timeout_seconds = min(self.run_timeout_seconds, 270)\n"
             "        run_usage = RunUsage()\n        timeout = asyncio.timeout(run_timeout_seconds)")
     replace(runner, "                            usage_limits=UsageLimits(request_limit=_MAX_AGENT_STEPS_PER_RUN),",
             "                            usage=run_usage,\n"

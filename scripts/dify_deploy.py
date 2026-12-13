@@ -459,6 +459,8 @@ class Deployment:
             data = node["data"]
             if data.get("type") == "knowledge-retrieval":
                 data["dataset_ids"] = [self.datasets[key.removeprefix("dataset:")] for key in data["dataset_ids"]]
+            elif data.get("type") == "llm":
+                data["model"].update(self.spec["models"]["llm"])
             elif data.get("type") == "agent":
                 if binding:
                     data["agent_binding"] = binding
@@ -694,8 +696,8 @@ class Deployment:
         self.api_key("ingest-workflow", f"/apps/{ingest_app}/api-keys", {}, revision=ingest_app)
         schema_app = self.application("table-schema", binding=self.agents["info"])
         self.api_key("table-schema", f"/apps/{schema_app}/api-keys", {}, revision=schema_app)
-        for application, agent in (("wall-information", "info"), ("wall-analysis", "insights")):
-            app_id = self.application(application, binding=self.agents[agent])
+        for application, agent in (("wall-information", None), ("wall-analysis", "insights")):
+            app_id = self.application(application, binding=self.agents[agent] if agent else None)
             self.api_key(application, f"/apps/{app_id}/api-keys", {}, revision=app_id)
         self.application("student-qa", binding=self.agents["student"], env=env)
         self.application("staff-assistant", binding=self.agents["staff"], env=env)

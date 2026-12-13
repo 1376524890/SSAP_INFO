@@ -30,7 +30,7 @@ APPS = {
     "student-qa": ("学生统一问答", "advanced-chat", "🎓", "#E0F2FE", student_graph, "student"),
     "staff-assistant": ("教师工作助手", "advanced-chat", "🧑‍🏫", "#FEF3C7", staff_graph, "staff"),
     "ingest-review": ("资料入库审核", "workflow", "📥", "#EDE9FE", ingest_review_graph, "info"),
-    "wall-information": ("校园墙信息整理", "workflow", "📥", "#EDE9FE", wall_information_graph, "info"),
+    "wall-information": ("校园墙信息整理", "workflow", "📥", "#EDE9FE", wall_information_graph, None),
     "wall-analysis": ("校园墙态势研判", "workflow", "📈", "#ECFDF5", wall_analysis_graph, "insights"),
     "table-schema": ("表格字段识别", "workflow", "📋", "#E0F2FE", table_schema_graph, "info"),
     "scheduled-insights": ("定期态势研判", "workflow", "📈", "#DCFCE7", insights_report_graph, "insights"),

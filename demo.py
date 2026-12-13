@@ -386,14 +386,15 @@ def staff_wall_dashboard(request: Request, board: Literal["today", "week"] = "to
         return campus_wall_pipeline.dashboard(db, scope, board, topic)
 
 
-class WallIndexRetry(BaseModel):
+class WallRetry(BaseModel):
     run_id: UUID
     board: Literal["today", "week"]
     scope: str = Field(default="全校", min_length=1, max_length=100)
 
 
 @app.post("/api/staff/campus-wall/index-retry")
-def staff_wall_index_retry(item: WallIndexRetry, request: Request, user=Depends(teacher)):
+@app.post("/api/staff/campus-wall/analysis-retry")
+def staff_wall_retry(item: WallRetry, request: Request, user=Depends(teacher)):
     with connect() as db:
         locked_session(db, request, user)
         profile = campus_store.profile(db, user, insights=True)
@@ -402,6 +403,8 @@ def staff_wall_index_retry(item: WallIndexRetry, request: Request, user=Depends(
         config = campus_wall_pipeline.configuration()
         if config is None:
             raise HTTPException(503, "请恢复 Dify 工作流和知识库配置后重试")
+        if request.url.path.endswith("/analysis-retry"):
+            return campus_wall_pipeline.retry_analysis(db, item.scope, item.board, item.run_id)
         return campus_wall_pipeline.retry_index(db, item.scope, item.board, item.run_id, config[2])
 
 

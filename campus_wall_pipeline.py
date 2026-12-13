@@ -221,6 +221,42 @@ def catalog(db, row, fixed):
     return version
 
 
+RETRY_DELAYS = (30, 60, 120, 300, 600)
+ERROR_MESSAGES = {
+    "busy": "模型服务繁忙或请求频率受限",
+    "connection": "工作流连接异常",
+    "workflow": "工作流未成功完成",
+    "timeout": "工作流执行超时",
+    "credentials": "请检查工作流地址、模型权限和服务凭据",
+    "limit": "研判智能体达到请求次数上限",
+    "format": "返回结果未通过数据校验",
+}
+PHASE_NAMES = {"posts": "帖子分类", "taxonomy": "议题归并", "evidence": "证据整理", "report": "综合报告"}
+
+
+def wall_call(payload, key, validate):
+    run_id = ""
+    try:
+        output, run_id = campus_intake.run_workflow(payload, api_key=key, wall=True)
+        return validate(output), run_id
+    except campus_intake.WallWorkflowError as exc:
+        exc.phase = payload["phase"]
+        raise
+    except (campus_intake.IntakeTimedOut, campus_intake.IntakeUnavailable, ValueError) as exc:
+        category = "timeout" if isinstance(exc, campus_intake.IntakeTimedOut) else (
+            "format" if isinstance(exc, ValueError) else "workflow")
+        error = campus_intake.WallWorkflowError(category, getattr(exc, "run_id", run_id))
+        error.phase = payload["phase"]
+        raise error from exc
+
+
+def batch_limit(row):
+    error = row.get("analysis_error") or {}
+    if error.get("category") in ("timeout", "format"):
+        return max(1, semantic.MAX_POSTS >> min(row["attempts"], 3))
+    return semantic.MAX_POSTS
+
+
 def tag_posts(db, scope, batch, raw_entries, info_key, state):
     """Reuse validated classifications and request only previously unseen content."""
     namespace = semantic.classification_namespace(os.getenv("DIFY_CHAT_BASE_URL", ""), info_key)
@@ -233,9 +269,9 @@ def tag_posts(db, scope, batch, raw_entries, info_key, state):
     """, (scope, list(keys.values()))).fetchall())
     missing = [semantic.classification_input(post) for post in batch if keys[post["rank"]] not in cache]
     if missing:
-        output, run = campus_intake.run_workflow({"phase": "posts", "posts": missing},
-                                                 api_key=info_key, schema_only=True)
-        fresh = {tag["rank"]: tag for tag in semantic.tags_from(output, missing)}
+        tags, run = wall_call({"phase": "posts", "posts": missing}, info_key,
+                              lambda output: semantic.tags_from(output, missing))
+        fresh = {tag["rank"]: tag for tag in tags}
         with db.cursor() as cursor:
             cursor.executemany("""
                 INSERT INTO campus_wall_post_tags(scope,cache_key,tag,expires_at)
@@ -262,7 +298,7 @@ def semantic_step(db, row, info_key, analysis_key):
     taxonomy = state.setdefault("taxonomy", {})
     unmerged = Counter(tag["topic"] for tag in tags if tag["topic"] not in taxonomy)
     if len(tags) < len(posts):
-        batch = next(semantic.batches(posts[len(tags):]))
+        batch = next(semantic.batches(posts[len(tags):], batch_limit(row)))
         if not tags:
             prior = db.execute("""
                 SELECT info->'facts'->'topics' FROM campus_wall_observations
@@ -278,8 +314,8 @@ def semantic_step(db, row, info_key, analysis_key):
         previous = Counter(taxonomy.get(tag["topic"]) for tag in tags if tag["topic"] in taxonomy)
         hints = list(dict.fromkeys([*state["prior_topics"], *(name for name, _ in previous.most_common(32))]))
         payload = {"phase": "taxonomy", "labels": names, "topic_hints": hints}
-        output, run = campus_intake.run_workflow(payload, api_key=info_key, schema_only=True)
-        taxonomy.update(semantic.taxonomy_from(output, names))
+        mapping, run = wall_call(payload, info_key, lambda output: semantic.taxonomy_from(output, names))
+        taxonomy.update(mapping)
         state.setdefault("information_runs", []).append(run)
     elif not row["info"]:
         fixed = facts(db, row)
@@ -301,7 +337,7 @@ def semantic_step(db, row, info_key, analysis_key):
             enriched = (dict(post, **{field: by_rank[post["rank"]][field]
                                       for field in ("topic", "summary", "keywords")})
                         for post in posts[visited:])
-            batch = next(semantic.batches(enriched))
+            batch = next(semantic.batches(enriched, batch_limit(row)))
             selected = [post for post in batch if post["topic"] in fixed["topics"]]
             state["analyzed"] = visited + len(batch)
             if selected:
@@ -311,8 +347,9 @@ def semantic_step(db, row, info_key, analysis_key):
                 previous = {topic: findings[topic] for topic in sorted(topics) if topic in findings}
                 payload = {"phase": "evidence", "posts": selected,
                            "display_topics": sorted(topics), "previous": previous}
-                output, run = campus_intake.run_workflow(payload, api_key=analysis_key, schema_only=True)
-                for finding in semantic.findings_from(output, selected, topics, previous):
+                validated, run = wall_call(payload, analysis_key,
+                    lambda output: list(semantic.findings_from(output, selected, topics, previous)))
+                for finding in validated:
                     topic = finding["topic"]
                     findings[topic] = finding
                     counts[topic] = counts.get(topic, 0) + 1
@@ -320,9 +357,9 @@ def semantic_step(db, row, info_key, analysis_key):
         else:
             payload = {"phase": "report", "facts": fixed, "findings": state.get("findings", {}),
                        "evidence_batches": state.get("evidence_batches", {})}
-            output, run = campus_intake.run_workflow(payload, api_key=analysis_key, schema_only=True)
-            publish_result(db, row, dict(validate_result(output, fixed), run_id=run))
-    db.execute("UPDATE campus_wall_observations SET semantic_state=%s,attempts=0 WHERE id=%s",
+            result, run = wall_call(payload, analysis_key, lambda output: validate_result(output, fixed))
+            publish_result(db, row, dict(result, run_id=run))
+    db.execute("UPDATE campus_wall_observations SET semantic_state=%s,attempts=0,analysis_error=NULL WHERE id=%s",
                (Jsonb(state), row["id"]))
 
 
@@ -377,6 +414,33 @@ def retry_index(db, scope, board, run_id, dataset):
     return {"runId": run_id, "deadline": row[1]}
 
 
+def record_failure(db, row, category, phase, run_id):
+    attempts = row["attempts"] + 1
+    paused = category in ("credentials", "limit") or attempts > len(RETRY_DELAYS)
+    delay = 0 if paused else RETRY_DELAYS[attempts - 1]
+    error = {"category": category, "phase": phase, "runId": run_id or None}
+    db.execute("""
+        UPDATE campus_wall_observations SET attempts=%s,failed=%s,analysis_error=%s,
+            next_attempt=clock_timestamp()+%s WHERE id=%s AND result IS NULL
+    """, (attempts, paused, Jsonb(error), timedelta(seconds=delay), row["id"]))
+
+
+def retry_analysis(db, scope, board, run_id):
+    updated = db.execute("""
+        UPDATE campus_wall_observations w
+        SET failed=false,attempts=0,analysis_error=NULL,next_attempt=now()
+        WHERE w.id=(
+            SELECT id FROM campus_wall_observations WHERE scope=%s AND board=%s AND status='complete'
+            ORDER BY observed_at DESC,id DESC LIMIT 1
+        ) AND w.run_id=%s AND w.failed AND w.result IS NULL AND w.index_timed_out_at IS NULL
+          AND w.raw_entries <> '[]'::jsonb
+        RETURNING id
+    """, (scope, board, run_id)).fetchone()
+    if not updated:
+        raise HTTPException(409, "当前快照已变化或已重试，请刷新查看最新状态")
+    return {"runId": run_id}
+
+
 def process_one(info_key, analysis_key, dataset):
     # Session advisory lock keeps duplicate workers from publishing the same result.
     with connect() as db:
@@ -389,13 +453,13 @@ def process_one(info_key, analysis_key, dataset):
         try:
             with db.transaction():
                 semantic_step(db, row, info_key, analysis_key)
-        except (campus_intake.IntakeUnavailable, campus_intake.IntakeTimedOut,
-                campus_intake.IntakeRejected, ValueError) as exc:
-            logger.warning("校园墙分析未通过，快照=%s，类型=%s", row["id"], type(exc).__name__)
-            db.execute("""
-                UPDATE campus_wall_observations SET attempts=attempts+1,
-                    failed=attempts>=2,next_attempt=now()+interval '1 minute' WHERE id=%s
-            """, (row["id"],))
+        except campus_intake.WallWorkflowError as exc:
+            logger.warning("校园墙快照=%s 阶段=%s 原因=%s 运行编号=%s",
+                           row["id"], exc.phase, exc.category, exc.run_id)
+            record_failure(db, row, exc.category, exc.phase, exc.run_id)
+        except ValueError:
+            logger.warning("校园墙本地数据校验失败，快照=%s", row["id"])
+            record_failure(db, row, "format", "local", None)
         return True
 
 
@@ -429,7 +493,7 @@ def dashboard(db, scope, board, topic):
         """, (scope, board)).fetchone()
         complete = cur.execute("""
             SELECT id,run_id,observed_at,result,failed,catalog_id,entries,raw_entries IS NOT NULL AS has_content,
-                   index_wait_until,index_timed_out_at,index_admitted_at
+                   index_wait_until,index_timed_out_at,index_admitted_at,analysis_error,attempts,next_attempt
             FROM campus_wall_observations WHERE scope=%s AND board=%s AND status='complete'
             ORDER BY observed_at DESC,id DESC LIMIT 1
         """, (scope, board)).fetchone()
@@ -463,6 +527,14 @@ def dashboard(db, scope, board, topic):
             else:
                 status = "analyzing"
     response = {"status": status, "latestObservation": latest, "indexWait": index_wait, "data": None}
+    if complete and (status == "analysis_failed" or (status == "analyzing" and complete["analysis_error"])):
+        error = complete["analysis_error"] or {}
+        response["analysisRetry"] = {
+            "runId": complete["run_id"], "attempts": complete["attempts"],
+            "phase": PHASE_NAMES.get(error.get("phase"), "研判处理"),
+            "reason": ERROR_MESSAGES.get(error.get("category"), "此前研判失败"),
+            "nextAttempt": None if complete["failed"] else complete["next_attempt"],
+        }
     if not published or status == "empty":
         return response
     fixed = published["info"]["facts"]

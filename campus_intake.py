@@ -137,28 +137,70 @@ def record_agent(metrics, event):
                    timed_out="configured limit" in error and "seconds" in error)
 
 
-def run_workflow(intake, *, service_url=None, api_key=None, schema_only=False):
-    return asyncio.run(stream_workflow(intake, service_url=service_url, api_key=api_key, schema_only=schema_only))
+class WallWorkflowError(IntakeUnavailable):
+    """Only a safe category and run identifier may leave the workflow client."""
+
+    def __init__(self, category, run_id):
+        super().__init__(category)
+        self.category = category
+        self.run_id = run_id
 
 
-async def stream_workflow(intake, *, service_url=None, api_key=None, schema_only=False):
+def wall_failure(message, run_id):
+    detail = str(message or "").lower()
+    for category, patterns in (
+        ("credentials", ("unauthorized", "api key required", "invalid api key", "forbidden", "401 unauthorized")),
+        ("limit", ("request_limit", "request limit", "usage limit", "iteration limit")),
+        ("busy", ("503", "429", "too busy", "rate limit")),
+        ("timeout", ("timeout", "timed out", "time limit", "configured limit", "执行超时")),
+    ):
+        if any(term in detail for term in patterns):
+            raise WallWorkflowError(category, run_id)
+    raise WallWorkflowError("workflow", run_id)
+
+
+def wall_proposal(receipt, run_id, node_error):
+    if receipt.get("status") != "succeeded" or node_error:
+        wall_failure(node_error or receipt.get("error"), run_id)
+    proposal = (receipt.get("outputs") or {}).get("proposal")
+    if not run_id or not isinstance(proposal, str) or not proposal or len(proposal) > 10000:
+        raise WallWorkflowError("format", run_id)
+    try:
+        return json.loads(proposal), run_id
+    except json.JSONDecodeError as exc:
+        raise WallWorkflowError("format", run_id) from exc
+
+
+def run_workflow(intake, *, service_url=None, api_key=None, schema_only=False, wall=False):
+    return asyncio.run(stream_workflow(intake, service_url=service_url, api_key=api_key, schema_only=schema_only, wall=wall))
+
+
+async def stream_workflow(intake, *, service_url=None, api_key=None, schema_only=False, wall=False):
     """Use an elapsed-time deadline, collect real Agent telemetry and stop abandoned work."""
     base = (service_url or os.getenv("DIFY_CHAT_BASE_URL", "")).rstrip("/")
     headers = {"Authorization": "Bearer " + (api_key or os.getenv("DIFY_INGEST_WORKFLOW_KEY", ""))}
-    input_key = "schema" if schema_only else "intake"
+    input_key = "schema" if schema_only or wall else "intake"
+    deadline = RUN_TIMEOUT
+    node_error = None
+    if wall:
+        deadline = {"posts": 150, "taxonomy": 150, "evidence": 150, "report": 300}[intake["phase"]]
     payload = {"inputs": {input_key: json.dumps(intake, ensure_ascii=False)}, "response_mode": "streaming",
                "user": WORKFLOW_USER}
     started = monotonic()
     task_id, run_id, total = "", "", 0
     metrics = {}
-    async with httpx.AsyncClient(headers=headers, timeout=httpx.Timeout(RUN_TIMEOUT, connect=5),
+    async with httpx.AsyncClient(headers=headers, timeout=httpx.Timeout(deadline, connect=5),
                                  trust_env=False) as client:
         try:
-            async with asyncio.timeout(RUN_TIMEOUT):
+            async with asyncio.timeout(deadline):
                 async with client.stream("POST", base + "/workflows/run", json=payload,
                                          headers={"Accept": "text/event-stream"}) as response:
                     if response.status_code in (408, 504):
                         raise IntakeTimedOut(run_id, {"timed_out": True, "elapsed_seconds": monotonic() - started})
+                    if wall and response.status_code in (401, 403, 404):
+                        raise WallWorkflowError("credentials", run_id)
+                    if wall and response.status_code in (429, 503):
+                        raise WallWorkflowError("busy", run_id)
                     response.raise_for_status()
                     async for line in response.aiter_lines():
                         total += len(line.encode("utf-8"))
@@ -169,14 +211,22 @@ async def stream_workflow(intake, *, service_url=None, api_key=None, schema_only
                         event = json.loads(line[5:])
                         task_id = event.get("task_id") or task_id
                         run_id = event.get("workflow_run_id") or run_id
+                        if wall and event.get("event") == "node_finished":
+                            data = event.get("data") or {}
+                            if data.get("status") in ("failed", "exception", "stopped"):
+                                node_error = data.get("error") or node_error or "node failed"
                         record_agent(metrics, event)
                         if event.get("event") == "error":
+                            if wall:
+                                wall_failure(node_error or event.get("message") or event.get("error"), run_id)
                             failure(event.get("message") or event.get("error"), run_id, metrics)
                         if event.get("event") != "workflow_finished":
                             continue
                         receipt = event.get("data") or {}
                         run_id = run_id or receipt.get("id") or ""
                         metrics["elapsed_seconds"] = monotonic() - started
+                        if wall:
+                            return wall_proposal(receipt, run_id, node_error)
                         if receipt.get("status") not in ("succeeded", "partial-succeeded", "partial_succeeded"):
                             failure(receipt.get("error"), run_id, metrics)
                         outputs = receipt.get("outputs") or {}
@@ -190,6 +240,8 @@ async def stream_workflow(intake, *, service_url=None, api_key=None, schema_only
                         if not str(outputs.get("ticket_id", "")).isdigit() or type(outputs.get("created")) is not bool:
                             raise IntakeUnavailable("资料整理服务返回的工单格式不正确")
                         return outputs["ticket_id"], outputs["created"], run_id, review.RunMetrics.model_validate(metrics)
+                    if wall:
+                        raise WallWorkflowError("connection", run_id)
                     raise IntakeUnavailable("资料整理服务提前关闭了响应")
         except (TimeoutError, httpx.ReadTimeout) as error:
             if task_id:
@@ -201,6 +253,8 @@ async def stream_workflow(intake, *, service_url=None, api_key=None, schema_only
                     logger.warning("Dify 未确认停止资料整理运行 %s", run_id)
             raise IntakeTimedOut(run_id, dict(metrics, timed_out=True, elapsed_seconds=monotonic() - started)) from error
         except (httpx.HTTPError, ValueError, TypeError, AttributeError) as error:
+            if wall:
+                raise WallWorkflowError("connection" if isinstance(error, httpx.HTTPError) else "format", run_id) from error
             raise IntakeUnavailable("资料整理服务连接失败或返回格式无效") from error
 
 

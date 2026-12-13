@@ -8,6 +8,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 import campus_dify
+import campus_intake
 import campus_indexing
 import campus_store
 import campus_wall_pipeline as wall
@@ -284,6 +285,76 @@ class WallPipelineTests(unittest.TestCase):
             wall.semantic_step(db, row, "", "")
             saved = db.execute("SELECT semantic_state FROM campus_wall_observations WHERE id=%s",
                                (row["id"],)).fetchone()[0]
+            self.assertEqual(saved["analyzed"], 8)
+            wall.semantic_step(db, row, "", "")
+            saved = db.execute("SELECT semantic_state FROM campus_wall_observations WHERE id=%s",
+                               (row["id"],)).fetchone()[0]
             self.assertEqual(saved["analyzed"], 16)
             self.assertNotIn("analysis_runs", saved)
             db.rollback()
+
+    def test_failure_backoff_resume_and_duplicate_protection(self):
+        now = wall.clock()
+        snapshot = wall.Observation(schema_version=2, scope=wall.SCHOOL, board="week",
+            run_id=uuid4(), observed_at=now, limit=150, status="complete",
+            entries=[{"external_id": uuid4().hex + uuid4().hex, "rank": 1,
+                      "event_day": now.date(), "text": "图书馆开放时间"}])
+        with connect() as db, db.cursor(row_factory=dict_row) as cur:
+            wall.receive(db, snapshot)
+
+            def read():
+                return cur.execute("SELECT * FROM campus_wall_observations WHERE run_id=%s",
+                                   (snapshot.run_id,)).fetchone()
+
+            row = read()
+            initial = row["semantic_state"]
+            for count, delay in enumerate((30, 60, 120, 300, 600, None), 1):
+                before = db.execute("SELECT clock_timestamp()").fetchone()[0]
+                wall.record_failure(db, row, "timeout", "posts", None)
+                row = read()
+                self.assertEqual(row["attempts"], count)
+                self.assertEqual(row["failed"], delay is None)
+                self.assertEqual(row["semantic_state"], initial)
+                if delay:
+                    self.assertGreaterEqual(row["next_attempt"], before + timedelta(seconds=delay))
+                    self.assertEqual(wall.batch_limit(row), max(1, 8 >> count))
+                    with self.assertRaises(HTTPException):
+                        wall.retry_analysis(db, wall.SCHOOL, "week", snapshot.run_id)
+            status = wall.dashboard(db, wall.SCHOOL, "week", "")
+            self.assertEqual(status["status"], "analysis_failed")
+            self.assertIsNone(status["analysisRetry"]["nextAttempt"])
+            self.assertEqual(status["analysisRetry"]["runId"], snapshot.run_id)
+            with self.assertRaises(HTTPException):
+                wall.retry_analysis(db, wall.SCHOOL, "today", snapshot.run_id)
+            wall.retry_analysis(db, wall.SCHOOL, "week", snapshot.run_id)
+            row = read()
+            self.assertEqual(row["attempts"], 0)
+            self.assertFalse(row["failed"])
+            self.assertIsNone(row["analysis_error"])
+            self.assertEqual(row["semantic_state"], initial)
+            with self.assertRaises(HTTPException) as duplicate:
+                wall.retry_analysis(db, wall.SCHOOL, "week", snapshot.run_id)
+            self.assertEqual(duplicate.exception.status_code, 409)
+            wall.record_failure(db, row, "credentials", "posts", None)
+            self.assertTrue(read()["failed"])
+            wall.receive(db, snapshot.model_copy(update={"run_id": uuid4()}))
+            with self.assertRaises(HTTPException):
+                wall.retry_analysis(db, wall.SCHOOL, "week", snapshot.run_id)
+            db.rollback()
+
+
+class WallWorkflowTests(unittest.TestCase):
+    def test_recorded_failures_are_classified_without_returning_provider_text(self):
+        for message, category in (("503 Service is too busy", "busy"),
+                                  ("request_limit of 500", "limit"),
+                                  ("API key required", "credentials")):
+            with self.assertRaises(campus_intake.WallWorkflowError) as failure:
+                campus_intake.wall_failure(message, "")
+            self.assertEqual(failure.exception.category, category)
+            self.assertNotIn(message, str(failure.exception))
+
+    def test_partial_completion_cannot_publish(self):
+        for status in ("partial-succeeded", "partial_succeeded", "stopped"):
+            with self.assertRaises(campus_intake.WallWorkflowError) as failure:
+                campus_intake.wall_proposal({"status": status}, "", "503 Service is too busy")
+            self.assertEqual(failure.exception.category, "busy")

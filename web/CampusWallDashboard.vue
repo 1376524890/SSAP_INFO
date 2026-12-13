@@ -24,6 +24,7 @@ type LiveResult = WallResult & {resultId: number; updatedAt: string; sourceRunId
 type LiveResponse = {
   status: string
   latestObservation: {observed_at: string; status: string; run_id: string} | null
+  analysisRetry?: {runId: string; phase: string; reason: string; attempts: number; nextAttempt: string | null}
   indexWait: {runId: string; deadline: string | null} | null
   data: LiveResult | null
 }
@@ -38,14 +39,14 @@ const loadError = ref('')
 const refresh = ref(0)
 const retrying = ref(false)
 const retryError = ref<{period: WallPeriod; message: string}>()
-async function retryIndex() {
-  const runId = live.value?.indexWait?.runId
+async function retry(kind: 'index' | 'analysis') {
+  const runId = kind === 'index' ? live.value?.indexWait?.runId : live.value?.analysisRetry?.runId
   if (!runId || retrying.value) return
   const selectedPeriod = period.value
   retrying.value = true
   retryError.value = undefined
   try {
-    await api('/api/staff/campus-wall/index-retry', {
+    await api(`/api/staff/campus-wall/${kind}-retry`, {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({board: selectedPeriod, run_id: runId}),
@@ -152,7 +153,16 @@ function selectTopic(value: string, openDetail = false) {
     <div v-if="live?.status === 'index_timeout'" class="wall-notice wall-index">
       <p role="status">知识库索引超时，本次研判已暂停。{{ data ? '下方仍显示上一次已发布的结果。' : '' }}</p>
       <button type="button" class="button secondary" :disabled="busy || retrying || !live.indexWait"
-        @click="retryIndex">{{ retrying ? '正在重试索引' : '重试知识库索引' }}</button>
+        @click="retry('index')">{{ retrying ? '正在重试索引' : '重试知识库索引' }}</button>
+    </div>
+    <div v-if="live?.analysisRetry" class="wall-notice wall-index">
+      <p role="status">{{ live.analysisRetry.phase }}连续失败 {{ live.analysisRetry.attempts }} 次，{{ live.analysisRetry.reason }}。
+        <template v-if="live.analysisRetry.nextAttempt">计划于 {{ time(live.analysisRetry.nextAttempt) }}（北京时间）重试。</template>
+        <template v-else>研判已暂停。</template>
+        {{ data ? '下方仍显示上一次已发布的结果。' : '' }}
+      </p>
+      <button v-if="live.status === 'analysis_failed'" type="button" class="button secondary"
+        :disabled="busy || retrying" @click="retry('analysis')">{{ retrying ? '正在提交' : '重试研判' }}</button>
     </div>
     <p v-if="retryError?.period === period" class="wall-notice" role="alert">{{ retryError.message }}</p>
     <p v-if="live?.status === 'indexing' && live.indexWait?.deadline" class="wall-notice" role="status">

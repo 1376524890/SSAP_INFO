@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from campus_insights import MIN_EVENTS
 
 MAX_TOPICS = 12
-MAX_POSTS = 16
+MAX_POSTS = 8
 MAX_EVIDENCE_TEXT = 12000
 
 
@@ -58,11 +58,11 @@ def classify_posts(raw):
                                    ("view_count", "like_count", "comment_count", "interaction_count")}}
 
 
-def batches(posts):
+def batches(posts, limit=MAX_POSTS):
     batch, size = [], 0
     for post in posts:
         length = len(json.dumps(post, ensure_ascii=False))
-        if batch and (len(batch) == MAX_POSTS or size + length > 16000):
+        if batch and (len(batch) == limit or size + length > 16000):
             yield batch
             batch, size = [], 0
         batch.append(post)
