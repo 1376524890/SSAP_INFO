@@ -50,22 +50,22 @@ def directory(url):
     return root.rstrip('/') + '/'
 
 
-def public_ip(host):
+def resolve(host):
+    """The address to connect to, IPv4 preferred. Private and public addresses are both accepted: a
+    campus commonly publishes its public sites on private addresses."""
     addresses = [ipaddress.ip_address(item[4][0]) for item in socket.getaddrinfo(
         host, None, type=socket.SOCK_STREAM)]
-    if not addresses or any(not ip.is_global or ip.is_multicast or ip.is_reserved
-                            or getattr(ip, 'ipv4_mapped', None) or ip in ipaddress.ip_network('64:ff9b::/96')
-                            for ip in addresses):
-        raise ValueError('仅允许访问公网地址')
+    if not addresses:
+        raise ValueError('域名无法解析')
     return str(min(addresses, key=lambda ip: ip.version))
 
 
 def download(url, root, *, robots=False):
     with httpx.Client(trust_env=False, timeout=12) as client:
         host = urlsplit(url).hostname
-        address = public_ip(host)
+        address = resolve(host)
         target = httpx.URL(url).copy_with(host=address)
-        # Connect to the verified address, retaining the original TLS and HTTP identity.
+        # Connect to the resolved address, retaining the original TLS and HTTP identity.
         with client.stream('GET', target, headers={'Host': host, 'User-Agent': BOT,
                           'Accept-Encoding': 'identity'}, extensions={'sni_hostname': host}) as response:
             if robots and response.status_code == 404:

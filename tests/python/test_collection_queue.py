@@ -25,9 +25,9 @@ class DirectoryRules(unittest.TestCase):
                         'https://ssap.cyberpioneer.club/staff/%252e%252e/', 'https://ssap.cyberpioneer.club/?token='):
             with self.assertRaises(ValueError):
                 crawler.directory(address)
-        for host in ('127.0.0.1', '0.0.0.0', '::1', '169.254.169.254'):
-            with self.assertRaises(ValueError):
-                crawler.public_ip(host)
+        # Private addresses are collected like public ones: a campus publishes its sites on them.
+        self.assertEqual(crawler.resolve('10.13.60.4'), '10.13.60.4')
+        self.assertEqual(crawler.resolve('::1'), '::1')
 
 
 @unittest.skipUnless(os.getenv('DATABASE_URL'), 'requires PostgreSQL')

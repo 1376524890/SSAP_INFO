@@ -69,6 +69,7 @@
 - `DEMO_ACCOUNTS_ENABLED=true` 是 CI/本机专用开关；`/api/dev/*` 端点只在它为 true 时存在。
 - 演示账号 `student01` / `teacher01`，密码在 `.env`（`scripts/init_accounts.py` 生成，≥12 位）。
 - 索引循环 `campus_indexing.run` 每秒轮询；每次失败 `next_attempt` 推后 60s。重启后前几次"连接失败"是网络还没连上，正常。
+- **目录采集不限制内网与公网地址**（2026-12-14 按用户要求去掉了「仅允许访问公网地址」的保护）：学校的公开网站在校内解析成私有地址，例如 `ie.cufe.edu.cn` → `proxy.cufe.edu.cn` → `10.13.60.4`，容器可以直连。采集器仍只走 80/443、同一目录，并遵守 robots.txt。
 - `Knowledge` 是 frozen dataclass 且有 `@lru_cache` 方法 → **所有字段必须可哈希**；`datasets: dict` 用 `field(compare=False, hash=False)`。
 
 ## 5. 合成语料 → 平台版本（让真实引用通过校验）
