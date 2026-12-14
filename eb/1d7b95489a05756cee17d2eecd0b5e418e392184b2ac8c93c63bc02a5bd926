@@ -1,0 +1,23 @@
+scripts/register_fixtures.py
+  s_ee3b034a535133::t_910d094d02c238 137
+campus_start_checks.py
+  s_ee3b034a535133::t_96188316deef70 4,79-101,105-116
+scripts/dify_deploy.py
+  s_ee3b034a535133::t_de42e7465f8916 918-940,1041-1052,1054
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8-2612110018.113",
+  "base_commit_sha": "eb1d7b95489a05756cee17d2eecd0b5e418e392184b2ac8c93c63bc02a5bd926",
+  "prompts": {},
+  "sessions": {
+    "s_ee3b034a535133": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "92d699fe-ce33-4d3d-9575-052b5ecccede",
+        "model": "glm-5.4-nexus"
+      },
+      "human_author": "didi <didi@bogon.didichuxing.com>"
+    }
+  }
+}
