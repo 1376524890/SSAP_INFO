@@ -70,6 +70,8 @@
 - 演示账号 `student01` / `teacher01`，密码在 `.env`（`scripts/init_accounts.py` 生成，≥12 位）。
 - 索引循环 `campus_indexing.run` 每秒轮询；每次失败 `next_attempt` 推后 60s。重启后前几次"连接失败"是网络还没连上，正常。
 - **目录采集不限制内网与公网地址**（2026-12-14 按用户要求去掉了「仅允许访问公网地址」的保护）：学校的公开网站在校内解析成私有地址，例如 `ie.cufe.edu.cn` → `proxy.cufe.edu.cn` → `10.13.60.4`，容器可以直连。采集器仍只走 80/443、同一目录，并遵守 robots.txt。
+- **采集器的正文识别**（2026-12-15，`campus_crawler.extract`，规则见 `docs/web-collection-tasks.md`）：先认内容系统标记的正文容器，没有标记时按自有文字的分布找主区域。两个踩过的坑：① 清理规则曾整体删除 `<form>`，而 VSB 9 把新闻正文包在投票表单里，`ie.cufe.edu.cn` 一个任务 100 页有 53 页因此被删光正文；② 旧回退规则是「整页链接数 > 段落数即目录页」，模板不在选择器表里的站点全部中招（VSB 9 的正文 id 带编号，`#vsb_content` 对不上）。
+- **BeautifulSoup 4.13 的元素相等和哈希按内容算**：两个内容相同的 `<p>x</p>` 相等且同哈希。`Tag` 对象做字典键或集合成员时，每次查找都会序列化整棵子树，5000 段的页面要 40 秒以上。一律按 `id(tag)` 作键。
 - `Knowledge` 是 frozen dataclass 且有 `@lru_cache` 方法 → **所有字段必须可哈希**；`datasets: dict` 用 `field(compare=False, hash=False)`。
 
 ## 5. 合成语料 → 平台版本（让真实引用通过校验）
