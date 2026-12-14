@@ -14,7 +14,7 @@
 | Dify | 1.20.0 Community，Studio `http://127.0.0.1:18090`，Console API `/console/api`，Service API `/v1` |
 | Dify Compose 项目 | `/home/marktom/ssap-qa-dify/deploy/`，项目名 `ssap_qa_dify`（**不是**目录名 `deploy`），`.env` 在 `deploy/.env` |
 | FastAPI Compose 项目 | 仓库根目录，项目名 `ssap_info`，`.env` 在仓库根（gitignored，0600） |
-| 公网 | `https://ssap.cyberpioneer.club` 当前 502 —— 公网实例**没有部署运行**，不是故障。验收一律在本机真实环境做，公网结果单独记 |
+| 公网 | `https://ssap.cyberpioneer.club` 经 cloudflared 隧道转到 `127.0.0.1:8080`，即 `ssap_info` 这套栈本身（2026-12-14 核实）。app 容器要带 `FORWARDED_ALLOW_IPS=172.18.0.1`（写在 `.env`，由 `compose.yaml` 传入），否则带来源校验的写接口一律返回 403「审核请求必须来自智慧学工页面」 |
 | Docker | 需要 `sudo -n docker`（socket 权限） |
 
 **两个 Compose 网络互不相通**：`ssap_info_default` 与 `ssap_qa_dify_default` 是独立 bridge。FastAPI 容器要调 Dify、Dify 的 HTTP 节点要回调 FastAPI，app 容器必须同时在两个网络里。
