@@ -68,3 +68,36 @@ class DirectoryQueue(unittest.TestCase):
                 self.assertEqual(missing.exception.status_code, 404)
             finally:
                 db.rollback()
+
+    def test_blank_source_registers_the_site(self):
+        with identity.connect() as db:
+            try:
+                origin = 'https://ssap.cyberpioneer.club'
+                account = db.execute("""INSERT INTO accounts(login,role,salt,digest)
+                    VALUES (%s,'teacher',%s,%s) RETURNING id""",
+                    (uuid4().hex, *identity.credential(uuid4().hex))).fetchone()[0]
+                item = campus_tasks.Directory(root=origin+'/news/')
+                with self.assertRaises(HTTPException) as ungranted:
+                    campus_tasks.create(db, account, item, origin)
+                self.assertEqual(ungranted.exception.status_code, 403)
+                department = uuid4().hex
+                db.execute('INSERT INTO material_review_grants(account_id,department) VALUES (%s,%s)',
+                           (account, department))
+                campus_tasks.create(db, account, item, origin)
+                self.assertEqual(db.execute("""SELECT name,owner,homepage,department,kind FROM campus_sources
+                    WHERE key='web-ssap-cyberpioneer-club'""").fetchone(),
+                    ('ssap.cyberpioneer.club', 'ssap.cyberpioneer.club', origin+'/', department, '官方数据'))
+                # A second directory on the same site is filed under the source registered just now.
+                campus_tasks.create(db, account, campus_tasks.Directory(root=origin+'/notices/'), origin)
+                self.assertEqual(db.execute('SELECT count(*) FROM campus_sources WHERE key=%s',
+                                    ('web-ssap-cyberpioneer-club',)).fetchone()[0], 1)
+                outsider = db.execute("""INSERT INTO accounts(login,role,salt,digest)
+                    VALUES (%s,'teacher',%s,%s) RETURNING id""",
+                    (uuid4().hex, *identity.credential(uuid4().hex))).fetchone()[0]
+                db.execute('INSERT INTO material_review_grants(account_id,department) VALUES (%s,%s)',
+                           (outsider, uuid4().hex))
+                with self.assertRaises(HTTPException) as foreign:
+                    campus_tasks.create(db, outsider, campus_tasks.Directory(root=origin+'/'), origin)
+                self.assertEqual(foreign.exception.status_code, 403)
+            finally:
+                db.rollback()

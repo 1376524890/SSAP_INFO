@@ -96,6 +96,55 @@ def default_source(db, account_id, *, department=None):
     return row[0] if row else ""
 
 
+def site_source(db, account_id, url):
+    """The registered source a URL submission is filed under when the teacher left the choice blank.
+
+    The information Agent judges the material, but a ticket still belongs to a registered source. When
+    the teacher's scope holds none, register the site itself, so submitting a page or collecting a
+    directory needs no manual registration first. The teacher's review department keeps the tickets
+    inside their own scope. Returns '' for an address that does not name a public site.
+    """
+    from urllib.parse import urlsplit
+    source = default_source(db, account_id)
+    if source:
+        return source
+    parts = urlsplit(url)
+    try:
+        host = (parts.hostname or "").encode("idna").decode().lower()
+    except UnicodeError:
+        return ""
+    if (parts.scheme not in ("http", "https") or not re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)+", host)
+            or re.fullmatch(r"[0-9.]+", host)):
+        return ""
+    grants = [row[0] for row in db.execute(
+        "SELECT department FROM material_review_grants WHERE account_id=%s ORDER BY department",
+        (account_id,)).fetchall()]
+    if not grants:
+        raise HTTPException(403, "当前账号没有资料审核权限")
+    key = "web-" + re.sub(r"[^a-z0-9_-]+", "-", host)[:60]
+    port = parts.port if parts.port and parts.port != (443 if parts.scheme == "https" else 80) else None
+    homepage = f"{parts.scheme}://{host}{':' + str(port) if port else ''}/"
+    # An empty department is a grant for every department.
+    department = next((item for item in grants if item), "")
+    registered = db.execute("""
+        INSERT INTO campus_sources(key, name, kind, owner, homepage, department, cadence)
+        VALUES (%s,%s,'官方数据',%s,%s,%s,'按需更新') ON CONFLICT (key) DO NOTHING RETURNING key
+    """, (key, host, host, homepage, department)).fetchone()
+    if registered:
+        db.execute("INSERT INTO campus_audit(action, target, operator) VALUES ('register-source', %s, %s)",
+                   (key, str(account_id)))
+        return key
+    # The site is registered already, under a source this teacher may not use.
+    if not db.execute("""
+        SELECT 1 FROM campus_sources s WHERE s.key=%s AND s.active
+          AND s.kind NOT IN ('校园墙','匿名问卷','匿名反馈')
+          AND EXISTS (SELECT 1 FROM material_review_grants g WHERE g.account_id=%s
+                      AND (g.department='' OR g.department=s.department))
+    """, (key, account_id)).fetchone():
+        raise HTTPException(403, "该网站已登记的来源不可用或不在您的审核范围内，请选择有权限的资料来源")
+    return key
+
+
 def next_version(day, used):
     """The date, plus a sequence number when that date is already taken for this document.
 
