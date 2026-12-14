@@ -14,7 +14,7 @@
 | Dify | 1.20.0 Community，Studio `http://127.0.0.1:18090`，Console API `/console/api`，Service API `/v1` |
 | Dify Compose 项目 | `/home/marktom/ssap-qa-dify/deploy/`，项目名 `ssap_qa_dify`（**不是**目录名 `deploy`），`.env` 在 `deploy/.env` |
 | FastAPI Compose 项目 | 仓库根目录，项目名 `ssap_info`，`.env` 在仓库根（gitignored，0600） |
-| 公网 | `https://ssap.cyberpioneer.club` 当前 502 —— 公网实例**没有部署运行**，不是故障。验收一律在本机真实环境做，公网结果单独记 |
+| 公网 | `https://ssap.cyberpioneer.club` 经 cloudflared 隧道转到 `127.0.0.1:8080`，即 `ssap_info` 这套栈本身（2026-12-14 核实）。app 容器要带 `FORWARDED_ALLOW_IPS=172.18.0.1`（写在 `.env`，由 `compose.yaml` 传入），否则带来源校验的写接口一律返回 403「审核请求必须来自智慧学工页面」 |
 | Docker | 需要 `sudo -n docker`（socket 权限） |
 
 **两个 Compose 网络互不相通**：`ssap_info_default` 与 `ssap_qa_dify_default` 是独立 bridge。FastAPI 容器要调 Dify、Dify 的 HTTP 节点要回调 FastAPI，app 容器必须同时在两个网络里。
@@ -69,6 +69,7 @@
 - `DEMO_ACCOUNTS_ENABLED=true` 是 CI/本机专用开关；`/api/dev/*` 端点只在它为 true 时存在。
 - 演示账号 `student01` / `teacher01`，密码在 `.env`（`scripts/init_accounts.py` 生成，≥12 位）。
 - 索引循环 `campus_indexing.run` 每秒轮询；每次失败 `next_attempt` 推后 60s。重启后前几次"连接失败"是网络还没连上，正常。
+- **目录采集不限制内网与公网地址**（2026-12-14 按用户要求去掉了「仅允许访问公网地址」的保护）：学校的公开网站在校内解析成私有地址，例如 `ie.cufe.edu.cn` → `proxy.cufe.edu.cn` → `10.13.60.4`，容器可以直连。采集器仍只走 80/443、同一目录，并遵守 robots.txt。
 - `Knowledge` 是 frozen dataclass 且有 `@lru_cache` 方法 → **所有字段必须可哈希**；`datasets: dict` 用 `field(compare=False, hash=False)`。
 
 ## 5. 合成语料 → 平台版本（让真实引用通过校验）

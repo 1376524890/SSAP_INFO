@@ -35,6 +35,11 @@ services:
     environment:
       DEMO_ACCOUNTS_ENABLED: ${DEMO_ACCOUNTS_ENABLED:-true}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      # uvicorn takes the request scheme from X-Forwarded-Proto only for these client addresses. The
+      # review endpoints compare the browser's Origin with request.base_url, so a deployment behind a
+      # TLS proxy needs the proxy's address here: Docker's bridge gateway, e.g. 172.18.0.1, is the
+      # client the container sees for every request published from the host.
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1}
       STUDENT_DEMO_PASSWORD: ${STUDENT_DEMO_PASSWORD:?请先运行 python3 scripts/init_accounts.py}
       TEACHER_DEMO_PASSWORD: ${TEACHER_DEMO_PASSWORD:?请先运行 python3 scripts/init_accounts.py}
       <<: *index-environment

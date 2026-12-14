@@ -29,7 +29,7 @@
 
 访问 `http://localhost:8080/login`。学生账号为 `student01`，教师账号为 `teacher01`。初始密码分别保存在本机项目根目录私有文件 `.env` 的 `STUDENT_DEMO_PASSWORD` 和 `TEACHER_DEMO_PASSWORD` 中。首次启动时将账号写入数据库；重启保留密码和启用状态。升级已有部署时保留原数据库卷，执行同一个启动脚本。已有自定义 `.env` 时，请确认包含两个初始密码字段。
 
-学生只能查本人可见知识和服务。教师可查岗位资料，取得研判授权后可查询本院趋势。访问其他角色页面时返回本人入口。业务接口对未登录请求返回 401，对无权访问的账号返回 403。会话有效期为八小时。部署到 HTTPS 环境时设置 `COOKIE_SECURE=true`。
+学生只能查本人可见知识和服务。教师可查岗位资料，取得研判授权后可查询本院趋势。访问其他角色页面时返回本人入口。业务接口对未登录请求返回 401，对无权访问的账号返回 403。会话有效期为八小时。部署到 HTTPS 环境时设置 `COOKIE_SECURE=true`；应用经 cloudflared、nginx 等反向代理对外提供服务时，还要把 `FORWARDED_ALLOW_IPS` 设为容器看到的代理地址（Docker 发布端口时是 Compose 网络的网关，例如 `172.18.0.1`），否则浏览器带来的 `Origin` 与应用认定的 `http` 地址不一致，带来源校验的写接口会返回 403。
 
 部署管理员运行 `docker compose exec app python identity.py list` 可查看账号、角色和状态。以下命令接在 `docker compose exec app python identity.py` 后执行。
 

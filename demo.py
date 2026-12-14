@@ -1312,8 +1312,11 @@ def staff_material_submit(request: Request,
                 raise HTTPException(404, "资料来源不可用或不在您的审核范围内")
         else:
             # The information Agent judges the source; the platform still needs one registered source
-            # to file the ticket under, so use the teacher's own department.
+            # to file the ticket under, so use the registered source of the teacher's own department,
+            # or register the named site itself.
             source_id = campus_intake.default_source(db, user["account_id"])
+            if not source_id and url.strip():
+                source_id = campus_intake.site_source(db, user["account_id"], url.strip())
             if not source_id:
                 raise HTTPException(403, "当前没有可提交资料的已登记来源，请先登记一个来源")
         return campus_intake.submit(db, user["account_id"], source_id=source_id, version=version,

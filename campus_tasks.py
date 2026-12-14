@@ -41,7 +41,9 @@ def create(db, account, item, origin):
         root = crawler.directory(item.root.strip())
     except ValueError as exc:
         raise HTTPException(422, '请输入有效的公开网站栏目目录，地址以 / 结尾') from exc
-    source = item.source_id or campus_intake.default_source(db, account)
+    # Left blank, the information Agent judges the source; the site itself is registered when the
+    # teacher's scope holds no source to file the pages under.
+    source = item.source_id or campus_intake.site_source(db, account, root)
     if not db.execute("""SELECT 1 FROM campus_sources s JOIN material_review_grants g
         ON g.department='' OR g.department=s.department WHERE s.key=%s AND s.active
         AND s.kind NOT IN ('校园墙','匿名反馈','匿名问卷') AND g.account_id=%s""",
