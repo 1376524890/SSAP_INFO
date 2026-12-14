@@ -12,6 +12,7 @@ from campus_insights import MIN_EVENTS
 
 MAX_TOPICS = 12
 MAX_POSTS = 8
+MAX_HISTORY_RANKS = 12
 MAX_EVIDENCE_TEXT = 12000
 
 
@@ -37,7 +38,7 @@ class TopicMapping(EvidenceModel):
 class Finding(EvidenceModel):
     topic: str
     text: str = Field(min_length=4, max_length=160)
-    ranks: list[int] = Field(min_length=1, max_length=4)
+    ranks: list[int] = Field(min_length=1, max_length=MAX_POSTS)
 
 
 def classify_posts(raw):
@@ -125,7 +126,30 @@ def visible_topics(tags):
     return {topic: count for topic, count in counts.most_common(MAX_TOPICS) if count >= MIN_EVENTS}
 
 
-def findings_from(output, evidence, topics, previous):
+def history_reference(findings, topics):
+    """Build read-only historical context per topic for the next evidence batch."""
+    return {
+        topic: {
+            "summary": findings[topic]["text"],
+            "historical_ranks": list(findings[topic].get("ranks", []))[:MAX_HISTORY_RANKS],
+        }
+        for topic in sorted(topics) if topic in findings
+    }
+
+
+def merge_finding(previous, current):
+    """Merge verified current-batch evidence ranks onto platform-owned cumulative state."""
+    prior_ranks = (previous or {}).get("ranks", [])
+    return {
+        "topic": current["topic"],
+        "text": current["text"],
+        "ranks": sorted(set(prior_ranks) | set(current["ranks"])),
+        "latest_batch_ranks": list(current["ranks"]),
+    }
+
+
+def findings_from(output, evidence, topics, previous=None):
+    """Validate one evidence batch strictly against real posts in the current batch."""
     if not isinstance(output, dict) or not isinstance(output.get("findings"), list):
         raise ValueError("态势 Agent 未返回本批研判")
     findings = [Finding.model_validate(item) for item in output["findings"]]
@@ -133,9 +157,10 @@ def findings_from(output, evidence, topics, previous):
         raise ValueError("态势 Agent 未覆盖本批展示议题")
     for finding in findings:
         ranks = {post["rank"] for post in evidence if post["topic"] == finding.topic}
-        allowed = ranks | set(previous.get(finding.topic, {}).get("ranks", []))
         cited = set(finding.ranks)
-        if cited - allowed or not cited & ranks or not finding.text.isprintable():
+        # Current-batch output may only cite posts present in the current batch for this topic;
+        # historical ranks belong to history_reference and are accumulated by the platform.
+        if not cited or cited - ranks or not finding.text.isprintable():
             raise ValueError("态势 Agent 引用不属于对应议题")
-        finding.ranks = sorted(set(finding.ranks))
+        finding.ranks = sorted(cited)
     return [finding.model_dump() for finding in findings]

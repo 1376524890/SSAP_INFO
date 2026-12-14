@@ -1072,7 +1072,10 @@ INSIGHTS_REPORT_DECLARED_OUTPUTS = [
 ]
 
 INSIGHTS_AGENT_PROMPT = (
-    "若节点任务是校园墙榜单研判，按该节点要求输出总览和议题连续正文，使用给定统计与可比性，不使用下面的周报格式或口径。"
+    "若节点任务标明【校园墙榜单综合研判】，则完全执行该节点独立任务与输出契约，"
+    "不调用下方周报技能、不套用周报小标题或 change/unanswered 口径，"
+    "也不在面向教师展示的 summary、details 或 trend_assessment.summary 中写出任何阿拉伯数字、日期时间、样本数、阈值或名次"
+    "（证据名次仅放入 evidence_refs）。其余周期研判任务遵循下文。"
     "你是智汇学工学工态势研判助手。输入是平台提供的授权范围内匿名汇总统计（已做小样本合并，threshold 以下不单列）。"
     "你可以使用以下专业 Skill，按任务需要选择：anonymous-statistics-interpretation（匿名统计解读与周期比较）、"
     "trend-analysis（热点与趋势分析）、evidence-audit（事实、数字、出处和引用完整性检查）、report-writing（结构化研判报告撰写）。"
@@ -1697,36 +1700,82 @@ def wall_information_graph():
 
 
 def wall_analysis_graph(agent_binding=None):
-    phase = node("phase", "code", 310, 300, title="核验研判阶段", code_language="python3",
+    phase = node("phase", "code", 310, 300, title="核验并拆分研判输入", code_language="python3",
                  variables=[{"variable": "schema", "value_selector": ["start", "schema"]}],
-                 outputs={"phase": {"type": "string"}}, code="""import json
+                 outputs={
+                     "phase": {"type": "string"},
+                     "internal_metrics": {"type": "string"},
+                     "display_contract": {"type": "string"},
+                     "evidence_part_1": {"type": "string"},
+                     "evidence_part_2": {"type": "string"},
+                     "evidence_part_3": {"type": "string"},
+                 }, code="""import json
+
+def _dump(value) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 def main(schema: str) -> dict:
-    phase = json.loads(schema)["phase"]
+    data = json.loads(schema)
+    phase = data["phase"]
     if phase not in ("evidence", "report"):
         raise ValueError("未知研判阶段")
-    return {"phase": phase}
+    if phase != "report":
+        return {"phase": phase, "internal_metrics": "", "display_contract": "",
+                "evidence_part_1": "", "evidence_part_2": "", "evidence_part_3": ""}
+    # Dify Agent Node v2 truncates each previous_node_output_ref at 2000 chars;
+    # split evidence_findings into <=4-topic chunks so every ref stays well under 2000 chars.
+    items = list((data.get("evidence_findings") or {}).items())
+    parts = [dict(items[i:i + 4]) for i in range(0, 12, 4)]
+    return {
+        "phase": phase,
+        "internal_metrics": _dump(data.get("internal_metrics") or {}),
+        "display_contract": _dump(data.get("display_contract") or {}),
+        "evidence_part_1": _dump(parts[0]),
+        "evidence_part_2": _dump(parts[1]),
+        "evidence_part_3": _dump(parts[2]),
+    }
 """)
     route = node("route", "if-else", 590, 300, title="区分证据与报告", logical_operator="and",
                  cases=[{"case_id": "evidence", "logical_operator": "and", "conditions": [
                      {"id": "phase_check", "comparison_operator": "is", "value": "evidence",
                       "varType": "string", "variable_selector": ["phase", "phase"]}]}])
     evidence = wall_llm("wall_evidence", 880, 140, "整理议题证据",
-        "按 phase 处理。evidence：阅读本批脱敏正文、结构化摘要和已有归纳，"
-        "为本批出现在 display_topics 的每个议题输出一条累计发现，保留前批共性并补充当前正文支持的变化、"
-        "相互矛盾的观点或信息局限。text 四至一百六十字，ranks 为一至四个来自当前正文或此前同议题累计发现的名次，"
-        "至少引用一条本批证据。未达到展示门槛的议题不出现在输出。"
-        '返回 {"findings":[{"topic":"议题","text":"累计发现","ranks":[名次]}]}。')
-    instructions = (
-        "report：综合各议题累计发现与平台计算的 facts，解释讨论内容、可能需要核实的事项和可比趋势。"
-        "认清缺测和零值，不补写数据；只有一次可比观测时不给出变化结论。"
-        "总览最多六百字，每个展示议题提供最多五百字的一段正文，使用输入中的原有议题名称。"
-        "正文不复述数字或名次，不引入未经证实的因果。"
-        '返回 {"summary":"总览","details":{"议题":"分析段落"}}。')
+        "按 phase=evidence 处理。输入严格区分两部分："
+        "（一）history_reference：此前批次的议题累计摘要与历史名次（historical_ranks），仅作背景参考，"
+        "严禁将 historical_ranks 中的任何名次写入本批输出的 ranks；"
+        "（二）current_batch_posts：本批次脱敏帖子，是本次唯一证据来源。"
+        "请为 display_topics 中的每个议题输出一条累计发现：text（四至一百六十字）在参考 history_reference 保留前批共性的基础上，"
+        "补充 current_batch_posts 支持的新特征、变化、矛盾观点或信息局限；"
+        "ranks 只能填写 current_batch_posts 中 topic 等于该议题的真实帖子 rank（一至四条，不超过本批该议题帖子数，"
+        "严禁抄写 history_reference.historical_ranks 或跨议题引用）。未出现在 display_topics 的议题不出现在输出。"
+        '返回 {"findings":[{"topic":"议题","text":"累计发现","ranks":[本批名次]}]}。')
+    report_task = (
+        "【校园墙榜单综合研判】这是独立的校园墙榜单研判任务，严禁套用周期统计周报格式，严禁提及 change、unanswered 或使用周报小标题。\n"
+        "输入 JSON 明确分为三块，请严格遵守各自边界：\n"
+        "1) internal_metrics：内部统计与可比性参考（含观察时间、采样上限、样本条数、阈值、各议题计数与 topic_trends），"
+        "仅用于把握议题强弱与是否可比，绝对禁止将其中的日期、时间、样本数、阈值、条数、占比或任何阿拉伯数字写入面向教师的展示正文。\n"
+        "2) evidence_findings：各展示议题已经平台核验的累计发现及 evidence_ranks，作为分析内容和证据引用的唯一依据。\n"
+        "3) display_contract：列出必须覆盖的 required_topics、可比标志 comparable 与正文写作规范。\n"
+        "请严格输出包含四个顶层字段的 JSON 对象，区分教师展示正文、趋势判断与证据引用：\n"
+        "- summary：面向教师展示的总体态势连续中文正文（单行一段，四至六百字），概括主要关注方向、共性特征与工作提醒；"
+        "严禁出现任何阿拉伯数字、日期时间、条数、阈值、名次或列表符号开头。\n"
+        "- details：对象，键必须与 display_contract.required_topics 完全一致；每个值为面向教师展示的该议题连续中文分析段落（单行一段，四至五百字），"
+        "说明讨论焦点、可能需要核实的事项（写明核实部门）与工作参考，不引入未经证实的因果；严禁出现任何阿拉伯数字、日期时间、条数、名次或列表符号开头。\n"
+        '- trend_assessment：{"comparable": 布尔值（必须与 display_contract.comparable 完全一致）, '
+        '"summary": "单行中文趋势与可比性判断（四至二百四十字，严禁出现任何阿拉伯数字）；comparable 为 false 时明确说明仅有单次可比观测、暂不给出升降结论"}。\n'
+        "- evidence_refs：对象，键必须与 display_contract.required_topics 完全一致；每个值为一至八个整数名次，只能从对应议题 evidence_findings[议题].evidence_ranks 中选取。\n"
+        '返回 {"summary":"总体分析","details":{"议题":"分析段落"},"trend_assessment":{"comparable":false,"summary":"趋势判断"},"evidence_refs":{"议题":[1,2]}}。'
+    )
     report = agent_node("wall_agent", 880, 440, "研判校园墙榜单",
                         binding=agent_binding or load_binding("insights"),
-                        task=("当前任务是校园墙榜单，使用本节点指定的输出结构，不套用周报格式。"
-                              + instructions + WALL_RULES + "\n{{#start.schema#}}"),
+                        task=(
+                            report_task + "\n" + WALL_RULES + "\n"
+                            "internal_metrics: {{#phase.internal_metrics#}}\n"
+                            "display_contract: {{#phase.display_contract#}}\n"
+                            "evidence_findings_part_1: {{#phase.evidence_part_1#}}\n"
+                            "evidence_findings_part_2: {{#phase.evidence_part_2#}}\n"
+                            "evidence_findings_part_3: {{#phase.evidence_part_3#}}"
+                        ),
                         outputs=[declared_output("proposal", "string", "仅输出所要求的 JSON 字符串")])
     # Surface node failures to the caller instead of ending with an empty output.
     del report["data"]["error_strategy"]

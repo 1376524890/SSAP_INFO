@@ -358,3 +358,136 @@ class WallWorkflowTests(unittest.TestCase):
             with self.assertRaises(campus_intake.WallWorkflowError) as failure:
                 campus_intake.wall_proposal({"status": status}, "", "503 Service is too busy")
             self.assertEqual(failure.exception.category, "busy")
+
+    def test_evidence_batch_rejects_historical_ranks_and_accepts_full_batch(self):
+        topic = "校园日常"
+        evidence = [{"rank": rank, "topic": topic, "content": f"校园日常记录 {rank}"}
+                    for rank in (10, 11, 12, 13, 14, 15)]
+        previous = {topic: {"topic": topic, "text": "前批摘要", "ranks": [1, 5, 8]}}
+        # Historical ranks must never appear in current-batch output, neither alone nor mixed.
+        for bad_ranks in ([1, 5, 8], [1, 10], [8, 10, 11]):
+            with self.assertRaises(ValueError):
+                semantic.findings_from(
+                    {"findings": [{"topic": topic, "text": "本批延续轻量日常讨论", "ranks": bad_ranks}]},
+                    evidence, {topic}, previous,
+                )
+        # Up to MAX_POSTS valid current-batch ranks are accepted without being squeezed by history.
+        validated = semantic.findings_from(
+            {"findings": [{"topic": topic, "text": "本批延续轻量日常与求助讨论", "ranks": [15, 10, 13, 11, 12, 14]}]},
+            evidence, {topic}, previous,
+        )
+        self.assertEqual(validated[0]["ranks"], [10, 11, 12, 13, 14, 15])
+        ref = semantic.history_reference(previous, {topic})
+        self.assertEqual(ref, {topic: {"summary": "前批摘要", "historical_ranks": [1, 5, 8]}})
+        merged = semantic.merge_finding(previous[topic], validated[0])
+        self.assertEqual(merged["ranks"], [1, 5, 8, 10, 11, 12, 13, 14, 15])
+        self.assertEqual(merged["latest_batch_ranks"], [10, 11, 12, 13, 14, 15])
+
+    def test_report_payload_separates_internal_metrics_evidence_and_display_contract(self):
+        fixed = {
+            "scope": wall.SCHOOL, "board": "today", "board_label": wall.BOARDS["today"],
+            "at": "2026-12-14T10:00:00+08:00", "limit": 150, "sample_count": 150,
+            "classified_count": 148, "threshold": 10,
+            "topics": {"期末复习与考试": 25, "升学与就业": 15},
+            "keywords": [{"topic": "期末复习与考试", "label": "复习资料", "count": 12}],
+            "points": [{"id": 1, "comparable": True, "counts": {"期末复习与考试": 25, "升学与就业": 15}}],
+        }
+        findings = {
+            "期末复习与考试": {"topic": "期末复习与考试", "text": "关注资料与复习安排", "ranks": [2, 9, 19]},
+            "升学与就业": {"topic": "升学与就业", "text": "关注保研与实习路径", "ranks": [8, 16]},
+        }
+        payload = wall.report_payload(fixed, findings, {"期末复习与考试": 3, "升学与就业": 2})
+        self.assertEqual(payload["phase"], "report")
+        self.assertEqual(payload["internal_metrics"]["sample_count"], 150)
+        self.assertEqual(payload["internal_metrics"]["comparable_snapshots"], 1)
+        self.assertEqual(payload["internal_metrics"]["topic_trends"],
+                         {"期末复习与考试": "single_snapshot", "升学与就业": "single_snapshot"})
+        self.assertEqual(payload["evidence_findings"]["期末复习与考试"]["evidence_ranks"], [2, 9, 19])
+        self.assertFalse(payload["display_contract"]["comparable"])
+        self.assertEqual(payload["display_contract"]["required_topics"], ["期末复习与考试", "升学与就业"])
+
+        fixed_two = dict(fixed, points=[
+            {"id": 1, "comparable": True, "counts": {"期末复习与考试": 18, "升学与就业": 20}},
+            {"id": 2, "comparable": True, "counts": {"期末复习与考试": 25, "升学与就业": 15}},
+        ])
+        payload_two = wall.report_payload(fixed_two, findings, {"期末复习与考试": 3, "升学与就业": 2})
+        self.assertTrue(payload_two["display_contract"]["comparable"])
+        self.assertEqual(payload_two["internal_metrics"]["topic_trends"],
+                         {"期末复习与考试": "rising", "升学与就业": "falling"})
+
+    def test_validate_result_enforces_prose_trend_and_evidence_refs(self):
+        fixed = {
+            "topics": {"期末复习与考试": 25, "升学与就业": 15},
+            "points": [{"id": 1, "comparable": True, "counts": {"期末复习与考试": 25, "升学与就业": 15}}],
+        }
+        findings = {
+            "期末复习与考试": {"topic": "期末复习与考试", "text": "关注复习资料", "ranks": [2, 9, 19]},
+            "升学与就业": {"topic": "升学与就业", "text": "关注保研与实习", "ranks": [8, 16]},
+        }
+        valid = {
+            "summary": "本期校园讨论集中在考试备考互助与升学就业路径咨询，建议相关教学与就业部门加强官方指引。",
+            "details": {
+                "期末复习与考试": "讨论围绕复习资料求助与备考节奏压力展开，建议教务部门核实资料规范并发布清晰答疑渠道。",
+                "升学与就业": "讨论围绕保研条件与实习投递反馈展开，建议就业指导与学院联动说明官方政策口径。",
+            },
+            "trend_assessment": {
+                "comparable": False,
+                "summary": "当前仅有单次可比观测，暂不对各议题讨论热度给出升降变化结论。",
+            },
+            "evidence_refs": {"期末复习与考试": [9, 2], "升学与就业": [16, 8]},
+        }
+        checked = wall.validate_result(valid, fixed, findings)
+        self.assertEqual(checked["evidence_refs"], {"期末复习与考试": [2, 9], "升学与就业": [8, 16]})
+        self.assertFalse(checked["trend_assessment"]["comparable"])
+
+        # Digits in teacher-facing prose or trend summary remain strictly rejected (never stripped).
+        bad_summary = dict(valid, summary="样本共150条，讨论集中在考试复习与升学就业。")
+        with self.assertRaises(ValueError):
+            wall.validate_result(bad_summary, fixed, findings)
+        bad_trend_digit = dict(valid, trend_assessment={"comparable": False, "summary": "仅采集1次，不判断趋势。"})
+        with self.assertRaises(ValueError):
+            wall.validate_result(bad_trend_digit, fixed, findings)
+        # Wrong comparability flag is rejected.
+        bad_comparable = dict(valid, trend_assessment={"comparable": True, "summary": "讨论持续走高。"})
+        with self.assertRaises(ValueError):
+            wall.validate_result(bad_comparable, fixed, findings)
+        # Out-of-scope, missing, or boolean evidence_refs are rejected.
+        for bad_refs in (
+            {"期末复习与考试": [2, 99], "升学与就业": [8]},
+            {"期末复习与考试": [2]},
+            {"期末复习与考试": [True], "升学与就业": [8]},
+            {"期末复习与考试": [], "升学与就业": [8]},
+        ):
+            with self.assertRaises(ValueError):
+                wall.validate_result(dict(valid, evidence_refs=bad_refs), fixed, findings)
+
+    def test_wall_analysis_phase_node_keeps_every_agent_input_under_dify_truncation_limit(self):
+        import json
+        from dify.apps import build_graphs
+        phase_node = next(n for n in build_graphs.wall_analysis_graph()["nodes"] if n["id"] == "phase")
+        scope = {}
+        exec(phase_node["data"]["code"], scope)
+        topics = {f"校园公共议题示例名称{i:02d}": 10 + i for i in range(1, semantic.MAX_TOPICS + 1)}
+        findings = {
+            topic: {"topic": topic, "text": "讨论聚焦校园公共服务与教学安排的实务细节与核实诉求" * 6,
+                    "ranks": list(range(i, i + 20))}
+            for i, topic in enumerate(topics, 1)
+        }
+        fixed = {
+            "scope": wall.SCHOOL, "board": "today", "board_label": wall.BOARDS["today"],
+            "at": "2026-12-14T10:00:00+08:00", "limit": 150, "sample_count": 150,
+            "classified_count": 150, "threshold": 10, "topics": topics, "keywords": [],
+            "points": [{"id": 1, "comparable": True, "counts": topics}],
+        }
+        payload = wall.report_payload(fixed, findings, {topic: 3 for topic in topics})
+        outputs = scope["main"](json.dumps(payload, ensure_ascii=False))
+        self.assertEqual(outputs["phase"], "report")
+        for key, value in outputs.items():
+            self.assertLess(len(value), 2000, f"{key} exceeded Dify 2000-char ref limit: {len(value)}")
+        merged = {}
+        for part in ("evidence_part_1", "evidence_part_2", "evidence_part_3"):
+            merged.update(json.loads(outputs[part]))
+        self.assertEqual(set(merged), set(topics))
+        for topic, entry in merged.items():
+            self.assertLessEqual(len(entry["evidence_ranks"]), 8)
+            self.assertTrue(set(entry["evidence_ranks"]) <= set(findings[topic]["ranks"]))

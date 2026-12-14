@@ -177,14 +177,95 @@ def clean_text(text, maximum):
             and not text.lstrip().startswith(("-", "*", "#", "•")))
 
 
-def validate_result(output, fixed):
+def comparable_snapshot_count(fixed):
+    return sum(1 for point in fixed.get("points", []) if point.get("comparable"))
+
+
+def report_payload(fixed, findings, evidence_batches):
+    """Separate internal metrics, verified evidence findings, and teacher display contract."""
+    comparable_points = [point for point in fixed.get("points", []) if point.get("comparable")]
+    comparable_count = len(comparable_points)
+    topic_order = list(fixed["topics"])
+    topic_trends = {}
+    for topic in topic_order:
+        series = [point["counts"].get(topic) for point in comparable_points
+                  if point.get("counts", {}).get(topic) is not None]
+        if len(series) < 2:
+            topic_trends[topic] = "single_snapshot"
+        elif series[-1] > series[-2]:
+            topic_trends[topic] = "rising"
+        elif series[-1] < series[-2]:
+            topic_trends[topic] = "falling"
+        else:
+            topic_trends[topic] = "steady"
+    return {
+        "phase": "report",
+        "internal_metrics": {
+            "scope": fixed["scope"],
+            "board": fixed["board"],
+            "board_label": fixed["board_label"],
+            "observed_at": fixed["at"],
+            "sample_limit": fixed["limit"],
+            "sample_count": fixed["sample_count"],
+            "classified_count": fixed["classified_count"],
+            "display_threshold": fixed["threshold"],
+            "topic_counts": fixed["topics"],
+            "keywords": fixed.get("keywords", []),
+            "comparable_snapshots": comparable_count,
+            "topic_trends": topic_trends,
+        },
+        "evidence_findings": {
+            topic: {
+                "finding": (findings.get(topic) or {}).get("text", ""),
+                "evidence_ranks": list((findings.get(topic) or {}).get("ranks", []))[:8],
+                "evidence_batches": evidence_batches.get(topic, 0),
+            }
+            for topic in topic_order
+        },
+        "display_contract": {
+            "required_topics": topic_order,
+            "comparable": comparable_count >= 2,
+            "prose_rules": "summary、details、trend_assessment.summary 仅用于教师端定性展示，"
+                           "严禁包含阿拉伯数字、日期时间、样本数、阈值或名次；证据名次只写入 evidence_refs。",
+        },
+    }
+
+
+def validate_result(output, fixed, findings=None):
     if not isinstance(output, dict):
         raise ValueError("态势研判 Agent 输出格式无效")
     details, summary = output.get("details"), output.get("summary")
-    if (not clean_text(summary, 600) or not isinstance(details, dict) or set(details) != set(fixed["topics"])
+    expected_topics = set(fixed["topics"])
+    if (not clean_text(summary, 600) or not isinstance(details, dict) or set(details) != expected_topics
             or not all(clean_text(value, 500) for value in details.values())):
         raise ValueError("态势研判 Agent 输出未通过证据核验")
-    return {"summary": summary.strip(), "details": {key: value.strip() for key, value in details.items()}}
+    trend = output.get("trend_assessment")
+    expected_comparable = comparable_snapshot_count(fixed) >= 2
+    if (not isinstance(trend, dict)
+            or not isinstance(trend.get("comparable"), bool)
+            or trend["comparable"] != expected_comparable
+            or not clean_text(trend.get("summary"), 240)):
+        raise ValueError("态势研判 Agent 趋势判断未通过校验")
+    refs = output.get("evidence_refs")
+    if not isinstance(refs, dict) or set(refs) != expected_topics:
+        raise ValueError("态势研判 Agent 证据引用未覆盖展示议题")
+    validated_refs = {}
+    for topic, cited in refs.items():
+        if (not isinstance(cited, list) or not cited or len(cited) > 8
+                or not all(type(rank) is int and rank >= 1 for rank in cited)):
+            raise ValueError("态势研判 Agent 证据引用格式无效")
+        unique = sorted(set(cited))
+        if findings is not None:
+            allowed = set((findings.get(topic) or {}).get("ranks", []))
+            if not allowed or set(unique) - allowed:
+                raise ValueError("态势研判 Agent 证据引用超出核验范围")
+        validated_refs[topic] = unique
+    return {
+        "summary": summary.strip(),
+        "details": {key: value.strip() for key, value in details.items()},
+        "trend_assessment": {"comparable": trend["comparable"], "summary": trend["summary"].strip()},
+        "evidence_refs": validated_refs,
+    }
 
 
 def catalog(db, row, fixed):
@@ -344,20 +425,21 @@ def semantic_step(db, row, info_key, analysis_key):
                 findings = state.setdefault("findings", {})
                 counts = state.setdefault("evidence_batches", {})
                 topics = {post["topic"] for post in selected}
-                previous = {topic: findings[topic] for topic in sorted(topics) if topic in findings}
-                payload = {"phase": "evidence", "posts": selected,
-                           "display_topics": sorted(topics), "previous": previous}
+                history = semantic.history_reference(findings, topics)
+                payload = {"phase": "evidence", "display_topics": sorted(topics),
+                           "history_reference": history, "current_batch_posts": selected}
                 validated, run = wall_call(payload, analysis_key,
-                    lambda output: list(semantic.findings_from(output, selected, topics, previous)))
+                    lambda output: list(semantic.findings_from(output, selected, topics)))
                 for finding in validated:
                     topic = finding["topic"]
-                    findings[topic] = finding
+                    findings[topic] = semantic.merge_finding(findings.get(topic), finding)
                     counts[topic] = counts.get(topic, 0) + 1
                 state.setdefault("analysis_runs", []).append(run)
         else:
-            payload = {"phase": "report", "facts": fixed, "findings": state.get("findings", {}),
-                       "evidence_batches": state.get("evidence_batches", {})}
-            result, run = wall_call(payload, analysis_key, lambda output: validate_result(output, fixed))
+            findings = state.get("findings", {})
+            payload = report_payload(fixed, findings, state.get("evidence_batches", {}))
+            result, run = wall_call(payload, analysis_key,
+                                    lambda output: validate_result(output, fixed, findings))
             publish_result(db, row, dict(result, run_id=run))
     db.execute("UPDATE campus_wall_observations SET semantic_state=%s,attempts=0,analysis_error=NULL WHERE id=%s",
                (Jsonb(state), row["id"]))

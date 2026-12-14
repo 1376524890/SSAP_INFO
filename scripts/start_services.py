@@ -72,6 +72,18 @@ def local_project(docker, config):
     return directory, project, files[:-1]
 
 
+def split_waitable(topology, names):
+    """Separate services compatible with `docker compose up --wait` from disabled-healthcheck ones."""
+    services = topology.get("services") or {}
+    checked, disabled = [], []
+    for name in names:
+        if (services.get(name, {}).get("healthcheck") or {}).get("disable"):
+            disabled.append(name)
+        else:
+            checked.append(name)
+    return checked, disabled
+
+
 def prepare_runtime(docker, config, note):
     target = local_project(docker, config)
     if not target:
@@ -118,13 +130,29 @@ def prepare_runtime(docker, config, note):
     if rebuild:
         note("runtime", f"{project} 需要更新补丁，正在构建 {revision[:12]}")
         run("build", "agent_backend", "api", capture=False, timeout=1800)
+    def ensure_running(service):
+        ids = run("ps", "-q", service).split()
+        if not ids or not all(
+            command([docker, "inspect", cid, "--format", "{{.State.Status}}"]).strip() == "running"
+            for cid in ids
+        ):
+            raise StartupError(f"{service} 容器未处于运行状态")
+
+    def up(names, *flags, timeout=600):
+        # Docker Compose --wait rejects services whose healthcheck is defined with disable: true.
+        checked, disabled = split_waitable(topology, names)
+        if checked:
+            run("up", "-d", *flags, "--wait", "--wait-timeout", "180", *checked, capture=False, timeout=timeout)
+        if disabled:
+            run("up", "-d", *flags, *disabled, capture=False, timeout=timeout)
+            for service in disabled:
+                ensure_running(service)
+
     # Start dependencies without replacing unrelated services. Apply the patch only to the three owners.
     required = [*PATCHED, "worker_beat", *sorted(services & {"nginx", "plugin_daemon", "sandbox", "web"})]
-    run("up", "-d", "--no-build", "--no-recreate", "--wait", "--wait-timeout", "180",
-        *required, capture=False, timeout=600)
+    up(required, "--no-build", "--no-recreate", timeout=600)
     if rebuild:
-        run("up", "-d", "--no-deps", "--no-build", "--wait", "--wait-timeout", "180",
-            *PATCHED, capture=False, timeout=240)
+        up(PATCHED, "--no-deps", "--no-build", timeout=240)
     for service in PATCHED:
         if not current(service):
             raise StartupError(f"{service} 运行时版本与仓库不一致")
