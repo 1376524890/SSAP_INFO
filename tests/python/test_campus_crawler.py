@@ -91,6 +91,15 @@ class UnmarkedBodies(unittest.TestCase):
         self.assertNotIn(ROOT + 'guide.pdf', links)   # files are not pages
         self.assertNotIn('https://www.cufe.edu.cn/', links)   # nor is anything outside the directory
 
+    def test_short_policy_terms_survive_beside_the_dominant_paragraph(self):
+        long = '申请人须在教务系统填写表单并提交材料，由学院核实申请信息后通知结果。' * 5
+        main = (f'{HEADING}<div class="show"><div><p>{long}</p></div>'
+                '<section><p>交换生除外。</p><p>截止：12月20日。</p></section>'
+                '<div class="sidebar"><p>这是侧栏公告。</p></div></div>')
+        _, title, text, _ = read(main, '学院简介-信息学院')
+        self.assertEqual(title, '学院简介')
+        self.assertEqual(text.splitlines(), [long, '交换生除外。', '截止：12月20日。'])
+
     def test_roles_above_names_are_an_article(self):
         def person(role, name, number):
             return (f'<div class="xrld2"><h3>{role}</h3><div class="xrld3"><ul style="display:flex;">'
