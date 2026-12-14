@@ -888,7 +888,7 @@ STUDENT_RETRIEVAL_CATEGORIES = ("活动", "政策", "办事指引", "就业实�
 # Maximum candidate versions one tool call may submit for authorization.
 MAX_CANDIDATES = 20
 # Maximum characters of body text returned per authorized candidate.
-MAX_EXCERPT = 1500
+MAX_EXCERPT = campus_store.MAX_EXCERPT
 
 
 class AuthorizeRequest(BaseModel):
@@ -1141,9 +1141,10 @@ def material_catalog(request: Request, user=Depends(teacher)):
             WHERE (s.department='' OR s.department=%(department)s)
               AND (v.department='' OR v.department=%(department)s)
               AND %(role)s=ANY(v.audience_roles) AND (v.position='' OR v.position=%(position)s)
-              AND (%(insights)s OR (d.id IS NULL AND NOT EXISTS (
+              AND (%(insights)s OR (v.wall_observation_id IS NULL AND d.id IS NULL AND NOT EXISTS (
                    SELECT 1 FROM campus_wall_observations w WHERE w.catalog_id=v.id)))
-            ORDER BY v.id DESC LIMIT 100
+            AND (v.wall_observation_id IS NULL OR v.state='published')
+            ORDER BY v.wall_observation_id IS NOT NULL, v.id DESC LIMIT 100
         """, dict(scope, today=campus_store.today())).fetchall()
         return [dict(zip(("id","document","version","title","category","effective_on","expires_on","source",
                           "owner","department","roles","state","index","ticket_id","data_version","period",

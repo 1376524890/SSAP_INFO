@@ -64,7 +64,10 @@ test('教师顶栏在页面滚动后仍固定于视口顶部', async ({page}) =>
   await signIn(page)
   const banner = page.getByRole('banner')
   await expect(banner).toBeVisible()
-  await expect(page.getByRole('region', {name:'校园墙热点'})).toBeVisible()
+  await expect(page.getByRole('link', {name:'今日榜', exact:true})).toHaveAttribute('aria-current', 'true')
+  await page.getByRole('link', {name:'本周榜', exact:true}).click()
+  await expect(banner.getByRole('link', {name:'校园议题观察'})).toHaveAttribute('href', /board=week/)
+  await page.setViewportSize({width:1100, height:240})
   await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0)
   expect((await banner.boundingBox()).y).toBe(0)
@@ -120,6 +123,14 @@ test('新版采集上报进入教师看板，重复提交保持幂等', async ({
     expect(payload.data.summary.length).toBeGreaterThan(3)
     expect(payload.data.notice).toContain('采集 13 条')
     expect(payload.data.notice).toContain('其中 12 条可用于议题识别')
+    await page.getByRole('link', {name:'议题看板', exact:true}).click()
+    await expect(page.locator('.staff-dashboard')).toContainText('快照 ' + payload.data.resultId)
+    for (const topic of payload.data.composition) {
+      const row = page.locator('.topic-rank tbody tr').filter({hasText:topic.label})
+      await expect(row.locator('td').first()).toHaveText(String(topic.count))
+      await row.getByRole('button').click()
+      await expect(page.locator('.focus-work')).toContainText(payload.data.analysisByTopic[topic.label])
+    }
   } else {
     await expect(page.getByRole('heading', {name:'分析服务尚未配置'})).toBeVisible()
     const payload = await (await page.request.get(base + '/api/staff/campus-wall/dashboard')).json()

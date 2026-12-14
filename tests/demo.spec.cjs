@@ -265,7 +265,7 @@ test('学生问答等待回复时保留下一问草稿，失败时可重试', as
   await expect(composer).toHaveValue('')
 })
 
-test('真实问答事件按同意入库、去重，教师在看板和 Agent 查看同一统计', async ({page, browser}) => {
+test('真实问答事件按同意入库、去重，教师在周报和 Agent 查看同一统计', async ({page, browser}) => {
   test.skip(!liveDify, '需要真实 Dify 问答服务')
   await login(page, 'student01')
   const request = page.request
@@ -275,21 +275,15 @@ test('真实问答事件按同意入库、去重，教师在看板和 Agent 查�
   const last = randomUUID()
   const teacher = await browser.newPage({viewport: {width: 1280, height: 800}})
   await login(teacher, 'teacher01')
-  await expect(teacher.getByText('本周暂无达到展示门槛的议题')).toBeVisible()
+  const currentWeek = async () => (await (await teacher.request.get(base + '/api/staff/insights')).json()).reports[0]
+  expect((await currentWeek()).topics.some(t => t.topic === '实习证明')).toBe(false)
   expect((await submit(last)).ok()).toBeTruthy()
   expect((await submit(last)).ok()).toBeTruthy()
-  await teacher.reload()
-  await expect(teacher.getByRole('heading', {name: '本周议题分布'})).toBeVisible()
-  await expect(teacher.locator('.topic-rank tbody')).toContainText('10')
-  await expect(teacher.locator('.trend-periods')).toHaveCount(0)
-  await teacher.getByRole('combobox', {name: '选择观察议题'}).selectOption('实习证明')
-  const askTopic = teacher.getByRole('link', {name: '向教师助手提问', exact: true})
-  const askPath = await askTopic.getAttribute('href')
-  expect(new URL(askPath, base).searchParams.get('q')).toContain('实习证明')
-  await teacher.getByRole('link', {name: '查看议题简报', exact: true}).click()
-  await expect(teacher.getByRole('heading', {name: '专题研判详情'})).toBeVisible()
-  await expect(teacher.getByText('共 10 个事件。', {exact: false})).toBeVisible()
-  await expect(teacher.getByRole('cell', {name: '自愿纳入的问答'})).toBeVisible()
+  const internship = (await currentWeek()).topics.find(t => t.topic === '实习证明')
+  expect(internship.count).toBe(10)
+  expect(internship.sources).toContainEqual({name:'自愿纳入的问答', count:10})
+  await teacher.goto(base + '/staff/reports')
+  await expect(teacher.locator('.report-brief')).toContainText('实习证明')
   await teacher.getByRole('navigation').getByRole('link', {name: '教师问答'}).click()
   await ask(teacher, '本院实习证明议题有多少事件？')
   await expect(teacher.getByText('实习证明：10 个事件。', {exact: false})).toBeVisible()

@@ -40,7 +40,7 @@ def check_retrieval(db, knowledge):
     return "已通过授权资料检索及版本核对"
 
 
-def observations(db):
+def observations(db, dataset=None):
     summary = {}
     for board in wall.BOARDS:
         row = db.execute("""
@@ -56,13 +56,30 @@ def observations(db):
         state = ("模拟结果" if run == "simulated-local" else "已有研判" if run else
                  "研判暂停" if failed else "索引超时" if timed_out else "暂无研判编号")
         summary[board] = f"{observed.astimezone(wall.CLOCK).isoformat()}，{status}，有效 {count} 条，{state}"
+        if dataset:
+            progress = db.execute("""
+                WITH latest AS (
+                    SELECT id,details_created_at FROM campus_wall_observations
+                    WHERE scope=%s AND board=%s AND result IS NOT NULL
+                    ORDER BY observed_at DESC,id DESC LIMIT 1
+                )
+                SELECT w.id,w.details_created_at,count(v.id),count(i.version_id) FILTER (WHERE i.ready)
+                FROM latest w LEFT JOIN campus_versions v ON v.wall_observation_id=w.id AND v.state='published'
+                LEFT JOIN campus_dify_index i ON i.version_id=v.id AND i.dataset_id=%s
+                GROUP BY w.id,w.details_created_at
+            """, (wall.SCHOOL, board, dataset)).fetchone()
+            if progress:
+                snapshot, created, total, ready = progress
+                detail = f"明细索引就绪 {ready}/{total} 份" if created else "尚未生成明细"
+                summary[board] += f"，已发布快照 {snapshot}，{detail}"
     return summary
 
 
 if __name__ == "__main__":
     with connect() as db:
         db.execute("SET TRANSACTION READ ONLY")
-        result = observations(db)
+        config = wall.configuration()
+        result = observations(db, config[2] if config else None)
         result["retrieval"] = check_retrieval(db, campus_dify.configuration())
         result["intake"] = "已配置接收凭据" if os.getenv("CAMPUS_WALL_TOKENS") else "未配置接收凭据"
         print(json.dumps(result, ensure_ascii=False))

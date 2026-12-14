@@ -462,3 +462,9 @@ ALTER TABLE conversation_turns ADD COLUMN IF NOT EXISTS attachment_ids uuid[] NO
 ALTER TABLE campus_analysis_results ADD COLUMN IF NOT EXISTS tool_context_hash text;
 CREATE INDEX IF NOT EXISTS campus_analysis_tool_context ON campus_analysis_results(tool_context_hash)
     WHERE tool_context_hash IS NOT NULL;
+
+-- A snapshot owns many teacher-only detail volumes, independent of the summary index.
+ALTER TABLE campus_versions ADD COLUMN IF NOT EXISTS wall_observation_id bigint REFERENCES campus_wall_observations(id);
+CREATE INDEX IF NOT EXISTS campus_wall_detail_owner ON campus_versions(wall_observation_id)
+    WHERE wall_observation_id IS NOT NULL;
+ALTER TABLE campus_wall_observations ADD COLUMN IF NOT EXISTS details_created_at timestamptz;

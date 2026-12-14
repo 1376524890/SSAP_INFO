@@ -197,6 +197,31 @@ class WallPipelineTests(unittest.TestCase):
             fixed = wall.facts(db, row)
             self.assertEqual(fixed["sample_count"], len(entries))
             self.assertEqual(fixed["classified_count"], semantic.MIN_EVENTS - 1)
+            # Use the no-visible-topic publication path and the real upgrade worker.
+            row["semantic_state"]["taxonomy"] = {topic: topic}
+            wall.semantic_step(db, row, "", "")
+            self.assertTrue(wall.create_latest_details(db))
+            self.assertFalse(wall.create_latest_details(db))
+            records = db.execute("""
+                SELECT id,body FROM campus_versions WHERE wall_observation_id=%s ORDER BY id
+            """, (row["id"],)).fetchall()
+            ids = [item[0] for item in records]
+            self.assertTrue(ids)
+            self.assertTrue(all(len(body) <= campus_store.MAX_EXCERPT for _, body in records))
+            bodies = "\n".join(body for _, body in records)
+            self.assertIn("围观5879 点赞未知", bodies)
+            self.assertIn("续文", bodies)
+            self.assertNotIn("排名 6 ·", bodies)
+            self.assertIn("排名 5 ·", bodies)
+            self.assertEqual(bodies.count("正文："), len(classified))
+            scope = dict(role="teacher", department="信息学院", position="", insights=True)
+            self.assertEqual(campus_store.allowed_ids(db, scope, ids), set(ids))
+            for denied in [dict(scope, role="student"), dict(scope, insights=False)]:
+                self.assertFalse(campus_store.authorized_candidates(db, denied, ids))
+                self.assertFalse(campus_store.materials(db, denied, version_ids=ids))
+            self.assertEqual(wall.dashboard(db, wall.SCHOOL, "week", "")["data"]["composition"], [])
+            import campus_start_checks
+            self.assertIn(f"明细索引就绪 0/{len(ids)} 份", campus_start_checks.observations(db, uuid4())["week"])
             self.assertEqual(fixed["topics"], {})
             with self.assertRaises(ValueError):
                 semantic.tags_from({"posts": [*tags, dict(tags[0], rank=1)]}, classified)
@@ -413,6 +438,8 @@ class WallPipelineTests(unittest.TestCase):
             self.assertTrue(by_run[str(obs_d2.run_id)]["comparable"])
             self.assertTrue(by_run[str(obs_now.run_id)]["comparable"])
 
+            wall.details.publish(db, load_row(obs_d2.run_id), wall.BOARDS["today"])
+            wall.details.publish(db, load_row(obs_week.run_id), wall.BOARDS["week"])
             # Publishing latest today catalog retires day1 & day2 catalogs while keeping latest today & week published.
             cur_cat = wall.catalog(db, cur_row, cur_fixed)
             d1_cat = load_row(obs_d1.run_id)["catalog_id"]
@@ -421,6 +448,15 @@ class WallPipelineTests(unittest.TestCase):
                        (Jsonb(cur_row["semantic_state"]), cur_cat, cur_row["id"]))
             wall.publish_result(db, cur_row, {"summary": "今日总览", "details": {"图书馆开放": "今日详情"}, "run_id": "real-now"})
 
+            info = {"facts": cur_fixed, "information": {"topics": list(cur_fixed["topics"])}}
+            db.execute("UPDATE campus_wall_observations SET info=%s WHERE id=%s", (Jsonb(info), cur_row["id"]))
+            data = wall.dashboard(db, wall.SCHOOL, "today", "")["data"]
+            self.assertEqual(data["analysisByTopic"][data["detail"]["topicId"]], data["detail"]["analysis"])
+            self.assertEqual(data["composition"][0]["count"], data["trend"][0]["values"][-1])
+            self.assertEqual(data["previousCounts"]["图书馆开放"], semantic.MIN_EVENTS)
+            self.assertTrue(wall.create_latest_details(db))
+            bodies = db.execute("SELECT body FROM campus_versions WHERE wall_observation_id=%s", (cur_row["id"],))
+            self.assertIn("议题研判：今日详情", "\n".join(body for body, in bodies))
             states = dict(db.execute(
                 "SELECT id,state FROM campus_versions WHERE id = ANY(%s)",
                 ([d1_cat, d2_cat, cur_cat, week_cat],),
@@ -429,10 +465,21 @@ class WallPipelineTests(unittest.TestCase):
             self.assertEqual(states[d2_cat], "superseded")
             self.assertEqual(states[cur_cat], "published")
             self.assertEqual(states[week_cat], "published")
+            owners = db.execute("""
+                SELECT DISTINCT wall_observation_id,state FROM campus_versions WHERE wall_observation_id=ANY(%s)
+            """, ([load_row(obs_d2.run_id)["id"], week_row["id"]],)).fetchall()
+            self.assertEqual(dict(owners), {load_row(obs_d2.run_id)["id"]: "superseded", week_row["id"]: "published"})
             db.rollback()
 
 
 class WallWorkflowTests(unittest.TestCase):
+    def test_sensitive_fields_are_removed_before_indexing(self):
+        for text in ("微信：abc_12345", "手机号 138 1234 5678", "邮箱 someone@example.edu.cn",
+                     "学号：２０２６１２３４", "宿舍12号楼301室"):
+            self.assertIn("（已脱敏）", wall.details.clean(text))
+        self.assertEqual(wall.details.clean("报销系统报错 503"), "报销系统报错 503")
+
+
     def test_recorded_failures_are_classified_without_returning_provider_text(self):
         for message, category in (("503 Service is too busy", "busy"),
                                   ("request_limit of 500", "limit"),

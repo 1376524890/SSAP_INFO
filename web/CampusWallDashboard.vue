@@ -2,8 +2,9 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { api } from './api'
 import WallChart from './WallChart.vue'
-import type { WallPeriod, WallResult } from './campus-wall-types'
+import { statuses, type LiveResponse, type WallPeriod } from './campus-wall-types'
 
+const emit = defineEmits<{board: [period: WallPeriod]}>()
 const props = defineProps<{authorized: boolean}>()
 const view = ref<'overview' | 'detail'>('overview')
 const period = ref<WallPeriod>(new URLSearchParams(location.search).get('board') === 'week' ? 'week' : 'today')
@@ -20,19 +21,6 @@ function showEvidence() {
   evidence.value?.scrollIntoView({block: 'nearest'})
 }
 
-type LiveResult = WallResult & {resultId: number; updatedAt: string; observedAt?: string; sourceRunId: string; catalogId: number | null; method?: 'semantic' | 'legacy'}
-type LiveResponse = {
-  status: string
-  latestObservation: {observed_at: string; status: string; run_id: string} | null
-  analysisRetry?: {runId: string; phase: string; reason: string; attempts: number; nextAttempt: string | null}
-  indexWait: {runId: string; deadline: string | null} | null
-  data: LiveResult | null
-}
-const statuses: Record<string, string> = {
-  missing: '尚未收到榜单数据', partial: '本次采集不完整', failed: '本次采集失败',
-  empty: '本次榜单为空', needs_collection: '等待采集包含正文的榜单', unconfigured: '分析服务尚未配置', analyzing: '正在整理或研判',
-  indexing: '等待知识库索引', index_timeout: '知识库索引超时', analysis_failed: '研判失败', published: '已发布',
-}
 const live = ref<LiveResponse>()
 const busy = ref(false)
 const loadError = ref('')
@@ -120,6 +108,7 @@ function changePeriod(value: WallPeriod) {
   const url = new URL(location.href)
   url.searchParams.set('board', value)
   history.replaceState(history.state, '', url)
+  emit('board', value)
   resetFocus()
 }
 function selectTopic(value: string, openDetail = false) {

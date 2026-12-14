@@ -19,6 +19,7 @@ import campus_dify
 import campus_intake
 import campus_operations
 import campus_store
+import campus_wall_details as details
 import campus_wall_semantics as semantic
 from campus_insights import MIN_EVENTS
 from identity import connect
@@ -317,16 +318,16 @@ def catalog(db, row, fixed):
     topics = []
     for topic, count in fixed["topics"].items():
         keywords = [word["label"] for word in fixed["keywords"] if word["topic"] == topic]
-        topics.append(f"- {topic}：{count} 条" + (f"。关键词：{'、'.join(keywords)}" if keywords else ""))
+        topics.append(f"- {details.clean(topic)}：{count} 条" + (f"。关键词：{'、'.join(map(details.clean, keywords))}" if keywords else ""))
     body = "\n".join([
         f"授权范围：{row['scope']}。榜单：{fixed['board_label']}。观测时间：{fixed['at']}。",
         f"快照：{row['id']}。采集 {fixed['sample_count']} 条，可用于议题识别 {fixed['classified_count']} 条。",
-        "议题以去重上榜帖子计数，低于展示门槛的议题不公开。",
+        "匿名校园墙未经核实内容，仅作内部参考、不得用于识别个体。目录仅列达到展示门槛的议题。",
         *topics, "来源依据与研判见教师工作台的校园议题观察。",
     ])
     material = campus_operations.Material(document=doc, source=source, version="1",
         title=f"{fixed['board_label']} · 议题整理 {row['id']}", category="工作资料",
-        keywords=["校园议题", fixed["board_label"], *fixed["topics"]], publisher="学校学工",
+        keywords=["校园议题", fixed["board_label"], *map(details.clean, fixed["topics"])], publisher="学校学工",
         audience="授权教师", audience_roles=["teacher"], department=department, body=body,
         effective_on=min(campus_store.today(), row["observed_at"].astimezone(CLOCK).date()),
         expires_on=campus_store.today() + timedelta(days=30))
@@ -413,18 +414,15 @@ def tag_posts(db, scope, batch, raw_entries, info_key, state):
 
 def retire_stale_catalogs(db, scope, board):
     """Keep only the newest published observation's catalog active in campus_versions and Dify KB."""
-    token = sha256(scope.encode()).hexdigest()[:24]
-    prefix = f"wall-{token}-{board}-%"
-    latest = db.execute("""
-        SELECT catalog_id FROM campus_wall_observations
-        WHERE scope=%s AND board=%s AND result IS NOT NULL AND catalog_id IS NOT NULL
-        ORDER BY observed_at DESC,id DESC LIMIT 1
-    """, (scope, board)).fetchone()
-    keep = latest[0] if latest else None
     stale = [item[0] for item in db.execute("""
-        SELECT id FROM campus_versions
-        WHERE document LIKE %s AND state='published' AND id IS DISTINCT FROM %s
-    """, (prefix, keep)).fetchall()]
+        WITH published AS (
+            SELECT id,catalog_id,row_number() OVER (ORDER BY observed_at DESC,id DESC) AS position
+            FROM campus_wall_observations WHERE scope=%s AND board=%s AND result IS NOT NULL
+        )
+        SELECT v.id FROM campus_versions v JOIN published w
+          ON v.id=w.catalog_id OR v.wall_observation_id=w.id
+        WHERE w.position>1 AND v.state='published'
+    """, (scope, board)).fetchall()]
     if not stale:
         return 0
     db.execute("UPDATE campus_versions SET state='superseded' WHERE id = ANY(%s)", (stale,))
@@ -597,11 +595,34 @@ def retry_analysis(db, scope, board, run_id):
     return {"runId": run_id}
 
 
+def create_latest_details(db):
+    """Run under the existing worker lock, also covering snapshots published before upgrade."""
+    with db.cursor(row_factory=dict_row) as cur:
+        row = cur.execute("""
+            WITH latest AS (
+                SELECT DISTINCT ON (scope,board) id FROM campus_wall_observations
+                WHERE result IS NOT NULL ORDER BY scope,board,observed_at DESC,id DESC
+            )
+            SELECT w.* FROM latest JOIN campus_wall_observations w USING(id)
+            WHERE w.details_created_at IS NULL AND w.raw_entries IS NOT NULL
+              AND w.info->'facts' ? 'classified_count' AND w.semantic_state ? 'tags'
+              AND w.result->>'run_id' IS DISTINCT FROM 'simulated-local'
+            ORDER BY w.id LIMIT 1 FOR UPDATE OF w
+        """).fetchone()
+    if not row:
+        return False
+    details.publish(db, row, BOARDS[row["board"]])
+    retire_stale_catalogs(db, row["scope"], row["board"])
+    return True
+
+
 def process_one(info_key, analysis_key, dataset):
     # Session advisory lock keeps duplicate workers from publishing the same result.
     with connect() as db:
         if not db.execute("SELECT pg_try_advisory_lock(861913, 21)").fetchone()[0]:
             return False
+        if create_latest_details(db):
+            return True
         row = next_semantic_observation(db, dataset)
         if not row:
             return False
@@ -711,7 +732,13 @@ def dashboard(db, scope, board, topic):
     notice = f"采集 {fixed['sample_count']} 条，采集上限 {fixed['limit']} 条。"
     if "classified_count" in fixed:
         notice += f" 其中 {fixed['classified_count']} 条可用于议题识别。"
+    prior = next((point for point in reversed(points) if point["id"] != published["id"]
+                  and point["comparable"]), None)
     response["data"] = {
+        "threshold": fixed.get("threshold", MIN_EVENTS),
+        "previousAt": prior["at"] if prior else None,
+        "analysisByTopic": {name: paragraphs["details"].get(name, "") for name in order},
+        "previousCounts": {name: prior["counts"].get(name) if prior else None for name in order},
         "scope": scope, "notice": notice,
         "boards": [{"id": key, "label": label} for key, label in BOARDS.items()],
         "topics": [{"id": name, "label": name} for name in order], "labels": labels,
