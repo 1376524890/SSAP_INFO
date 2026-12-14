@@ -252,6 +252,10 @@ class WallPipelineTests(unittest.TestCase):
                 SELECT result,catalog_id,semantic_state,info FROM campus_wall_observations WHERE id=%s
             """, (row["id"],)).fetchone()
             result, catalog, state, info = response
+            periods = wall.dashboard(db, wall.SCHOOL, "week", "")["periods"]
+            self.assertEqual(len(periods), 4)
+            self.assertEqual(periods[-1]["start"], (now.date() - timedelta(days=now.weekday())).isoformat())
+            self.assertEqual(periods[-1]["data"]["resultId"], row["id"])
             self.assertEqual(result, wall.NO_VISIBLE_TOPICS)
             self.assertIsNone(catalog)
             self.assertNotIn("information_runs", state)
@@ -450,7 +454,15 @@ class WallPipelineTests(unittest.TestCase):
 
             info = {"facts": cur_fixed, "information": {"topics": list(cur_fixed["topics"])}}
             db.execute("UPDATE campus_wall_observations SET info=%s WHERE id=%s", (Jsonb(info), cur_row["id"]))
-            data = wall.dashboard(db, wall.SCHOOL, "today", "")["data"]
+            dashboard = wall.dashboard(db, wall.SCHOOL, "today", "")
+            data = dashboard["data"]
+            self.assertEqual(len(dashboard["periods"]), 5)
+            self.assertEqual(dashboard["periods"][-1]["data"], data)
+            self.assertEqual(dashboard["periods"][-1]["start"], now.date().isoformat())
+            self.assertEqual(data["summary"], "今日总览")
+            self.assertEqual(data["analysisByTopic"]["图书馆开放"], "今日详情")
+            self.assertEqual(db.execute("SELECT category FROM campus_versions WHERE id=%s",
+                                        (cur_cat,)).fetchone()[0], "校园热点")
             self.assertEqual(data["analysisByTopic"][data["detail"]["topicId"]], data["detail"]["analysis"])
             self.assertEqual(data["composition"][0]["count"], data["trend"][0]["values"][-1])
             self.assertEqual(data["previousCounts"]["图书馆开放"], semantic.MIN_EVENTS)

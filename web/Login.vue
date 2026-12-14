@@ -37,7 +37,7 @@ async function submit() {
   <div class="sign-in">
     <header class="brand">
       <span class="brand-mark"><Icon name="topics" /></span>
-      <span>智汇学工</span>
+      <span>智慧学工</span>
     </header>
     <div class="sign-in-grid">
       <section class="brand-panel" aria-labelledby="brand-title">

@@ -1,6 +1,6 @@
 app:
-  name: 智汇学工-定期态势研判
-  description: 智汇学工-定期态势研判（Agent 调度联调）
+  name: 智慧学工-定期态势研判
+  description: 智慧学工-定期态势研判（Agent 调度联调）
   mode: workflow
   icon: 📈
   icon_background: '#DCFCE7'
@@ -26,7 +26,7 @@ site:
   input_placeholder: null
   privacy_policy: null
   show_workflow_steps: true
-  title: 智汇学工-定期态势研判
+  title: 智慧学工-定期态势研判
   use_icon_as_answer_icon: false
 version: 0.7.0
 workflow:

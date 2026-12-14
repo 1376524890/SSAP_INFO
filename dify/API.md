@@ -7,8 +7,8 @@
 | 环境变量 | 必填 | 说明 |
 | --- | --- | --- |
 | `DIFY_CHAT_BASE_URL` | 是 | 以 `/v1` 结尾的 Dify Service API 地址，如 `http://dify-api:5001/v1` |
-| `DIFY_STUDENT_CHAT_KEY` | 学生端必填 | 应用 `智汇学工-学生统一问答` 的 API Key |
-| `DIFY_TEACHER_CHAT_KEY` | 教师端必填 | 应用 `智汇学工-教师工作助手` 的 API Key |
+| `DIFY_STUDENT_CHAT_KEY` | 学生端必填 | 应用 `智慧学工-学生统一问答` 的 API Key |
+| `DIFY_TEACHER_CHAT_KEY` | 教师端必填 | 应用 `智慧学工-教师工作助手` 的 API Key |
 | `DIFY_STUDENT_CHAT_APP_ID` | 否 | 逻辑应用标识，换 Key 时保持不变；默认 `default` |
 | `DIFY_TEACHER_CHAT_APP_ID` | 否 | 同上 |
 | `DIFY_INSIGHTS_TOKENS` | 否 | Dify 调平台统计接口的凭据，格式 `token:院系,token2:院系2` |
@@ -66,7 +66,7 @@ start → Question Classifier（唯一分类，8 类）
   ├ activity / policy / service / career → 各自 Knowledge Retrieval → 合并 → LLM → 解析 ─┐
   ├ other → 通用检索（四库）→ 同一条 LLM 链                                            │
   ├ mixed → Parameter Extractor（只拆 sub_questions，不输出 intent）→ Agent 节点 v2    │
-  │          （绑定 roster Agent「智汇学工-学生复杂问题 Agent」）→ 归一化 ─────────────────┤
+  │          （绑定 roster Agent「智慧学工-学生复杂问题 Agent」）→ 归一化 ─────────────────┤
   ├ clarify → 固定答复（不检索、不调模型）                                              │
   └ personal → 固定答复（不检索、不调模型）                                             │
                                                               合并 → 最终答复 → Answer（envelope）
@@ -101,7 +101,7 @@ Answer 节点的 `answer` 必须是 `final.envelope`（上面的 JSON），这�
 
 ### 学生资料检索工具（Workflow Tool）
 
-`智汇学工-学生资料检索工具`（Workflow `cdf30c8d-8ceb-4869-aa90-283fcf2b4f3a`，已发布并发布为工具 `student_material_retrieval`）只被 Agent 调用：
+`智慧学工-学生资料检索工具`（Workflow `cdf30c8d-8ceb-4869-aa90-283fcf2b4f3a`，已发布并发布为工具 `student_material_retrieval`）只被 Agent 调用：
 
 | 输入 | 说明 |
 | --- | --- |
@@ -116,13 +116,13 @@ Answer 节点的 `answer` 必须是 `final.envelope`（上面的 JSON），这�
 
 | 应用 | 模式 | ID |
 | --- | --- | --- |
-| 智汇学工-学生统一问答 | advanced-chat | `7fd21722-0c59-4523-ae47-f45584edf9f4` |
-| 智汇学工-学生资料检索工具 | workflow + workflow tool | `cdf30c8d-8ceb-4869-aa90-283fcf2b4f3a` |
-| 智汇学工-学生复杂问题 Agent | agent (roster) | `01a2500b-add2-7320-9bfe-58d35dd69973`（API/Site 关闭） |
-| 智汇学工-教师工作助手 | advanced-chat | `6c0acf4e-d20c-4ba4-a2a4-da87fbee0ce7` |
-| 智汇学工-定期态势研判 | workflow | `df1653ab-d93e-40c7-8ea7-aa14e59501e0` |
-| 智汇学工-资料入库审核 | workflow | `6f31a960-f012-4d69-a7b0-73fbdf275bf2` |
-| 智汇学工-校园信息 Agent | agent (roster) | `01a24fc3-7fb5-7179-b8bc-92bb3e175fd0`（API/Site 关闭） |
+| 智慧学工-学生统一问答 | advanced-chat | `7fd21722-0c59-4523-ae47-f45584edf9f4` |
+| 智慧学工-学生资料检索工具 | workflow + workflow tool | `cdf30c8d-8ceb-4869-aa90-283fcf2b4f3a` |
+| 智慧学工-学生复杂问题 Agent | agent (roster) | `01a2500b-add2-7320-9bfe-58d35dd69973`（API/Site 关闭） |
+| 智慧学工-教师工作助手 | advanced-chat | `6c0acf4e-d20c-4ba4-a2a4-da87fbee0ce7` |
+| 智慧学工-定期态势研判 | workflow | `df1653ab-d93e-40c7-8ea7-aa14e59501e0` |
+| 智慧学工-资料入库审核 | workflow | `6f31a960-f012-4d69-a7b0-73fbdf275bf2` |
+| 智慧学工-校园信息 Agent | agent (roster) | `01a24fc3-7fb5-7179-b8bc-92bb3e175fd0`（API/Site 关闭） |
 
 ## 二、Dify → 平台：只读统计接口
 

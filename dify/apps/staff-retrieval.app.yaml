@@ -1,6 +1,6 @@
 app:
-  name: 智汇学工-教师资料检索工具
-  description: 智汇学工-教师资料检索工具（Agent 调度联调）
+  name: 智慧学工-教师资料检索工具
+  description: 智慧学工-教师资料检索工具（Agent 调度联调）
   mode: workflow
   icon: 🔎
   icon_background: '#ECFDF5'
@@ -26,7 +26,7 @@ site:
   input_placeholder: null
   privacy_policy: null
   show_workflow_steps: true
-  title: 智汇学工-教师资料检索工具
+  title: 智慧学工-教师资料检索工具
   use_icon_as_answer_icon: false
 version: 0.7.0
 workflow:
@@ -88,7 +88,10 @@ workflow:
           options:
           - policy
           - staff
-          description: 知识类别（仅作提示，不限制检索范围）
+          - affairs
+          - records
+          - campus
+          description: 知识类别（学生端仅作提示，教师端指定知识库）
         - variable: request_context_id
           label: request_context_id
           type: text-input
@@ -234,6 +237,57 @@ workflow:
             - role
             comparison_operator: is
             value: teacher
+        - case_id: affairs
+          logical_operator: and
+          conditions:
+          - id: c_affairs
+            varType: string
+            variable_selector:
+            - start
+            - category
+            comparison_operator: is
+            value: affairs
+          - id: auth_affairs
+            varType: string
+            variable_selector:
+            - scope
+            - role
+            comparison_operator: is
+            value: teacher
+        - case_id: records
+          logical_operator: and
+          conditions:
+          - id: c_records
+            varType: string
+            variable_selector:
+            - start
+            - category
+            comparison_operator: is
+            value: records
+          - id: auth_records
+            varType: string
+            variable_selector:
+            - scope
+            - role
+            comparison_operator: is
+            value: teacher
+        - case_id: campus
+          logical_operator: and
+          conditions:
+          - id: c_campus
+            varType: string
+            variable_selector:
+            - start
+            - category
+            comparison_operator: is
+            value: campus
+          - id: auth_campus
+            varType: string
+            variable_selector:
+            - scope
+            - role
+            comparison_operator: is
+            value: teacher
         isInIteration: false
         isInLoop: false
     - id: kr_policy
@@ -251,14 +305,14 @@ workflow:
       selected: false
       data:
         type: knowledge-retrieval
-        title: 检索政策知识库
+        title: 检索新闻政策知识库
         desc: ''
         selected: false
         query_variable_selector:
         - start
         - query
         dataset_ids:
-        - dataset:policy
+        - dataset:news
         retrieval_mode: multiple
         multiple_retrieval_config:
           top_k: 8
@@ -273,92 +327,47 @@ workflow:
         metadata_model_config: null
         metadata_filtering_conditions:
           logical_operator: and
-          conditions: &id002
-          - &id003
-            name: role
-            comparison_operator: is
-            value: '{{#scope.role#}}'
-          - &id004
+          conditions: &id005
+          - &id002
             name: publish_status
             comparison_operator: is
             value: published
-          - &id005
+          - &id003
             name: ssap_effective_day
             comparison_operator: ≤
             value: '{{#scope.campus_day#}}'
-          - &id006
+          - &id004
             name: ssap_expires_day
             comparison_operator: ≥
             value: '{{#scope.campus_day#}}'
           - name: department
             comparison_operator: is
             value: '{{#scope.department#}}'
-          - name: position
-            comparison_operator: is
-            value: '{{#scope.position#}}'
         vision:
           enabled: false
-    - id: kr_staff
+    - id: kr_policy_public
       type: custom
       width: 244
       height: 92
       position:
         x: 1100
-        y: 200
+        y: 190
       positionAbsolute:
         x: 1100
-        y: 200
+        y: 190
       sourcePosition: right
       targetPosition: left
       selected: false
       data:
         type: knowledge-retrieval
-        title: 检索教师工作资料知识库
+        title: 检索全校新闻政策
         desc: ''
         selected: false
         query_variable_selector:
         - start
         - query
         dataset_ids:
-        - dataset:staff
-        retrieval_mode: multiple
-        multiple_retrieval_config:
-          top_k: 8
-          score_threshold: null
-          reranking_enable: true
-          reranking_mode: reranking_model
-          reranking_model: *id001
-          weights: null
-        metadata_filtering_mode: manual
-        metadata_model_config: null
-        metadata_filtering_conditions:
-          logical_operator: and
-          conditions: *id002
-        vision:
-          enabled: false
-    - id: kr_staff_public
-      type: custom
-      width: 244
-      height: 92
-      position:
-        x: 1100
-        y: 360
-      positionAbsolute:
-        x: 1100
-        y: 360
-      sourcePosition: right
-      targetPosition: left
-      selected: false
-      data:
-        type: knowledge-retrieval
-        title: 检索全校教师资料
-        desc: ''
-        selected: false
-        query_variable_selector:
-        - start
-        - query
-        dataset_ids:
-        - dataset:staff
+        - dataset:news
         retrieval_mode: multiple
         multiple_retrieval_config:
           top_k: 8
@@ -372,14 +381,124 @@ workflow:
         metadata_filtering_conditions:
           logical_operator: and
           conditions:
+          - *id002
           - *id003
           - *id004
-          - *id005
-          - *id006
           - name: department
             comparison_operator: is
             value: public
-          - name: position
+        vision:
+          enabled: false
+    - id: merge_policy
+      type: custom
+      width: 244
+      height: 90
+      position:
+        x: 1310
+        y: 115
+      positionAbsolute:
+        x: 1310
+        y: 115
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: code
+        title: 合并教师资料候选
+        desc: ''
+        selected: false
+        code_language: python3
+        code: "def main(scoped: list, public: list) -> dict:\n    merged = []\n    seen = set()\n    for item in [*(scoped or []), *(public or [])]:\n        if not isinstance(item, dict):\n            continue\n        meta = item.get(\"metadata\") or {}\n        doc_meta = meta.get(\"doc_metadata\") if isinstance(meta.get(\"doc_metadata\"), dict) else {}\n        vid = str(doc_meta.get(\"ssap_version_id\") or meta.get(\"ssap_version_id\") or \"\")\n        content = str(item.get(\"content\") or \"\")[:120]\n        key = (vid, content)\n        if key in seen:\n            continue\n        seen.add(key)\n        merged.append(item)\n    merged.sort(key=lambda entry: float((entry.get(\"metadata\") or {}).get(\"score\") or 0.0), reverse=True)\n    return {\"result\": merged}\n"
+        variables:
+        - variable: scoped
+          value_selector:
+          - kr_policy
+          - result
+        - variable: public
+          value_selector:
+          - kr_policy_public
+          - result
+        outputs:
+          result:
+            type: array[object]
+    - id: kr_staff
+      type: custom
+      width: 244
+      height: 92
+      position:
+        x: 1100
+        y: 360
+      positionAbsolute:
+        x: 1100
+        y: 360
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: knowledge-retrieval
+        title: 检索教师工作知识库
+        desc: ''
+        selected: false
+        query_variable_selector:
+        - start
+        - query
+        dataset_ids:
+        - dataset:faculty
+        retrieval_mode: multiple
+        multiple_retrieval_config:
+          top_k: 8
+          score_threshold: null
+          reranking_enable: true
+          reranking_mode: reranking_model
+          reranking_model: *id001
+          weights: null
+        metadata_filtering_mode: manual
+        metadata_model_config: null
+        metadata_filtering_conditions:
+          logical_operator: and
+          conditions: *id005
+        vision:
+          enabled: false
+    - id: kr_staff_public
+      type: custom
+      width: 244
+      height: 92
+      position:
+        x: 1100
+        y: 510
+      positionAbsolute:
+        x: 1100
+        y: 510
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: knowledge-retrieval
+        title: 检索全校教师工作
+        desc: ''
+        selected: false
+        query_variable_selector:
+        - start
+        - query
+        dataset_ids:
+        - dataset:faculty
+        retrieval_mode: multiple
+        multiple_retrieval_config:
+          top_k: 8
+          score_threshold: null
+          reranking_enable: true
+          reranking_mode: reranking_model
+          reranking_model: *id001
+          weights: null
+        metadata_filtering_mode: manual
+        metadata_model_config: null
+        metadata_filtering_conditions:
+          logical_operator: and
+          conditions:
+          - *id002
+          - *id003
+          - *id004
+          - name: department
             comparison_operator: is
             value: public
         vision:
@@ -390,10 +509,10 @@ workflow:
       height: 90
       position:
         x: 1310
-        y: 280
+        y: 435
       positionAbsolute:
         x: 1310
-        y: 280
+        y: 435
       sourcePosition: right
       targetPosition: left
       selected: false
@@ -416,16 +535,358 @@ workflow:
         outputs:
           result:
             type: array[object]
+    - id: kr_affairs
+      type: custom
+      width: 244
+      height: 92
+      position:
+        x: 1100
+        y: 680
+      positionAbsolute:
+        x: 1100
+        y: 680
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: knowledge-retrieval
+        title: 检索学工数据知识库
+        desc: ''
+        selected: false
+        query_variable_selector:
+        - start
+        - query
+        dataset_ids:
+        - dataset:affairs
+        retrieval_mode: multiple
+        multiple_retrieval_config:
+          top_k: 8
+          score_threshold: null
+          reranking_enable: true
+          reranking_mode: reranking_model
+          reranking_model: *id001
+          weights: null
+        metadata_filtering_mode: manual
+        metadata_model_config: null
+        metadata_filtering_conditions:
+          logical_operator: and
+          conditions: *id005
+        vision:
+          enabled: false
+    - id: kr_affairs_public
+      type: custom
+      width: 244
+      height: 92
+      position:
+        x: 1100
+        y: 830
+      positionAbsolute:
+        x: 1100
+        y: 830
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: knowledge-retrieval
+        title: 检索全校学工数据
+        desc: ''
+        selected: false
+        query_variable_selector:
+        - start
+        - query
+        dataset_ids:
+        - dataset:affairs
+        retrieval_mode: multiple
+        multiple_retrieval_config:
+          top_k: 8
+          score_threshold: null
+          reranking_enable: true
+          reranking_mode: reranking_model
+          reranking_model: *id001
+          weights: null
+        metadata_filtering_mode: manual
+        metadata_model_config: null
+        metadata_filtering_conditions:
+          logical_operator: and
+          conditions:
+          - *id002
+          - *id003
+          - *id004
+          - name: department
+            comparison_operator: is
+            value: public
+        vision:
+          enabled: false
+    - id: merge_affairs
+      type: custom
+      width: 244
+      height: 90
+      position:
+        x: 1310
+        y: 755
+      positionAbsolute:
+        x: 1310
+        y: 755
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: code
+        title: 合并教师资料候选
+        desc: ''
+        selected: false
+        code_language: python3
+        code: "def main(scoped: list, public: list) -> dict:\n    merged = []\n    seen = set()\n    for item in [*(scoped or []), *(public or [])]:\n        if not isinstance(item, dict):\n            continue\n        meta = item.get(\"metadata\") or {}\n        doc_meta = meta.get(\"doc_metadata\") if isinstance(meta.get(\"doc_metadata\"), dict) else {}\n        vid = str(doc_meta.get(\"ssap_version_id\") or meta.get(\"ssap_version_id\") or \"\")\n        content = str(item.get(\"content\") or \"\")[:120]\n        key = (vid, content)\n        if key in seen:\n            continue\n        seen.add(key)\n        merged.append(item)\n    merged.sort(key=lambda entry: float((entry.get(\"metadata\") or {}).get(\"score\") or 0.0), reverse=True)\n    return {\"result\": merged}\n"
+        variables:
+        - variable: scoped
+          value_selector:
+          - kr_affairs
+          - result
+        - variable: public
+          value_selector:
+          - kr_affairs_public
+          - result
+        outputs:
+          result:
+            type: array[object]
+    - id: kr_records
+      type: custom
+      width: 244
+      height: 92
+      position:
+        x: 1100
+        y: 1000
+      positionAbsolute:
+        x: 1100
+        y: 1000
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: knowledge-retrieval
+        title: 检索学生信息知识库
+        desc: ''
+        selected: false
+        query_variable_selector:
+        - start
+        - query
+        dataset_ids:
+        - dataset:records
+        retrieval_mode: multiple
+        multiple_retrieval_config:
+          top_k: 8
+          score_threshold: null
+          reranking_enable: true
+          reranking_mode: reranking_model
+          reranking_model: *id001
+          weights: null
+        metadata_filtering_mode: manual
+        metadata_model_config: null
+        metadata_filtering_conditions:
+          logical_operator: and
+          conditions: *id005
+        vision:
+          enabled: false
+    - id: kr_records_public
+      type: custom
+      width: 244
+      height: 92
+      position:
+        x: 1100
+        y: 1150
+      positionAbsolute:
+        x: 1100
+        y: 1150
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: knowledge-retrieval
+        title: 检索全校学生信息
+        desc: ''
+        selected: false
+        query_variable_selector:
+        - start
+        - query
+        dataset_ids:
+        - dataset:records
+        retrieval_mode: multiple
+        multiple_retrieval_config:
+          top_k: 8
+          score_threshold: null
+          reranking_enable: true
+          reranking_mode: reranking_model
+          reranking_model: *id001
+          weights: null
+        metadata_filtering_mode: manual
+        metadata_model_config: null
+        metadata_filtering_conditions:
+          logical_operator: and
+          conditions:
+          - *id002
+          - *id003
+          - *id004
+          - name: department
+            comparison_operator: is
+            value: public
+        vision:
+          enabled: false
+    - id: merge_records
+      type: custom
+      width: 244
+      height: 90
+      position:
+        x: 1310
+        y: 1075
+      positionAbsolute:
+        x: 1310
+        y: 1075
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: code
+        title: 合并教师资料候选
+        desc: ''
+        selected: false
+        code_language: python3
+        code: "def main(scoped: list, public: list) -> dict:\n    merged = []\n    seen = set()\n    for item in [*(scoped or []), *(public or [])]:\n        if not isinstance(item, dict):\n            continue\n        meta = item.get(\"metadata\") or {}\n        doc_meta = meta.get(\"doc_metadata\") if isinstance(meta.get(\"doc_metadata\"), dict) else {}\n        vid = str(doc_meta.get(\"ssap_version_id\") or meta.get(\"ssap_version_id\") or \"\")\n        content = str(item.get(\"content\") or \"\")[:120]\n        key = (vid, content)\n        if key in seen:\n            continue\n        seen.add(key)\n        merged.append(item)\n    merged.sort(key=lambda entry: float((entry.get(\"metadata\") or {}).get(\"score\") or 0.0), reverse=True)\n    return {\"result\": merged}\n"
+        variables:
+        - variable: scoped
+          value_selector:
+          - kr_records
+          - result
+        - variable: public
+          value_selector:
+          - kr_records_public
+          - result
+        outputs:
+          result:
+            type: array[object]
+    - id: kr_campus
+      type: custom
+      width: 244
+      height: 92
+      position:
+        x: 1100
+        y: 1320
+      positionAbsolute:
+        x: 1100
+        y: 1320
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: knowledge-retrieval
+        title: 检索校园热点知识库
+        desc: ''
+        selected: false
+        query_variable_selector:
+        - start
+        - query
+        dataset_ids:
+        - dataset:campus
+        retrieval_mode: multiple
+        multiple_retrieval_config:
+          top_k: 8
+          score_threshold: null
+          reranking_enable: true
+          reranking_mode: reranking_model
+          reranking_model: *id001
+          weights: null
+        metadata_filtering_mode: manual
+        metadata_model_config: null
+        metadata_filtering_conditions:
+          logical_operator: and
+          conditions: *id005
+        vision:
+          enabled: false
+    - id: kr_campus_public
+      type: custom
+      width: 244
+      height: 92
+      position:
+        x: 1100
+        y: 1470
+      positionAbsolute:
+        x: 1100
+        y: 1470
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: knowledge-retrieval
+        title: 检索全校校园热点
+        desc: ''
+        selected: false
+        query_variable_selector:
+        - start
+        - query
+        dataset_ids:
+        - dataset:campus
+        retrieval_mode: multiple
+        multiple_retrieval_config:
+          top_k: 8
+          score_threshold: null
+          reranking_enable: true
+          reranking_mode: reranking_model
+          reranking_model: *id001
+          weights: null
+        metadata_filtering_mode: manual
+        metadata_model_config: null
+        metadata_filtering_conditions:
+          logical_operator: and
+          conditions:
+          - *id002
+          - *id003
+          - *id004
+          - name: department
+            comparison_operator: is
+            value: public
+        vision:
+          enabled: false
+    - id: merge_campus
+      type: custom
+      width: 244
+      height: 90
+      position:
+        x: 1310
+        y: 1395
+      positionAbsolute:
+        x: 1310
+        y: 1395
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: code
+        title: 合并教师资料候选
+        desc: ''
+        selected: false
+        code_language: python3
+        code: "def main(scoped: list, public: list) -> dict:\n    merged = []\n    seen = set()\n    for item in [*(scoped or []), *(public or [])]:\n        if not isinstance(item, dict):\n            continue\n        meta = item.get(\"metadata\") or {}\n        doc_meta = meta.get(\"doc_metadata\") if isinstance(meta.get(\"doc_metadata\"), dict) else {}\n        vid = str(doc_meta.get(\"ssap_version_id\") or meta.get(\"ssap_version_id\") or \"\")\n        content = str(item.get(\"content\") or \"\")[:120]\n        key = (vid, content)\n        if key in seen:\n            continue\n        seen.add(key)\n        merged.append(item)\n    merged.sort(key=lambda entry: float((entry.get(\"metadata\") or {}).get(\"score\") or 0.0), reverse=True)\n    return {\"result\": merged}\n"
+        variables:
+        - variable: scoped
+          value_selector:
+          - kr_campus
+          - result
+        - variable: public
+          value_selector:
+          - kr_campus_public
+          - result
+        outputs:
+          result:
+            type: array[object]
     - id: empty
       type: custom
       width: 244
       height: 54
       position:
         x: 1100
-        y: 700
+        y: 1640
       positionAbsolute:
         x: 1100
-        y: 700
+        y: 1640
       sourcePosition: right
       targetPosition: left
       selected: false
@@ -442,10 +903,10 @@ workflow:
       height: 80
       position:
         x: 1340
-        y: 700
+        y: 1640
       positionAbsolute:
         x: 1340
-        y: 700
+        y: 1640
       sourcePosition: right
       targetPosition: left
       selected: false
@@ -484,9 +945,15 @@ workflow:
         selected: false
         output_type: array[object]
         variables:
-        - - kr_policy
+        - - merge_policy
           - result
         - - merge_staff
+          - result
+        - - merge_affairs
+          - result
+        - - merge_records
+          - result
+        - - merge_campus
           - result
         - - empty_to_arr
           - arr
@@ -731,6 +1198,42 @@ workflow:
         isInLoop: false
         sourceType: if-else
         targetType: knowledge-retrieval
+    - id: route-policy-kr_policy_public
+      source: route
+      sourceHandle: policy
+      target: kr_policy_public
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: if-else
+        targetType: knowledge-retrieval
+    - id: kr_policy-source-merge_policy
+      source: kr_policy
+      sourceHandle: source
+      target: merge_policy
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: knowledge-retrieval
+        targetType: code
+    - id: kr_policy_public-source-merge_policy
+      source: kr_policy_public
+      sourceHandle: source
+      target: merge_policy
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: knowledge-retrieval
+        targetType: code
     - id: route-staff-kr_staff
       source: route
       sourceHandle: staff
@@ -779,6 +1282,150 @@ workflow:
         isInLoop: false
         sourceType: knowledge-retrieval
         targetType: code
+    - id: route-affairs-kr_affairs
+      source: route
+      sourceHandle: affairs
+      target: kr_affairs
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: if-else
+        targetType: knowledge-retrieval
+    - id: route-affairs-kr_affairs_public
+      source: route
+      sourceHandle: affairs
+      target: kr_affairs_public
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: if-else
+        targetType: knowledge-retrieval
+    - id: kr_affairs-source-merge_affairs
+      source: kr_affairs
+      sourceHandle: source
+      target: merge_affairs
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: knowledge-retrieval
+        targetType: code
+    - id: kr_affairs_public-source-merge_affairs
+      source: kr_affairs_public
+      sourceHandle: source
+      target: merge_affairs
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: knowledge-retrieval
+        targetType: code
+    - id: route-records-kr_records
+      source: route
+      sourceHandle: records
+      target: kr_records
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: if-else
+        targetType: knowledge-retrieval
+    - id: route-records-kr_records_public
+      source: route
+      sourceHandle: records
+      target: kr_records_public
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: if-else
+        targetType: knowledge-retrieval
+    - id: kr_records-source-merge_records
+      source: kr_records
+      sourceHandle: source
+      target: merge_records
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: knowledge-retrieval
+        targetType: code
+    - id: kr_records_public-source-merge_records
+      source: kr_records_public
+      sourceHandle: source
+      target: merge_records
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: knowledge-retrieval
+        targetType: code
+    - id: route-campus-kr_campus
+      source: route
+      sourceHandle: campus
+      target: kr_campus
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: if-else
+        targetType: knowledge-retrieval
+    - id: route-campus-kr_campus_public
+      source: route
+      sourceHandle: campus
+      target: kr_campus_public
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: if-else
+        targetType: knowledge-retrieval
+    - id: kr_campus-source-merge_campus
+      source: kr_campus
+      sourceHandle: source
+      target: merge_campus
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: knowledge-retrieval
+        targetType: code
+    - id: kr_campus_public-source-merge_campus
+      source: kr_campus_public
+      sourceHandle: source
+      target: merge_campus
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: knowledge-retrieval
+        targetType: code
     - id: route-false-empty
       source: route
       sourceHandle: 'false'
@@ -803,8 +1450,8 @@ workflow:
         isInLoop: false
         sourceType: template-transform
         targetType: code
-    - id: kr_policy-source-agg
-      source: kr_policy
+    - id: merge_policy-source-agg
+      source: merge_policy
       sourceHandle: source
       target: agg
       targetHandle: target
@@ -813,10 +1460,46 @@ workflow:
       data:
         isInIteration: false
         isInLoop: false
-        sourceType: knowledge-retrieval
+        sourceType: code
         targetType: variable-aggregator
     - id: merge_staff-source-agg
       source: merge_staff
+      sourceHandle: source
+      target: agg
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: code
+        targetType: variable-aggregator
+    - id: merge_affairs-source-agg
+      source: merge_affairs
+      sourceHandle: source
+      target: agg
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: code
+        targetType: variable-aggregator
+    - id: merge_records-source-agg
+      source: merge_records
+      sourceHandle: source
+      target: agg
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: code
+        targetType: variable-aggregator
+    - id: merge_campus-source-agg
+      source: merge_campus
       sourceHandle: source
       target: agg
       targetHandle: target

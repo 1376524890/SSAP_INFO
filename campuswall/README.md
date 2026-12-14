@@ -1,6 +1,6 @@
 # 云上校友圈榜单采集服务
 
-定时进入微信小程序「云上校友圈」，读取「校友圈」的今日、本周两个榜单，每次运行按[采集契约](CONTRACT.md)把每个榜单的情况上报给智汇学工。服务独立于 Docker 平台运行，不进 Compose，也不在 `./start.sh` 里启动。
+定时进入微信小程序「云上校友圈」，读取「校友圈」的今日、本周两个榜单，每次运行按[采集契约](CONTRACT.md)把每个榜单的情况上报给智慧学工。服务独立于 Docker 平台运行，不进 Compose，也不在 `./start.sh` 里启动。
 
 ## 它怎么读
 
@@ -54,7 +54,7 @@ campuswall/scripts/install.sh /path/to/service     # 或指定目录
 
 | 段 | 字段 | 含义 |
 |---|---|---|
-| platform | base_url | 智汇学工 FastAPI 地址 |
+| platform | base_url | 智慧学工 FastAPI 地址 |
 | | token、scope | 校园墙接收凭据，以及它绑定的范围（全校） |
 | collect | boards | 采集哪些榜单，`today`、`week`；取值以采集契约为准 |
 | | limit | 每个榜单最多读取的条数 |

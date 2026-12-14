@@ -1,6 +1,6 @@
 # 定期态势研判 Workflow 运行记录
 
-应用：`智汇学工-定期态势研判`（workflow），ID `df1653ab-d93e-40c7-8ea7-aa14e59501e0`。
+应用：`智慧学工-定期态势研判`（workflow），ID `df1653ab-d93e-40c7-8ea7-aa14e59501e0`。
 已发布版本：`2026-12-07 08:32:46`（`result: success`）。
 
 ## 触发器实测结果（Dify 1.20.0）

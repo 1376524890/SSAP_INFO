@@ -17,8 +17,8 @@ const passwords = {
 const liveDify = process.env.SSAP_TEST_DIFY === '1'
 const readme = readFileSync('README.md', 'utf8').split('\n## ')[1].trim()
 const development = readFileSync('docs/development.md', 'utf8').split('\n## ')[1].trim()
-const visibleTitle = '智汇学工项目启动说明'
-const projectTitle = '智汇学工项目开发说明'
+const visibleTitle = '智慧学工项目启动说明'
+const projectTitle = '智慧学工项目开发说明'
 
 function command(module, argumentsList, json) {
   const python = process.env.SSAP_TEST_PYTHON
@@ -49,17 +49,17 @@ async function ask(page, text) {
 
 test.beforeAll(() => {
   operations('register-source', [], {
-    key: 'project-ci', name: '智汇学工公开项目仓库', kind: '人工补充',
+    key: 'project-ci', name: '智慧学工公开项目仓库', kind: '人工补充',
     owner: '项目开发', homepage: repo, department: '信息学院', cadence: '随代码版本更新',
   })
   const document = {
-    source: 'project-ci', version: 'main', publisher: '智汇学工项目',
+    source: 'project-ci', version: 'main', publisher: '智慧学工项目',
     audience: '项目启动和开发人员', department: '信息学院', effective_on: '2026-01-01',
   }
   operations('stage', [], {
     ...document, document: 'project-start', title: visibleTitle, category: '办事指引',
     keywords: ['启动说明', '一键启动'], audience_roles: ['student', 'teacher'],
-    original_url: repo + '#智汇学工', official_url: repo, body: readme,
+    original_url: repo + '#智慧学工', official_url: repo, body: readme,
   })
   operations('publish', ['project-start', 'main'])
   operations('stage', [], {
@@ -117,7 +117,7 @@ test('学生手机登录直达问答，查看引用与官方入口，旧入口�
   const href = await link.getAttribute('href')
   const original = await page.request.get(base + href, {maxRedirects: 0})
   expect(original.status()).toBe(303)
-  expect(original.headers().location).toBe(new URL(repo + '#智汇学工').href)
+  expect(original.headers().location).toBe(new URL(repo + '#智慧学工').href)
   const firstEntry = await page.getByRole('link', {name: '官方办理入口'}).getAttribute('href')
   const officialRedirect = await page.request.get(base + firstEntry, {maxRedirects: 0})
   expect(officialRedirect.status()).toBe(303)
@@ -128,7 +128,7 @@ test('学生手机登录直达问答，查看引用与官方入口，旧入口�
   await expect(composer).toBeInViewport({ratio: 1})
   await expect(page.getByRole('navigation')).toHaveCount(0)
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360)
-  await ask(page, '查看智汇学工项目开发说明')
+  await ask(page, '查看智慧学工项目开发说明')
   await expect(page.getByText('暂未找到适用的已审核依据', {exact: false})).toBeVisible()
   await ask(page, '实习经验分享会在哪里举行？')
   const activity = page.locator('.answer-card').last()

@@ -149,8 +149,8 @@ def material_for(path):
 
 def ensure_source(db):
     if not db.execute("SELECT 1 FROM campus_sources WHERE key=%s", (SOURCE_KEY,)).fetchone():
-        register(db, Source(key=SOURCE_KEY, name="智汇学工 Dify 联调合成语料", kind="人工补充",
-                            owner="智汇学工测试", homepage="https://example.invalid/ssap/fixtures",
+        register(db, Source(key=SOURCE_KEY, name="智慧学工 Dify 联调合成语料", kind="人工补充",
+                            owner="智慧学工测试", homepage="https://example.invalid/ssap/fixtures",
                             department="信息学院", cadence="按联调需要更新"))
 
 
@@ -189,10 +189,12 @@ def backfill_version_metadata():
     knowledge = campus_dify.configuration()
     with connect() as db:
         rows = db.execute("""
-            SELECT i.version_id, i.marker, i.document_id, v.category FROM campus_dify_index i
+            SELECT i.version_id, i.marker, i.document_id, v.category, i.dataset_id FROM campus_dify_index i
             JOIN campus_versions v ON v.id = i.version_id WHERE i.ready AND i.document_id IS NOT NULL
         """).fetchall()
-    for version_id, marker, document_id, category in rows:
+    for version_id, marker, document_id, category, dataset in rows:
+        if not knowledge.manages(category) or dataset != knowledge.dataset_for(category):
+            continue
         knowledge.set_marker(document_id, marker, dataset=knowledge.dataset_for(category), version_id=version_id)
         print(f"version {version_id} ({category}) -> ssap_version_id={version_id}")
 
@@ -204,6 +206,8 @@ def prepare_student_smoke():
     """Make the two smoke fixtures published, indexed and downloadable, then return their ids."""
     if os.getenv("SSAP_STUDENT_DEPLOYMENT") != "1":
         raise SystemExit("请在自动部署的测试环境运行合成资料验收。")
+    import campus_dify
+    knowledge = campus_dify.configuration()
     versions = []
     with connect() as db:
         ensure_source(db)
@@ -238,8 +242,8 @@ def prepare_student_smoke():
             indexed = db.execute("""
                 SELECT count(DISTINCT v.id) FROM campus_versions v
                 JOIN campus_dify_index i ON i.version_id=v.id
-                WHERE v.id=ANY(%s) AND v.state='published' AND i.ready
-            """, (versions,)).fetchone()[0]
+                WHERE v.id=ANY(%s) AND v.state='published' AND i.ready AND i.dataset_id=%s
+            """, (versions, knowledge.dataset_for("活动"))).fetchone()[0]
             if indexed == len(versions):
                 print(db.execute("SELECT COALESCE(max(id), 0) FROM campus_audit").fetchone()[0])
                 return

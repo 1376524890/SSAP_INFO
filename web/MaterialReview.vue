@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import Icon from './Icon.vue'
 import { dateTime } from './api'
 import { decideReview, getReview, listReviews, ReviewError, type ReviewDecision, type ReviewRow, type ReviewStatus, type ReviewTicket, type ReviewUpdate, type MaterialRelation } from './materialReview'
@@ -11,7 +11,7 @@ const relationNames: Record<MaterialRelation, string> = {
 }
 const confidenceNames = {high: '高', medium: '中', low: '低'}
 const paragraphNames = {unchanged: '不变', added: '新增', removed: '删除', modified: '修改'}
-const categories = ['政策', '办事指引', '活动', '就业实习', '工作资料', '官方入口']
+const categories = ['政策', '办事指引', '活动', '就业实习', '工作资料', '官方入口', '新闻', '学工数据', '学生信息']
 const choices = [{id: 'student', text: '学生'}, {id: 'teacher', text: '教师'}, {id: 'all', text: '在校师生'}] as const
 const relations = ['new_material', 'new_version', 'supersede_pending'] as const
 const actions: {id: ReviewDecision; title: string}[] = [
@@ -39,6 +39,8 @@ const confirmed = ref(false)
 const effectiveOn = ref('')
 const category = ref('')
 const audience = ref<ReviewUpdate['audience']>()
+const teacherOnly = computed(() => ['学生信息', '工作资料'].includes(category.value))
+watch(teacherOnly, restricted => { if (restricted) audience.value = 'teacher' })
 const activityAt = ref('')
 const locationText = ref('')
 const reviewTitle = ref('')
@@ -308,7 +310,7 @@ onBeforeUnmount(() => { queueRequest?.abort(); detailRequest?.abort(); writeRequ
                 <label>资料标题 <input v-model="reviewTitle" maxlength="180" required></label>
                 <label>生效日期 <input v-model="effectiveOn" type="date" required></label>
                 <label>资料类别 <select v-model="category" required><option v-for="item in categories" :key="item">{{ item }}</option></select></label>
-                <label>适用对象 <select v-model="audience" required><option v-for="item in choices" :key="item.id" :value="item.id">{{ item.text }}</option></select></label>
+                <label>适用对象 <select v-model="audience" :disabled="teacherOnly" required><option v-for="item in choices" :key="item.id" :value="item.id">{{ item.text }}</option></select></label>
                 <template v-if="category === '活动'">
                   <label>开始时间（北京时间） <input v-model="activityAt" type="datetime-local" required></label>
                   <label>活动地点 <input v-model="locationText" maxlength="300" required></label>

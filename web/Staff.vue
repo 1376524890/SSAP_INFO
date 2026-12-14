@@ -2,7 +2,7 @@
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import TeacherAsk from './TeacherAsk.vue'
 import MaterialCatalog from './MaterialCatalog.vue'
-import { statuses, type LiveResponse, type WallPeriod } from './campus-wall-types'
+import { type LiveResponse, type WallPeriod } from './campus-wall-types'
 import Icon from './Icon.vue'
 import { api, route, type Insights, type Material, type Profile, type Topic } from './api'
 
@@ -52,21 +52,18 @@ onBeforeUnmount(() => {
 const current = ref(new URL(location.href))
 const path = computed(() => current.value.pathname)
 const params = computed(() => current.value.searchParams)
-const campusWallPage = computed(() => path.value === '/staff/' && params.value.get('view') === 'campus-wall')
 const board = ref<WallPeriod>(params.value.get('board') === 'week' ? 'week' : 'today')
 const boardLabel = computed(() => board.value === 'week' ? '校友圈本周榜' : '校友圈今日榜')
 const boardUrl = computed(() => route('/staff/', {board: board.value}))
-const observationUrl = computed(() => route('/staff/', {view: 'campus-wall', board: board.value}))
 const menu = [
   {path: '/staff/', title: '议题看板', short: '看板', icon: 'topics', detail: '快速查看榜单议题分布与需要跟进的事项。'},
-  ...(props.profile.insights ? [{path: '/staff/?view=campus-wall', title: '校园议题观察', short: '校园议题', icon: 'trend', detail: '查看榜单样本的议题变化与研判依据。'}] : []),
   {path: '/staff/ask', title: '教师问答', short: '问答', icon: 'ask', detail: '查询本院聚合数据、现行政策与岗位授权资料。'},
   {path: '/staff/materials', title: '工作资料库', short: '资料库', icon: 'guide', detail: '按标题、发布部门或主题查找当前岗位可见资料。'},
   {path: '/staff/reports', title: '周报与趋势', short: '周报', icon: 'calendar', detail: '在同一口径下比较近期变化，并回看各周简报。'},
 ]
-const page = computed(() => menu.find(item => item.path === (campusWallPage.value ? '/staff/?view=campus-wall' : path.value)))
+const page = computed(() => menu.find(item => item.path === path.value))
 const methodLink = '/staff/reports?view=method#statistical-method'
-const isDashboard = computed(() => path.value === '/staff/' && !campusWallPage.value)
+const isDashboard = computed(() => path.value === '/staff/')
 const reportsPage = computed(() => path.value === '/staff/reports')
 const askPage = computed(() => path.value === '/staff/ask')
 const catalogPage = computed(() => path.value === '/staff/materials' && params.value.get('view') === 'catalog')
@@ -75,13 +72,6 @@ const uploadPage = computed(() => path.value === '/staff/materials' && params.va
 const desktopWorkspace = askPage
 const insights = ref<Insights>()
 const boardLoading = ref(false)
-const boardHeading = ref<HTMLElement>()
-function openBoardTopic(name: string) {
-  topicFilter.value = name
-  if (!window.matchMedia('(max-width: 850px)').matches) return
-  boardHeading.value?.focus({preventScroll: true})
-  boardHeading.value?.scrollIntoView({block: 'start'})
-}
 const library = ref<Material[]>()
 const libraryLoading = ref(false)
 const libraryError = ref('')
@@ -100,7 +90,6 @@ async function selectReport(index: number) {
   reportBrief.value?.querySelector('h2')?.focus({preventScroll: true})
   reportBrief.value?.scrollIntoView({block: 'start'})
 }
-const topicFilter = ref('')
 const trendView = ref('topics')
 const wall = ref<LiveResponse>()
 const snapshot = computed(() => wall.value?.data)
@@ -117,10 +106,7 @@ const activeReport = computed(() => {
   return {start: data.observedAt, end: data.observedAt, topics, total: topics.reduce((sum, item) => sum + item.count, 0)}
 })
 const selectedTopic = computed(() => activeReport.value?.topics.find(topic => topic.topic === params.value.get('name')))
-const preview = computed(() => topicFilter.value
-  ? activeReport.value?.topics.find(topic => topic.topic === topicFilter.value)
-  : visibleTopics.value[0])
-const categories = [...(props.profile.insights ? ['校园墙明细'] : []), '政策', '办事指引', '工作资料', '活动', '官方入口']
+const categories = [...(props.profile.insights ? ['校园墙明细'] : []), '政策', '办事指引', '工作资料', '活动', '官方入口', '就业实习', '新闻', '学工数据', '学生信息', '校园热点']
 const matches = computed(() => (library.value ?? []).filter(item => (category.value === '校园墙明细'
   ? item.wall_observation_id != null
   : (!category.value || category.value === item.category) && (item.wall_observation_id == null || !!filter.value.trim()))
@@ -149,16 +135,6 @@ const timeRange = (report: {start: string; end: string}) => report.start + ' 至
 const formatChange = (topic: Topic) => topic.change === null ? '暂无可比数据' : topic.change > 0 ? '+' + topic.change : String(topic.change)
 const chartReports = computed(() => [...(insights.value?.reports ?? [])].reverse())
 const labels = computed(() => chartReports.value.map(report => report.start.slice(5)))
-const visibleTopics = computed(() => [...(activeReport.value?.topics ?? [])].sort((a, b) => b.count - a.count))
-const comparison = computed(() => {
-  const item = preview.value
-  if (!item) return []
-  // Do not subtract totals across reports or infer an undisclosed prior count.
-  const prior = item.change === null ? null : item.count - item.change
-  return [{label: '上次可比观测', value: prior}, {label: '本次观测', value: item.count}]
-})
-const comparisonMax = computed(() => Math.max(1, ...comparison.value.map(bar => bar.value ?? 0)))
-const share = (count: number) => activeReport.value?.total ? count / activeReport.value.total * 100 : 0
 const topicOptions = computed(() => [...new Set(insights.value?.reports.flatMap(report => report.topics.map(topic => topic.topic)))])
 const trendSeries = computed(() => {
   if (trendView.value === 'total') {
@@ -169,7 +145,6 @@ const trendSeries = computed(() => {
       report.topics.find(topic => topic.topic === name)?.count ?? null)}))
     .filter(item => trendView.value === 'topics' || trendView.value === 'topic:' + item.name)
 })
-const detailUrl = (name: string) => route('/staff/topic', {name, board: board.value})
 const askUrl = (q: string) => route('/staff/ask', {q})
 
 let request: AbortController | undefined
@@ -191,7 +166,6 @@ async function loadDashboard() {
       const result = await api<LiveResponse>('/api/staff/campus-wall/dashboard?board=' + board.value, options)
       if (controller.signal.aborted) return
       wall.value = result
-      if (!result.data?.topics.some(item => item.id === topicFilter.value)) topicFilter.value = ''
     }
   }
   catch (failure) {
@@ -238,23 +212,23 @@ onMounted(() => window.addEventListener('popstate', syncLocation))
 onBeforeUnmount(() => window.removeEventListener('popstate', syncLocation))
 
 watch(current, () => {
-  document.title = (path.value === '/staff/topic' ? '专题研判详情' : page.value?.title || '教师工作台') + ' · 智汇学工'
+  document.title = (path.value === '/staff/topic' ? '专题研判详情' : page.value?.title || '教师工作台') + ' · 智慧学工'
   request?.abort()
   boardLoading.value = false
   period.value = 0
   board.value = params.value.get('board') === 'week' ? 'week' : 'today'
   if (path.value === '/staff/materials' && !reviewPage.value && !uploadPage.value && !catalogPage.value) void loadLibrary()
-  if (isDashboard.value || path.value === '/staff/topic') void loadDashboard()
+  if (path.value === '/staff/topic') void loadDashboard()
   if (reportsPage.value) void loadDashboard()
 }, {immediate: true})
 </script>
 
 <template>
   <header class="staff-banner" @click="navigate">
-    <a href="/staff/" class="wordmark"><span class="brand-mark"><Icon name="topics" /></span>智汇学工</a>
+    <a href="/staff/" class="wordmark"><span class="brand-mark"><Icon name="topics" /></span>智慧学工</a>
     <nav class="staff-navigation" aria-label="教师工作台导航">
-      <a v-for="item in menu" :key="item.path" :href="item.path === '/staff/' ? boardUrl : item.path === '/staff/?view=campus-wall' ? observationUrl : item.path" :aria-label="item.title"
-        :aria-current="(campusWallPage ? item.path === '/staff/?view=campus-wall' : path === item.path || path === '/staff/topic' && item.path === '/staff/') ? 'page' : undefined">
+      <a v-for="item in menu" :key="item.path" :href="item.path === '/staff/' ? boardUrl : item.path" :aria-label="item.title"
+        :aria-current="(path === item.path || path === '/staff/topic' && item.path === '/staff/') ? 'page' : undefined">
         <Icon :name="item.icon" /><span class="navigation-title">{{ item.title }}</span><span class="navigation-short">{{ item.short }}</span>
       </a>
     </nav>
@@ -276,20 +250,16 @@ watch(current, () => {
       </section>
     </details>
   </header>
-  <div class="staff-shell" @click="navigate" :class="{'overview': isDashboard, 'staff-viewport': desktopWorkspace && !campusWallPage}">
-    <main class="staff-content" :class="{'staff-page-fill': desktopWorkspace && !campusWallPage}">
+  <div class="staff-shell" @click="navigate" :class="{'overview': isDashboard, 'staff-viewport': desktopWorkspace}">
+    <main class="staff-content" :class="{'staff-page-fill': desktopWorkspace}">
       <header class="page-heading dashboard-heading">
         <img v-if="isDashboard" src="./folio.webp" class="overview-art" alt="">
         <div>
           <p v-if="isDashboard" class="page-scope">教师工作台 <span aria-hidden="true">/</span> 全校 · {{ boardLabel }}</p>
           <h1>{{ path === '/staff/topic' ? '专题研判详情' : page?.title }}</h1>
-          <p v-if="!isDashboard && !campusWallPage && !askPage && path !== '/staff/materials'" class="page-description">{{ page?.detail || '查看议题证据、统计范围与工作参考。' }}</p>
+          <p v-if="!isDashboard && !askPage && path !== '/staff/materials'" class="page-description">{{ page?.detail || '查看议题证据、统计范围与工作参考。' }}</p>
         </div>
         <div v-if="isDashboard" class="page-meta">
-          <div v-if="profile.insights" class="actions">
-            <a v-for="key in ['today', 'week']" :key="key" :href="route('/staff/', {board: key})"
-              :class="['button', {secondary: board !== key}]" :aria-current="board === key ? 'true' : undefined">{{ key === 'today' ? '今日榜' : '本周榜' }}</a>
-          </div>
           <span class="workspace-clock"><time :datetime="wallClock.toISOString()">{{ beijingTime.format(wallClock) }}</time><span>北京时间</span></span>
         </div>
       </header>
@@ -306,7 +276,7 @@ watch(current, () => {
       <KeepAlive>
         <MaterialSubmit v-if="uploadPage" />
       </KeepAlive>
-      <CampusWallDashboard @board="board = $event" v-if="campusWallPage" :key="current.search" :authorized="profile.insights" />
+      <CampusWallDashboard @board="board = $event" v-if="isDashboard" :key="current.search" :authorized="profile.insights" />
       <section v-else-if="path === '/staff/materials'" class="document-workspace">
         <MaterialCatalog v-if="catalogPage" />
         <MaterialReview :key="current.search" v-else-if="reviewPage" />
@@ -369,22 +339,6 @@ watch(current, () => {
         </div>
       </section>
       <p v-else-if="!askPage && !profile.insights" role="status" class="card">当前账号未获本院研判数据授权。</p>
-      <section v-else-if="isDashboard && !activeReport" class="staff-dashboard">
-        <div class="card trend-panel dashboard-placeholder" :aria-busy="boardLoading">
-          <template v-if="error">
-            <p role="alert">研判数据暂未加载：{{ error }}</p>
-            <button type="button" class="button secondary board-retry" @click="loadDashboard">重新加载</button>
-          </template>
-          <template v-else-if="wall && !boardLoading">
-            <p role="status">{{ statuses[wall.status] }} · 暂无已发布的观测。</p>
-          </template>
-          <template v-else>
-            <p role="status">正在加载研判数据…</p>
-            <div class="placeholder-chart" aria-hidden="true"></div>
-          </template>
-        </div>
-
-      </section>
       <section v-else-if="reportsPage" class="archive-workspace" aria-label="周报与趋势内容">
         <section class="card report-chart" aria-labelledby="report-chart-title" :aria-busy="boardLoading">
           <header class="report-chart-header">
@@ -431,96 +385,13 @@ watch(current, () => {
       </section>
       <p v-else-if="path === '/staff/topic' && !activeReport && !error" role="status">{{ boardLoading ? '正在加载研判数据' : '暂无已发布的观测' }}</p>
       <template v-else-if="!askPage && activeReport && snapshot">
-        <section v-if="path === '/staff/'" class="staff-dashboard">
-          <p class="board-footer">快照 {{ snapshot.resultId }} · 观测 {{ localTime(snapshot.observedAt) }} · {{ snapshot.notice }}<span v-if="wall && wall.status !== 'published'">最新采集进度 · {{ statuses[wall.status] }}</span></p>
-          <div class="dashboard-grid">
-            <section class="card trend-panel" aria-labelledby="board-title">
-              <header class="board-title">
-                <h2 id="board-title" ref="boardHeading" tabindex="-1">榜单议题分布</h2>
-                <div v-if="visibleTopics.length" class="board-select"><label for="dashboard-topic">观察议题</label>
-                  <select id="dashboard-topic" v-model="topicFilter" aria-label="选择观察议题"><option value="">最多帖子议题</option><option v-for="topic in visibleTopics" :key="topic.topic">{{ topic.topic }}</option></select>
-                </div>
-              </header>
-              <div v-if="preview" class="board-total" aria-label="榜单统计概览">
-                <strong>{{ activeReport.total.toLocaleString('zh-CN') }}</strong>
-                <span>纳入展示的帖子</span>
-                <span class="board-total-context">{{ activeReport.topics.length }} 项议题达到门槛</span>
-              </div>
-              <figure v-if="preview" class="board-compare" aria-labelledby="compare-caption" aria-live="polite">
-                <figcaption id="compare-caption"><strong>{{ preview.topic }}</strong><span>{{ preview.change === null ? '暂无可比观测' : '较上次可比观测 ' + formatChange(preview) + ' 条帖子' }}</span></figcaption>
-                <div class="board-plot">
-                  <div v-for="(bar, i) in comparison" :key="bar.label" class="board-bar" :class="{'is-current': i === 1}">
-                    <div class="board-track" :class="{'missing-value': bar.value === null}">
-                      <i v-if="bar.value !== null && bar.value > 0" :style="{height: (bar.value / comparisonMax * 100) + '%'}" aria-hidden="true"></i>
-                      <strong :style="{bottom: ((bar.value ?? 0) / comparisonMax * 100) + '%'}">{{ bar.value === null ? '不可比' : bar.value }}</strong>
-                    </div>
-                    <span>{{ bar.label }}</span>
-                  </div>
-                </div>
-              </figure>
-              <div v-else class="quiet-week" role="status">
-                <strong>当前榜单暂无达到展示门槛的议题</strong>
-                <a :href="observationUrl">查看校园议题观察 <Icon name="arrow" /></a>
-              </div>
-            </section>
-            <aside class="card topic-focus">
-              <p class="focus-label">{{ preview ? '当前议题' : '统计范围 · ' + snapshot.scope }}</p>
-              <h2>{{ preview?.topic || '如何解读榜单数据？' }}</h2>
-              <template v-if="preview">
-                <div v-if="preview.work" class="focus-work"><h3>工作参考</h3><p>{{ preview.work }}</p></div>
-                <dl class="focus-facts">
-                  <div><dt>对照时间</dt><dd>{{ snapshot.previousAt ? localTime(snapshot.previousAt) : '暂无可比观测' }}</dd></div>
-                  <div><dt>可展示来源</dt><dd>{{ preview.sources.length ? preview.sources.length + ' 类' : '暂无明细' }}</dd></div>
-                </dl>
-                <details v-if="preview.sources.length" class="focus-sources">
-                  <summary>查看来源分布</summary>
-                  <ul><li v-for="source in preview.sources" :key="source.name"><span>{{ source.name }}</span><strong>{{ source.count }} 个</strong></li></ul>
-                </details>
-              </template>
-              <template v-else>
-                <p class="focus-note">为保护学生隐私，样本量较小的议题会隐藏。没有展示的议题仍可能有学生咨询。</p>
-                <dl class="focus-facts">
-                  <div><dt>展示门槛</dt><dd>{{ snapshot.threshold }} 个合格帖子</dd></div>
-                  <div><dt>统计单位</dt><dd>去重上榜帖子</dd></div>
-                </dl>
-              </template>
-              <div class="focus-actions">
-                <a v-if="preview" class="focus-action" :href="detailUrl(preview.topic)">查看议题简报 <Icon name="arrow" /></a>
-                <a v-else class="focus-action" :href="observationUrl">查看观测依据 <Icon name="arrow" /></a>
-                <a class="focus-action" :href="askUrl(boardLabel + '中' + (preview?.topic || '校园议题') + '有哪些具体帖子和待核实事项？')">向教师助手提问 <Icon name="arrow" /></a>
-              </div>
-            </aside>
-          </div>
-          <section v-if="visibleTopics.length" class="card board-detail" aria-labelledby="board-detail-title">
-            <div class="board-table-caption"><h2 id="board-detail-title">榜单议题明细</h2><span v-if="visibleTopics.length">点一行切换上方对比</span></div>
-            <div class="board-table-wrap">
-              <table class="topic-rank">
-                <caption class="sr-only">榜单议题明细</caption>
-                <thead><tr><th scope="col">议题</th><th scope="col">帖子数</th><th scope="col">展示占比</th><th scope="col">较上次可比观测</th></tr></thead>
-                <tbody><tr v-for="topic in visibleTopics" :key="topic.topic" class="selectable-topic"
-                  :class="{ selected: preview?.topic === topic.topic }" @click="openBoardTopic(topic.topic)">
-                  <th scope="row">
-                    <button type="button" class="board-topic" :aria-label="'观察' + topic.topic" :aria-pressed="preview?.topic === topic.topic"
-                      @click.stop="openBoardTopic(topic.topic)">{{ topic.topic }}</button>
-                  </th>
-                  <td>{{ topic.count }}</td>
-                  <td><span class="rank-bar" aria-hidden="true"><span :style="{width: share(topic.count) + '%'}"></span></span>{{ share(topic.count).toFixed(1) }}%</td>
-                  <td>{{ formatChange(topic) }}</td>
-                </tr>
-                </tbody>
-              </table>
-            </div>
-            <footer class="board-footer"><span>占比以本期纳入展示的帖子为分母。</span><a :href="observationUrl">查看榜单趋势 ›</a></footer>
-          </section>
-
-        </section>
-        <section v-else-if="path === '/staff/topic'">
+        <section v-if="path === '/staff/topic'">
           <template v-if="selectedTopic">
             <div class="toolbar"><h2>{{ selectedTopic.topic }}</h2><span class="chip compact">{{ boardLabel + ' · ' + localTime(snapshot.observedAt) }}</span></div>
             <div class="two-columns wide-left">
               <div class="card"><h2>本次观察</h2><p>共 {{ selectedTopic.count }} 条帖子。较上次可比观测变化：{{ formatChange(selectedTopic) }}。</p></div>
               <div class="card"><h2>统计范围</h2><p>{{ snapshot.scope }} ／ 按帖子计数</p><p>分母：本期纳入展示的 {{ activeReport.total }} 条帖子。</p></div>
-              <div class="card"><h2>来源及证据</h2><table v-if="selectedTopic.sources.length"><thead><tr><th>来源</th><th>帖子数</th></tr></thead><tbody><tr v-for="source in selectedTopic.sources" :key="source.name"><td>{{ source.name }}</td><td>{{ source.count }}</td></tr></tbody></table><p v-else>来源明细依小样本规则隐藏。</p><a :href="observationUrl">查看观测依据</a></div>
+              <div class="card"><h2>来源及证据</h2><table v-if="selectedTopic.sources.length"><thead><tr><th>来源</th><th>帖子数</th></tr></thead><tbody><tr v-for="source in selectedTopic.sources" :key="source.name"><td>{{ source.name }}</td><td>{{ source.count }}</td></tr></tbody></table><p v-else>来源明细依小样本规则隐藏。</p><a :href="boardUrl">查看观测依据</a></div>
               <div class="card"><h2>工作参考</h2><p>{{ selectedTopic.work }}</p><a href="/staff/materials">查阅有效资料</a></div>
             </div>
             <div class="actions"><a class="button secondary" :href="boardUrl">返回议题看板</a><a class="button" :href="askUrl(boardLabel + selectedTopic.topic + '有哪些具体帖子？')">查询榜单帖子</a></div>

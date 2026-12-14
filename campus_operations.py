@@ -35,7 +35,7 @@ class Material(BaseModel):
     source: str
     version: str = Field(min_length=1, max_length=60)
     title: str = Field(min_length=1, max_length=180)
-    category: Literal["政策", "办事指引", "活动", "就业实习", "工作资料", "官方入口"]
+    category: Literal["政策", "办事指引", "活动", "就业实习", "工作资料", "官方入口", "新闻", "学工数据", "学生信息", "校园热点"]
     keywords: list[str] = Field(min_length=1, max_length=20)
     publisher: str = Field(min_length=1)
     audience: str = Field(min_length=1)
@@ -61,8 +61,8 @@ class Material(BaseModel):
     def check_scope(self) -> Self:
         if self.position and self.audience_roles != ["teacher"]:
             raise ValueError("岗位限阅资料只允许教师访问")
-        if self.category == "工作资料" and self.audience_roles != ["teacher"]:
-            raise ValueError("工作资料只允许教师访问")
+        if self.category in ("工作资料", "学生信息", "校园热点") and self.audience_roles != ["teacher"]:
+            raise ValueError(f"{self.category}只允许教师访问")
         if not all(2 <= len(word.strip()) <= 80 for word in self.keywords):
             raise ValueError("检索关键词需要 2 至 80 个字符")
         self.keywords = sorted({word.strip() for word in self.keywords})

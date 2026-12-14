@@ -109,6 +109,20 @@ def prepare(db, knowledge, deadline):
     return checked
 
 
+def migrate_requests(db, knowledge):
+    """Preserve approved and scheduled jobs when replacing managed libraries."""
+    for category, target in knowledge.datasets.items():
+        db.execute("""
+            INSERT INTO campus_dify_index(dataset_id,version_id,requested_by)
+            SELECT DISTINCT ON (v.id) %s,v.id,i.requested_by
+            FROM campus_dify_index i JOIN campus_versions v ON v.id=i.version_id
+            WHERE v.state IN ('pending','superseded') AND v.category=%s
+              AND i.dataset_id<>%s AND i.requested_by IS NOT NULL
+            ORDER BY v.id,i.next_attempt DESC
+            ON CONFLICT (dataset_id,version_id) DO NOTHING
+        """, (target, category, target))
+
+
 def main():
     knowledge = campus_dify.configuration()
     if knowledge is None:
@@ -123,6 +137,7 @@ def main():
         with db.transaction():
             initialize_identity(db)
             initialize(db)
+            migrate_requests(db, knowledge)
         try:
             checked = prepare(db, knowledge, deadline)
         except KnowledgeError as error:

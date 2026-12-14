@@ -1,6 +1,6 @@
-# 智汇学工 Dify 多场景调度设计
+# 智慧学工 Dify 多场景调度设计
 
-> 本文定义智汇学工各类 Dify 应用的职责、调度边界和验收要求。所有应用已在 Dify 1.20.0 实例上创建、测试并发布，DSL 见 `dify/apps/`，运行记录见 `dify/reports/`。
+> 本文定义智慧学工各类 Dify 应用的职责、调度边界和验收要求。所有应用已在 Dify 1.20.0 实例上创建、测试并发布，DSL 见 `dify/apps/`，运行记录见 `dify/reports/`。
 
 ## 1. 设计目标与系统边界
 
@@ -30,13 +30,13 @@ Dify 是 AI 调度中心：问题分类、参数提取、向量检索、重排�
 
 | 名称 | 类型 | 输入 | 输出 | Dify ID |
 |---|---|---|---|---|
-| 智汇学工-学生统一问答 | Chatflow (advanced-chat) | `sys.query`（学生问题） | Answer 节点输出 JSON envelope：answer + status / route / pending_fields / evidence | `7fd21722` |
-| 智汇学工-学生资料检索工具 | Workflow → Workflow Tool | query / category / department / position / role | items（每条 version_id / document_id / title / score…） | `cdf30c8d` |
-| 智汇学工-学生复杂问题 Agent | Agent (roster) + 4 Skills + 1 Workflow Tool | Chatflow `agent` 节点的任务与 `sub_questions` | text（JSON：answer / status / pending_fields / evidence_refs） | `01a2500b` |
-| 智汇学工-教师工作助手 | Chatflow (advanced-chat) | `sys.query` | answer + status / citations / metrics / evidence | `6c0acf4e` |
-| 智汇学工-定期态势研判 | Workflow，schedule + webhook trigger | 平台匿名统计（HTTP） | report_md / trends / to_verify / suggestions / metrics_used | `df1653ab` |
-| 智汇学工-资料入库审核 | Workflow，受控 Service API | intake JSON | ticket_id / created | `6f31a960` |
-| 智汇学工-校园信息 Agent | Agent (roster) + 7 Skills + 5 KB | 资料正文（内部） | 整理 / 核验 / 审核建议 | `01a24fc3` |
+| 智慧学工-学生统一问答 | Chatflow (advanced-chat) | `sys.query`（学生问题） | Answer 节点输出 JSON envelope：answer + status / route / pending_fields / evidence | `7fd21722` |
+| 智慧学工-学生资料检索工具 | Workflow → Workflow Tool | query / category / department / position / role | items（每条 version_id / document_id / title / score…） | `cdf30c8d` |
+| 智慧学工-学生复杂问题 Agent | Agent (roster) + 4 Skills + 1 Workflow Tool | Chatflow `agent` 节点的任务与 `sub_questions` | text（JSON：answer / status / pending_fields / evidence_refs） | `01a2500b` |
+| 智慧学工-教师工作助手 | Chatflow (advanced-chat) | `sys.query` | answer + status / citations / metrics / evidence | `6c0acf4e` |
+| 智慧学工-定期态势研判 | Workflow，schedule + webhook trigger | 平台匿名统计（HTTP） | report_md / trends / to_verify / suggestions / metrics_used | `df1653ab` |
+| 智慧学工-资料入库审核 | Workflow，受控 Service API | intake JSON | ticket_id / created | `6f31a960` |
+| 智慧学工-校园信息 Agent | Agent (roster) + 7 Skills + 5 KB | 资料正文（内部） | 整理 / 核验 / 审核建议 | `01a24fc3` |
 
 知识库（Classic，bge-m3 + bge-reranker-base，hybrid_search，top_k 8）：学校政策、校园活动、校园办事、就业实习、教师工作资料。每库 10 个元数据字段：`source_id` `document_id` `version_id` `department` `audience` `role` `effective_on` `expires_on` `publish_status` `ssap_version`。
 

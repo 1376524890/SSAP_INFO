@@ -26,7 +26,7 @@ def wanted(job):
 
 def queue_approved_review(db, knowledge, categories):
     """Recover pending publication requests after startup or a configuration change."""
-    review_categories = categories + (["官方入口"] if "办事指引" in categories else [])
+    review_categories = categories
     with db.transaction():
         ticket = db.execute("""
             SELECT t.id, t.version_id, t.document, t.version, t.reviewed_by, v.category

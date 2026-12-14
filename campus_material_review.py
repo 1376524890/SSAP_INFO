@@ -18,7 +18,7 @@ from campus_store import today
 MAX_ID = 2**63 - 1
 DecisionName = Literal["approved", "needs_edit", "rejected"]
 Status = Literal["pending", "approved", "needs_edit", "rejected", "all"]
-CATEGORIES = Literal["政策", "办事指引", "活动", "就业实习", "工作资料", "官方入口"]
+CATEGORIES = Literal["政策", "办事指引", "活动", "就业实习", "工作资料", "官方入口", "新闻", "学工数据", "学生信息"]
 
 # Route the platform serves an uploaded original on; see demo.material_original.
 UPLOADED_ORIGINAL_ROUTE = "/api/materials/originals/"
@@ -180,7 +180,7 @@ def intake_error(status, code, message, suggestion):
 def check_origin(request: Request):
     origin = request.headers.get("origin")
     if origin != str(request.base_url).rstrip("/") or request.headers.get("sec-fetch-site") not in (None, "same-origin"):
-        raise HTTPException(403, "审核请求必须来自智汇学工页面")
+        raise HTTPException(403, "审核请求必须来自智慧学工页面")
 
 
 def submit(db, item, scopes):

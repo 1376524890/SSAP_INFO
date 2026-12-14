@@ -1,4 +1,4 @@
-"""Provision the full 智汇学工 Dify deployment (datasets, skills, agents, apps, tools) declaratively.
+"""Provision the full 智慧学工 Dify deployment (datasets, skills, agents, apps, tools) declaratively.
 
 Reads ``dify/deploy/manifest.yml`` and makes a real Dify 1.20.0 workspace match it:
 datasets → skills → workflow tools (apps + registration) → roster agents (prompt,
@@ -310,6 +310,25 @@ class Deployment:
     def owned(self, logical, endpoint, name, create, *, marker=False):
         record = self.resources.get(logical)
         item = self.find(endpoint, name)
+        if not item and name.startswith("智慧学工-") and endpoint in ("/apps", "/agent"):
+            previous = self.find(endpoint, name.replace("智慧", "智汇", 1))
+            if previous:
+                ident = previous["id"]
+                if (not record or record.get("id") != ident) and OWNER not in (previous.get("description") or ""):
+                    raise DeploymentError(f"{logical} 的旧名称资源缺少管理记录")
+                if record and record.get("id") not in (None, ident):
+                    raise DeploymentError(f"{logical} 旧名称资源与本地 ID 不同")
+                path = f"{endpoint}/{ident}"
+                if endpoint == "/apps":
+                    self.request("POST", path + "/name", {"name": name})
+                else:
+                    detail = self.request("GET", path)
+                    fields = ("description", "role", "icon_type", "icon", "icon_background",
+                              "use_icon_as_answer_icon", "max_active_requests")
+                    self.request("PUT", path, dict({k: detail[k] for k in fields if k in detail}, name=name))
+                item = self.find(endpoint, name)
+                if not item or item["id"] != ident:
+                    raise DeploymentError(f"{logical} 更名后未找到原 ID")
         if item and record and record.get("id") not in (None, item["id"]):
             raise DeploymentError(f"{logical} 的远端 ID 与部署记录不一致")
         if item and not record and (not marker or OWNER not in (item.get("description") or "")):
@@ -321,6 +340,7 @@ class Deployment:
             self.save()
             item = create()
         record = self.resources.setdefault(logical, {})
+        record["name"] = name
         record["id"] = str(UUID(item["id"]))
         self.save()
         return record, item
@@ -408,7 +428,12 @@ class Deployment:
         saved = self.keys.get(logical)
         if saved and saved["revision"] == revision and saved["id"] in {item["id"] for item in existing}:
             return saved["token"]
-        if saved and saved["id"] in {item["id"] for item in listed}:
+        if saved and create_options.get("dataset_ids") and saved["id"] in {item["id"] for item in listed}:
+            # Keep the running platform working until reindexing and both smoke checks finish.
+            self.state.setdefault("retired_knowledge_keys", []).append(saved["id"])
+            self.keys.pop(logical)
+            self.save()
+        elif saved and saved["id"] in {item["id"] for item in listed}:
             # Our own earlier key, bound to a dataset set that has since changed (a library was
             # added). Dify keys are immutable, so retire the stale one and issue a fresh key; the
             # platform picks the new token up on the next compose up.
@@ -619,9 +644,12 @@ class Deployment:
                   "icon": tool["icon"],
                   "parameters": [{"name": name, "description": description, "form": "llm"}
                                  for name, description in tool["parameters"].items()]}
+        definition = digest(values)
+        previous = self.resources.get(f"tool/{kind}", {})
         if not provider_id:
             self.request("POST", TOOLS + "/create", dict(values, workflow_app_id=app_id))
-        elif not current.get("synced") or current.get("name") != tool["name"] or current.get("label") != tool["label"]:
+        elif (not current.get("synced") or current.get("name") != tool["name"]
+              or current.get("label") != tool["label"] or previous.get("definition") != definition):
             self.request("POST", TOOLS + "/update", dict(values, workflow_tool_id=provider_id))
         current = self.request("GET", query)
         if not current.get("synced") or current["name"] != tool["name"]:
@@ -630,7 +658,8 @@ class Deployment:
                   "tool_name": tool["name"], "label": tool["label"], "credential_type": "unauthorized",
                   "workflow_app_id": app_id, "version": current.get("version")}
         self.tools[kind] = record
-        self.resources[f"tool/{kind}"] = {"id": current["workflow_tool_id"], "name": tool["name"], "app": app_id}
+        self.resources[f"tool/{kind}"] = {"id": current["workflow_tool_id"], "name": tool["name"], "app": app_id,
+                                         "definition": definition}
         self.save()
         return record
 
@@ -654,7 +683,7 @@ class Deployment:
         # Workspace Skills are bound through the skills endpoint (skill_ids), never as
         # ``config_skills`` file references in the Soul: those need a file_id.
         soul = agent_soul(prompt, workflow_tools=tools, skills=[])
-        expected = digest([soul, skill_ids])
+        expected = digest([soul, skills])
         if active != record.get("snapshot") and record.get("snapshot"):
             raise DeploymentError(f"{spec['name']} 发布版本存在外部修改")
         if record.get("hash") != expected or not active or bound.get("skill_ids") != skill_ids:
@@ -724,9 +753,9 @@ class Deployment:
         self.metadata(knowledge_key)
         knowledge_env = {
             "DIFY_KNOWLEDGE_BASE_URL": runtime_base, "DIFY_KNOWLEDGE_KEY": knowledge_key,
-            "DIFY_DATASET_ID": self.datasets["policy"],
-            "DIFY_DATASETS": ",".join(f"{spec['category']}={self.datasets[slug]}"
-                                      for slug, spec in self.spec["datasets"].items()),
+            "DIFY_DATASET_ID": self.datasets["news"],
+            "DIFY_DATASETS": ",".join(f"{category}={self.datasets[slug]}"
+                                      for slug, spec in self.spec["datasets"].items() for category in spec["categories"]),
             "DIFY_RERANK_PROVIDER": self.spec["models"]["rerank"]["provider"],
             "DIFY_RERANK_MODEL": self.spec["models"]["rerank"]["name"],
             "SSAP_STUDENT_DEPLOYMENT": "1",
@@ -992,6 +1021,14 @@ def main():
             note("student", "学生问答、引用和工具调用已通过")
             note("stage", "教师端验收和校园墙检查")
             teacher_smoke(command, env, smoke_config["platform_test_url"], variables["TEACHER_DEMO_PASSWORD"], note)
+            pending = state.get("retired_knowledge_keys", [])
+            if pending:
+                current_ids = {item["id"] for item in deployment.request("GET", "/datasets/api-keys")["data"]}
+                for ident in list(pending):
+                    if ident in current_ids and ident != deployment.keys["knowledge"]["id"]:
+                        deployment.request("DELETE", "/datasets/api-keys/" + ident)
+                    pending.remove(ident)
+                    deployment.save()
             summary["checks"]["stage"] = "检查结束"
             summary["status"] = "completed"
             summary["finished"] = datetime.now(timezone.utc).isoformat()

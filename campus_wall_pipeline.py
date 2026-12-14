@@ -323,10 +323,10 @@ def catalog(db, row, fixed):
         f"授权范围：{row['scope']}。榜单：{fixed['board_label']}。观测时间：{fixed['at']}。",
         f"快照：{row['id']}。采集 {fixed['sample_count']} 条，可用于议题识别 {fixed['classified_count']} 条。",
         "匿名校园墙未经核实内容，仅作内部参考、不得用于识别个体。目录仅列达到展示门槛的议题。",
-        *topics, "来源依据与研判见教师工作台的校园议题观察。",
+        *topics, "来源依据与研判见教师工作台的议题看板。",
     ])
     material = campus_operations.Material(document=doc, source=source, version="1",
-        title=f"{fixed['board_label']} · 议题整理 {row['id']}", category="工作资料",
+        title=f"{fixed['board_label']} · 议题整理 {row['id']}", category="校园热点",
         keywords=["校园议题", fixed["board_label"], *map(details.clean, fixed["topics"])], publisher="学校学工",
         audience="授权教师", audience_roles=["teacher"], department=department, body=body,
         effective_on=min(campus_store.today(), row["observed_at"].astimezone(CLOCK).date()),
@@ -334,7 +334,7 @@ def catalog(db, row, fixed):
     campus_operations.stage(db, material, review=True)
     version = db.execute("SELECT id FROM campus_versions WHERE document=%s", (doc,)).fetchone()[0]
     db.execute("UPDATE campus_versions SET original_url=%s WHERE id=%s",
-               (f"/staff/?view=campus-wall&board={row['board']}", version))
+               (f"/staff/?board={row['board']}", version))
     if not campus_operations.activate_version(db, doc, version):
         raise RuntimeError("榜单目录发布失败")
     return version
@@ -652,7 +652,7 @@ def configuration():
     if not os.getenv("DIFY_CHAT_BASE_URL") or not all(keys):
         return None
     knowledge = campus_dify.configuration()
-    return (*keys, knowledge.dataset_for("工作资料")) if knowledge and knowledge.manages("工作资料") else None
+    return (*keys, knowledge.dataset_for("校园热点")) if knowledge and knowledge.manages("校园热点") else None
 
 
 async def run(keys, stopped):
@@ -682,8 +682,10 @@ def dashboard(db, scope, board, topic):
             ORDER BY observed_at DESC,id DESC LIMIT 1
         """, (scope, board)).fetchone()
         published = cur.execute("""
-            SELECT id,run_id,observed_at,info,result,published_at,catalog_id
+            SELECT id,run_id,observed_at,info,result,published_at,catalog_id,sample_limit
             FROM campus_wall_observations WHERE scope=%s AND board=%s AND result IS NOT NULL
+              AND info->'facts' IS NOT NULL AND info->'information'->'topics' IS NOT NULL
+              AND result->>'run_id' IS DISTINCT FROM 'simulated-local'
             ORDER BY observed_at DESC,id DESC LIMIT 1
         """, (scope, board)).fetchone()
     status = latest["status"] if latest else "missing"
@@ -719,8 +721,48 @@ def dashboard(db, scope, board, topic):
             "reason": ERROR_MESSAGES.get(error.get("category"), "此前研判失败"),
             "nextAttempt": None if complete["failed"] else complete["next_attempt"],
         }
-    if not published or status == "empty":
+    if not published:
         return response
+    # Bucket by extraction time in Beijing. Never add together repeated captures.
+    weekly = board == "week"
+    step = timedelta(days=7 if weekly else 1)
+    last = published["observed_at"].astimezone(CLOCK).date()
+    if weekly:
+        last -= timedelta(days=last.weekday())
+    first = last - step * (3 if weekly else 4)
+    with db.cursor(row_factory=dict_row) as cur:
+        rows = cur.execute("""
+            SELECT DISTINCT ON (bucket) date_trunc(%s, observed_at AT TIME ZONE 'Asia/Shanghai')::date AS bucket,
+                   id,run_id,observed_at,info,result,published_at,catalog_id,sample_limit
+            FROM campus_wall_observations
+            WHERE scope=%s AND board=%s AND result IS NOT NULL
+              AND info->'facts' IS NOT NULL AND info->'information'->'topics' IS NOT NULL
+              AND result->>'run_id' IS DISTINCT FROM 'simulated-local'
+              AND observed_at >= %s AND (observed_at,id) <= (%s,%s)
+            ORDER BY bucket, observed_at DESC,id DESC
+        """, ("week" if weekly else "day", scope, board, datetime.combine(first, datetime.min.time(), CLOCK),
+              published["observed_at"], published["id"])).fetchall()
+    by_date = {row["bucket"]: row for row in rows}
+    response["periods"] = []
+    for index in range(4 if weekly else 5):
+        day = first + step * index
+        row = by_date.get(day)
+        reason = ""
+        if not row:
+            reason = "未发布"
+        elif (row["sample_limit"] != published["sample_limit"]
+              or row["info"]["facts"].get("threshold", MIN_EVENTS) != published["info"]["facts"].get("threshold", MIN_EVENTS)
+              or ("classified_count" in row["info"]["facts"]) != ("classified_count" in published["info"]["facts"])):
+            reason = "口径不同"
+        response["periods"].append({
+            "start": day.isoformat(), "reason": reason,
+            "data": None if reason else snapshot_data(row, scope, board, ""),
+        })
+    response["data"] = snapshot_data(published, scope, board, topic)
+    return response
+
+
+def snapshot_data(published, scope, board, topic):
     fixed = published["info"]["facts"]
     paragraphs = published["result"]
     order = published["info"]["information"]["topics"]
@@ -741,7 +783,9 @@ def dashboard(db, scope, board, topic):
         notice += f" 其中 {fixed['classified_count']} 条可用于议题识别。"
     prior = next((point for point in reversed(points) if point["id"] != published["id"]
                   and point["comparable"]), None)
-    response["data"] = {
+    return {
+        "observations": [{key: point[key] for key in ("id", "at", "comparable", "counts", "ranks")}
+                         for point in points],
         "threshold": fixed.get("threshold", MIN_EVENTS),
         "previousAt": prior["at"] if prior else None,
         "analysisByTopic": {name: paragraphs["details"].get(name, "") for name in order},
@@ -765,4 +809,3 @@ def dashboard(db, scope, board, topic):
         "method": "semantic" if "classified_count" in fixed else "legacy",
         "sourceObservations": [point["id"] for point in points],
     }
-    return response

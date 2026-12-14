@@ -5,7 +5,6 @@ import os
 from datetime import date
 from dataclasses import dataclass, field
 from functools import lru_cache
-from itertools import batched
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import Request
@@ -26,7 +25,7 @@ def date_conditions(day):
         {"name": EFFECTIVE_DAY, "comparison_operator": "≤", "value": day},
         {"name": EXPIRES_DAY, "comparison_operator": "≥", "value": day},
     ]
-INDEXABLE = ("政策", "办事指引", "活动", "就业实习", "工作资料")
+INDEXABLE = ("政策", "办事指引", "活动", "就业实习", "工作资料", "学工数据", "新闻", "学生信息", "校园热点", "官方入口")
 INDEX_LOCK = 0x5353415044494659
 MAX_REPLY = 4 * 1024 * 1024
 MAX_QUERY = 250
@@ -53,19 +52,18 @@ class Knowledge:
     provider: str = ""
     model: str = ""
     min_score: float | None = None
-    # Category -> dataset id. Dify holds one Classic Knowledge Base per material
-    # category; ``dataset`` is the default used when a category is unmapped.
+    # Several categories share each managed library.
     datasets: dict = field(default_factory=dict, compare=False, hash=False)  # mapping is looked up, never hashed
 
     def manages(self, category):
         return category in INDEXABLE and (
-            os.getenv("SSAP_STUDENT_DEPLOYMENT") != "1" or category in self.datasets
+            category in self.datasets or (not self.datasets and os.getenv("SSAP_STUDENT_DEPLOYMENT") != "1")
         )
 
     def dataset_for(self, category):
-        """Dataset that holds ``category`` (falls back to the default dataset)."""
-        value = self.datasets.get(category)
-        return value if isinstance(value, UUID) else (UUID(value) if value else self.dataset)
+        """Managed deployments require an explicit category binding."""
+        value = self.datasets[category] if self.datasets else self.dataset
+        return value if isinstance(value, UUID) else UUID(value)
 
     def request(self, method, path="", payload=None, *, missing=False, dataset=None):
         route = f"/datasets/{dataset or self.dataset}{path}"
@@ -211,13 +209,13 @@ def configuration():
     if not all(values[:3]):
         raise ValueError("Dify 知识库配置须同时填写 " + "、".join(connection))
     url, key, dataset, provider, model, min_score = values
-    # DIFY_DATASETS="政策=<uuid>,办事指引=<uuid>,活动=<uuid>,就业实习=<uuid>" maps material
-    # categories to their own knowledge bases; unmapped categories use DIFY_DATASET_ID.
+    # The deployment manifest expands each library to all of its categories.
     datasets = {}
     for entry in filter(None, (item.strip() for item in os.getenv("DIFY_DATASETS", "").split(","))):
         category, _, ident = entry.partition("=")
-        if category in INDEXABLE and ident:
-            datasets[category] = UUID(ident)
+        if category not in INDEXABLE or not ident or category in datasets:
+            raise ValueError("知识库类别配置无效或重复：" + category)
+        datasets[category] = UUID(ident)
     if bool(provider) != bool(model):
         raise ValueError("Dify 重排模型须同时填写 " + "、".join(optional[:2]))
     threshold = None
@@ -250,30 +248,3 @@ def matched_segments(records, allowed, min_score=None):
         score = record["score"]
         if content.strip() and math.isfinite(score) and (min_score is None or score >= min_score):
             yield score, version_id, content[:1200]
-
-
-def evidence(db, knowledge, eligible, question):
-    if not eligible:
-        return []
-    rows = {row["id"]: row for row in eligible}
-    mapped = db.execute("""
-        SELECT version_id, marker, document_id FROM campus_dify_index
-        WHERE dataset_id = %s AND ready AND version_id = ANY(%s)
-        ORDER BY version_id
-    """, (knowledge.dataset, list(rows))).fetchall()
-    hits = []
-    for batch in batched(mapped, 50):
-        allowed = {str(document): (version_id, str(marker)) for version_id, marker, document in batch}
-        records = knowledge.retrieve(question, [marker for _, marker, _ in batch])
-        hits.extend(matched_segments(records, allowed, knowledge.min_score))
-    result = {}
-    for _, version_id, content in sorted(hits, reverse=True):
-        if version_id not in result:
-            if len(result) == 4:
-                continue
-            result[version_id] = []
-        excerpts = result[version_id]
-        if len(excerpts) < 2 and content not in excerpts:
-            excerpts.append(content)
-    return [dict(rows[version_id], excerpt="\n…\n".join(excerpts))
-            for version_id, excerpts in result.items()]

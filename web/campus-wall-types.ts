@@ -16,8 +16,10 @@ export type WallResult = {
   detail: {topicId: string; title: string; boardLabel: string; ranks: Series[]; evidence: Evidence[]; analysis: string}
 }
 
-export type LiveResult = WallResult & {resultId: number; updatedAt: string; observedAt: string; threshold: number; previousAt: string | null; previousCounts: Record<string, number | null>; analysisByTopic: Record<string, string>; sourceRunId: string; catalogId: number | null; method?: 'semantic' | 'legacy'}
+export type LiveResult = WallResult & {observations: {id:number;at:string;comparable:boolean;ranks:Record<string,number|null>;counts:Record<string,number|null>}[]; resultId: number; updatedAt: string; observedAt: string; threshold: number; previousAt: string | null; previousCounts: Record<string, number | null>; analysisByTopic: Record<string, string>; sourceRunId: string; catalogId: number | null; method?: 'semantic' | 'legacy'}
+export type PeriodEntry = {start:string; reason:string; data:LiveResult|null}
 export type LiveResponse = {
+  periods?: PeriodEntry[]
   status: string
   latestObservation: {observed_at: string; status: string; run_id: string} | null
   analysisRetry?: {runId: string; phase: string; reason: string; attempts: number; nextAttempt: string | null}

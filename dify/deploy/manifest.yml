@@ -8,11 +8,11 @@ models:
   text-embedding: {name: bge-m3, provider: langgenius/ollama/ollama}
   rerank: {name: bge-reranker-base, provider: langgenius/ollama/ollama}
 datasets:
-  activity: {name: SSAP 学生活动, category: 活动}
-  policy: {name: SSAP 学生政策, category: 政策}
-  service: {name: SSAP 学生办事, category: 办事指引}
-  career: {name: SSAP 学生就业, category: 就业实习}
-  staff: {name: SSAP 教师工作资料, category: 工作资料}
+  affairs: {name: 学工数据, categories: [学工数据, 办事指引, 活动, 就业实习, 官方入口]}
+  news: {name: 新闻政策, categories: [新闻, 政策]}
+  records: {name: 学生信息, categories: [学生信息]}
+  campus: {name: 校园热点, categories: [校园热点]}
+  faculty: {name: 教师工作, categories: [工作资料]}
 # Document metadata the retrieval tools filter on. The platform writes these on every
 # indexed version (campus_indexing.synchronize); the deployer makes sure the fields exist.
 metadata_fields:
@@ -46,7 +46,7 @@ skills:
   - {name: report-writing, path: dify/skills/report-writing/SKILL.md}
 agents:
   student:
-    name: 智汇学工-学生问答 Agent（自动部署）
+    name: 智慧学工-学生问答 Agent（自动部署）
     description: 学生问答：理解问题、拆分子问题、调用学生资料检索工具、按专业 Skill 组织有依据的答复
     role: 学生事务问答
     icon: "\U0001F393"
@@ -56,8 +56,8 @@ agents:
     enable_api: false
     enable_site: false
   staff:
-    name: 智汇学工-教师问答 Agent（自动部署）
-    description: 教师问答：政策与工作资料检索、匿名统计解读、专题研判
+    name: 智慧学工-教师问答 Agent（自动部署）
+    description: 教师问答：五个知识库的授权检索、匿名统计解读、专题研判
     role: 教师工作助手
     icon: "\U0001F468‍\U0001F3EB"
     prompt: staff
@@ -66,7 +66,7 @@ agents:
     enable_api: false
     enable_site: false
   info:
-    name: 智汇学工-信息 Agent（自动部署）
+    name: 智慧学工-信息 Agent（自动部署）
     description: 资料处理：依据代码节点提供的字段和版本证据核验来源、判断关系与影响、整理检索信息并提出审核建议
     role: 资料处理
     icon: "\U0001F4E5"
@@ -76,7 +76,7 @@ agents:
     enable_api: false
     enable_site: false
   insights:
-    name: 智汇学工-态势研判 Agent（自动部署）
+    name: 智慧学工-态势研判 Agent（自动部署）
     description: 态势研判：热点识别、趋势分析、数字核验、结构化研判报告
     role: 态势研判
     icon: "\U0001F4C8"
@@ -86,23 +86,23 @@ agents:
     enable_api: false
     enable_site: false
 applications:
-  student-retrieval: {name: 智汇学工-学生资料检索工具, file: student-retrieval.app.yaml, mode: workflow, agent: null, service_api: false}
-  staff-retrieval: {name: 智汇学工-教师资料检索工具, file: staff-retrieval.app.yaml, mode: workflow, agent: null, service_api: false}
-  authorized-data: {name: 智汇学工-授权查数工具, file: authorized-data.app.yaml, mode: workflow, agent: null, service_api: false}
-  staff-insights: {name: 智汇学工-匿名统计查询工具, file: staff-insights.app.yaml, mode: workflow, agent: null, service_api: false}
-  topic-analysis: {name: 智汇学工-专题研判工具, file: topic-analysis.app.yaml, mode: workflow, agent: insights, service_api: false}
-  student-qa: {name: 智汇学工-学生统一问答, file: student-qa.app.yaml, mode: advanced-chat, agent: student, service_api: true, chat_role: student}
-  staff-assistant: {name: 智汇学工-教师工作助手, file: staff-assistant.app.yaml, mode: advanced-chat, agent: staff, service_api: true, chat_role: teacher}
-  wall-information: {name: 智汇学工-校园墙信息整理, file: wall-information.app.yaml, mode: workflow, service_api: true}
-  wall-analysis: {name: 智汇学工-校园墙态势研判, file: wall-analysis.app.yaml, mode: workflow, agent: insights, service_api: true}
-  table-schema: {name: 智汇学工-表格字段识别, file: table-schema.app.yaml, mode: workflow, agent: info, service_api: true}
-  ingest-review: {name: 智汇学工-资料入库审核, file: ingest-review.app.yaml, mode: workflow, agent: info, service_api: true}
-  scheduled-insights: {name: 智汇学工-定期态势研判, file: scheduled-insights.app.yaml, mode: workflow, agent: insights, service_api: false, webhook: true}
+  student-retrieval: {name: 智慧学工-学生资料检索工具, file: student-retrieval.app.yaml, mode: workflow, agent: null, service_api: false}
+  staff-retrieval: {name: 智慧学工-教师资料检索工具, file: staff-retrieval.app.yaml, mode: workflow, agent: null, service_api: false}
+  authorized-data: {name: 智慧学工-授权查数工具, file: authorized-data.app.yaml, mode: workflow, agent: null, service_api: false}
+  staff-insights: {name: 智慧学工-匿名统计查询工具, file: staff-insights.app.yaml, mode: workflow, agent: null, service_api: false}
+  topic-analysis: {name: 智慧学工-专题研判工具, file: topic-analysis.app.yaml, mode: workflow, agent: insights, service_api: false}
+  student-qa: {name: 智慧学工-学生统一问答, file: student-qa.app.yaml, mode: advanced-chat, agent: student, service_api: true, chat_role: student}
+  staff-assistant: {name: 智慧学工-教师工作助手, file: staff-assistant.app.yaml, mode: advanced-chat, agent: staff, service_api: true, chat_role: teacher}
+  wall-information: {name: 智慧学工-校园墙信息整理, file: wall-information.app.yaml, mode: workflow, service_api: true}
+  wall-analysis: {name: 智慧学工-校园墙态势研判, file: wall-analysis.app.yaml, mode: workflow, agent: insights, service_api: true}
+  table-schema: {name: 智慧学工-表格字段识别, file: table-schema.app.yaml, mode: workflow, agent: info, service_api: true}
+  ingest-review: {name: 智慧学工-资料入库审核, file: ingest-review.app.yaml, mode: workflow, agent: info, service_api: true}
+  scheduled-insights: {name: 智慧学工-定期态势研判, file: scheduled-insights.app.yaml, mode: workflow, agent: insights, service_api: false, webhook: true}
 tools:
   student-retrieval:
     name: ssap_student_material_retrieval
     label: 学生资料检索工具
-    description: 检索学生有权访问的政策、活动、办事与就业实习资料，返回平台授权后的资料
+    description: 同时检索学工数据和新闻政策中的学生可见资料，返回平台授权后的资料
     icon: {background: "#ECFDF5", content: "\U0001F50E"}
     parameters:
       query: 学生问题或子问题
@@ -111,11 +111,11 @@ tools:
   staff-retrieval:
     name: ssap_staff_material_retrieval
     label: 教师资料检索工具
-    description: 检索教师有权访问的学校政策与教师工作资料，返回平台授权后的资料
+    description: 按教师身份检索全校及当前学院的学工数据、新闻政策、学生信息、校园热点或教师工作资料，返回平台授权后的资料
     icon: {background: "#ECFDF5", content: "\U0001F50E"}
     parameters:
       query: 教师问题
-      category: policy 或 staff
+      category: 学工数据用 affairs，新闻政策用 policy，学生信息用 records，校园热点用 campus，教师工作用 staff
       request_context_id: 平台签发的请求上下文标识
   staff-insights:
     name: ssap_anonymous_insights_query

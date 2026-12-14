@@ -97,7 +97,7 @@ def publish(db, row, board_label):
         doc = f"{source}-{row['board']}-{row['id']}-{number}"
         title = f"{board_label} · {topic} · 快照 {row['id']}（{parts[topic]}）"
         material = campus_operations.Material(document=doc, source=source, version="1",
-            title=title, category="工作资料", keywords=["校园议题", board_label, topic],
+            title=title, category="校园热点", keywords=["校园议题", board_label, topic],
             publisher="学校学工", audience="授权教师", audience_roles=["teacher"],
             department=department, body=body, effective_on=campus_store.today(),
             expires_on=campus_store.today() + timedelta(days=30))

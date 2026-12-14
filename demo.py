@@ -884,7 +884,6 @@ def _dify_insights_authorized(request, department):
     return department in _dify_scopes(request)
 
 
-STUDENT_RETRIEVAL_CATEGORIES = ("活动", "政策", "办事指引", "就业实习")
 # Maximum candidate versions one tool call may submit for authorization.
 MAX_CANDIDATES = 20
 # Maximum characters of body text returned per authorized candidate.
@@ -1117,7 +1116,7 @@ def dify_ingest_runtime(item: material_review.RuntimeReceipt, request: Request,
 
 @app.post("/api/dify/ingest/review", status_code=410)
 def legacy_dify_ingest_review():
-    raise HTTPException(410, "请在智汇学工工作资料库处理审核工单")
+    raise HTTPException(410, "请在智慧学工工作资料库处理审核工单")
 
 
 @app.get("/api/staff/material-catalog")
@@ -1125,27 +1124,30 @@ def material_catalog(request: Request, user=Depends(teacher)):
     with connect() as db:
         locked_session(db, request, user)
         scope = campus_store.profile(db, user)
+        knowledge = campus_dify.configuration()
+        targets = {c: str(knowledge.dataset_for(c)) for c in campus_dify.INDEXABLE
+                   if knowledge and knowledge.manages(c)}
         rows = db.execute("""
             SELECT v.id,v.document,v.version,v.title,v.category,v.effective_on,v.expires_on,
                 s.name,s.owner,v.department,v.audience_roles,
                 CASE WHEN v.state='published' AND v.expires_on<%(today)s THEN 'expired' ELSE v.state END,
-                CASE WHEN EXISTS(SELECT 1 FROM campus_dify_index i WHERE i.version_id=v.id AND i.ready)
-                     THEN 'ready' WHEN EXISTS(SELECT 1 FROM campus_dify_index i WHERE i.version_id=v.id
-                                               AND coalesce(i.last_error,'')<>'')
+                CASE WHEN i.ready THEN 'ready' WHEN coalesce(i.last_error,'')<>''
                      THEN 'retrying' ELSE 'pending' END,
                 t.id,d.id,d.period,d.source,t.run_id
             FROM campus_versions v JOIN campus_documents doc ON doc.key=v.document
             JOIN campus_sources s ON s.key=doc.source
             LEFT JOIN material_review_tickets t ON t.version_id=v.id
             LEFT JOIN campus_data_versions d ON d.catalog_id=v.id
+            LEFT JOIN campus_dify_index i ON i.version_id=v.id
+                AND i.dataset_id=(%(targets)s::jsonb->>v.category)::uuid
             WHERE (s.department='' OR s.department=%(department)s)
               AND (v.department='' OR v.department=%(department)s)
-              AND %(role)s=ANY(v.audience_roles) AND (v.position='' OR v.position=%(position)s)
+              AND v.audience_roles && ARRAY['teacher','student']::text[] AND (v.position='' OR v.position=%(position)s)
               AND (%(insights)s OR (v.wall_observation_id IS NULL AND d.id IS NULL AND NOT EXISTS (
                    SELECT 1 FROM campus_wall_observations w WHERE w.catalog_id=v.id)))
             AND (v.wall_observation_id IS NULL OR v.state='published')
             ORDER BY v.wall_observation_id IS NOT NULL, v.id DESC LIMIT 100
-        """, dict(scope, today=campus_store.today())).fetchall()
+        """, dict(scope, today=campus_store.today(), targets=json.dumps(targets))).fetchall()
         return [dict(zip(("id","document","version","title","category","effective_on","expires_on","source",
                           "owner","department","roles","state","index","ticket_id","data_version","period",
                           "data_source","run_id"), row)) for row in rows]

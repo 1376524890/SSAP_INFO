@@ -1,5 +1,7 @@
 # 知识库与模型问答
 
+自动部署使用[五个知识库](../dify/knowledge/README.md)。`DIFY_DATASETS` 由部署清单按资料类别生成。下文的单库配置仅适用于独立接口测试。
+
 ## 问答配置
 
 问答的分类、检索和生成全部在 Dify Chatflow 内完成，平台不再直连模型。在宿主机私有 `.env` 填写 `DIFY_CHAT_BASE_URL`、`DIFY_STUDENT_CHAT_KEY`、`DIFY_TEACHER_CHAT_KEY`（见 `dify/API.md`）。
