@@ -6,6 +6,7 @@ import { type LiveResponse, type WallPeriod } from './campus-wall-types'
 import Icon from './Icon.vue'
 import { api, route, type Insights, type Material, type Profile, type Topic } from './api'
 
+const TaskQueue = defineAsyncComponent(() => import('./TaskQueue.vue'))
 const Trend = defineAsyncComponent(() => import('./Trend.vue'))
 const MaterialReview = defineAsyncComponent(() => import('./MaterialReview.vue'))
 const CampusWallDashboard = defineAsyncComponent(() => import('./CampusWallDashboard.vue'))
@@ -60,6 +61,7 @@ const menu = [
   {path: '/staff/ask', title: '教师问答', short: '问答', icon: 'ask', detail: '查询本院聚合数据、现行政策与岗位授权资料。'},
   {path: '/staff/materials', title: '工作资料库', short: '资料库', icon: 'guide', detail: '按标题、发布部门或主题查找当前岗位可见资料。'},
   {path: '/staff/reports', title: '周报与趋势', short: '周报', icon: 'calendar', detail: '在同一口径下比较近期变化，并回看各周简报。'},
+  {path: '/staff/tasks', title: '任务队列', short: '任务', icon: 'tasks', detail: '跟踪信息采集、数据分析和态势研判的进度。'},
 ]
 const page = computed(() => menu.find(item => item.path === path.value))
 const methodLink = '/staff/reports?view=method#statistical-method'
@@ -200,7 +202,7 @@ function navigate(event: MouseEvent) {
   const link = event.target instanceof Element && event.target.closest('a[href]')
   if (!(link instanceof HTMLAnchorElement) || link.target || link.hasAttribute('download')) return
   const url = new URL(link.href)
-  if (url.origin !== location.origin || !['/staff/', '/staff/topic', '/staff/materials', '/staff/reports', '/staff/ask'].includes(url.pathname)) return
+  if (url.origin !== location.origin || !['/staff/', '/staff/topic', '/staff/materials', '/staff/reports', '/staff/ask', '/staff/tasks'].includes(url.pathname)) return
   event.preventDefault()
   if (link.closest('.staff-navigation') && link.getAttribute('aria-current') && path.value === '/staff/materials') return
   if (url.href === location.href) return
@@ -277,6 +279,7 @@ watch(current, () => {
         <MaterialSubmit v-if="uploadPage" />
       </KeepAlive>
       <CampusWallDashboard @board="board = $event" v-if="isDashboard" :key="current.search" :authorized="profile.insights" />
+      <TaskQueue v-else-if="path === '/staff/tasks'" :key="current.search" />
       <section v-else-if="path === '/staff/materials'" class="document-workspace">
         <MaterialCatalog v-if="catalogPage" />
         <MaterialReview :key="current.search" v-else-if="reviewPage" />

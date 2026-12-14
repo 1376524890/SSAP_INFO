@@ -1,6 +1,7 @@
 <script setup lang="ts">
 defineProps<{ name: string }>()
 const paths: Record<string, string> = {
+  tasks: 'M3 6l1.5 1.5L7 4m3 2h11M3 12l1.5 1.5L7 10m3 2h11M3 18l1.5 1.5L7 16m3 2h11',
   home: 'M3 10.5 12 3l9 7.5V21H3z M9 21v-7h6v7',
   ask: 'M4 5h16v12H9l-5 4z M8 9h8m-8 4h5',
   calendar: 'M4 6h16v15H4z M8 3v6m8-6v6M4 11h16',

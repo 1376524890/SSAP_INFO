@@ -23,6 +23,7 @@ import campus_material_review as material_review
 import campus_history
 import campus_insights
 import campus_store
+import campus_tasks
 import campus_wall
 import campus_wall_pipeline
 from fastapi import (Depends, FastAPI, File, Form, HTTPException, Path, Query, Request,
@@ -63,6 +64,7 @@ async def lifespan(app):
         tasks.create_task(campus_chat_files.cleanup(stopped))
         if knowledge is not None:
             tasks.create_task(campus_indexing.run(knowledge, stopped))
+        tasks.create_task(campus_tasks.run(stopped))
         if wall_keys:
             tasks.create_task(campus_wall_pipeline.run(wall_keys, stopped))
         try:
@@ -925,7 +927,7 @@ def dify_authorized_data(request: Request,
         db.execute("SET LOCAL statement_timeout = '5s'")
         campus_audit.record_start(db, context_hash=fingerprint, account_id=scope["account_id"],
                                   app="teacher_chat", tool_name="ssap_authorized_data")
-        result = campus_analysis.calculate(db, scope, settings.metric, sorted(set(settings.months)) or [""],
+        result = campus_tasks.calculate(db, scope, settings.metric, sorted(set(settings.months)) or [""],
                                            settings.category.strip(), settings.review_status, settings.major.strip(),
                                            group_by=group_by, protected=True)
         db.execute("UPDATE campus_analysis_results SET tool_context_hash=%s WHERE id=%s", (fingerprint, result["id"]))
@@ -1253,6 +1255,30 @@ def staff_material_source_register(item: SourceDraft, request: Request, user=Dep
                 "homepage": str(item.homepage)}
 
 
+@app.get("/api/staff/tasks")
+def staff_tasks(request: Request, selected: int | None = None, user=Depends(teacher)):
+    with connect() as db:
+        locked_session(db, request, user)
+        return campus_tasks.queue(db, campus_store.profile(db, user), selected)
+
+
+@app.post("/api/staff/tasks")
+def collect_directory(item: campus_tasks.Directory, request: Request, user=Depends(teacher)):
+    material_review.check_origin(request)
+    with connect() as db:
+        locked_session(db, request, user)
+        return campus_tasks.create(db, user["account_id"], item, str(request.base_url).rstrip("/"))
+
+
+@app.post("/api/staff/tasks/{job}/{action}")
+def control_collection(job: int, action: Literal["pause", "resume", "restart", "daily"],
+                       request: Request, user=Depends(teacher)):
+    material_review.check_origin(request)
+    with connect() as db:
+        locked_session(db, request, user)
+        return campus_tasks.control(db, user["account_id"], job, action)
+
+
 @app.post("/api/staff/materials/submit")
 def staff_material_submit(request: Request,
                           version: str = Form(min_length=1, max_length=60),
@@ -1527,7 +1553,7 @@ def ask_about_data(item, request, user, question):
         continuation = (campus_history.dify_conversation(db, user, item.conversation_id, scope)
                         if item.conversation_id else "")
         settings = item.analysis
-        result = campus_analysis.calculate(db, scope, settings.metric, sorted(set(settings.months)) or [""],
+        result = campus_tasks.calculate(db, scope, settings.metric, sorted(set(settings.months)) or [""],
                                            settings.category.strip(), settings.review_status, settings.major.strip())
         coverage, total = result["coverage"], len(result["periods"])
         text = f'{result["label"]}已计算 {coverage} 个期间，共选择 {total} 个期间。统计口径：{result["definition"]}。'
@@ -1587,7 +1613,7 @@ def page(path: str, user=Depends(identity.current)):
     student_paths = {"", "ask"}
     if path == "staff/definitions" and user["role"] == "teacher":
         return RedirectResponse("/staff/reports?view=method#statistical-method", status_code=303)
-    staff_paths = {"staff/", "staff/topic", "staff/ask", "staff/materials", "staff/reports"}
+    staff_paths = {"staff/", "staff/topic", "staff/ask", "staff/materials", "staff/reports", "staff/tasks"}
     allowed = student_paths if user["role"] == "student" else staff_paths
     if path not in allowed:
         return RedirectResponse(home, status_code=303)
