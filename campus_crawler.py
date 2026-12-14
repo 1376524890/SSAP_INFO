@@ -251,12 +251,29 @@ def measure(root, skip):
     return own, link, words
 
 
-def descend(body, own):
-    """The innermost element that still holds most of the page's own text: the content, not the frame."""
+def has_body_text(root, words, titled):
+    """Find prose in a discarded sibling, ignoring repeated page titles."""
+    todo = [root]
+    while todo:
+        node = todo.pop()
+        if id(node) in titled or node.name in (*HEADINGS, "header", "h5", "h6"):
+            continue
+        if any(says(word) for word in words.get(id(node), ())):
+            return True
+        todo.extend(child for child in node.children if isinstance(child, Tag))
+    return False
+
+
+def descend(body, own, words, titled):
+    """Strip wrappers without dropping shorter blocks of the same article."""
     node = body
     while True:
-        best = max((c for c in node.children if isinstance(c, Tag)), key=lambda c: own[id(c)], default=None)
+        children = [c for c in node.children if isinstance(c, Tag) and own[id(c)]]
+        best = max(children, key=lambda c: own[id(c)], default=None)
         if best is None or own[id(best)] < 0.6 * max(own[id(node)], 1):
+            return node
+        if (any(says(word) for word in words.get(id(node), ()))
+                or any(has_body_text(c, words, titled) for c in children if c is not best)):
             return node
         node = best
 
@@ -453,8 +470,8 @@ def extract(body, url, root):
         if more:
             skip |= more
             own, link, words = measure(base, skip)
-        box = descend(base, own)
         titled = repeating(base, squash(soup.title.get_text()) if soup.title else '')
+        box = descend(base, own, words, titled)
         plain = sum(len(word) for tag in [box, *box.find_all(True)] for word in words.get(id(tag), ())
                     if says(word) and not under(tag, titled))
         anchors = [a for a in box.select('a') if not skipped(a, skip) and squash(a.get_text())]
