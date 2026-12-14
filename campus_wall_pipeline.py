@@ -28,6 +28,8 @@ SCHOOL = "全校"
 COLORS = ("#235ec7", "#087d75", "#7049aa", "#a85d1b", "#52657b")
 CLOCK = campus_store.CAMPUS_TIME
 INDEX_WAIT = timedelta(minutes=15)
+TODAY_TREND_DAYS = 14
+WEEK_TREND_DAYS = 60
 NO_VISIBLE_TOPICS = {"summary": "本次采集没有达到展示门槛的议题，可继续观察后续榜单。", "details": {}}
 logger = logging.getLogger(__name__)
 
@@ -94,6 +96,11 @@ class Observation(BaseModel):
                 raise ValueError("同一榜单观察中条目标识不能重复")
             if any(entry.event_day > self.observed_at.astimezone(CLOCK).date() for entry in self.entries):
                 raise ValueError("发布日期不能晚于观察日期")
+        elif self.entries:
+            collected = [entry.collected_at for entry in self.entries]
+            earliest, latest = min(collected), max(collected)
+            if self.observed_at < earliest - timedelta(minutes=10) or self.observed_at > latest + timedelta(minutes=10):
+                raise ValueError("观测时间须与帖子实际提取时间一致")
         return self
 
 
@@ -128,9 +135,11 @@ def receive(db, observation):
 def comparable(anchor, candidate):
     day = anchor["observed_at"].astimezone(CLOCK).date()
     other = candidate["observed_at"].astimezone(CLOCK).date()
-    same_window = day == other if anchor["board"] == "today" else day.isocalendar()[:2] == other.isocalendar()[:2]
+    span = (day - other).days
+    max_days = TODAY_TREND_DAYS if anchor["board"] == "today" else WEEK_TREND_DAYS
+    in_window = 0 <= span <= max_days
     return (candidate["scope"] == anchor["scope"] and candidate["board"] == anchor["board"]
-            and candidate["status"] == "complete" and same_window
+            and candidate["status"] == "complete" and in_window
             and candidate["sample_limit"] == anchor["sample_limit"])
 
 
@@ -148,7 +157,8 @@ def facts(db, row):
     for item in reversed(recent):
         current = item["id"] == row["id"]
         prior_tags = tags if current else semantic.resolved_tags(item["semantic_state"])
-        usable = comparable(row, item) and (current or bool(item["result"] and prior_tags))
+        real_result = bool(item["result"] and item["result"].get("run_id") != "simulated-local")
+        usable = comparable(row, item) and (current or (real_result and bool(prior_tags)))
         # A model may name a topic differently across snapshots. Compare only exact
         # shared labels with sufficient evidence; an absent label is missing, not zero.
         counts = Counter(tag["topic"] for tag in prior_tags)
@@ -318,7 +328,8 @@ def catalog(db, row, fixed):
         title=f"{fixed['board_label']} · 议题整理 {row['id']}", category="工作资料",
         keywords=["校园议题", fixed["board_label"], *fixed["topics"]], publisher="学校学工",
         audience="授权教师", audience_roles=["teacher"], department=department, body=body,
-        effective_on=campus_store.today(), expires_on=campus_store.today() + timedelta(days=30))
+        effective_on=min(campus_store.today(), row["observed_at"].astimezone(CLOCK).date()),
+        expires_on=campus_store.today() + timedelta(days=30))
     campus_operations.stage(db, material, review=True)
     version = db.execute("SELECT id FROM campus_versions WHERE document=%s", (doc,)).fetchone()[0]
     db.execute("UPDATE campus_versions SET original_url=%s WHERE id=%s",
@@ -364,6 +375,13 @@ def batch_limit(row):
     return semantic.MAX_POSTS
 
 
+def taxonomy_limit(row):
+    error = row.get("analysis_error") or {}
+    if error.get("category") in ("timeout", "format"):
+        return max(5, 40 >> min(row["attempts"], 3))
+    return 40
+
+
 def tag_posts(db, scope, batch, raw_entries, info_key, state):
     """Reuse validated classifications and request only previously unseen content."""
     namespace = semantic.classification_namespace(os.getenv("DIFY_CHAT_BASE_URL", ""), info_key)
@@ -393,9 +411,38 @@ def tag_posts(db, scope, batch, raw_entries, info_key, state):
     return [fresh[rank] if rank in fresh else dict(cache[key], rank=rank) for rank, key in keys.items()]
 
 
+def retire_stale_catalogs(db, scope, board):
+    """Keep only the newest published observation's catalog active in campus_versions and Dify KB."""
+    token = sha256(scope.encode()).hexdigest()[:24]
+    prefix = f"wall-{token}-{board}-%"
+    latest = db.execute("""
+        SELECT catalog_id FROM campus_wall_observations
+        WHERE scope=%s AND board=%s AND result IS NOT NULL AND catalog_id IS NOT NULL
+        ORDER BY observed_at DESC,id DESC LIMIT 1
+    """, (scope, board)).fetchone()
+    keep = latest[0] if latest else None
+    stale = [item[0] for item in db.execute("""
+        SELECT id FROM campus_versions
+        WHERE document LIKE %s AND state='published' AND id IS DISTINCT FROM %s
+    """, (prefix, keep)).fetchall()]
+    if not stale:
+        return 0
+    db.execute("UPDATE campus_versions SET state='superseded' WHERE id = ANY(%s)", (stale,))
+    db.execute("""
+        UPDATE campus_dify_index
+        SET next_attempt=now(),requested_by=NULL
+        WHERE version_id = ANY(%s)
+    """, (stale,))
+    return len(stale)
+
+
 def publish_result(db, row, result):
-    db.execute("UPDATE campus_wall_observations SET result=%s,published_at=now() WHERE id=%s",
-               (Jsonb(result), row["id"]))
+    updated = db.execute(
+        "UPDATE campus_wall_observations SET result=%s,published_at=now() WHERE id=%s RETURNING scope,board",
+        (Jsonb(result), row["id"]),
+    ).fetchone()
+    if updated:
+        retire_stale_catalogs(db, updated[0], updated[1])
 
 
 def semantic_step(db, row, info_key, analysis_key):
@@ -417,7 +464,7 @@ def semantic_step(db, row, info_key, analysis_key):
             db.execute("DELETE FROM campus_wall_post_tags WHERE expires_at<=now()")
         tags.extend(tag_posts(db, row["scope"], batch, row["raw_entries"], info_key, state))
     elif unmerged:
-        names = dict(unmerged.most_common(40))
+        names = dict(unmerged.most_common(taxonomy_limit(row)))
         previous = Counter(taxonomy.get(tag["topic"]) for tag in tags if tag["topic"] in taxonomy)
         hints = list(dict.fromkeys([*state["prior_topics"], *(name for name, _ in previous.most_common(32))]))
         payload = {"phase": "taxonomy", "labels": names, "topic_hints": hints}
@@ -497,7 +544,7 @@ def next_semantic_observation(db, dataset):
                   SELECT 1 FROM campus_dify_index i
                   WHERE i.version_id=w.catalog_id AND i.dataset_id=%s AND i.ready
               ))
-            ORDER BY w.next_attempt,w.id LIMIT 1
+            ORDER BY w.observed_at,w.id LIMIT 1
         """, (dataset,)).fetchone()
     if row and row["catalog_id"] and not row["index_admitted_at"]:
         db.execute("UPDATE campus_wall_observations SET index_admitted_at=now() WHERE id=%s", (row["id"],))

@@ -318,6 +318,7 @@ class WallPipelineTests(unittest.TestCase):
                 if delay:
                     self.assertGreaterEqual(row["next_attempt"], before + timedelta(seconds=delay))
                     self.assertEqual(wall.batch_limit(row), max(1, 8 >> count))
+                    self.assertEqual(wall.taxonomy_limit(row), max(5, 40 >> min(count, 3)))
                     with self.assertRaises(HTTPException):
                         wall.retry_analysis(db, wall.SCHOOL, "week", snapshot.run_id)
             status = wall.dashboard(db, wall.SCHOOL, "week", "")
@@ -340,6 +341,94 @@ class WallPipelineTests(unittest.TestCase):
             wall.receive(db, snapshot.model_copy(update={"run_id": uuid4()}))
             with self.assertRaises(HTTPException):
                 wall.retry_analysis(db, wall.SCHOOL, "week", snapshot.run_id)
+            db.rollback()
+
+
+    def test_multiday_trends_compare_across_days_and_retire_stale_wall_catalogs(self):
+        now = wall.clock()
+        day1 = now - timedelta(days=3)
+        day2 = now - timedelta(days=1)
+        old_day = now - timedelta(days=20)
+
+        def make_obs(board, when):
+            entries = [{"external_id": f"{rank:064x}", "rank": rank, "event_day": when.date(),
+                        "text": f"图书馆开放时间讨论 {rank}"} for rank in range(1, semantic.MIN_EVENTS + 1)]
+            return wall.Observation.model_validate({
+                "schema_version": 2, "scope": wall.SCHOOL, "board": board,
+                "run_id": uuid4(), "observed_at": when, "limit": 150,
+                "status": "complete", "entries": entries,
+            })
+
+        def tag_state(count):
+            topic = "图书馆开放"
+            return {
+                "tags": [{"rank": r, "topic": topic, "keywords": ["开放时间"], "summary": "讨论开放时间"}
+                         for r in range(1, count + 1)],
+                "taxonomy": {topic: topic},
+            }
+
+        with connect() as db, db.cursor(row_factory=dict_row) as cur:
+            def load_row(run_id):
+                return cur.execute("SELECT * FROM campus_wall_observations WHERE run_id=%s", (run_id,)).fetchone()
+
+            # Create a 20-day-old snapshot (outside 14-day today window), a simulated-local day1,
+            # a real day1, a real day2, and a real today snapshot; plus one week snapshot on another board.
+            obs_ancient = make_obs("today", old_day)
+            obs_sim = make_obs("today", day1 - timedelta(hours=1))
+            obs_d1 = make_obs("today", day1)
+            obs_d2 = make_obs("today", day2)
+            obs_now = make_obs("today", now)
+            obs_week = make_obs("week", now)
+            for item in (obs_ancient, obs_sim, obs_d1, obs_d2, obs_now, obs_week):
+                wall.receive(db, item)
+
+            # Mark ancient, simulated, day1, day2 as published; day1 & day2 get real catalogs.
+            for item, run_tag in ((obs_ancient, "real-old"), (obs_sim, "simulated-local"),
+                                  (obs_d1, "real-d1"), (obs_d2, "real-d2")):
+                row = load_row(item.run_id)
+                row["semantic_state"] = tag_state(semantic.MIN_EVENTS)
+                fixed = wall.facts(db, row)
+                cat = wall.catalog(db, row, fixed) if item in (obs_d1, obs_d2) else None
+                db.execute("UPDATE campus_wall_observations SET semantic_state=%s,catalog_id=%s WHERE id=%s",
+                           (Jsonb(row["semantic_state"]), cat, row["id"]))
+                wall.publish_result(db, row, {"summary": "测试总览", "details": {"图书馆开放": "测试详情"}, "run_id": run_tag})
+
+            # Publish a week catalog on the other board to ensure retiring today never touches week.
+            week_row = load_row(obs_week.run_id)
+            week_row["semantic_state"] = tag_state(semantic.MIN_EVENTS)
+            week_fixed = wall.facts(db, week_row)
+            week_cat = wall.catalog(db, week_row, week_fixed)
+            db.execute("UPDATE campus_wall_observations SET semantic_state=%s,catalog_id=%s WHERE id=%s",
+                       (Jsonb(week_row["semantic_state"]), week_cat, week_row["id"]))
+            wall.publish_result(db, week_row, {"summary": "周榜总览", "details": {"图书馆开放": "周榜详情"}, "run_id": "real-week"})
+
+            # Check multi-day comparability on today's latest snapshot.
+            cur_row = load_row(obs_now.run_id)
+            cur_row["semantic_state"] = tag_state(semantic.MIN_EVENTS)
+            cur_fixed = wall.facts(db, cur_row)
+            by_run = {p["run_id"]: p for p in cur_fixed["points"]}
+            self.assertFalse(by_run[str(obs_ancient.run_id)]["comparable"])
+            self.assertFalse(by_run[str(obs_sim.run_id)]["comparable"])
+            self.assertTrue(by_run[str(obs_d1.run_id)]["comparable"])
+            self.assertTrue(by_run[str(obs_d2.run_id)]["comparable"])
+            self.assertTrue(by_run[str(obs_now.run_id)]["comparable"])
+
+            # Publishing latest today catalog retires day1 & day2 catalogs while keeping latest today & week published.
+            cur_cat = wall.catalog(db, cur_row, cur_fixed)
+            d1_cat = load_row(obs_d1.run_id)["catalog_id"]
+            d2_cat = load_row(obs_d2.run_id)["catalog_id"]
+            db.execute("UPDATE campus_wall_observations SET semantic_state=%s,catalog_id=%s WHERE id=%s",
+                       (Jsonb(cur_row["semantic_state"]), cur_cat, cur_row["id"]))
+            wall.publish_result(db, cur_row, {"summary": "今日总览", "details": {"图书馆开放": "今日详情"}, "run_id": "real-now"})
+
+            states = dict(db.execute(
+                "SELECT id,state FROM campus_versions WHERE id = ANY(%s)",
+                ([d1_cat, d2_cat, cur_cat, week_cat],),
+            ).fetchall())
+            self.assertEqual(states[d1_cat], "superseded")
+            self.assertEqual(states[d2_cat], "superseded")
+            self.assertEqual(states[cur_cat], "published")
+            self.assertEqual(states[week_cat], "published")
             db.rollback()
 
 
@@ -521,3 +610,28 @@ class WallWorkflowTests(unittest.TestCase):
             wall.split_report_inputs(oversized)
         with self.assertRaises(ValueError):
             scope["main"](json.dumps(oversized, ensure_ascii=False))
+
+    def test_v3_observation_requires_observed_at_to_match_extraction_time(self):
+        from pydantic import ValidationError
+        collected = wall.clock() - timedelta(days=3)
+        entry = {
+            "external_id": "a" * 64, "content_hash": "b" * 64, "source": "campus-wall-alumni-circle",
+            "rank": 1, "content": "测试帖子", "published_at": collected, "published_precision": "minute",
+            "view_count": 10, "like_count": 1, "comment_count": 0, "interaction_count": 0,
+            "collected_at": collected, "extraction_method": "page_text", "confidence": 1.0,
+            "needs_review": False, "flags": [], "page_text": {}, "verified_by": "",
+        }
+        # Replaying a 3-day-old capture under today's analysis timestamp must be rejected.
+        with self.assertRaises(ValidationError):
+            wall.Observation.model_validate({
+                "schema_version": 3, "scope": wall.SCHOOL, "board": "today",
+                "run_id": uuid4(), "observed_at": wall.clock(), "limit": 150,
+                "status": "complete", "entries": [entry],
+            })
+        # Matching the real extraction timestamp succeeds.
+        ok = wall.Observation.model_validate({
+            "schema_version": 3, "scope": wall.SCHOOL, "board": "today",
+            "run_id": uuid4(), "observed_at": collected + timedelta(seconds=30), "limit": 150,
+            "status": "complete", "entries": [entry],
+        })
+        self.assertEqual(ok.board, "today")

@@ -20,7 +20,7 @@ function showEvidence() {
   evidence.value?.scrollIntoView({block: 'nearest'})
 }
 
-type LiveResult = WallResult & {resultId: number; updatedAt: string; sourceRunId: string; catalogId: number | null; method?: 'semantic' | 'legacy'}
+type LiveResult = WallResult & {resultId: number; updatedAt: string; observedAt?: string; sourceRunId: string; catalogId: number | null; method?: 'semantic' | 'legacy'}
 type LiveResponse = {
   status: string
   latestObservation: {observed_at: string; status: string; run_id: string} | null
@@ -179,6 +179,7 @@ function selectTopic(value: string, openDetail = false) {
       <div class="wall-publication">
         <span class="wall-tag">{{ statuses[live?.status ?? 'published'] }}</span>
         <span>{{ data.scope }}</span>
+        <span v-if="live?.data?.observedAt">榜单提取于 {{ time(live.data.observedAt) }}</span>
         <span v-if="live?.data">发布于 {{ time(live.data.updatedAt) }}</span>
       </div>
       <p v-if="live?.latestObservation" class="wall-notice" role="status">
