@@ -134,7 +134,7 @@ def material_for(path):
     extra = ENRICHMENT.get(stem, {})
     keywords = sorted(set(KEYWORDS[category_key]) | set(extra.get("aliases", [])))
     return Material(
-        document="fixture-" + stem.replace("_", "-"), source=SOURCE_KEY, version="v1", title=title, category=category,
+        document="fixture-" + stem.replace("_", "-"), source=SOURCE_KEY, version="v2", title=title, category=category,
         keywords=keywords, publisher="虚构信息学院（测试）", audience="仅测试环境",
         department="信息学院", audience_roles=["teacher"] if teacher else ["student"],
         position="辅导员" if teacher else "",

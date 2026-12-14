@@ -915,6 +915,29 @@ def smoke(command, env, spec, *, password):
     print("Dify 学生端验收通过：实际工具调用、两项答复及两条资料引用", flush=True)
 
 
+def student_roundtrip(command, env, url, password):
+    """Ask one question as the demo student and confirm the Agent really ran a retrieval.
+
+    Writes nothing but the question's own audit row, and no answer text is asserted, so this
+    works on a workspace that holds real material only. Set DIFY_DEPLOY_SMOKE=1 for the fixture
+    smoke test above, which stages the synthetic corpus first.
+    """
+    mark = ["exec", "-T", "app", "python", "-m", "campus_start_checks", "audit-mark"]
+    before = compose(command, *mark, env=env, capture=True).strip().splitlines()[-1]
+    platform = Http(origin(url))
+    platform.request("POST", "/api/login", {"login": "student01", "password": password})
+    _, _, answer = platform.request("POST", "/api/questions",
+                                    {"text": "学工办事指引和校园活动有哪些最新资料？"}, timeout=240)
+    platform.request("POST", "/api/logout")
+    if answer.get("status") not in ("answered", "no_evidence"):
+        raise DeploymentError(f"学生问答未完成（status={answer.get('status')}）")
+    verdict = compose(command, *mark, before, env=env, capture=True).strip().splitlines()[-1]
+    if verdict != "retrieval-tool-completed":
+        raise DeploymentError(f"学生问答缺少实际调用检索工具的审计证据（{verdict}）")
+    cited = len(answer.get("sources") or [])
+    print(f"学生问答已通过：检索工具已调用，引用 {cited} 条", flush=True)
+
+
 def teacher_interfaces(url, password, note):
     platform = Http(origin(url))
     platform.request("POST", "/api/login", {"login": "teacher01", "password": password})
@@ -1015,12 +1038,20 @@ def main():
             note("platform", "数据库和应用已就绪")
             home = variables.get("CAMPUSWALL_HOME") or str(Path.home() / "apps/wechat/campuswall")
             note("collector", collector_status(home))
-            smoke_config = dict(spec["smoke"], platform_test_url=config.get("platform_test_url", "http://localhost:8080"))
-            note("stage", "学生问答验收")
-            smoke(command, env, smoke_config, password=variables["STUDENT_DEMO_PASSWORD"])
-            note("student", "学生问答、引用和工具调用已通过")
+            platform_test_url = config.get("platform_test_url", "http://localhost:8080")
+            # The synthetic-corpus smoke test stages 13 demo fixtures; it is opt-in so a real-data
+            # workspace never gets them registered by a routine start.
+            if variables.get("DIFY_DEPLOY_SMOKE", "").lower() == "true":
+                note("stage", "学生问答验收（合成语料）")
+                smoke(command, env, dict(spec["smoke"], platform_test_url=platform_test_url),
+                      password=variables["STUDENT_DEMO_PASSWORD"])
+                note("student", "学生问答、引用和工具调用已通过")
+            else:
+                note("stage", "学生问答检查")
+                student_roundtrip(command, env, platform_test_url, variables["STUDENT_DEMO_PASSWORD"])
+                note("student", "学生问答已通过实际检索工具调用，未登记合成语料")
             note("stage", "教师端验收和校园墙检查")
-            teacher_smoke(command, env, smoke_config["platform_test_url"], variables["TEACHER_DEMO_PASSWORD"], note)
+            teacher_smoke(command, env, platform_test_url, variables["TEACHER_DEMO_PASSWORD"], note)
             pending = state.get("retired_knowledge_keys", [])
             if pending:
                 current_ids = {item["id"] for item in deployment.request("GET", "/datasets/api-keys")["data"]}

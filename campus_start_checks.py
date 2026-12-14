@@ -1,6 +1,7 @@
 """Read-only checks run inside the configured application container."""
 import json
 import os
+import sys
 
 from psycopg.rows import dict_row
 
@@ -75,11 +76,41 @@ def observations(db, dataset=None):
     return summary
 
 
+def audit_mark(db, after=None):
+    """Print the audit watermark, or judge the one student turn recorded after it.
+
+    ``audit-mark`` with no argument prints ``max(campus_audit.id)``; with that value it reports
+    whether exactly one ``dify_turn`` for student01 was written since and whether the platform
+    audit recorded a completed retrieval tool call. Read-only either way.
+    """
+    if after is None:
+        print(db.execute("SELECT COALESCE(max(id), 0) FROM campus_audit").fetchone()[0])
+        return
+    rows = db.execute("""
+        SELECT a.target::jsonb FROM campus_audit a JOIN accounts u ON a.operator=u.id::text
+        WHERE a.id > %s AND a.action='dify_turn' AND u.login='student01' ORDER BY a.id
+    """, (after,)).fetchall()
+    if len(rows) != 1:
+        print(f"student-turns-{len(rows)}")
+        return
+    agent = rows[0][0].get("agent") or {}
+    completed = agent.get("completed_tools") or []
+    print("retrieval-tool-completed" if any(name.endswith("ssap_student_material_retrieval") for name in completed)
+          else "no-retrieval-tool")
+
+
 if __name__ == "__main__":
     with connect() as db:
         db.execute("SET TRANSACTION READ ONLY")
-        config = wall.configuration()
-        result = observations(db, config[2] if config else None)
-        result["retrieval"] = check_retrieval(db, campus_dify.configuration())
-        result["intake"] = "已配置接收凭据" if os.getenv("CAMPUS_WALL_TOKENS") else "未配置接收凭据"
-        print(json.dumps(result, ensure_ascii=False))
+        if sys.argv[1:] == ["audit-mark"]:
+            audit_mark(db)
+        elif len(sys.argv) == 3 and sys.argv[1] == "audit-mark":
+            audit_mark(db, int(sys.argv[2]))
+        elif len(sys.argv) == 1:
+            config = wall.configuration()
+            result = observations(db, config[2] if config else None)
+            result["retrieval"] = check_retrieval(db, campus_dify.configuration())
+            result["intake"] = "已配置接收凭据" if os.getenv("CAMPUS_WALL_TOKENS") else "未配置接收凭据"
+            print(json.dumps(result, ensure_ascii=False))
+        else:
+            raise SystemExit("用法：python -m campus_start_checks [audit-mark [水位线]]")
