@@ -81,11 +81,11 @@ async function submit() {
 .brand { position:absolute; top:clamp(20px,5vh,58px); left:5vw; display:flex; gap:10px; align-items:center; font-weight:600; font-size:1.15rem; }
 .sign-in-grid { width:min(84%,1420px); margin:110px auto 72px; display:grid; grid-template-columns:1fr minmax(370px,40%); align-items:center; }
 .brand-panel { min-height:clamp(460px,65vh,700px); position:relative; }
-.sign-in .brand-panel #brand-title { position:relative; font-size:clamp(2.2rem,4.5vw,5rem); font-weight:500; letter-spacing:-.035em; line-height:1.2; color:#101e35; }
+.sign-in .brand-panel #brand-title { position:relative; font-size:clamp(2.2rem,4.5vw,5rem); font-weight:500; letter-spacing:0; line-height:1.2; color:#101e35; }
 .folio { position:absolute; width:clamp(440px,46vw,740px); left:11%; top:59%; transform:translateY(-42%); z-index:-1; filter:drop-shadow(8px 32px 24px #1d67bc30); }
 .access-panel { padding:clamp(30px,3.6vw,70px); border:1px solid #ffffffce; border-radius:36px; background:linear-gradient(145deg,#ffffffda,#ffffff91); backdrop-filter:blur(28px) saturate(135%); box-shadow:0 32px 76px #426ca217,inset 0 1px white; }
 .access-content { width: min(100%, 390px); min-width: 0; }
-.access-content h1 { margin: 0 0 7px; color: var(--navy); font-size: clamp(28px, 4vw, 48px); letter-spacing: -.05em; font-weight: 580; }
+.access-content h1 { margin: 0 0 7px; color: var(--navy); font-size: clamp(28px, 4vw, 48px); letter-spacing:0; font-weight: 580; }
 .access-description { color: var(--muted); font-size: .89rem; }
 .access-form { display: grid; grid-template-columns: minmax(0, 1fr); margin-top: 26px; }
 .access-form label { margin-bottom: 8px; font-size: .875rem; color: var(--blue); font-weight: 600; }

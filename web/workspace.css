@@ -13,7 +13,19 @@ body .sign-in .access-form label { color:var(--navy); font-weight:500; }
 body :is(.staff-banner,.student-top) { background:#ffffffab; backdrop-filter:blur(28px) saturate(125%); border-bottom:1px solid #ffffff96; }
 body :is(.teacher-account,.student-account) summary { background:#ffffffb8; border-color:#ffffffab; min-height:44px; }
 body .account-avatar { color:#12407d; background:linear-gradient(135deg,#dcf4ff,#a8caff); }
-body .staff-navigation a { font-weight:500; }
+body .staff-navigation a { font-weight:500; letter-spacing:.01em; }
+body .staff-navigation a[aria-current] { font-weight:600; }
+body :is(.wordmark,.portal-brand,.sign-in .brand) { font-weight:600; letter-spacing:.025em; }
+body :is(.staff-shell,.student-shell,.sign-in) :is(time,table,.dates,.wall-publication,.wall-card header span) {
+  font-variant-numeric:tabular-nums lining-nums;
+}
+body :is(.teacher-answer,.rich-answer,.answer-card,.reader-body,.wall-agent,.report-brief) {
+  --line-body:1.75;
+  letter-spacing:.01em;
+}
+body :is(.rich-answer,.answer-card,.wall-agent,.report-brief) :is(p,li) {
+  line-height:var(--line-body);
+}
 body .staff-navigation a[aria-current] { background:#11151d; color:white; }
 body .staff-shell .page-heading h1,body .student-shell .ask-welcome h2 { font-weight:500; }
 body .staff-shell .page-meta > * { background:#ffffffba; border-color:white; color:#354459; }
@@ -30,7 +42,7 @@ body:has(.overview) .staff-banner { background:#f9fbffec; }
 .overview-art { grid-column:2; grid-row:1; width:clamp(104px,10vw,146px); aspect-ratio:1; pointer-events:none;
   filter:drop-shadow(0 10px 14px #305d9c22); }
 .overview .dashboard-heading > div:first-of-type { grid-column:1; grid-row:1; }
-body .overview .staff-content .dashboard-heading h1 { font-size:clamp(1.9rem,2.8vw,2.85rem); font-weight:600; margin-top:8px; }
+body .overview .staff-content .dashboard-heading h1 { font-size:clamp(1.9rem,2.8vw,2.85rem); font-weight:600; letter-spacing:0; line-height:1.26; margin-top:8px; }
 .overview .dashboard-heading .page-scope { color:#425877; }
 .overview .dashboard-heading .page-meta { grid-column:3; grid-row:1; justify-self:end; }
 @media(max-width:760px) {
@@ -86,7 +98,7 @@ body .staff-shell:not(.overview) {
   min-height:calc(100dvh - 74px);
 }
 body .staff-shell:not(.overview) .page-heading h1 {
-  font-size:clamp(1.8rem,2.5vw,2.55rem); font-weight:500; letter-spacing:-.035em;
+  font-size:clamp(1.8rem,2.5vw,2.55rem); font-weight:500; letter-spacing:0;
 }
 body .staff-shell:not(.overview) .staff-content .card {
   background:#ffffffed; border:1px solid #fff; border-radius:22px;

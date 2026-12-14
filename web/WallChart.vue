@@ -84,11 +84,12 @@ const slice:Render = (params,api) => {
     y:api.getHeight()/2-rise*.4+Math.sin(angle)*offset*.78,scaleY:.78,children}
 }
 function draw() {
+  const fontFamily = getComputedStyle(bars.value!).fontFamily
   const tooltip = {trigger:'item',renderMode:'richText',confine:true,backgroundColor:'#172a49',
-    borderWidth:0,padding:[10,14],textStyle:{color:'#fff',fontSize:13,lineHeight:21}}
+    borderWidth:0,padding:[10,14],textStyle:{fontFamily,color:'#fff',fontSize:13,lineHeight:21}}
   const levels = props.periods.map(()=>0)
   chart.setOption({
-    animation:false,tooltip,grid:{left:36,right:14,top:18,bottom:8},
+    animation:false,textStyle:{fontFamily},tooltip,grid:{left:36,right:14,top:18,bottom:8},
     xAxis:{type:'category',data:props.periods.map(p=>p.start),show:false},
     yAxis:{type:'value',minInterval:1,axisLabel:{color:'#6d7e95'},splitLine:{lineStyle:{color:'#e6ecf4',type:'dashed'}}},
     series:names.value.map(name=>({
