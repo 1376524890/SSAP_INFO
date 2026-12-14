@@ -28,6 +28,7 @@ const depth = ref(3)
 const limit = ref(100)
 const busy = ref(false)
 const error = ref('')
+const failure = ref<HTMLDialogElement>()
 const interruptedTicket = ref('')
 const receipt = ref<Receipt>()
 const creating = ref(false)
@@ -40,6 +41,15 @@ const ready = computed(() => Boolean((directory.value || version.value.trim()) &
 const accept = '.md,.txt,.pdf,.docx,.json,.pptx,.png,.jpg,.jpeg,.webp'
 const size = (value: number) => value > 1024 * 1024 ? (value / 1024 / 1024).toFixed(1) + ' MiB' : Math.round(value / 1024) + ' KiB'
 const slug = (value: string) => value.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64)
+const KEY = /^[a-z0-9][a-z0-9_\-]{0,63}$/
+// A name written only in Chinese (经济学院) has no readable slug, so the default key falls back to a
+// short digest of the name. The teacher may replace it; the server still rejects a duplicate key.
+const digest = (value: string) => {
+  let hash = 0x811c9dc5
+  for (const byte of new TextEncoder().encode(value)) hash = Math.imul(hash ^ byte, 0x01000193) >>> 0
+  return hash.toString(16).padStart(8, '0')
+}
+const sourceKey = (name: string) => slug(name) || 'source-' + digest(name.trim())
 const modes: {id: Mode; title: string; hint: string}[] = [
   {id: 'file', title: '上传附件', hint: 'Markdown、文本、PDF、Word、Excel、PowerPoint、CSV、JSON'},
   {id: 'text', title: '粘贴正文', hint: '直接粘贴资料正文，保存为平台原文'},
@@ -78,8 +88,21 @@ function refreshVersion() {
   }, 300)
 }
 
+let suggestedKey = ''
+// Follow the name until the teacher edits the key by hand.
 function suggestKey() {
-  if (!draft.value.key) draft.value.key = slug(draft.value.name)
+  if (draft.value.key && draft.value.key !== suggestedKey) return
+  if (!draft.value.name.trim()) return
+  suggestedKey = sourceKey(draft.value.name)
+  draft.value.key = suggestedKey
+}
+const keyInvalid = computed(() => Boolean(draft.value.key) && !KEY.test(draft.value.key))
+
+// A request the teacher initiated failed: keep the red note under the form and stop them with a dialog,
+// because the note alone can sit below the fold.
+function report(message: string) {
+  error.value = message
+  if (failure.value && !failure.value.open) failure.value.showModal()
 }
 
 async function registerSource() {
@@ -88,14 +111,14 @@ async function registerSource() {
   try {
     const created = await api<Source>('/api/staff/material-sources', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({...draft.value, key: draft.value.key || slug(draft.value.name)}),
+      body: JSON.stringify({...draft.value, key: draft.value.key || sourceKey(draft.value.name)}),
     })
     sources.value = [...sources.value.filter(item => item.source_id !== created.source_id), created]
     sourceId.value = created.source_id
     sourceFormOpen.value = false
     draft.value = {key: '', name: '', owner: '', homepage: '', department: departments.value[0] || ''}
   } catch (reason) {
-    error.value = reason instanceof Error ? reason.message : '登记资料来源失败。'
+    report(reason instanceof Error ? reason.message : '登记资料来源失败。')
   } finally {
     creating.value = false
   }
@@ -131,7 +154,7 @@ async function submit() {
     url.value = ''
     document.value = ''
   } catch (reason) {
-    error.value = reason instanceof Error ? reason.message : '提交失败，请重试。'
+    report(reason instanceof Error ? reason.message : '提交失败，请重试。')
     if (reason instanceof ApiError && reason.ticketId) interruptedTicket.value = reason.ticketId
   } finally {
     busy.value = false
@@ -214,11 +237,11 @@ onBeforeUnmount(() => controller.abort())
               </select>
             </label>
             <label>来源标识 <span class="submit-optional">选填，默认由名称生成</span>
-              <input v-model="draft.key" placeholder="小写字母、数字、- 或 _" maxlength="64"
-                     pattern="[a-z0-9][a-z0-9_-]{0,63}">
+              <input v-model="draft.key" placeholder="小写字母、数字、- 或 _" maxlength="64" :pattern="KEY.source">
             </label>
+            <p v-if="keyInvalid" class="submit-hint">来源标识需以小写字母或数字开头，只能包含小写字母、数字、- 或 _。</p>
             <button class="button secondary" type="button"
-                    :disabled="creating || !draft.name || !draft.owner || !draft.homepage" @click="registerSource">
+                    :disabled="creating || !draft.name || !draft.owner || !draft.homepage || keyInvalid" @click="registerSource">
               {{ creating ? '登记中…' : '登记并选用此来源' }}</button>
           </div>
         </details>
@@ -241,6 +264,12 @@ onBeforeUnmount(() => controller.abort())
     <p v-if="error" class="review-message" role="alert">{{ error }}
       <a v-if="interruptedTicket" :href="'/staff/materials?view=review&ticket=' + encodeURIComponent(interruptedTicket)">打开审核工单</a>
     </p>
+    <dialog ref="failure" class="submit-failure" aria-labelledby="submit-failure-title">
+      <h2 id="submit-failure-title">操作未成功</h2>
+      <p>{{ error }}</p>
+      <a v-if="interruptedTicket" :href="'/staff/materials?view=review&ticket=' + encodeURIComponent(interruptedTicket)">打开审核工单</a>
+      <form method="dialog"><button class="button">知道了</button></form>
+    </dialog>
     <div v-if="receipt" class="submit-receipt" role="status">
       <Icon name="guide" />
       <div>
@@ -271,6 +300,16 @@ onBeforeUnmount(() => controller.abort())
 .submit-mode-tabs button[aria-pressed="true"] { background: var(--tint); border-color: var(--border); color: var(--blue); font-weight: 650; }
 .submit-hint { margin: 0; color: var(--muted); font-size: .8rem; line-height: 1.6; }
 .submit-optional { font-weight: 400; color: var(--muted); }
+.review-message { margin: 0; padding: 10px 12px; border: 1px solid #f0c9c2; border-radius: 8px; background: #fdf3f1;
+  color: #a43626; font-size: .85rem; font-weight: 600; line-height: 1.6; }
+.review-message a { color: inherit; margin-left: 8px; }
+.submit-failure { max-width: min(440px, calc(100vw - 32px)); margin: auto; padding: 20px 22px; border: 1px solid #e7b4ac;
+  border-radius: 14px; background: #fff; color: #192b41; box-shadow: 0 18px 48px #181c1333; }
+.submit-failure::backdrop { background: #181c1366; }
+.submit-failure h2 { margin: 0 0 8px; font-size: 1.05rem; color: #a43626; }
+.submit-failure p { margin: 0 0 16px; color: #a43626; font-weight: 600; line-height: 1.65; overflow-wrap: anywhere; }
+.submit-failure a { color: var(--blue); margin-right: 12px; }
+.submit-failure form { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
 .submit-new-source { border: 1px solid var(--surface); border-radius: 8px; background: #f8fafd; padding: 10px 12px; }
 .submit-new-source summary { cursor: pointer; font-size: .85rem; color: var(--blue); font-weight: 600; }
 .submit-source-fields { display: grid; gap: 10px; margin-top: 12px; }

@@ -130,3 +130,59 @@ test('教师查看地点变化并登记未来生效版本', async ({ page, reque
     current_version: { version: 'v4' },
   })
 })
+
+test('教师用中文来源名称登记资料来源', async ({ page }) => {
+  if (!password) throw new Error('需要隔离环境的教师密码')
+  operations(['grant-material-review', 'teacher01', '--department', '信息学院'])
+  // A name made only of Chinese characters has no readable slug; it differs on every run.
+  const chinese = prefix => prefix + [...randomUUID().slice(0, 8)]
+    .map(char => '零一二三四五六七八九十甲乙丙丁戊'[parseInt(char, 16)]).join('')
+  const generated = /^source-[0-9a-f]{8}$/
+  await page.goto(base + '/login')
+  await page.getByLabel('学号／工号').fill('teacher01')
+  await page.getByLabel('密码', {exact: true}).fill(password)
+  await page.getByRole('button', { name: '登录', exact: true }).click()
+  await expect(page).toHaveURL(base + '/staff/')
+  await page.goto(base + '/staff/materials?view=submit')
+  const key = page.getByLabel(/来源标识/)
+  const register = page.getByRole('button', { name: '登记并选用此来源' })
+  await page.getByText('登记新的资料来源').click()
+  await page.getByLabel('来源名称').fill(chinese('信息学院官网'))
+  await expect(key).toHaveValue(generated)
+  await page.getByLabel('发布单位').fill('信息学院')
+  await page.getByLabel('来源主页').fill('https://ie.cufe.edu.cn/')
+  const [registered] = await Promise.all([
+    page.waitForResponse(response => response.request().method() === 'POST'
+      && response.url() === base + '/api/staff/material-sources'),
+    register.click(),
+  ])
+  expect(registered.status()).toBe(200)
+  const source = await registered.json()
+  expect(source.source_id).toMatch(generated)
+  await expect(page.getByLabel('指定已登记的来源')).toHaveValue(source.source_id)
+
+  // A key typed by hand must still follow the server's pattern before it is sent.
+  await page.getByText('登记新的资料来源').click()
+  await page.getByLabel('来源名称').fill(chinese('教务处'))
+  await expect(key).toHaveValue(generated)
+  await expect(key).not.toHaveValue(source.source_id)
+  await page.getByLabel('发布单位').fill('教务处')
+  await page.getByLabel('来源主页').fill('https://ie.cufe.edu.cn/')
+  await key.fill('教务处')
+  await expect(register).toBeDisabled()
+  await expect(page.getByText(/来源标识需以小写字母或数字开头/)).toBeVisible()
+
+  // A request the server refuses is reported in red under the form and in a dialog.
+  await key.fill(source.source_id)
+  const [duplicate] = await Promise.all([
+    page.waitForResponse(response => response.request().method() === 'POST'
+      && response.url() === base + '/api/staff/material-sources'),
+    register.click(),
+  ])
+  expect(duplicate.status()).toBe(409)
+  const dialog = page.getByRole('dialog', { name: '操作未成功' })
+  await expect(dialog.getByText('该来源标识已登记，请直接选用')).toBeVisible()
+  await dialog.getByRole('button', { name: '知道了' }).click()
+  await expect(dialog).toBeHidden()
+  await expect(page.getByRole('alert').filter({ hasText: '该来源标识已登记，请直接选用' })).toHaveCSS('color', 'rgb(164, 54, 38)')
+})
