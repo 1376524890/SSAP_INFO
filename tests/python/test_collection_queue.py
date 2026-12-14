@@ -69,6 +69,61 @@ class DirectoryQueue(unittest.TestCase):
             finally:
                 db.rollback()
 
+    def test_cancel_removes_the_task_and_keeps_its_tickets(self):
+        with identity.connect() as db:
+            try:
+                department = source = uuid4().hex
+                account = db.execute("""INSERT INTO accounts(login,role,salt,digest)
+                    VALUES (%s,'teacher',%s,%s) RETURNING id""",
+                    (uuid4().hex, *identity.credential(uuid4().hex))).fetchone()[0]
+                db.execute('INSERT INTO material_review_grants(account_id,department) VALUES (%s,%s)',
+                           (account, department))
+                origin = 'https://ssap.cyberpioneer.club'
+                campus_operations.register(db, campus_operations.Source(key=source, name='智慧学工',
+                    kind='人工补充', owner='智慧学工', homepage=origin, department=department, cadence='每日'))
+                item = campus_tasks.Directory(root=origin+'/staff/', source_id=source)
+                job = campus_tasks.create(db, account, item, origin)['id']
+                other = campus_tasks.create(db, account, campus_tasks.Directory(root=origin+'/news/', source_id=source),
+                                            origin)['id']
+                # A page that was filed: its ticket and the remembered digest exist independently of the task.
+                ticket = db.execute("""INSERT INTO material_review_tickets(source_id,document,version,material,
+                    payload_hash,run_id,summary,quality_flags,version_note,is_synthetic)
+                    VALUES (%s,'web-test','v1','{}','digest','run','','{}','',false) RETURNING id""", (source,)).fetchone()[0]
+                db.execute("UPDATE web_pages SET stage='新增',checked=now(),ticket=%s WHERE job=%s", (ticket, job))
+                db.execute('INSERT INTO web_revisions(document,digest,ticket) VALUES (%s,%s,%s)',
+                           ('web-test', 'digest', ticket))
+                # A finished run is archived by restart; cancel takes the archive away with the task.
+                db.execute("UPDATE web_collections SET state='done' WHERE id=%s", (job,))
+                campus_tasks.control(db, account, job, 'restart')
+                self.assertEqual(db.execute('SELECT count(*) FROM web_collection_history WHERE job=%s',
+                                    (job,)).fetchone()[0], 1)
+                outsider = db.execute("""INSERT INTO accounts(login,role,salt,digest)
+                    VALUES (%s,'teacher',%s,%s) RETURNING id""",
+                    (uuid4().hex, *identity.credential(uuid4().hex))).fetchone()[0]
+                db.execute('INSERT INTO material_review_grants(account_id,department) VALUES (%s,%s)',
+                           (outsider, uuid4().hex))
+                with self.assertRaises(HTTPException) as foreign:
+                    campus_tasks.control(db, outsider, job, 'cancel')
+                self.assertEqual(foreign.exception.status_code, 404)
+                self.assertEqual(campus_tasks.control(db, account, job, 'cancel'), {'id': job})
+                for table, column in [('web_collections', 'id'), ('web_pages', 'job'),
+                                      ('web_collection_history', 'job')]:
+                    self.assertEqual(db.execute(f'SELECT count(*) FROM {table} WHERE {column}=%s',
+                                        (job,)).fetchone()[0], 0, table)
+                self.assertEqual(db.execute('SELECT count(*) FROM material_review_tickets WHERE id=%s',
+                                    (ticket,)).fetchone()[0], 1)
+                self.assertEqual(db.execute('SELECT count(*) FROM web_revisions WHERE document=%s',
+                                    ('web-test',)).fetchone()[0], 1)
+                # The account's other task is untouched, and the directory can be registered again.
+                profile = campus_store.profile(db, dict(account_id=account, role='teacher'))
+                self.assertEqual([row['id'] for row in campus_tasks.queue(db, profile)['items']], [other])
+                self.assertNotEqual(campus_tasks.create(db, account, item, origin)['id'], job)
+                with self.assertRaises(HTTPException) as gone:
+                    campus_tasks.control(db, account, job, 'cancel')
+                self.assertEqual(gone.exception.status_code, 404)
+            finally:
+                db.rollback()
+
     def test_blank_source_registers_the_site(self):
         with identity.connect() as db:
             try:

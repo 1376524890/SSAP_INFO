@@ -1271,7 +1271,7 @@ def collect_directory(item: campus_tasks.Directory, request: Request, user=Depen
 
 
 @app.post("/api/staff/tasks/{job}/{action}")
-def control_collection(job: int, action: Literal["pause", "resume", "restart", "daily"],
+def control_collection(job: int, action: Literal["pause", "resume", "restart", "daily", "cancel"],
                        request: Request, user=Depends(teacher)):
     material_review.check_origin(request)
     with connect() as db:

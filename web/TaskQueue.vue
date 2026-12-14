@@ -56,6 +56,14 @@ async function change(row:Task, action:string) {
   } catch(e) { error.value = (e as Error).message }
   finally { pending.value = false }
 }
+async function cancel(row:Task) {
+  const lines = [`取消「${row.title}」？任务会从队列移除，不再采集剩余网页，执行记录一并删除。`]
+  if (['running','queued'].includes(row.state)) lines.push('正在处理的这一页会先完成。')
+  if (row.articles) lines.push(`已关联的 ${row.articles} 张工单保留在资料审核中。`)
+  if (!window.confirm(lines.join('\n'))) return
+  if (selected.value === row.id) selected.value = 0
+  await change(row, 'cancel')
+}
 function publication(page:Page) {
   if (!page.status) return ''
   if (page.status !== 'approved') return labels[page.status] + (page.extraction_ok === false ? ' · 需补充资料' : '')
@@ -103,6 +111,7 @@ onBeforeUnmount(() => { clearInterval(timer); sequence++ })
           <button v-else-if="row.state==='paused'" :disabled="pending" @click="change(row,'resume')">继续采集</button>
           <button v-else :disabled="pending" @click="change(row,'restart')">重新采集</button>
           <button :disabled="pending" @click="change(row,'daily')">{{ row.daily?'停止定期采集':'开启每日采集' }}</button>
+          <button class="danger" :disabled="pending" @click="cancel(row)">取消任务</button>
         </div>
         <div class="actions" v-else-if="row.kind==='态势研判'">
           <a :href="'/staff/?board='+row.board">查看看板</a>
@@ -132,6 +141,7 @@ onBeforeUnmount(() => { clearInterval(timer); sequence++ })
 .toolbar{margin-bottom:18px}
 .refresh{margin-left:auto}
 button,.actions a{padding:7px 12px;border:1px solid #dce3ea;background:white;border-radius:10px;font:inherit;font-size:14px;color:inherit;cursor:pointer}
+button.danger{color:#a43626}
 button[aria-pressed=true],button:hover{background:#162941;color:white}
 article{border-top:1px solid #e5ebf1;padding:20px 0}
 .summary{display:grid;grid-template-columns:minmax(0,1.3fr) 1fr 1fr;align-items:center;gap:20px;font-size:14px}
