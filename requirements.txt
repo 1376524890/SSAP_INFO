@@ -10,3 +10,4 @@ defusedxml==0.7.1
 PyYAML==6.0.3
 python-multipart==0.0.20
 httpx==0.28.1
+beautifulsoup4==4.13.4

@@ -21,7 +21,11 @@ const document = ref('')
 const file = ref<File>()
 const pasted = ref('')
 const url = ref('')
-const title = ref('')
+const recursive = ref(false)
+const directory = computed(() => mode.value === 'url' && recursive.value)
+const daily = ref(false)
+const depth = ref(3)
+const limit = ref(100)
 const busy = ref(false)
 const error = ref('')
 const interruptedTicket = ref('')
@@ -31,7 +35,7 @@ const sourceFormOpen = ref(false)
 const draft = ref<SourceDraft>({key: '', name: '', owner: '', homepage: '', department: ''})
 const controller = new AbortController()
 
-const ready = computed(() => Boolean(version.value.trim() && !busy.value && (
+const ready = computed(() => Boolean((directory.value || version.value.trim()) && !busy.value && (
   mode.value === 'file' ? file.value : mode.value === 'text' ? pasted.value.trim() : url.value.trim())))
 const accept = '.md,.txt,.pdf,.docx,.json,.pptx,.png,.jpg,.jpeg,.webp'
 const size = (value: number) => value > 1024 * 1024 ? (value / 1024 / 1024).toFixed(1) + ' MiB' : Math.round(value / 1024) + ' KiB'
@@ -104,6 +108,15 @@ async function submit() {
   receipt.value = undefined
   interruptedTicket.value = ''
   try {
+    if (directory.value) {
+      const task = await api<{id:number}>('/api/staff/tasks', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({root:url.value.trim(), source_id:sourceId.value, depth:depth.value,
+          page_limit:limit.value, daily:daily.value})
+      })
+      window.location.assign('/staff/tasks?selected=' + task.id)
+      return
+    }
     const body = new FormData()
     body.append('version', version.value.trim())
     body.append('document', document.value.trim())
@@ -151,9 +164,21 @@ onBeforeUnmount(() => controller.abort())
           <textarea v-model="pasted" rows="12" required :disabled="busy"
                     placeholder="粘贴资料正文，建议保留标题、发布单位、适用对象、生效日期与版本"></textarea>
         </label>
-        <label v-else>资料网址
+        <template v-else>
+          <div class="submit-mode-tabs">
+            <button type="button" :aria-pressed="!recursive" @click="recursive=false">单个网页</button>
+            <button type="button" :aria-pressed="recursive" @click="recursive=true">目录采集</button>
+          </div>
+          <label>{{ directory ? '根目录网址' : '资料网址' }}
           <input v-model="url" type="url" required :disabled="busy" placeholder="https://… 或当前环境可打开的地址">
         </label>
+          <template v-if="directory">
+            <p class="submit-hint">填写以 / 结尾的公开栏目地址。仅访问目录内的 HTML 网页，按正文变化生成审核工单。根目录计入网页数量。</p>
+            <label>链接深度<input v-model.number="depth" type="number" min="1" max="6" required></label>
+            <label>每次最多采集网页数<input v-model.number="limit" type="number" min="1" max="500" required></label>
+            <label>执行频率<select v-model="daily"><option :value="false">仅本次</option><option :value="true">每次结束后间隔 24 小时</option></select></label>
+          </template>
+        </template>
         <p v-if="mode === 'file' && file" class="submit-hint">已选择 {{ file.name }}（{{ size(file.size) }}）</p>
         <p v-if="mode === 'text'" class="submit-hint">已输入 {{ pasted.length }} 字</p>
       </fieldset>
@@ -199,6 +224,7 @@ onBeforeUnmount(() => controller.abort())
         </details>
       </fieldset>
 
+      <template v-if="!directory">
       <label>版本
         <input v-model="version" required :disabled="busy" maxlength="60" @input="versionTouched = true">
       </label>
@@ -208,7 +234,8 @@ onBeforeUnmount(() => controller.abort())
       </label>
       <p class="submit-hint">版本默认取提交当日日期，同一天再次提交会自动加序号；同一资料改版请填写原编号，这样新版本会取代旧版本。</p>
 
-      <button class="button" type="submit" :disabled="!ready">{{ busy ? '正在整理资料并创建审核工单…' : '提交资料' }}</button>
+      </template>
+      <button class="button" type="submit" :disabled="!ready">{{ directory ? (busy ? '正在创建任务…' : '创建采集任务') : busy ? '正在整理资料并创建审核工单…' : '提交资料' }}</button>
     </form>
 
     <p v-if="error" class="review-message" role="alert">{{ error }}

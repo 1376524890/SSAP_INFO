@@ -1,0 +1,70 @@
+"""Directory boundary checks and transactional PostgreSQL queue integration."""
+import os
+import unittest
+from uuid import uuid4
+
+from fastapi import HTTPException
+
+import campus_crawler as crawler
+import campus_operations
+import campus_store
+import campus_tasks
+import identity
+
+
+class DirectoryRules(unittest.TestCase):
+    def test_normalization(self):
+        root = crawler.directory('https://SSAP.cyberpioneer.club/staff')
+        self.assertEqual(root, 'https://ssap.cyberpioneer.club/staff/')
+        self.assertEqual(crawler.canonical(root+'./materials?view=submit#top'), root+'materials?view=submit')
+        self.assertFalse(crawler.canonical(root+'%2e%2e/').startswith(root))
+        self.assertFalse(crawler.canonical(root.rstrip('/')+'-private/').startswith(root))
+
+    def test_invalid_addresses(self):
+        for address in ('file:///', 'https://localhost/', 'https://user@ssap.cyberpioneer.club/',
+                        'https://ssap.cyberpioneer.club/staff/%252e%252e/', 'https://ssap.cyberpioneer.club/?token='):
+            with self.assertRaises(ValueError):
+                crawler.directory(address)
+        for host in ('127.0.0.1', '0.0.0.0', '::1', '169.254.169.254'):
+            with self.assertRaises(ValueError):
+                crawler.public_ip(host)
+
+
+@unittest.skipUnless(os.getenv('DATABASE_URL'), 'requires PostgreSQL')
+class DirectoryQueue(unittest.TestCase):
+    def test_scope_progress_and_resume(self):
+        with identity.connect() as db:
+            try:
+                department = uuid4().hex
+                source = uuid4().hex
+                account = db.execute("""INSERT INTO accounts(login,role,salt,digest)
+                    VALUES (%s,'teacher',%s,%s) RETURNING id""",
+                    (uuid4().hex, *identity.credential(uuid4().hex))).fetchone()[0]
+                db.execute("""INSERT INTO identity_spaces(account_id,role,department,insights)
+                            VALUES (%s,'teacher',%s,true)""", (account, department))
+                profile = campus_store.profile(db, dict(account_id=account, role='teacher'))
+                origin = 'https://ssap.cyberpioneer.club'
+                campus_operations.register(db, campus_operations.Source(key=source, name='智慧学工',
+                    kind='人工补充', owner='智慧学工', homepage=origin, department=department, cadence='每日'))
+                item = campus_tasks.Directory(root=origin+'/staff/', source_id=source)
+                with self.assertRaises(HTTPException) as denied:
+                    campus_tasks.create(db, account, item, origin)
+                self.assertEqual(denied.exception.status_code, 403)
+                db.execute('INSERT INTO material_review_grants(account_id,department) VALUES (%s,%s)',
+                           (account, department))
+                job = campus_tasks.create(db, account, item, origin)['id']
+                with self.assertRaises(HTTPException) as duplicate:
+                    campus_tasks.create(db, account, item, origin)
+                self.assertEqual(duplicate.exception.status_code, 409)
+                for action, state in [('pause','paused'), ('resume','queued')]:
+                    campus_tasks.control(db, account, job, action)
+                    result = campus_tasks.queue(db, profile, job)
+                    self.assertEqual(result['pages'][0]['url'], item.root)
+                    self.assertEqual(result['items'][0]['state'], state)
+                db.execute('DELETE FROM material_review_grants WHERE account_id=%s', (account,))
+                self.assertEqual(campus_tasks.queue(db, profile, job)['pages'], [])
+                with self.assertRaises(HTTPException) as missing:
+                    campus_tasks.control(db, account, job, 'pause')
+                self.assertEqual(missing.exception.status_code, 404)
+            finally:
+                db.rollback()

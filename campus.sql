@@ -475,3 +475,56 @@ WHERE v.category='工作资料' AND (v.wall_observation_id IS NOT NULL
     OR EXISTS (SELECT 1 FROM campus_wall_observations w WHERE w.catalog_id=v.id));
 UPDATE campus_versions v SET category=CASE WHEN t.kind='roster' THEN '学生信息' ELSE '学工数据' END
 FROM campus_data_versions t WHERE t.catalog_id=v.id AND v.category='工作资料';
+
+CREATE TABLE IF NOT EXISTS web_collections (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    account_id bigint NOT NULL REFERENCES accounts(id),
+    source_id text NOT NULL REFERENCES campus_sources(key),
+    root text NOT NULL,
+    origin text NOT NULL,
+    depth integer NOT NULL CHECK(depth BETWEEN 1 AND 6),
+    page_limit integer NOT NULL CHECK(page_limit BETWEEN 1 AND 500),
+    daily boolean NOT NULL,
+    state text NOT NULL DEFAULT 'queued' CHECK(state IN ('queued','running','paused','done','partial','failed')),
+    started timestamptz NOT NULL DEFAULT now(),
+    next_run timestamptz NOT NULL DEFAULT now(),
+    limited boolean NOT NULL DEFAULT false,
+    message text NOT NULL DEFAULT '',
+    UNIQUE(account_id,source_id,root)
+);
+CREATE TABLE IF NOT EXISTS web_pages (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    job bigint NOT NULL REFERENCES web_collections(id),
+    url text NOT NULL,
+    depth integer NOT NULL,
+    stage text NOT NULL DEFAULT 'queued',
+    title text NOT NULL DEFAULT '',
+    issued date,
+    checked timestamptz,
+    ticket bigint REFERENCES material_review_tickets(id),
+    UNIQUE(job,url)
+);
+CREATE INDEX IF NOT EXISTS web_pages_queue ON web_pages(job,stage,depth,id);
+CREATE TABLE IF NOT EXISTS web_revisions (
+    document text PRIMARY KEY,
+    digest text NOT NULL,
+    ticket bigint NOT NULL REFERENCES material_review_tickets(id),
+    checked timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS analysis_runs (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    account_id bigint NOT NULL REFERENCES accounts(id),
+    department text NOT NULL,
+    metric text NOT NULL,
+    started timestamptz NOT NULL DEFAULT now(),
+    state text NOT NULL DEFAULT 'running',
+    result_id uuid
+);
+CREATE INDEX IF NOT EXISTS analysis_owner ON analysis_runs(account_id,started DESC);
+CREATE TABLE IF NOT EXISTS web_collection_history (
+    job bigint NOT NULL REFERENCES web_collections(id),
+    started timestamptz NOT NULL,
+    state text NOT NULL,
+    pages jsonb NOT NULL,
+    PRIMARY KEY(job,started)
+);

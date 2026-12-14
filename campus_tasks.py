@@ -1,0 +1,273 @@
+"""Persistent directory traversal and a permission-scoped view of existing work."""
+import asyncio
+from hashlib import sha256
+import logging
+
+import httpx
+from fastapi import HTTPException
+from psycopg import OperationalError
+from psycopg.rows import dict_row
+from pydantic import BaseModel, Field
+
+import campus_crawler as crawler
+import campus_intake
+import campus_store
+import campus_analysis
+from identity import connect
+
+logger = logging.getLogger(__name__)
+
+
+class Directory(BaseModel):
+    root: str = Field(max_length=1800)
+    source_id: str = Field(default='', max_length=64)
+    depth: int = Field(default=3, ge=1, le=6)
+    page_limit: int = Field(default=100, ge=1, le=500)
+    daily: bool = False
+
+
+ACCESS = """
+    EXISTS (SELECT 1 FROM material_review_grants g JOIN accounts a ON a.id=g.account_id
+            JOIN campus_sources s ON s.key=j.source_id
+            WHERE a.active AND a.id=j.account_id AND s.active
+            AND (a.role='teacher' OR EXISTS(SELECT 1 FROM identity_spaces m
+                WHERE m.account_id=a.id AND m.role='teacher'))
+            AND (g.department='' OR g.department=s.department))
+"""
+
+
+def create(db, account, item, origin):
+    try:
+        root = crawler.directory(item.root.strip())
+    except ValueError as exc:
+        raise HTTPException(422, '请输入有效的公开网站栏目目录，地址以 / 结尾') from exc
+    source = item.source_id or campus_intake.default_source(db, account)
+    if not db.execute("""SELECT 1 FROM campus_sources s JOIN material_review_grants g
+        ON g.department='' OR g.department=s.department WHERE s.key=%s AND s.active
+        AND s.kind NOT IN ('校园墙','匿名反馈','匿名问卷') AND g.account_id=%s""",
+                      (source, account)).fetchone():
+        raise HTTPException(403, '请登记或选择有权限的资料来源')
+    row = db.execute("""INSERT INTO web_collections(account_id,source_id,root,origin,depth,page_limit,daily)
+        VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING id""",
+                     (account, source, root, origin, item.depth, item.page_limit, item.daily)).fetchone()
+    if not row:
+        raise HTTPException(409, '此目录已登记，请在任务队列中查看或重新采集')
+    db.execute('INSERT INTO web_pages(job,url,depth) VALUES (%s,%s,0)', (row[0], root))
+    return {'id': row[0]}
+
+
+def restart(db, job):
+    db.execute('''INSERT INTO web_collection_history(job,started,state,pages)
+        SELECT j.id,j.started,j.state,jsonb_agg(to_jsonb(p) ORDER BY p.id)
+        FROM web_collections j JOIN web_pages p ON p.job=j.id WHERE j.id=%s GROUP BY j.id''', (job,))
+    db.execute('DELETE FROM web_pages WHERE job=%s', (job,))
+    db.execute('INSERT INTO web_pages(job,url,depth) SELECT id,root,0 FROM web_collections WHERE id=%s', (job,))
+    db.execute("""UPDATE web_collections SET state='queued',limited=false,started=now(),
+               next_run=now(),message='' WHERE id=%s""", (job,))
+
+
+def control(db, account, job, action):
+    row = db.execute(f"""SELECT state,daily FROM web_collections j
+        WHERE id=%s AND account_id=%s AND {ACCESS} FOR UPDATE""", (job, account)).fetchone()
+    if not row:
+        raise HTTPException(404, '任务不可用')
+    state, daily = row
+    if action == 'pause' and state in ('running', 'queued'):
+        db.execute("UPDATE web_collections SET state='paused' WHERE id=%s", (job,))
+    elif action == 'resume' and state == 'paused':
+        db.execute("UPDATE web_collections SET state='queued',next_run=now() WHERE id=%s", (job,))
+    elif action == 'restart' and state in ('done', 'partial', 'failed'):
+        restart(db, job)
+    elif action == 'daily':
+        db.execute("UPDATE web_collections SET daily=NOT daily WHERE id=%s", (job,))
+    else:
+        raise HTTPException(409, '任务状态已变化，请刷新')
+    return {'id': job}
+
+
+def submit_page(db, job, page, url, title, text, issued):
+    source = job['source_id']
+    document = 'web-' + sha256(f'{source}\n{url}'.encode()).hexdigest()[:48]
+    body = f'{title}\n原文链接：{url}\n发文日期：{issued or "未标明"}\n\n{text}'
+    digest = sha256(body.encode()).hexdigest()
+    previous = db.execute('SELECT digest,ticket FROM web_revisions WHERE document=%s', (document,)).fetchone()
+    if previous and previous[0] == digest:
+        db.execute('UPDATE web_revisions SET checked=now() WHERE document=%s', (document,))
+        return '未变化', previous[1]
+    # A page id survives a process restart. Recover a callback committed before interruption.
+    version = f'web-{page}-{digest[:12]}'
+    receipt = db.execute("""SELECT id FROM material_review_tickets WHERE document=%s
+                         AND source_id=%s AND version=%s""", (document, source, version)).fetchone()
+    if receipt:
+        ticket = receipt[0]
+    else:
+        try:
+            result = campus_intake.submit(db, job['account_id'], source_id=source, version=version,
+                version_explicit=True, document=document, origin=job['origin'], text=body)
+            ticket = result['ticket_id']
+        except HTTPException as exc:
+            if exc.status_code != 504 or not isinstance(exc.detail, dict) or not exc.detail.get('ticket_id'):
+                raise
+            ticket = exc.detail['ticket_id']
+    db.execute("""INSERT INTO web_revisions(document,digest,ticket) VALUES (%s,%s,%s)
+        ON CONFLICT(document) DO UPDATE SET digest=excluded.digest,ticket=excluded.ticket,checked=now()""",
+               (document, digest, ticket))
+    return '修订' if previous else '新增', ticket
+
+
+def process(db, job, page, url, depth):
+    root = job['root']
+    db.execute("UPDATE web_pages SET stage='读取网页' WHERE id=%s", (page,))
+    db.commit()
+    body, final = crawler.fetch(url, root)
+    links, title, text, issued = crawler.extract(body, final, root)
+    if not db.execute(f'SELECT 1 FROM web_collections j WHERE id=%s AND {ACCESS}', (job['id'],)).fetchone():
+        raise HTTPException(403, '采集权限已失效')
+    if depth < job['depth'] and links:
+        seen = {r[0] for r in db.execute('SELECT url FROM web_pages WHERE job=%s', (job['id'],))}
+        new = [link for link in links if link not in seen]
+        room = job['page_limit'] - len(seen)
+        if len(new) > room:
+            db.execute('UPDATE web_collections SET limited=true WHERE id=%s', (job['id'],))
+        with db.cursor() as cur:
+            cur.executemany('INSERT INTO web_pages(job,url,depth) VALUES (%s,%s,%s)',
+                            [(job['id'], link, depth+1) for link in new[:room]])
+    db.execute("UPDATE web_pages SET title=%s,issued=%s,stage='信息整理' WHERE id=%s", (title, issued, page))
+    db.commit()
+    stage, ticket = submit_page(db, job, page, final, title, text, issued) if text else ('目录或未识别正文', None)
+    db.execute('UPDATE web_pages SET stage=%s,ticket=%s,checked=now() WHERE id=%s', (stage, ticket, page))
+
+
+def step():
+    with connect() as db:
+        # Session lock survives the intake commit. Closing the connection releases it after a crash.
+        if not db.execute('SELECT pg_try_advisory_lock(7351129081)').fetchone()[0]:
+            return False
+        with db.cursor(row_factory=dict_row) as cur:
+            job = cur.execute(f"""SELECT j.*, {ACCESS} AS allowed FROM web_collections j
+                WHERE next_run<=now() AND (state IN ('queued','running') OR
+                 (daily AND state IN ('done','partial','failed'))) ORDER BY next_run,id
+                LIMIT 1 FOR UPDATE SKIP LOCKED""").fetchone()
+        if not job:
+            return False
+        key = job['id']
+        if not job['allowed'] or not campus_intake.configured():
+            db.execute("""UPDATE web_collections SET state='paused',message='请检查来源、权限和工作流配置'
+                       WHERE id=%s""", (key,))
+            return True
+        if job['state'] in ('done', 'partial', 'failed'):
+            restart(db, key)
+        page = db.execute("""SELECT id,url,depth FROM web_pages WHERE job=%s AND checked IS NULL
+                           ORDER BY depth,id LIMIT 1""", (key,)).fetchone()
+        if not page:
+            total, errors, articles = db.execute("""SELECT count(*),count(*) FILTER(WHERE stage LIKE '失败%%'),
+                count(ticket) FROM web_pages WHERE job=%s""", (key,)).fetchone()
+            state = 'failed' if errors == total else 'partial' if errors or job['limited'] or not articles else 'done'
+            note = '达到网页上限' if job['limited'] else '没有取得可审核的正文' if not articles else ''
+            db.execute("""UPDATE web_collections SET state=%s,message=%s,next_run=now()+interval '24 hours'
+                       WHERE id=%s""", (state, note, key))
+            return True
+        db.execute("UPDATE web_collections SET state='running',message='' WHERE id=%s", (key,))
+        try:
+            process(db, job, *page)
+        except (ValueError, OSError, httpx.HTTPError, HTTPException, crawler.ParserRejectedMarkup) as exc:
+            db.rollback()
+            code = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else getattr(exc, 'status_code', '')
+            if isinstance(exc, HTTPException):
+                reason = {403:'权限已变化', 409:'资料重复或版本冲突', 422:'正文或整理结果不符合要求',
+                          503:'资料整理服务不可用'}.get(code, f'整理请求异常 {code}')
+            elif isinstance(exc, httpx.HTTPStatusError):
+                reason = f'网站返回 {code}'
+            else:
+                reason = str(exc)[:80] if type(exc) is ValueError else '连接网站或解析网页失败'
+            db.execute("UPDATE web_pages SET checked=now(),stage=%s WHERE id=%s", ('失败 · '+reason, page[0]))
+        except OperationalError:
+            raise
+        except Exception:
+            db.rollback()
+            logger.exception('采集任务 %s 网页 %s 处理异常', key, page[0])
+            db.execute("UPDATE web_collections SET state='paused',message='处理异常，请检查服务日志' WHERE id=%s", (key,))
+            return True
+        db.execute('UPDATE web_collections SET next_run=clock_timestamp() WHERE id=%s', (key,))
+        return True
+
+
+async def run(stopped):
+    while not stopped.is_set():
+        try:
+            busy = await asyncio.to_thread(step)
+        except OperationalError:
+            logger.exception('采集队列数据库连接中断')
+            busy = False
+        try:
+            await asyncio.wait_for(stopped.wait(), timeout=0.2 if busy else 4)
+        except TimeoutError:
+            continue
+
+
+def calculate(db, scope, metric, *args, **kwargs):
+    with connect() as tracker:
+        key = tracker.execute("""INSERT INTO analysis_runs(account_id,department,metric)
+            VALUES (%s,%s,%s) RETURNING id""", (scope['account_id'], scope['department'], campus_analysis.METRICS[metric][0])).fetchone()[0]
+    try:
+        result = campus_analysis.calculate(db, scope, metric, *args, **kwargs)
+        db.execute("UPDATE analysis_runs SET state='done', result_id=%s WHERE id=%s", (result['id'], key))
+        return result
+    except Exception:
+        with connect() as tracker:
+            tracker.execute("UPDATE analysis_runs SET state='failed' WHERE id=%s", (key,))
+        raise
+
+
+def queue(db, profile, selected=None):
+    account, department = profile['account_id'], profile['department']
+    with db.cursor(row_factory=dict_row) as cur:
+        jobs = cur.execute(f"""SELECT j.id,j.root AS title,j.state,j.started,j.daily,j.next_run,j.message,
+                count(p.id) AS total,count(p.checked) AS completed,
+                count(p.ticket) AS articles,count(*) FILTER(WHERE p.stage LIKE '失败%%') AS errors,
+                max(p.stage) FILTER(WHERE p.checked IS NULL AND p.stage<>'queued') AS phase
+            FROM web_collections j LEFT JOIN web_pages p ON p.job=j.id
+            WHERE j.account_id=%s AND {ACCESS} GROUP BY j.id ORDER BY j.started DESC""", (account,)).fetchall()
+        for job in jobs:
+            job['kind'] = '信息采集'
+        details = []
+        history = []
+        if selected in {job['id'] for job in jobs}:
+            history = cur.execute('''SELECT started,state,jsonb_array_length(pages) AS total
+                FROM web_collection_history WHERE job=%s ORDER BY started DESC LIMIT 10''', (selected,)).fetchall()
+            details = cur.execute("""SELECT p.id,p.url,p.title,p.issued,p.stage,p.checked,
+                    t.id AS ticket,t.status,t.extraction_ok,v.state,v.effective_on,v.expires_on,
+                    (SELECT bool_or(i.ready) FROM campus_dify_index i WHERE i.version_id=v.id) AS indexed,
+                    (SELECT bool_or(i.last_error IS NOT NULL AND NOT i.ready)
+                     FROM campus_dify_index i WHERE i.version_id=v.id) AS index_error
+                FROM web_pages p LEFT JOIN material_review_tickets t ON t.id=p.ticket
+                  AND EXISTS (SELECT 1 FROM material_review_grants g WHERE g.account_id=%s AND
+                    (g.department='' OR (g.department=t.material->>'department'
+                     AND (g.position='' OR g.position=t.material->>'position'))))
+                LEFT JOIN campus_versions v ON v.id=t.version_id WHERE p.job=%s ORDER BY p.id""",
+                                  (account, selected)).fetchall()
+        if profile['insights'] and department:
+            jobs.extend(cur.execute("""SELECT a.id,'数据分析' AS kind,coalesce(r.result->>'label',a.metric) AS title,
+                a.started,CASE WHEN a.state='running' AND a.started<now()-interval '10 minutes'
+                THEN 'interrupted' ELSE a.state END AS state,a.result_id
+                FROM analysis_runs a LEFT JOIN campus_analysis_results r ON r.id=a.result_id
+                WHERE a.account_id=%s AND a.department=%s ORDER BY a.started DESC LIMIT 100""",
+                                    (account, department)).fetchall())
+            jobs.extend(cur.execute("""SELECT id,'态势研判' AS kind,scope,board,run_id,observed_at AS started,
+                scope||' · '||CASE board WHEN 'today' THEN '校友圈今日榜' ELSE '校友圈本周榜' END AS title,
+                CASE WHEN status='failed' OR failed THEN 'failed' WHEN status='partial' THEN 'partial'
+                     WHEN published_at IS NOT NULL THEN 'done' WHEN index_timed_out_at IS NOT NULL THEN 'timeout'
+                     WHEN analysis_error IS NOT NULL THEN 'retry' ELSE 'running' END AS state,
+                CASE WHEN status<>'complete' THEN '采集不完整' WHEN published_at IS NOT NULL THEN '已发布'
+                     WHEN analysis_error IS NOT NULL THEN analysis_error->>'phase'
+                     WHEN info IS NULL THEN '议题识别与归类'
+                     WHEN index_admitted_at IS NULL THEN '等待知识库索引' ELSE '证据分析与报告生成' END AS phase,
+                jsonb_array_length(coalesce(raw_entries,entries)) AS total,
+                CASE WHEN published_at IS NOT NULL THEN jsonb_array_length(coalesce(raw_entries,entries))
+                     WHEN info IS NULL THEN jsonb_array_length(coalesce(semantic_state->'tags','[]'))
+                     ELSE coalesce((semantic_state->>'analyzed')::int,0) END AS completed,
+                attempts,status AS collection_status
+                FROM campus_wall_observations WHERE scope IN ('全校',%s) ORDER BY observed_at DESC LIMIT 100""",
+                                    (department,)).fetchall())
+    return {'items': sorted(jobs, key=lambda j: j['started'], reverse=True), 'pages': details, 'history': history,
+            'today': campus_store.today()}
