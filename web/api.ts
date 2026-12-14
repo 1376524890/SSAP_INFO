@@ -27,6 +27,7 @@ export interface Citation {
 }
 
 export interface Material extends Citation {
+  wall_observation_id?: number | null
   document: string
   body: string
   category: string

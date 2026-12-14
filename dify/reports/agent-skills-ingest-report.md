@@ -32,7 +32,7 @@
 | Human Input v2 节点 | ✅ **通过发布校验** | 资料入库 Workflow 发布 `result: success`，含 `human-input` 节点（version 2, `all_workspace_contacts`） |
 | Contacts（审核人员） | ✅ 可用 | `GET /workspaces/current/human-input/v2/contacts` → 200，1 个 contact |
 | Webhook 触发器 | ✅ 注册成功 | 资料入库 Workflow `triggers` → `trigger-webhook: enabled`，webhook_id `8jcHL_OG-Sf1XrgWiWz2VxtP` |
-| Agent roster（新 Agents Beta） | ✅ **已创建并发布** | `智汇学工-校园信息 Agent` `01a24fc3`，3 个版本，最新 v3 |
+| Agent roster（新 Agents Beta） | ✅ **已创建并发布** | `智慧学工-校园信息 Agent` `01a24fc3`，3 个版本，最新 v3 |
 | Agent Strategy 插件 | ✅ **已安装** `langgenius/agent@0.0.52` | `agent-providers` → `function_calling` + `ReAct` |
 
 Agent 使用 **Agent Soul** 声明式配置（非画布 workflow）：`system_prompt` + `knowledge.sets`（5 个库，hybrid + rerank，staff 库 `role=teacher` 过滤）+ `config_skills`（7 个）。模型自动绑定 `glm-5.4`。写入路径：`PUT /agent/{id}/build-draft`（`ComposerSavePayload`，`save_strategy: save_to_current_version`）→ `POST /agent/{id}/publish`。
@@ -57,7 +57,7 @@ Agent 使用 **Agent Soul** 声明式配置（非画布 workflow）：`system_pr
 
 ## 资料入库 Workflow
 
-应用：`智汇学工-资料入库审核`，ID `6f31a960-f012-4d69-a7b0-73fbdf275bf2`，已发布。
+应用：`智慧学工-资料入库审核`，ID `6f31a960-f012-4d69-a7b0-73fbdf275bf2`，已发布。
 
 ```
 trigger_webhook (平台提交: document_text, source_id)

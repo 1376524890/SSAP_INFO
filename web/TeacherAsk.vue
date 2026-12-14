@@ -182,7 +182,7 @@ function answerTitle(answer: Answer) { return (answer.status && outcomeTitles[an
 .teacher-timeline { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: clamp(13px, 2.25vw, 31px); background: var(--paper); }
 .teacher-timeline:has(.chat-start) { display: grid; align-content: safe center; background: var(--surface); }
 .chat-start { width: 100%; max-width: 900px; margin-inline: auto; padding: 4px 0; }
-.chat-start h2 { font-size: clamp(1.8rem, 4vw, 3rem); font-weight: 560; letter-spacing: -.045em; margin: 5px 0; line-height: 1.2; }
+.chat-start h2 { font-size: clamp(1.8rem, 4vw, 3rem); font-weight: 560; letter-spacing:0; margin: 5px 0; line-height: 1.2; }
 .chat-start p { color: var(--muted); font-size: .84rem; }
 .example-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(175px, 100%), 1fr)); margin-top: 16px; gap: 8px; }
 .example-list button { position: relative; text-align: start; background: var(--paper); color: var(--navy); border: 1px solid var(--border); border-radius: 14px; min-height: 66px; padding: 7px 26px 7px 10px; }

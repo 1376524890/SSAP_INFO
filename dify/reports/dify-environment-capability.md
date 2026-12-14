@@ -64,7 +64,7 @@ Workspace：`ssap-qa-admin's Workspace`（`98873227-d4d9-4fb9-8669-e672ae548d7a`
 | 混合检索 + Rerank | ✅ | 5 个知识库 `retrieval_model_dict` 均为 `hybrid_search` + `bge-reranker-base` |
 | 元数据字段 | ✅ | 每库 10 个字段创建成功 |
 | **Human Input v2 Contacts** | ✅ 路由可用 | `GET /workspaces/current/human-input/v2/contacts` → 200，1 个 contact |
-| Agent roster | ✅ 1 个已发布 | `智汇学工-校园信息 Agent` `01a24fc3`，API/Site 关闭 |
+| Agent roster | ✅ 1 个已发布 | `智慧学工-校园信息 Agent` `01a24fc3`，API/Site 关闭 |
 | **Skills** | ✅ 路由存在 | `GET /workspaces/current/skills` → 200，0 个；`ENABLE_SKILL` 默认 true |
 | Agent Strategy 插件 | ✅ `function_calling` + `ReAct` | `GET /workspaces/current/agent-providers`（安装 `langgenius/agent@0.0.52` 后） |
 | **Schedule 触发器** | ✅ 路由存在 | `GET /apps/{id}/triggers` → 200；`ENABLE_WORKFLOW_SCHEDULE_POLLER_TASK` 默认 true |

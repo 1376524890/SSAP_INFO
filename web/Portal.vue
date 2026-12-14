@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref, shallowRef, type Component } from 'vue'
-import Icon from './Icon.vue'
 import { api, type Profile } from './api'
 
 const profile = ref<Profile>()
@@ -62,10 +61,10 @@ async function logout() {
     <span aria-hidden="true"></span>
   </div>
   <p v-if="error" role="alert" class="global-error">{{ error }}</p>
-  <section v-if="!workspace" class="portal-boot" aria-label="智汇学工">
+  <section v-if="!workspace" class="portal-boot" aria-label="智慧学工">
     <div class="portal-card">
-      <div class="portal-emblem" aria-hidden="true"><Icon name="topics" /></div>
-      <p class="portal-brand">智汇学工</p>
+      <div class="portal-emblem" aria-hidden="true"></div>
+      <p class="portal-brand">智慧学工</p>
       <template v-if="bootError">
         <p class="portal-status" role="alert">暂时无法打开工作区</p>
         <p class="portal-note">请检查网络后重试。</p>

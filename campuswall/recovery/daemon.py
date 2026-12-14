@@ -22,7 +22,7 @@ from pathlib import Path
 
 from collector.config import Config
 from collector.posts import CAMPUS_TIME
-from recovery.schedule import BACKOFF, MAX_ATTEMPTS, is_due
+from recovery.schedule import BACKOFF, MAX_ATTEMPTS, WEEKDAY_LABELS, due_boards, is_due, parse_weekday
 from recovery.session import Session
 
 logger = logging.getLogger("campuswall.daemon")
@@ -146,6 +146,10 @@ class Daemon:
     def due(self, now, schedule):
         return is_due(now, self.config.daily_at, schedule)
 
+    def due_boards(self, now, schedule):
+        return due_boards(now, self.config.daily_at, self.config.boards, schedule,
+                          weekly_day=self.config.weekly_day)
+
     def tick(self, now=None):
         now = now or datetime.now(CAMPUS_TIME)
         # 1. The desktop. WeChat restarted because it had died is reported, not passed over.
@@ -168,16 +172,22 @@ class Daemon:
         schedule = self.read(self.schedule_file)
         interrupted = bool(state) and not state.get("finished")
         if interrupted and self.due(now, schedule):
-            self.perform("recovery", schedule, now)
-        elif not interrupted and self.due(now, schedule):
-            self.perform("scheduled", schedule, now)
+            boards = tuple(state.get("boards") or self.config.boards)
+            self.perform("recovery", schedule, now, boards=boards)
+        elif not interrupted:
+            boards = self.due_boards(now, schedule)
+            if boards:
+                self.perform("scheduled", schedule, now, boards=boards)
         self.health(now, actions)
 
-    def perform(self, trigger, schedule, now):
+    def perform(self, trigger, schedule, now, boards=None):
         schedule["attempts"] = schedule.get("attempts", 0) + 1
         schedule["last_attempt"] = now.isoformat(timespec="seconds")
         self.write(self.schedule_file, schedule)
-        code = self.collector("run", "--trigger", trigger)
+        args = ["run", "--trigger", trigger]
+        if boards:
+            args.extend(["--boards", ",".join(boards)])
+        code = self.collector(*args)
         if self.stopping:
             return
         state = self.read(self.config.runtime / "current_run.json")
@@ -231,7 +241,9 @@ class Daemon:
     def run_forever(self):
         self.lock("daemon.lock")
         signal.signal(signal.SIGTERM, self.stop)
-        logger.info("守护进程启动，pid %d，每天 %s 采集", os.getpid(), self.config.daily_at)
+        day_index = parse_weekday(self.config.weekly_day)
+        week_note = f"本周榜每周{WEEKDAY_LABELS[day_index]} {self.config.daily_at}" if day_index is not None else f"本周榜每天 {self.config.daily_at}"
+        logger.info("守护进程启动，pid %d，今日榜每天 %s，%s 采集", os.getpid(), self.config.daily_at, week_note)
         while not self.stopping:
             if (self.config.runtime / "schedule.disabled").exists():
                 logger.info("定时采集已停用（campuswallctl disable），仍看护桌面")

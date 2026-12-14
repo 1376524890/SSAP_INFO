@@ -1,17 +1,25 @@
-# 智汇学工 Dify 知识库配置清单
+# 智慧学工知识库
 
-本文件是 Dify 知识库的**声明式配置**，与 `fixtures/` 下的合成语料一起使用。
-所有语料均为虚构（含「演示｜」前缀），不对应任何真实学校。正式资料须经平台审核后发布，见仓库 `docs/knowledge-model.md`。
+`dify/deploy/manifest.yml` 定义五个 Dify 知识库。PostgreSQL 保存原始数据、权限、资料版本和审核记录。资料类别和知识库名称分别管理。
 
-## 知识分类
-
-| 知识库 | Dify 名称 | 用途 | 可见角色 |
+| 知识库 | 接收的资料 | 学生问答 | 教师问答参数 |
 | --- | --- | --- | --- |
-| 学校政策 | `智汇学工-学校政策` | 奖助、学籍、请假等校级/院级政策 | student, teacher |
-| 校园活动 | `智汇学工-校园活动` | 讲座、宣讲、招募、活动安排 | student, teacher |
-| 校园办事 | `智汇学工-校园办事` | 办事指引、材料清单、办理时限 | student, teacher |
-| 就业实习 | `智汇学工-就业实习` | 就业协议、实习项目、招聘宣讲 | student, teacher |
-| 教师工作资料 | `智汇学工-教师工作资料` | 辅导员规范、应急手册、报表模板 | teacher（仅授权岗位） |
+| 学工数据 | 活动、就业实习、办事指引、官方入口、学工数据、业务表格目录 | 按受众授权 | `affairs` |
+| 新闻政策 | 新闻、政策 | 按受众授权 | `policy` |
+| 学生信息 | 学生信息资料、名册目录 | 禁止 | `records` |
+| 校园热点 | 校园墙目录及议题明细 | 禁止 | `campus` |
+| 教师工作 | 教师工作资料 | 禁止 | `staff` |
+
+学生每次检索同时搜索学工数据和新闻政策。教师按问题选择知识库，合并全校和当前学院的候选资料。检索工具只提交候选版本编号，平台核验当前账号、资料有效期、来源、学院、岗位及研判权限后返回可引用内容。表格仅同步目录和统计口径，原始表格由平台管理，数值来自授权查数工具。
+
+## 部署和验收
+
+在原服务器保留现有部署配置和状态文件，运行 `./start.sh`。脚本创建新库，按原应用及 Agent 标识更新名称，验证已发布且有效的资料在新库可以检索，再发布检索工具、技能和工作流。已批准的待发布和定时任务保留申请人。原知识库保留，新的检索节点只绑定上表中的五个库。新平台通过启动验收后，脚本注销已替换的旧知识库密钥。
+
+1. 检查启动报告中的应用、知识库和工具数量，核对工作资料库的版本与索引状态。
+2. 使用学生账号查询活动和政策，检查引用，再询问校园墙明细和内部工作资料，确认不会返回内部内容。
+3. 使用信息学院教师账号检查全校政策、学院工作资料、名册统计和校园墙明细。核对引用日期、快照编号和权限。学院、岗位或研判权限变化后重新打开旧引用，验证受限资料无法读取。
+4. 使用已发布的日榜和周榜，切换日期、柱形分段、饼图、关键词和全部议题，核对展示占比、明细、研判和证据。缺失日期及口径变更应显示原因。
 
 ## 索引配置（每个知识库相同）
 
@@ -25,49 +33,26 @@
 | top_k | 8 | 单库 2–3 份文档，8 足够 |
 | score_threshold | 关闭（由平台 `DIFY_MIN_SCORE` 复核） | 重排分值范围随模型变化，不在 Dify 侧硬编码 |
 
-### Agent Knowledge Base vs Classic 评估
+## 索引元数据
 
-| 维度 | Classic KB（选用） | Agent KB / Knowledge Pipeline |
-| --- | --- | --- |
-| 1.20.0 实例可用性 | ✅ 已有库运行中，17 文档已索引 | ⚠️ `POST /rag/pipeline/empty-dataset` 可建空库，但 Pipeline 画布 / draft 路由未验证 |
-| 元数据过滤 | ✅ `metadata_filtering_conditions` 在 Knowledge Retrieval 节点和 `/datasets/{id}/retrieve` 均可用 | 文档声称支持，未实测 |
-| 与现有平台代码兼容 | ✅ `campus_dify.py` 走 `/datasets/{id}/retrieve` + `ssap_version` 标记 | 需重写索引同步链路 |
-| 多步清洗 / 元数据自动提取 | ❌ 需平台侧预处理（现有 `campus_indexing.py` 已做） | ✅ 节点化 |
-
-**结论**：正式资料库选用 **Classic**。理由：实例已验证、平台代码已兼容、元数据过滤已实测。Knowledge Pipeline 作为后续升级项，待实例路由核实后再评估。
-
-## 元数据字段（每个知识库）
-
-| 字段 | 类型 | 必填 | 说明 |
-| --- | --- | --- | --- |
-| `source_id` | string | 是 | 平台资料 ID（`campus_documents.source` + 标识） |
-| `document_id` | string | 是 | 平台文档 ID |
-| `version_id` | string | 是 | 平台版本 UUID，与 `campus_dify_index.version_id` 一致 |
-| `department` | string | 是 | 发布院系，权限复核用 |
-| `audience` | string | 是 | 适用对象描述 |
-| `role` | string | 是 | `student` / `teacher` |
-| `effective_on` | string | 是 | 生效日期 `YYYY-MM-DD` |
-| `expires_on` | string | 否 | 失效日期 `YYYY-MM-DD`，空表示长期 |
-| `publish_status` | string | 是 | `published` / `draft` / `withdrawn` |
-
-保留 `ssap_version`（string）用于与现有 `campus_dify.py` 兼容。
+`category` 保存资料类别，`role`、`department`、`position` 和 `publish_status` 用于权限及发布范围。全校资料的学院元数据为 `public`。`ssap_version` 是索引标记，`ssap_version_id` 指向平台版本。`effective_on`、`expires_on` 保存日期，检索节点按 `ssap_effective_day` 和 `ssap_expires_day` 过滤。
 
 ## 语料映射
 
 | 文件 | 知识库 | department | role | effective_on |
 | --- | --- | --- | --- | --- |
-| `policy-scholarship.md` | 学校政策 | 信息学院 | student | 2026-09-01 |
-| `policy-leave.md` | 学校政策 | 信息学院 | student | 2026-09-01 |
-| `policy-leave-supplement-conflict.md` | 学校政策 | 信息学院 | student | 2026-10-01 |
-| `activity-jobfair.md` | 校园活动 | 信息学院 | student | 2026-11-01 |
-| `activity-volunteer.md` | 校园活动 | 信息学院 | student | 2026-08-01 |
-| `service-internship-certificate.md` | 校园办事 | 信息学院 | student | 2026-09-01 |
-| `service-student-id.md` | 校园办事 | 信息学院 | student | 2026-09-01 |
-| `career-agreement.md` | 就业实习 | 信息学院 | student | 2026-03-01 |
-| `career-summer-internship.md` | 就业实习 | 信息学院 | student | 2026-05-01 |
-| `staff-counselor-talk.md` | 教师工作资料 | 信息学院 | teacher | 2026-09-01 |
-| `staff-emergency-handbook.md` | 教师工作资料 | 信息学院 | teacher | 2026-09-01 |
-| `staff-funding-report.md` | 教师工作资料 | 信息学院 | teacher | 2026-09-01 |
+| `policy-scholarship.md` | 新闻政策 | 信息学院 | student | 2026-09-01 |
+| `policy-leave.md` | 新闻政策 | 信息学院 | student | 2026-09-01 |
+| `policy-leave-supplement-conflict.md` | 新闻政策 | 信息学院 | student | 2026-10-01 |
+| `activity-jobfair.md` | 学工数据 | 信息学院 | student | 2026-11-01 |
+| `activity-volunteer.md` | 学工数据 | 信息学院 | student | 2026-08-01 |
+| `service-internship-certificate.md` | 学工数据 | 信息学院 | student | 2026-09-01 |
+| `service-student-id.md` | 学工数据 | 信息学院 | student | 2026-09-01 |
+| `career-agreement.md` | 学工数据 | 信息学院 | student | 2026-03-01 |
+| `career-summer-internship.md` | 学工数据 | 信息学院 | student | 2026-05-01 |
+| `staff-counselor-talk.md` | 教师工作 | 信息学院 | teacher | 2026-09-01 |
+| `staff-emergency-handbook.md` | 教师工作 | 信息学院 | teacher | 2026-09-01 |
+| `staff-funding-report.md` | 教师工作 | 信息学院 | teacher | 2026-09-01 |
 
 所有条目 `publish_status: published`，`expires_on: ""`。
 

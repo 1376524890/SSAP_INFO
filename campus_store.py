@@ -40,6 +40,8 @@ def profile(db, user, *, insights=False):
     return result
 
 
+MAX_EXCERPT = 1500
+
 VISIBLE_VERSION_SQL = """
         FROM campus_versions v JOIN campus_documents d ON v.document = d.key
         JOIN campus_sources s ON d.source = s.key
@@ -47,10 +49,12 @@ VISIBLE_VERSION_SQL = """
         WHERE s.active AND (s.department = '' OR s.department = %(department)s)
           AND v.state = 'published' AND v.effective_on <= %(today)s
           AND (v.expires_on IS NULL OR v.expires_on >= %(today)s)
-          AND %(role)s = ANY(v.audience_roles)
+          AND ((%(role)s = 'teacher' AND (v.audience_roles && ARRAY['teacher','student']::text[]))
+            OR (%(role)s = 'student' AND 'student' = ANY(v.audience_roles)
+                AND v.category IN ('学工数据','活动','办事指引','就业实习','官方入口','新闻','政策')))
           AND (v.department = '' OR v.department = %(department)s)
           AND (v.position = '' OR v.position = %(position)s)
-          AND (%(insights)s OR (
+          AND (%(insights)s OR (v.wall_observation_id IS NULL AND
               NOT EXISTS (SELECT 1 FROM campus_data_versions t WHERE t.catalog_id=v.id)
               AND NOT EXISTS (SELECT 1 FROM campus_wall_observations w WHERE w.catalog_id=v.id)
           ))
@@ -88,7 +92,7 @@ def authorized_candidates(db, scope, ids):
 
 def materials(db, scope, *, category="", document="", search="", version_id=0, version_ids=None):
     rows = db.execute("""
-        SELECT v.id, v.document, v.title, v.category, v.keywords, v.publisher, v.audience,
+        SELECT v.id, v.wall_observation_id, v.document, v.title, v.category, v.keywords, v.publisher, v.audience,
                v.version, v.effective_on, v.expires_on,
                CASE WHEN a.version_id IS NOT NULL THEN '/api/citations/' || v.id
                     ELSE COALESCE(NULLIF(v.original_url, ''), '/api/citations/' || v.id) END AS original_url,

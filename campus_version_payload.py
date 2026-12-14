@@ -6,7 +6,8 @@ CATEGORIES = {
     "政策": "政策", "规章制度": "政策", "办法": "政策", "办事指引": "办事指引",
     "办事指南": "办事指引", "办理指南": "办事指引", "活动": "活动",
     "就业实习": "就业实习", "就业": "就业实习", "实习": "就业实习",
-    "工作资料": "工作资料", "官方入口": "官方入口",
+    "新闻": "新闻", "学工数据": "学工数据", "学生信息": "学生信息",
+    "工作资料": "工作资料", "教师工作": "工作资料", "官方入口": "官方入口",
 }
 
 def parse_date(value):
@@ -57,7 +58,7 @@ def ticket_payload(intake, decision, result, run_id, *, failure=""):
         incomplete = True
     if category not in CATEGORIES.values() or category == "活动" and not (activity and location):
         category = "工作资料"
-    if category == "工作资料" or intake.get("position") or audience not in ("student", "teacher", "all"):
+    if category in ("工作资料", "学生信息") or intake.get("position") or audience not in ("student", "teacher", "all"):
         audience = "teacher"
     confidence = result.get("relation_confidence")
     if confidence not in ("high", "medium", "low"):

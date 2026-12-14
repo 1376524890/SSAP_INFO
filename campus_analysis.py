@@ -207,7 +207,7 @@ def link_catalog(db, scope, kind, month, version_id):
     body = (f"数据集：{label}。统计期间：{period}。平台表格版本：{version_id}。"
             f"支持口径：{definitions}。引用此目录时通过平台表格查询核验数值；此处仅收录口径与版本。")
     item = campus_operations.Material(document=document, source=source_key, version=str(version_id),
-        title=f"{label} · {period}", category="工作资料", keywords=[label, "表格统计"],
+        title=f"{label} · {period}", category="学生信息" if kind == "roster" else "学工数据", keywords=[label, "表格统计"],
         publisher="学院学工", audience="本学院教师", audience_roles=["teacher"], department=department,
         body=body, effective_on=today())
     campus_operations.stage(db, item, review=True)

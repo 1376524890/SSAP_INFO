@@ -19,8 +19,9 @@ import campus_dify
 import campus_intake
 import campus_operations
 import campus_store
+import campus_wall_details as details
 import campus_wall_semantics as semantic
-from campus_insights import MIN_EVENTS
+MIN_EVENTS = semantic.MIN_EVENTS
 from identity import connect
 
 BOARDS = {"today": "校友圈今日榜", "week": "校友圈本周榜"}
@@ -28,6 +29,8 @@ SCHOOL = "全校"
 COLORS = ("#235ec7", "#087d75", "#7049aa", "#a85d1b", "#52657b")
 CLOCK = campus_store.CAMPUS_TIME
 INDEX_WAIT = timedelta(minutes=15)
+TODAY_TREND_DAYS = 14
+WEEK_TREND_DAYS = 60
 NO_VISIBLE_TOPICS = {"summary": "本次采集没有达到展示门槛的议题，可继续观察后续榜单。", "details": {}}
 logger = logging.getLogger(__name__)
 
@@ -94,6 +97,11 @@ class Observation(BaseModel):
                 raise ValueError("同一榜单观察中条目标识不能重复")
             if any(entry.event_day > self.observed_at.astimezone(CLOCK).date() for entry in self.entries):
                 raise ValueError("发布日期不能晚于观察日期")
+        elif self.entries:
+            collected = [entry.collected_at for entry in self.entries]
+            earliest, latest = min(collected), max(collected)
+            if self.observed_at < earliest - timedelta(minutes=10) or self.observed_at > latest + timedelta(minutes=10):
+                raise ValueError("观测时间须与帖子实际提取时间一致")
         return self
 
 
@@ -128,9 +136,11 @@ def receive(db, observation):
 def comparable(anchor, candidate):
     day = anchor["observed_at"].astimezone(CLOCK).date()
     other = candidate["observed_at"].astimezone(CLOCK).date()
-    same_window = day == other if anchor["board"] == "today" else day.isocalendar()[:2] == other.isocalendar()[:2]
+    span = (day - other).days
+    max_days = TODAY_TREND_DAYS if anchor["board"] == "today" else WEEK_TREND_DAYS
+    in_window = 0 <= span <= max_days
     return (candidate["scope"] == anchor["scope"] and candidate["board"] == anchor["board"]
-            and candidate["status"] == "complete" and same_window
+            and candidate["status"] == "complete" and in_window
             and candidate["sample_limit"] == anchor["sample_limit"])
 
 
@@ -148,7 +158,8 @@ def facts(db, row):
     for item in reversed(recent):
         current = item["id"] == row["id"]
         prior_tags = tags if current else semantic.resolved_tags(item["semantic_state"])
-        usable = comparable(row, item) and (current or bool(item["result"] and prior_tags))
+        real_result = bool(item["result"] and item["result"].get("run_id") != "simulated-local")
+        usable = comparable(row, item) and (current or (real_result and bool(prior_tags)))
         # A model may name a topic differently across snapshots. Compare only exact
         # shared labels with sufficient evidence; an absent label is missing, not zero.
         counts = Counter(tag["topic"] for tag in prior_tags)
@@ -177,14 +188,121 @@ def clean_text(text, maximum):
             and not text.lstrip().startswith(("-", "*", "#", "•")))
 
 
-def validate_result(output, fixed):
+REPORT_REF_LIMIT = 1900
+
+
+def split_report_inputs(payload):
+    """Split Phase 4 report inputs into <2000-char slices matching the Dify phase Code node."""
+    def dump(value):
+        return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+    metrics = dict(payload.get("internal_metrics") or {})
+    keywords = list(metrics.pop("keywords", []) or [])
+    items = list((payload.get("evidence_findings") or {}).items())
+    parts = {
+        "internal_metrics": dump(metrics),
+        "keywords_part_1": dump(keywords[:12]),
+        "keywords_part_2": dump(keywords[12:]),
+        "display_contract": dump(payload.get("display_contract") or {}),
+        "evidence_part_1": dump(dict(items[0:4])),
+        "evidence_part_2": dump(dict(items[4:8])),
+        "evidence_part_3": dump(dict(items[8:])),
+    }
+    for name, value in parts.items():
+        if len(value) > REPORT_REF_LIMIT:
+            raise ValueError(f"研判输入分片超长: {name}={len(value)}")
+    return parts
+
+
+def comparable_snapshot_count(fixed):
+    return sum(1 for point in fixed.get("points", []) if point.get("comparable"))
+
+
+def report_payload(fixed, findings, evidence_batches):
+    """Separate internal metrics, verified evidence findings, and teacher display contract."""
+    comparable_points = [point for point in fixed.get("points", []) if point.get("comparable")]
+    comparable_count = len(comparable_points)
+    topic_order = list(fixed["topics"])
+    topic_trends = {}
+    for topic in topic_order:
+        series = [point["counts"].get(topic) for point in comparable_points
+                  if point.get("counts", {}).get(topic) is not None]
+        if len(series) < 2:
+            topic_trends[topic] = "single_snapshot"
+        elif series[-1] > series[-2]:
+            topic_trends[topic] = "rising"
+        elif series[-1] < series[-2]:
+            topic_trends[topic] = "falling"
+        else:
+            topic_trends[topic] = "steady"
+    return {
+        "phase": "report",
+        "internal_metrics": {
+            "scope": fixed["scope"],
+            "board": fixed["board"],
+            "board_label": fixed["board_label"],
+            "observed_at": fixed["at"],
+            "sample_limit": fixed["limit"],
+            "sample_count": fixed["sample_count"],
+            "classified_count": fixed["classified_count"],
+            "display_threshold": fixed["threshold"],
+            "topic_counts": fixed["topics"],
+            "keywords": fixed.get("keywords", []),
+            "comparable_snapshots": comparable_count,
+            "topic_trends": topic_trends,
+        },
+        "evidence_findings": {
+            topic: {
+                "finding": (findings.get(topic) or {}).get("text", ""),
+                "evidence_ranks": list((findings.get(topic) or {}).get("ranks", []))[:8],
+                "evidence_batches": evidence_batches.get(topic, 0),
+            }
+            for topic in topic_order
+        },
+        "display_contract": {
+            "required_topics": topic_order,
+            "comparable": comparable_count >= 2,
+            "prose_rules": "summary、details、trend_assessment.summary 仅用于教师端定性展示，"
+                           "严禁包含阿拉伯数字、日期时间、样本数、阈值或名次；证据名次只写入 evidence_refs。",
+        },
+    }
+
+
+def validate_result(output, fixed, findings=None):
     if not isinstance(output, dict):
         raise ValueError("态势研判 Agent 输出格式无效")
     details, summary = output.get("details"), output.get("summary")
-    if (not clean_text(summary, 600) or not isinstance(details, dict) or set(details) != set(fixed["topics"])
+    expected_topics = set(fixed["topics"])
+    if (not clean_text(summary, 600) or not isinstance(details, dict) or set(details) != expected_topics
             or not all(clean_text(value, 500) for value in details.values())):
         raise ValueError("态势研判 Agent 输出未通过证据核验")
-    return {"summary": summary.strip(), "details": {key: value.strip() for key, value in details.items()}}
+    trend = output.get("trend_assessment")
+    expected_comparable = comparable_snapshot_count(fixed) >= 2
+    if (not isinstance(trend, dict)
+            or not isinstance(trend.get("comparable"), bool)
+            or trend["comparable"] != expected_comparable
+            or not clean_text(trend.get("summary"), 240)):
+        raise ValueError("态势研判 Agent 趋势判断未通过校验")
+    refs = output.get("evidence_refs")
+    if not isinstance(refs, dict) or set(refs) != expected_topics:
+        raise ValueError("态势研判 Agent 证据引用未覆盖展示议题")
+    validated_refs = {}
+    for topic, cited in refs.items():
+        if (not isinstance(cited, list) or not cited or len(cited) > 8
+                or not all(type(rank) is int and rank >= 1 for rank in cited)):
+            raise ValueError("态势研判 Agent 证据引用格式无效")
+        unique = sorted(set(cited))
+        if findings is not None:
+            allowed = set((findings.get(topic) or {}).get("ranks", []))
+            if not allowed or set(unique) - allowed:
+                raise ValueError("态势研判 Agent 证据引用超出核验范围")
+        validated_refs[topic] = unique
+    return {
+        "summary": summary.strip(),
+        "details": {key: value.strip() for key, value in details.items()},
+        "trend_assessment": {"comparable": trend["comparable"], "summary": trend["summary"].strip()},
+        "evidence_refs": validated_refs,
+    }
 
 
 def catalog(db, row, fixed):
@@ -200,25 +318,69 @@ def catalog(db, row, fixed):
     topics = []
     for topic, count in fixed["topics"].items():
         keywords = [word["label"] for word in fixed["keywords"] if word["topic"] == topic]
-        topics.append(f"- {topic}：{count} 条" + (f"。关键词：{'、'.join(keywords)}" if keywords else ""))
+        topics.append(f"- {details.clean(topic)}：{count} 条" + (f"。关键词：{'、'.join(map(details.clean, keywords))}" if keywords else ""))
     body = "\n".join([
         f"授权范围：{row['scope']}。榜单：{fixed['board_label']}。观测时间：{fixed['at']}。",
         f"快照：{row['id']}。采集 {fixed['sample_count']} 条，可用于议题识别 {fixed['classified_count']} 条。",
-        "议题以去重上榜帖子计数，低于展示门槛的议题不公开。",
-        *topics, "来源依据与研判见教师工作台的校园议题观察。",
+        "匿名校园墙未经核实内容，仅作内部参考、不得用于识别个体。目录仅列达到展示门槛的议题。",
+        *topics, "来源依据与研判见教师工作台的议题看板。",
     ])
     material = campus_operations.Material(document=doc, source=source, version="1",
-        title=f"{fixed['board_label']} · 议题整理 {row['id']}", category="工作资料",
-        keywords=["校园议题", fixed["board_label"], *fixed["topics"]], publisher="学校学工",
+        title=f"{fixed['board_label']} · 议题整理 {row['id']}", category="校园热点",
+        keywords=["校园议题", fixed["board_label"], *map(details.clean, fixed["topics"])], publisher="学校学工",
         audience="授权教师", audience_roles=["teacher"], department=department, body=body,
-        effective_on=campus_store.today(), expires_on=campus_store.today() + timedelta(days=30))
+        effective_on=min(campus_store.today(), row["observed_at"].astimezone(CLOCK).date()),
+        expires_on=campus_store.today() + timedelta(days=30))
     campus_operations.stage(db, material, review=True)
     version = db.execute("SELECT id FROM campus_versions WHERE document=%s", (doc,)).fetchone()[0]
     db.execute("UPDATE campus_versions SET original_url=%s WHERE id=%s",
-               (f"/staff/?view=campus-wall&board={row['board']}", version))
+               (f"/staff/?board={row['board']}", version))
     if not campus_operations.activate_version(db, doc, version):
         raise RuntimeError("榜单目录发布失败")
     return version
+
+
+RETRY_DELAYS = (30, 60, 120, 300, 600)
+ERROR_MESSAGES = {
+    "busy": "模型服务繁忙或请求频率受限",
+    "connection": "工作流连接异常",
+    "workflow": "工作流未成功完成",
+    "timeout": "工作流执行超时",
+    "credentials": "请检查工作流地址、模型权限和服务凭据",
+    "limit": "研判智能体达到请求次数上限",
+    "format": "返回结果未通过数据校验",
+}
+PHASE_NAMES = {"posts": "帖子分类", "taxonomy": "议题归并", "evidence": "证据整理", "report": "综合报告"}
+
+
+def wall_call(payload, key, validate):
+    run_id = ""
+    try:
+        output, run_id = campus_intake.run_workflow(payload, api_key=key, wall=True)
+        return validate(output), run_id
+    except campus_intake.WallWorkflowError as exc:
+        exc.phase = payload["phase"]
+        raise
+    except (campus_intake.IntakeTimedOut, campus_intake.IntakeUnavailable, ValueError) as exc:
+        category = "timeout" if isinstance(exc, campus_intake.IntakeTimedOut) else (
+            "format" if isinstance(exc, ValueError) else "workflow")
+        error = campus_intake.WallWorkflowError(category, getattr(exc, "run_id", run_id))
+        error.phase = payload["phase"]
+        raise error from exc
+
+
+def batch_limit(row):
+    error = row.get("analysis_error") or {}
+    if error.get("category") in ("timeout", "format"):
+        return max(1, semantic.MAX_POSTS >> min(row["attempts"], 3))
+    return semantic.MAX_POSTS
+
+
+def taxonomy_limit(row):
+    error = row.get("analysis_error") or {}
+    if error.get("category") in ("timeout", "format"):
+        return max(5, 40 >> min(row["attempts"], 3))
+    return 40
 
 
 def tag_posts(db, scope, batch, raw_entries, info_key, state):
@@ -233,9 +395,9 @@ def tag_posts(db, scope, batch, raw_entries, info_key, state):
     """, (scope, list(keys.values()))).fetchall())
     missing = [semantic.classification_input(post) for post in batch if keys[post["rank"]] not in cache]
     if missing:
-        output, run = campus_intake.run_workflow({"phase": "posts", "posts": missing},
-                                                 api_key=info_key, schema_only=True)
-        fresh = {tag["rank"]: tag for tag in semantic.tags_from(output, missing)}
+        tags, run = wall_call({"phase": "posts", "posts": missing}, info_key,
+                              lambda output: semantic.tags_from(output, missing))
+        fresh = {tag["rank"]: tag for tag in tags}
         with db.cursor() as cursor:
             cursor.executemany("""
                 INSERT INTO campus_wall_post_tags(scope,cache_key,tag,expires_at)
@@ -250,9 +412,35 @@ def tag_posts(db, scope, batch, raw_entries, info_key, state):
     return [fresh[rank] if rank in fresh else dict(cache[key], rank=rank) for rank, key in keys.items()]
 
 
+def retire_stale_catalogs(db, scope, board):
+    """Keep only the newest published observation's catalog active in campus_versions and Dify KB."""
+    stale = [item[0] for item in db.execute("""
+        WITH published AS (
+            SELECT id,catalog_id,row_number() OVER (ORDER BY observed_at DESC,id DESC) AS position
+            FROM campus_wall_observations WHERE scope=%s AND board=%s AND result IS NOT NULL
+        )
+        SELECT v.id FROM campus_versions v JOIN published w
+          ON v.id=w.catalog_id OR v.wall_observation_id=w.id
+        WHERE w.position>1 AND v.state='published'
+    """, (scope, board)).fetchall()]
+    if not stale:
+        return 0
+    db.execute("UPDATE campus_versions SET state='superseded' WHERE id = ANY(%s)", (stale,))
+    db.execute("""
+        UPDATE campus_dify_index
+        SET next_attempt=now(),requested_by=NULL
+        WHERE version_id = ANY(%s)
+    """, (stale,))
+    return len(stale)
+
+
 def publish_result(db, row, result):
-    db.execute("UPDATE campus_wall_observations SET result=%s,published_at=now() WHERE id=%s",
-               (Jsonb(result), row["id"]))
+    updated = db.execute(
+        "UPDATE campus_wall_observations SET result=%s,published_at=now() WHERE id=%s RETURNING scope,board",
+        (Jsonb(result), row["id"]),
+    ).fetchone()
+    if updated:
+        retire_stale_catalogs(db, updated[0], updated[1])
 
 
 def semantic_step(db, row, info_key, analysis_key):
@@ -262,7 +450,7 @@ def semantic_step(db, row, info_key, analysis_key):
     taxonomy = state.setdefault("taxonomy", {})
     unmerged = Counter(tag["topic"] for tag in tags if tag["topic"] not in taxonomy)
     if len(tags) < len(posts):
-        batch = next(semantic.batches(posts[len(tags):]))
+        batch = next(semantic.batches(posts[len(tags):], batch_limit(row)))
         if not tags:
             prior = db.execute("""
                 SELECT info->'facts'->'topics' FROM campus_wall_observations
@@ -274,12 +462,12 @@ def semantic_step(db, row, info_key, analysis_key):
             db.execute("DELETE FROM campus_wall_post_tags WHERE expires_at<=now()")
         tags.extend(tag_posts(db, row["scope"], batch, row["raw_entries"], info_key, state))
     elif unmerged:
-        names = dict(unmerged.most_common(40))
+        names = dict(unmerged.most_common(taxonomy_limit(row)))
         previous = Counter(taxonomy.get(tag["topic"]) for tag in tags if tag["topic"] in taxonomy)
         hints = list(dict.fromkeys([*state["prior_topics"], *(name for name, _ in previous.most_common(32))]))
         payload = {"phase": "taxonomy", "labels": names, "topic_hints": hints}
-        output, run = campus_intake.run_workflow(payload, api_key=info_key, schema_only=True)
-        taxonomy.update(semantic.taxonomy_from(output, names))
+        mapping, run = wall_call(payload, info_key, lambda output: semantic.taxonomy_from(output, names))
+        taxonomy.update(mapping)
         state.setdefault("information_runs", []).append(run)
     elif not row["info"]:
         fixed = facts(db, row)
@@ -301,28 +489,31 @@ def semantic_step(db, row, info_key, analysis_key):
             enriched = (dict(post, **{field: by_rank[post["rank"]][field]
                                       for field in ("topic", "summary", "keywords")})
                         for post in posts[visited:])
-            batch = next(semantic.batches(enriched))
+            batch = next(semantic.batches(enriched, batch_limit(row)))
             selected = [post for post in batch if post["topic"] in fixed["topics"]]
             state["analyzed"] = visited + len(batch)
             if selected:
                 findings = state.setdefault("findings", {})
                 counts = state.setdefault("evidence_batches", {})
                 topics = {post["topic"] for post in selected}
-                previous = {topic: findings[topic] for topic in sorted(topics) if topic in findings}
-                payload = {"phase": "evidence", "posts": selected,
-                           "display_topics": sorted(topics), "previous": previous}
-                output, run = campus_intake.run_workflow(payload, api_key=analysis_key, schema_only=True)
-                for finding in semantic.findings_from(output, selected, topics, previous):
+                history = semantic.history_reference(findings, topics)
+                payload = {"phase": "evidence", "display_topics": sorted(topics),
+                           "history_reference": history, "current_batch_posts": selected}
+                validated, run = wall_call(payload, analysis_key,
+                    lambda output: list(semantic.findings_from(output, selected, topics)))
+                for finding in validated:
                     topic = finding["topic"]
-                    findings[topic] = finding
+                    findings[topic] = semantic.merge_finding(findings.get(topic), finding)
                     counts[topic] = counts.get(topic, 0) + 1
                 state.setdefault("analysis_runs", []).append(run)
         else:
-            payload = {"phase": "report", "facts": fixed, "findings": state.get("findings", {}),
-                       "evidence_batches": state.get("evidence_batches", {})}
-            output, run = campus_intake.run_workflow(payload, api_key=analysis_key, schema_only=True)
-            publish_result(db, row, dict(validate_result(output, fixed), run_id=run))
-    db.execute("UPDATE campus_wall_observations SET semantic_state=%s,attempts=0 WHERE id=%s",
+            findings = state.get("findings", {})
+            payload = report_payload(fixed, findings, state.get("evidence_batches", {}))
+            split_report_inputs(payload)
+            result, run = wall_call(payload, analysis_key,
+                                    lambda output: validate_result(output, fixed, findings))
+            publish_result(db, row, dict(result, run_id=run))
+    db.execute("UPDATE campus_wall_observations SET semantic_state=%s,attempts=0,analysis_error=NULL WHERE id=%s",
                (Jsonb(state), row["id"]))
 
 
@@ -351,7 +542,7 @@ def next_semantic_observation(db, dataset):
                   SELECT 1 FROM campus_dify_index i
                   WHERE i.version_id=w.catalog_id AND i.dataset_id=%s AND i.ready
               ))
-            ORDER BY w.next_attempt,w.id LIMIT 1
+            ORDER BY w.observed_at,w.id LIMIT 1
         """, (dataset,)).fetchone()
     if row and row["catalog_id"] and not row["index_admitted_at"]:
         db.execute("UPDATE campus_wall_observations SET index_admitted_at=now() WHERE id=%s", (row["id"],))
@@ -377,11 +568,68 @@ def retry_index(db, scope, board, run_id, dataset):
     return {"runId": run_id, "deadline": row[1]}
 
 
+def record_failure(db, row, category, phase, run_id):
+    attempts = row["attempts"] + 1
+    paused = category in ("credentials", "limit") or attempts > len(RETRY_DELAYS)
+    delay = 0 if paused else RETRY_DELAYS[attempts - 1]
+    error = {"category": category, "phase": phase, "runId": run_id or None}
+    db.execute("""
+        UPDATE campus_wall_observations SET attempts=%s,failed=%s,analysis_error=%s,
+            next_attempt=clock_timestamp()+%s WHERE id=%s AND result IS NULL
+    """, (attempts, paused, Jsonb(error), timedelta(seconds=delay), row["id"]))
+
+
+def retry_analysis(db, scope, board, run_id):
+    updated = db.execute("""
+        UPDATE campus_wall_observations w
+        SET failed=false,attempts=0,analysis_error=NULL,next_attempt=now()
+        WHERE w.id=(
+            SELECT id FROM campus_wall_observations WHERE scope=%s AND board=%s AND status='complete'
+            ORDER BY observed_at DESC,id DESC LIMIT 1
+        ) AND w.run_id=%s AND w.failed AND w.result IS NULL AND w.index_timed_out_at IS NULL
+          AND w.raw_entries <> '[]'::jsonb
+        RETURNING id
+    """, (scope, board, run_id)).fetchone()
+    if not updated:
+        raise HTTPException(409, "当前快照已变化或已重试，请刷新查看最新状态")
+    return {"runId": run_id}
+
+
+def create_latest_details(db):
+    """Run under the existing worker lock, also covering snapshots published before upgrade."""
+    with db.cursor(row_factory=dict_row) as cur:
+        row = cur.execute("""
+            WITH latest AS (
+                SELECT DISTINCT ON (scope,board) id FROM campus_wall_observations
+                WHERE result IS NOT NULL ORDER BY scope,board,observed_at DESC,id DESC
+            )
+            SELECT w.* FROM latest JOIN campus_wall_observations w USING(id)
+            WHERE w.details_created_at IS NULL AND w.raw_entries IS NOT NULL
+              AND w.info->'facts' ? 'classified_count' AND w.semantic_state ? 'tags'
+              AND w.result->>'run_id' IS DISTINCT FROM 'simulated-local'
+              AND NOT EXISTS (
+                  SELECT 1 FROM campus_wall_observations newer
+                  WHERE newer.scope=w.scope AND newer.board=w.board AND newer.status='complete'
+                    AND newer.raw_entries IS NOT NULL AND newer.raw_entries <> '[]'::jsonb
+                    AND newer.result IS NULL AND NOT newer.failed AND newer.index_timed_out_at IS NULL
+                    AND (newer.observed_at, newer.id) > (w.observed_at, w.id)
+              )
+            ORDER BY w.id LIMIT 1 FOR UPDATE OF w
+        """).fetchone()
+    if not row:
+        return False
+    details.publish(db, row, BOARDS[row["board"]])
+    retire_stale_catalogs(db, row["scope"], row["board"])
+    return True
+
+
 def process_one(info_key, analysis_key, dataset):
     # Session advisory lock keeps duplicate workers from publishing the same result.
     with connect() as db:
         if not db.execute("SELECT pg_try_advisory_lock(861913, 21)").fetchone()[0]:
             return False
+        if create_latest_details(db):
+            return True
         row = next_semantic_observation(db, dataset)
         if not row:
             return False
@@ -389,13 +637,13 @@ def process_one(info_key, analysis_key, dataset):
         try:
             with db.transaction():
                 semantic_step(db, row, info_key, analysis_key)
-        except (campus_intake.IntakeUnavailable, campus_intake.IntakeTimedOut,
-                campus_intake.IntakeRejected, ValueError) as exc:
-            logger.warning("校园墙分析未通过，快照=%s，类型=%s", row["id"], type(exc).__name__)
-            db.execute("""
-                UPDATE campus_wall_observations SET attempts=attempts+1,
-                    failed=attempts>=2,next_attempt=now()+interval '1 minute' WHERE id=%s
-            """, (row["id"],))
+        except campus_intake.WallWorkflowError as exc:
+            logger.warning("校园墙快照=%s 阶段=%s 原因=%s 运行编号=%s",
+                           row["id"], exc.phase, exc.category, exc.run_id)
+            record_failure(db, row, exc.category, exc.phase, exc.run_id)
+        except ValueError:
+            logger.warning("校园墙本地数据校验失败，快照=%s", row["id"])
+            record_failure(db, row, "format", "local", None)
         return True
 
 
@@ -404,7 +652,7 @@ def configuration():
     if not os.getenv("DIFY_CHAT_BASE_URL") or not all(keys):
         return None
     knowledge = campus_dify.configuration()
-    return (*keys, knowledge.dataset_for("工作资料")) if knowledge and knowledge.manages("工作资料") else None
+    return (*keys, knowledge.dataset_for("校园热点")) if knowledge and knowledge.manages("校园热点") else None
 
 
 async def run(keys, stopped):
@@ -429,13 +677,15 @@ def dashboard(db, scope, board, topic):
         """, (scope, board)).fetchone()
         complete = cur.execute("""
             SELECT id,run_id,observed_at,result,failed,catalog_id,entries,raw_entries IS NOT NULL AS has_content,
-                   index_wait_until,index_timed_out_at,index_admitted_at
+                   index_wait_until,index_timed_out_at,index_admitted_at,analysis_error,attempts,next_attempt
             FROM campus_wall_observations WHERE scope=%s AND board=%s AND status='complete'
             ORDER BY observed_at DESC,id DESC LIMIT 1
         """, (scope, board)).fetchone()
         published = cur.execute("""
-            SELECT id,run_id,observed_at,info,result,published_at,catalog_id
+            SELECT id,run_id,observed_at,info,result,published_at,catalog_id,sample_limit
             FROM campus_wall_observations WHERE scope=%s AND board=%s AND result IS NOT NULL
+              AND info->'facts' IS NOT NULL AND info->'information'->'topics' IS NOT NULL
+              AND result->>'run_id' IS DISTINCT FROM 'simulated-local'
             ORDER BY observed_at DESC,id DESC LIMIT 1
         """, (scope, board)).fetchone()
     status = latest["status"] if latest else "missing"
@@ -463,8 +713,56 @@ def dashboard(db, scope, board, topic):
             else:
                 status = "analyzing"
     response = {"status": status, "latestObservation": latest, "indexWait": index_wait, "data": None}
-    if not published or status == "empty":
+    if complete and (status == "analysis_failed" or (status == "analyzing" and complete["analysis_error"])):
+        error = complete["analysis_error"] or {}
+        response["analysisRetry"] = {
+            "runId": complete["run_id"], "attempts": complete["attempts"],
+            "phase": PHASE_NAMES.get(error.get("phase"), "研判处理"),
+            "reason": ERROR_MESSAGES.get(error.get("category"), "此前研判失败"),
+            "nextAttempt": None if complete["failed"] else complete["next_attempt"],
+        }
+    if not published:
         return response
+    # Bucket by extraction time in Beijing. Never add together repeated captures.
+    weekly = board == "week"
+    step = timedelta(days=7 if weekly else 1)
+    last = published["observed_at"].astimezone(CLOCK).date()
+    if weekly:
+        last -= timedelta(days=last.weekday())
+    first = last - step * (3 if weekly else 4)
+    with db.cursor(row_factory=dict_row) as cur:
+        rows = cur.execute("""
+            SELECT DISTINCT ON (bucket) date_trunc(%s, observed_at AT TIME ZONE 'Asia/Shanghai')::date AS bucket,
+                   id,run_id,observed_at,info,result,published_at,catalog_id,sample_limit
+            FROM campus_wall_observations
+            WHERE scope=%s AND board=%s AND result IS NOT NULL
+              AND info->'facts' IS NOT NULL AND info->'information'->'topics' IS NOT NULL
+              AND result->>'run_id' IS DISTINCT FROM 'simulated-local'
+              AND observed_at >= %s AND (observed_at,id) <= (%s,%s)
+            ORDER BY bucket, observed_at DESC,id DESC
+        """, ("week" if weekly else "day", scope, board, datetime.combine(first, datetime.min.time(), CLOCK),
+              published["observed_at"], published["id"])).fetchall()
+    by_date = {row["bucket"]: row for row in rows}
+    response["periods"] = []
+    for index in range(4 if weekly else 5):
+        day = first + step * index
+        row = by_date.get(day)
+        reason = ""
+        if not row:
+            reason = "未发布"
+        elif (row["sample_limit"] != published["sample_limit"]
+              or row["info"]["facts"].get("threshold", MIN_EVENTS) != published["info"]["facts"].get("threshold", MIN_EVENTS)
+              or ("classified_count" in row["info"]["facts"]) != ("classified_count" in published["info"]["facts"])):
+            reason = "口径不同"
+        response["periods"].append({
+            "start": day.isoformat(), "reason": reason,
+            "data": None if reason else snapshot_data(row, scope, board, ""),
+        })
+    response["data"] = snapshot_data(published, scope, board, topic)
+    return response
+
+
+def snapshot_data(published, scope, board, topic):
     fixed = published["info"]["facts"]
     paragraphs = published["result"]
     order = published["info"]["information"]["topics"]
@@ -483,7 +781,15 @@ def dashboard(db, scope, board, topic):
     notice = f"采集 {fixed['sample_count']} 条，采集上限 {fixed['limit']} 条。"
     if "classified_count" in fixed:
         notice += f" 其中 {fixed['classified_count']} 条可用于议题识别。"
-    response["data"] = {
+    prior = next((point for point in reversed(points) if point["id"] != published["id"]
+                  and point["comparable"]), None)
+    return {
+        "observations": [{key: point[key] for key in ("id", "at", "comparable", "counts", "ranks")}
+                         for point in points],
+        "threshold": fixed.get("threshold", MIN_EVENTS),
+        "previousAt": prior["at"] if prior else None,
+        "analysisByTopic": {name: paragraphs["details"].get(name, "") for name in order},
+        "previousCounts": {name: prior["counts"].get(name) if prior else None for name in order},
         "scope": scope, "notice": notice,
         "boards": [{"id": key, "label": label} for key, label in BOARDS.items()],
         "topics": [{"id": name, "label": name} for name in order], "labels": labels,
@@ -503,4 +809,3 @@ def dashboard(db, scope, board, topic):
         "method": "semantic" if "classified_count" in fixed else "legacy",
         "sourceObservations": [point["id"] for point in points],
     }
-    return response

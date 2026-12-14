@@ -49,6 +49,9 @@ def patch(package, component, workflow_entry):
             f"        material_run = execution_context.node_id == {INFO_NODE!r}\n"
             "        request_limit = _MATERIAL_AGENT_ROUNDS if material_run else _MAX_AGENT_STEPS_PER_RUN\n"
             "        run_timeout_seconds = min(self.run_timeout_seconds, 95) if material_run else self.run_timeout_seconds\n"
+            "        if execution_context.node_id == 'wall_agent':\n"
+            "            request_limit = 8\n"
+            "            run_timeout_seconds = min(self.run_timeout_seconds, 270)\n"
             "        run_usage = RunUsage()\n        timeout = asyncio.timeout(run_timeout_seconds)")
     replace(runner, "                            usage_limits=UsageLimits(request_limit=_MAX_AGENT_STEPS_PER_RUN),",
             "                            usage=run_usage,\n"
@@ -67,7 +70,8 @@ def patch(package, component, workflow_entry):
 
 
 if __name__ == "__main__":
-    component = sys.argv[1]
+    check = sys.argv[1].startswith("check-")
+    component = sys.argv[1].removeprefix("check-")
     if component not in ("api", "backend"):
         raise SystemExit("Specify api or backend")
     if len(sys.argv) >= 3:
@@ -78,4 +82,13 @@ if __name__ == "__main__":
             raise SystemExit("dify_agent is missing")
         package = Path(spec.origin).parent
     workflow_entry = Path(sys.argv[3] if len(sys.argv) > 3 else "/app/api/core/workflow/workflow_entry.py")
-    patch(package, component, workflow_entry)
+    if check:
+        source = (workflow_entry if component == "api" else package / "runtime/runner.py").read_text(encoding="utf-8")
+        required = (INFO_NODE, "max_time=min(120,") if component == "api" else (
+            "execution_context.node_id == 'wall_agent'", "request_limit = 8",
+            "min(self.run_timeout_seconds, 270)", "UsageLimits(request_limit=request_limit)",
+            "usage=run_usage", "asyncio.timeout(run_timeout_seconds)")
+        if any(signature not in source for signature in required):
+            raise SystemExit("Dify runtime limits missing")
+    else:
+        patch(package, component, workflow_entry)

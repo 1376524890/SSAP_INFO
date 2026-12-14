@@ -24,6 +24,7 @@ OTHER_BOARDS = ("本月", "本年", "总榜")
 INTERACTION_LABELS = ("蹲蹲", "蹭蹭")
 VIEW_SUFFIX = "次围观"
 END_MARKERS = ("没有更多", "到底", "加载完", "已经到底", "暂无更多", "没有更多了")
+UNSELECTED_SCHOOL_MARKERS = ("切换学校", "进入到自己学校的圈子")
 
 
 class PageError(RuntimeError):
@@ -70,6 +71,28 @@ def first_text(node):
 def texts(node):
     """Every text a subtree shows, in reading order."""
     return node.leaf_texts()
+
+
+def verify_circle(frame, expected_circle="", timeout=15):
+    """Confirm the open mini-program is inside the target school circle, not the unselected guide."""
+    deadline = time.monotonic() + timeout
+    while True:
+        # Check every stacked page document (home page carries the school circle header even when
+        # the 校友圈 ranking page is pushed on top), falling back to the frame itself for stubs.
+        roots = documents(frame) if hasattr(frame, "children") and hasattr(frame, "role") else [frame]
+        seen = []
+        for root in roots:
+            seen.extend(root.leaf_texts(limit=120))
+        joined = "\n".join(seen)
+        if any(marker in joined for marker in UNSELECTED_SCHOOL_MARKERS):
+            raise PageError("小程序停留在未选择学校的默认引导页，请从指定学校卡片或链接重新打开")
+        if joined and (not expected_circle or expected_circle in joined):
+            return
+        if time.monotonic() >= deadline:
+            if expected_circle:
+                raise PageError(f"小程序当前未处于预期圈子「{expected_circle}」")
+            raise PageError("小程序页面内容未加载完成")
+        time.sleep(0.5)
 
 
 def enter_circle(frame, timeout=25):

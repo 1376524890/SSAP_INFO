@@ -199,7 +199,7 @@ async function send() {
 .ask-mobile .ask-welcome { border: 0; padding: clamp(16px, 3vw, 32px); background: transparent; gap: 8px; }
 .ask-mobile .ask-welcome { justify-items: center; text-align: center; }
 .ask-mobile .ask-welcome .chips { justify-content: center; }
-.ask-mobile .ask-welcome h2 { color: var(--navy); font-size: clamp(2.1rem, 6vw, 4.75rem); letter-spacing: -.055em; font-weight: 560; line-height: 1.12; }
+.ask-mobile .ask-welcome h2 { color: var(--navy); font-size: clamp(2.1rem, 6vw, 4.75rem); letter-spacing:0; font-weight: 560; line-height: 1.12; }
 .ask-mobile .ask-welcome .chat-caption { color: var(--blue); font-size: .78rem; background: var(--insight); border-radius: 18px; padding: 3px 10px; }
 .ask-mobile .ask-welcome p { color: var(--muted); font-size: .9rem; }
 .ask-mobile .ask-welcome .chips { gap: 7px; margin-top: 4px; }

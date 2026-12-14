@@ -81,6 +81,44 @@ class DraftEditTest(unittest.TestCase):
 
 
 class ManagedDatasetsTest(unittest.TestCase):
+    def test_five_libraries_are_scoped_and_all_categories_are_bound_once(self):
+        import campus_dify
+        from dify.apps import build_graphs
+        spec = deploy.yaml.safe_load(deploy.MANIFEST.read_text())
+        groups = spec["datasets"]
+        self.assertEqual(set(groups), set(build_graphs.DATASETS))
+        self.assertEqual({group["name"] for group in groups.values()},
+                         {"学工数据", "新闻政策", "学生信息", "校园热点", "教师工作"})
+        self.assertCountEqual([c for group in groups.values() for c in group["categories"]], campus_dify.INDEXABLE)
+        for role, graph, keys in [
+            ("student", build_graphs.student_retrieval_graph(), {"affairs", "news"}),
+            ("teacher", build_graphs.staff_retrieval_graph(), set(groups)),
+        ]:
+            nodes = {n["id"]: n["data"] for n in graph["nodes"]}
+            if role == "teacher":
+                options = spec["tools"]["staff-retrieval"]["parameters"]["category"]
+                for case in nodes["route"]["cases"]:
+                    self.assertIn(case["case_id"], options)
+            reachable = set()
+            for case in nodes["route"]["cases"]:
+                self.assertIn((["scope", "role"], role), [(c["variable_selector"], c["value"])
+                                                         for c in case["conditions"]])
+                targets = [e["target"] for e in graph["edges"] if e["source"] == "route"
+                           and e["sourceHandle"] == case["case_id"]]
+                self.assertEqual(len(targets), 2 if role == "teacher" else 1)
+                for target in targets:
+                    node = nodes[target]
+                    reachable.update(node["dataset_ids"])
+                    fields = {c["name"]: c["value"] for c in node["metadata_filtering_conditions"]["conditions"]}
+                    self.assertEqual(fields["publish_status"], "published")
+                    if role == "teacher":
+                        self.assertEqual(fields["department"], "public" if target.endswith("_public")
+                                         else "{{#scope.department#}}")
+                    else:
+                        self.assertEqual(fields["role"], "student")
+            self.assertEqual(reachable, {"dataset:" + key for key in keys})
+
+
     def test_the_committed_dsl_carries_logical_keys_never_workspace_ids(self):
         from dify.apps import build_graphs
         for key, identifier in build_graphs.DATASETS.items():
@@ -102,9 +140,9 @@ class ManagedDatasetsTest(unittest.TestCase):
         from dify.apps import build_graphs
         student = next(n for n in build_graphs.student_retrieval_graph()["nodes"] if n["id"] == "kr_student")
         self.assertEqual(student["data"]["dataset_ids"],
-                         ["dataset:activity", "dataset:policy", "dataset:service", "dataset:career"])
+                         ["dataset:affairs", "dataset:news"])
         staff = next(n for n in build_graphs.staff_retrieval_graph()["nodes"] if n["id"] == "kr_staff")
-        self.assertEqual(staff["data"]["dataset_ids"], ["dataset:staff"])
+        self.assertEqual(staff["data"]["dataset_ids"], ["dataset:faculty"])
 
 
 if __name__ == "__main__":

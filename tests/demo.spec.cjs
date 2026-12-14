@@ -17,8 +17,8 @@ const passwords = {
 const liveDify = process.env.SSAP_TEST_DIFY === '1'
 const readme = readFileSync('README.md', 'utf8').split('\n## ')[1].trim()
 const development = readFileSync('docs/development.md', 'utf8').split('\n## ')[1].trim()
-const visibleTitle = '智汇学工项目启动说明'
-const projectTitle = '智汇学工项目开发说明'
+const visibleTitle = '智慧学工项目启动说明'
+const projectTitle = '智慧学工项目开发说明'
 
 function command(module, argumentsList, json) {
   const python = process.env.SSAP_TEST_PYTHON
@@ -49,17 +49,17 @@ async function ask(page, text) {
 
 test.beforeAll(() => {
   operations('register-source', [], {
-    key: 'project-ci', name: '智汇学工公开项目仓库', kind: '人工补充',
+    key: 'project-ci', name: '智慧学工公开项目仓库', kind: '人工补充',
     owner: '项目开发', homepage: repo, department: '信息学院', cadence: '随代码版本更新',
   })
   const document = {
-    source: 'project-ci', version: 'main', publisher: '智汇学工项目',
+    source: 'project-ci', version: 'main', publisher: '智慧学工项目',
     audience: '项目启动和开发人员', department: '信息学院', effective_on: '2026-01-01',
   }
   operations('stage', [], {
     ...document, document: 'project-start', title: visibleTitle, category: '办事指引',
     keywords: ['启动说明', '一键启动'], audience_roles: ['student', 'teacher'],
-    original_url: repo + '#智汇学工', official_url: repo, body: readme,
+    original_url: repo + '#智慧学工', official_url: repo, body: readme,
   })
   operations('publish', ['project-start', 'main'])
   operations('stage', [], {
@@ -117,7 +117,7 @@ test('学生手机登录直达问答，查看引用与官方入口，旧入口�
   const href = await link.getAttribute('href')
   const original = await page.request.get(base + href, {maxRedirects: 0})
   expect(original.status()).toBe(303)
-  expect(original.headers().location).toBe(new URL(repo + '#智汇学工').href)
+  expect(original.headers().location).toBe(new URL(repo + '#智慧学工').href)
   const firstEntry = await page.getByRole('link', {name: '官方办理入口'}).getAttribute('href')
   const officialRedirect = await page.request.get(base + firstEntry, {maxRedirects: 0})
   expect(officialRedirect.status()).toBe(303)
@@ -128,7 +128,7 @@ test('学生手机登录直达问答，查看引用与官方入口，旧入口�
   await expect(composer).toBeInViewport({ratio: 1})
   await expect(page.getByRole('navigation')).toHaveCount(0)
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360)
-  await ask(page, '查看智汇学工项目开发说明')
+  await ask(page, '查看智慧学工项目开发说明')
   await expect(page.getByText('暂未找到适用的已审核依据', {exact: false})).toBeVisible()
   await ask(page, '实习经验分享会在哪里举行？')
   const activity = page.locator('.answer-card').last()
@@ -265,7 +265,7 @@ test('学生问答等待回复时保留下一问草稿，失败时可重试', as
   await expect(composer).toHaveValue('')
 })
 
-test('真实问答事件按同意入库、去重，教师在看板和 Agent 查看同一统计', async ({page, browser}) => {
+test('真实问答事件按同意入库、去重，教师在周报和 Agent 查看同一统计', async ({page, browser}) => {
   test.skip(!liveDify, '需要真实 Dify 问答服务')
   await login(page, 'student01')
   const request = page.request
@@ -275,21 +275,15 @@ test('真实问答事件按同意入库、去重，教师在看板和 Agent 查�
   const last = randomUUID()
   const teacher = await browser.newPage({viewport: {width: 1280, height: 800}})
   await login(teacher, 'teacher01')
-  await expect(teacher.getByText('本周暂无达到展示门槛的议题')).toBeVisible()
+  const currentWeek = async () => (await (await teacher.request.get(base + '/api/staff/insights')).json()).reports[0]
+  expect((await currentWeek()).topics.some(t => t.topic === '实习证明')).toBe(false)
   expect((await submit(last)).ok()).toBeTruthy()
   expect((await submit(last)).ok()).toBeTruthy()
-  await teacher.reload()
-  await expect(teacher.getByRole('heading', {name: '本周议题分布'})).toBeVisible()
-  await expect(teacher.locator('.topic-rank tbody')).toContainText('10')
-  await expect(teacher.locator('.trend-periods')).toHaveCount(0)
-  await teacher.getByRole('combobox', {name: '选择观察议题'}).selectOption('实习证明')
-  const askTopic = teacher.getByRole('link', {name: '向教师助手提问', exact: true})
-  const askPath = await askTopic.getAttribute('href')
-  expect(new URL(askPath, base).searchParams.get('q')).toContain('实习证明')
-  await teacher.getByRole('link', {name: '查看议题简报', exact: true}).click()
-  await expect(teacher.getByRole('heading', {name: '专题研判详情'})).toBeVisible()
-  await expect(teacher.getByText('共 10 个事件。', {exact: false})).toBeVisible()
-  await expect(teacher.getByRole('cell', {name: '自愿纳入的问答'})).toBeVisible()
+  const internship = (await currentWeek()).topics.find(t => t.topic === '实习证明')
+  expect(internship.count).toBe(10)
+  expect(internship.sources).toContainEqual({name:'自愿纳入的问答', count:10})
+  await teacher.goto(base + '/staff/reports')
+  await expect(teacher.locator('.report-brief')).toContainText('实习证明')
   await teacher.getByRole('navigation').getByRole('link', {name: '教师问答'}).click()
   await ask(teacher, '本院实习证明议题有多少事件？')
   await expect(teacher.getByText('实习证明：10 个事件。', {exact: false})).toBeVisible()

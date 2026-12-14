@@ -27,7 +27,7 @@ CREATE TABLE IF NOT EXISTS campus_versions (
     document text NOT NULL REFERENCES campus_documents(key),
     version text NOT NULL,
     title text NOT NULL,
-    category text NOT NULL CHECK (category IN ('政策','办事指引','活动','就业实习','工作资料','官方入口')),
+    category text NOT NULL CHECK (category IN ('政策','办事指引','活动','就业实习','工作资料','官方入口','学工数据','新闻','学生信息','校园热点')),
     keywords text[] NOT NULL,
     publisher text NOT NULL,
     audience text NOT NULL,
@@ -55,11 +55,11 @@ BEGIN
         SELECT 1 FROM pg_constraint
         WHERE conrelid = 'campus_versions'::regclass
           AND conname = 'campus_versions_category_check'
-          AND strpos(pg_get_constraintdef(oid), '就业实习') > 0
+          AND strpos(pg_get_constraintdef(oid), '校园热点') > 0
     ) THEN
         ALTER TABLE campus_versions DROP CONSTRAINT IF EXISTS campus_versions_category_check;
         ALTER TABLE campus_versions ADD CONSTRAINT campus_versions_category_check
-            CHECK (category IN ('政策','办事指引','活动','就业实习','工作资料','官方入口'));
+            CHECK (category IN ('政策','办事指引','活动','就业实习','工作资料','官方入口','学工数据','新闻','学生信息','校园热点'));
     END IF;
 END $$;
 CREATE UNIQUE INDEX IF NOT EXISTS campus_one_published_version ON campus_versions(document)
@@ -385,6 +385,7 @@ CREATE TABLE IF NOT EXISTS campus_wall_observations (
     published_at timestamptz,
     UNIQUE (scope,board,run_id)
 );
+ALTER TABLE campus_wall_observations ADD COLUMN IF NOT EXISTS analysis_error jsonb;
 ALTER TABLE campus_wall_observations ADD COLUMN IF NOT EXISTS raw_entries jsonb;
 ALTER TABLE campus_wall_observations ADD COLUMN IF NOT EXISTS semantic_state jsonb NOT NULL DEFAULT '{}'::jsonb;
 ALTER TABLE campus_wall_observations ADD COLUMN IF NOT EXISTS index_wait_until timestamptz;
@@ -461,3 +462,16 @@ ALTER TABLE conversation_turns ADD COLUMN IF NOT EXISTS attachment_ids uuid[] NO
 ALTER TABLE campus_analysis_results ADD COLUMN IF NOT EXISTS tool_context_hash text;
 CREATE INDEX IF NOT EXISTS campus_analysis_tool_context ON campus_analysis_results(tool_context_hash)
     WHERE tool_context_hash IS NOT NULL;
+
+-- A snapshot owns many teacher-only detail volumes, independent of the summary index.
+ALTER TABLE campus_versions ADD COLUMN IF NOT EXISTS wall_observation_id bigint REFERENCES campus_wall_observations(id);
+CREATE INDEX IF NOT EXISTS campus_wall_detail_owner ON campus_versions(wall_observation_id)
+    WHERE wall_observation_id IS NOT NULL;
+ALTER TABLE campus_wall_observations ADD COLUMN IF NOT EXISTS details_created_at timestamptz;
+
+-- Source links identify pre-migration catalogs without guessing from their titles.
+UPDATE campus_versions v SET category='校园热点'
+WHERE v.category='工作资料' AND (v.wall_observation_id IS NOT NULL
+    OR EXISTS (SELECT 1 FROM campus_wall_observations w WHERE w.catalog_id=v.id));
+UPDATE campus_versions v SET category=CASE WHEN t.kind='roster' THEN '学生信息' ELSE '学工数据' END
+FROM campus_data_versions t WHERE t.catalog_id=v.id AND v.category='工作资料';

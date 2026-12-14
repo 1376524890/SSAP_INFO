@@ -346,10 +346,10 @@ class GraphCodeNodeTest(unittest.TestCase):
         self.assertEqual([(e["sourceHandle"], e["target"]) for e in graph["edges"]
                           if e["source"] == "route" and e["sourceHandle"] != "false"],
                          [("student", "kr_student")])
-        # One retrieval node over the four libraries, not four parallel lanes: a Variable Aggregator
+        # One retrieval node over both student libraries: a Variable Aggregator
         # forwards only the first branch that has a value (seen live, 2026-12-08: three results lost).
         retrieval = next(n for n in graph["nodes"] if n["id"] == "kr_student")["data"]
-        self.assertEqual([self.bg.DATASETS[key] for key in ("activity", "policy", "service", "career")], retrieval["dataset_ids"])
+        self.assertEqual([self.bg.DATASETS[key] for key in ("affairs", "news")], retrieval["dataset_ids"])
         self.assertEqual([e["source"] for e in graph["edges"] if e["target"] == "agg"], ["kr_student", "empty_to_arr"])
         # Candidates are authorized by the platform after retrieval; nothing enumerates versions up front.
         self.assertEqual([n["id"] for n in graph["nodes"] if n["data"]["type"] == "http-request"], ["resolve", "authorize"])
@@ -360,7 +360,17 @@ class GraphCodeNodeTest(unittest.TestCase):
         staff = self.bg.staff_retrieval_graph()
         self.assertEqual(sorted((e["sourceHandle"], e["target"]) for e in staff["edges"]
                                 if e["source"] == "route" and e["sourceHandle"] != "false"),
-                         [("policy", "kr_policy"), ("staff", "kr_staff")])
+                         sorted((key, "kr_" + key + suffix) for key in ("policy", "staff", "affairs", "records", "campus")
+                                for suffix in ("", "_public")))
+        scope = {}
+        from dify.apps import build_graphs as _bg
+        exec(_bg.STAFF_MERGE_RESULTS, scope)
+        merged = scope["main"](
+            [{"content": "dept-doc", "metadata": {"score": 0.4, "ssap_version_id": "14"}}],
+            [{"content": "wall-doc", "metadata": {"score": 0.9, "ssap_version_id": "419"}},
+             {"content": "dept-doc", "metadata": {"score": 0.4, "ssap_version_id": "14"}}],
+        )["result"]
+        self.assertEqual([m["content"] for m in merged], ["wall-doc", "dept-doc"])
 
     def test_agent_nodes_declare_outputs_with_bounded_retry_and_fail_branch(self):
         for graph in (self.bg.student_graph(), self.bg.staff_graph()):

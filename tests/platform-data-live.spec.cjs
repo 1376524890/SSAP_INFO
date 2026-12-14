@@ -12,12 +12,12 @@ async function signIn(page, login) {
   await page.waitForURL(base + (login === 'teacher01' ? '/staff/' : '/'))
 }
 
-test('校园墙保留学院批次记录，未收到批次时只展示榜单入口', async ({page, request}) => {
+test('学院批次继续独立存档，不混入榜单统计', async ({page, request}) => {
   await signIn(page, 'teacher01')
-  const card = page.getByRole('region', {name:'校园墙热点'})
-  const archive = card.getByText('查看已收到的学院批次', {exact:true})
-  await expect(card.getByRole('link', {name:'查看今日与本周榜单'})).toBeVisible()
-  await expect(archive).toHaveCount(0)
+  const archive = async () => (await (await page.request.get(base + '/api/staff/campus-wall')).json()).periods.at(-1)
+  const dashboard = async () => (await (await page.request.get(base + '/api/staff/campus-wall/dashboard')).json()).data
+  const original = await dashboard()
+  expect((await archive()).status).toBe('missing')
   const today = new Intl.DateTimeFormat('en-CA', {timeZone:'Asia/Shanghai', year:'numeric', month:'2-digit', day:'2-digit'})
     .format(new Date())
   const monday = new Date(today + 'T00:00:00Z')
@@ -30,15 +30,13 @@ test('校园墙保留学院批次记录，未收到批次时只展示榜单入�
   expect((await request.post(url, {headers, data:{...batch, department:'另一个学院'}})).status()).toBe(403)
   expect((await request.post(url, {headers, data:batch})).ok()).toBeTruthy()
   expect(await (await request.post(url, {headers, data:batch})).json()).toMatchObject({duplicate:true})
-  await page.reload()
-  await archive.click()
-  await expect(card.getByText(/本期无热点/).first()).toBeVisible()
+  expect((await archive()).status).toBe('empty')
   const posts = Array.from({length:12}, (_,i) => ({external_id:String(i), event_day:today, text:'活动报名事项' + i}))
   expect((await request.post(url, {headers, data:{...batch, batch_id:randomUUID(), revision:2, posts}})).ok()).toBeTruthy()
-  await page.reload()
-  await archive.click()
-  await expect(card.getByText('学院活动 · 12 个事件')).toBeVisible()
-  await expect(card.getByText(/活动报名事项/)).toHaveCount(0)
+  const period = await archive()
+  expect(period.topics).toContainEqual({name:'学院活动', count:12})
+  expect(JSON.stringify(period)).not.toContain('活动报名事项')
+  expect(await dashboard()).toEqual(original)
 })
 
 test('教师跨期对话保留同一个计算快照，撤回后历史和导出不可读', async ({page,browser}) => {

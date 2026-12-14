@@ -1,6 +1,6 @@
 app:
-  name: 智汇学工-学生资料检索工具
-  description: 智汇学工-学生资料检索工具（Agent 调度联调）
+  name: 智慧学工-学生资料检索工具
+  description: 智慧学工-学生资料检索工具（Agent 调度联调）
   mode: workflow
   icon: 🔎
   icon_background: '#ECFDF5'
@@ -26,7 +26,7 @@ site:
   input_placeholder: null
   privacy_policy: null
   show_workflow_steps: true
-  title: 智汇学工-学生资料检索工具
+  title: 智慧学工-学生资料检索工具
   use_icon_as_answer_icon: false
 version: 0.7.0
 workflow:
@@ -90,7 +90,7 @@ workflow:
           - policy
           - service
           - career
-          description: 知识类别（仅作提示，不限制检索范围）
+          description: 知识类别（学生端仅作提示，教师端指定知识库）
         - variable: request_context_id
           label: request_context_id
           type: text-input
@@ -236,10 +236,8 @@ workflow:
         - start
         - query
         dataset_ids:
-        - dataset:activity
-        - dataset:policy
-        - dataset:service
-        - dataset:career
+        - dataset:affairs
+        - dataset:news
         retrieval_mode: multiple
         multiple_retrieval_config:
           top_k: 8
@@ -255,9 +253,6 @@ workflow:
         metadata_filtering_conditions:
           logical_operator: and
           conditions:
-          - name: role
-            comparison_operator: is
-            value: '{{#scope.role#}}'
           - name: publish_status
             comparison_operator: is
             value: published
@@ -267,6 +262,9 @@ workflow:
           - name: ssap_expires_day
             comparison_operator: ≥
             value: '{{#scope.campus_day#}}'
+          - name: role
+            comparison_operator: is
+            value: student
         vision:
           enabled: false
     - id: empty
@@ -275,10 +273,10 @@ workflow:
       height: 54
       position:
         x: 1100
-        y: 700
+        y: 360
       positionAbsolute:
         x: 1100
-        y: 700
+        y: 360
       sourcePosition: right
       targetPosition: left
       selected: false
@@ -295,10 +293,10 @@ workflow:
       height: 80
       position:
         x: 1340
-        y: 700
+        y: 360
       positionAbsolute:
         x: 1340
-        y: 700
+        y: 360
       sourcePosition: right
       targetPosition: left
       selected: false

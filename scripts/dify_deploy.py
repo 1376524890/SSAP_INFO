@@ -1,4 +1,4 @@
-"""Provision the full 智汇学工 Dify deployment (datasets, skills, agents, apps, tools) declaratively.
+"""Provision the full 智慧学工 Dify deployment (datasets, skills, agents, apps, tools) declaratively.
 
 Reads ``dify/deploy/manifest.yml`` and makes a real Dify 1.20.0 workspace match it:
 datasets → skills → workflow tools (apps + registration) → roster agents (prompt,
@@ -12,6 +12,7 @@ is read from the repository.
 import argparse
 from base64 import b64encode
 from contextlib import ExitStack, contextmanager
+from datetime import datetime, timezone
 from hashlib import sha256
 from http.cookiejar import CookieJar
 from io import BytesIO
@@ -40,6 +41,9 @@ from build_graphs import (  # noqa: E402
     INFO_AGENT_PROMPT, INSIGHTS_AGENT_PROMPT, STAFF_AGENT_PROMPT, STUDENT_AGENT_PROMPT, agent_soul,
 )
 
+sys.path.insert(0, str(ROOT / "scripts"))
+from start_services import StartupError, collector_status, next_weekly, prepare_runtime  # noqa: E402
+
 MANIFEST = ROOT / "dify/deploy/manifest.yml"
 OWNER = "ssap-managed"
 SKILLS = "/workspaces/current/skills"
@@ -51,6 +55,10 @@ PROMPTS = {"student": STUDENT_AGENT_PROMPT, "staff": STAFF_AGENT_PROMPT, "info":
 
 class DeploymentError(RuntimeError):
     pass
+
+
+class ServiceStarting(DeploymentError):
+    """A transient network failure while the Dify API is starting."""
 
 
 def digest(value):
@@ -110,6 +118,45 @@ def workflow_content(workflow):
     content["variables"] = sorted((item.get("id"), item.get("name"), item.get("value_type"))
                                   for item in workflow.get("environment_variables") or [])
     return strip(content)
+
+
+def verify_publication(kind, expected, published, env):
+    nodes = {node["id"]: node["data"] for node in published["graph"]["nodes"]}
+    for node in expected["graph"]["nodes"]:
+        wanted = node["data"]
+        actual = nodes.get(node["id"], {})
+        if actual.get("type") != wanted["type"]:
+            raise DeploymentError(f"{kind} 发布后节点缺失或类型变化")
+        if wanted["type"] == "agent":
+            if not wanted.get("agent_binding"):
+                raise DeploymentError(f"{kind} 缺少预期的 Agent 绑定")
+            bound = actual.get("agent_binding") or {}
+            for key in ("agent_id", "current_snapshot_id"):
+                if not bound.get(key) or bound[key] != wanted["agent_binding"][key]:
+                    raise DeploymentError(f"{kind} 发布后的 Agent 绑定或版本不符")
+        if wanted["type"] == "llm":
+            if any(actual.get("model", {}).get(k) != wanted["model"][k] for k in ("provider", "name")):
+                raise DeploymentError(f"{kind} 发布后的模型不符")
+        if wanted["type"] == "trigger-schedule":
+            for key in ("frequency", "timezone", "mode"):
+                if actual.get(key) != wanted[key]:
+                    raise DeploymentError("定期研判的时区或执行计划与仓库不一致")
+            if any((actual.get("visual_config") or {}).get(k) != wanted["visual_config"][k]
+                   for k in ("time", "weekdays")):
+                raise DeploymentError("定期研判的执行日期或时间不符")
+    variables = {v["name"]: v for v in published.get("environment_variables") or []}
+    for variable in expected.get("environment_variables") or []:
+        name = variable["name"]
+        if name not in env:
+            continue
+        actual = variables.get(name, {})
+        if actual.get("value_type") != variable["value_type"]:
+            raise DeploymentError(f"{kind} 发布后的环境变量 {name} 缺失或类型错误")
+        # Console may mask secret values. Only verify the local input and the remote definition.
+        if variable["value_type"] == "secret" and not env[name]:
+            raise DeploymentError(f"{kind} 待写入的密钥 {name} 为空")
+        if variable["value_type"] != "secret" and actual.get("value") != env[name]:
+            raise DeploymentError(f"{kind} 发布后的环境变量 {name} 值不符")
 
 
 def private_json(path):
@@ -197,9 +244,11 @@ class Http:
                     reason = ": " + str(json.loads(detail).get("message") or "")[:300]
                 except ValueError:
                     reason = ""
+            if error.code in (502, 503, 504):
+                raise ServiceStarting(f"{method} {path.partition('?')[0]} 返回 HTTP {error.code}") from None
             raise DeploymentError(f"{method} {path.partition('?')[0]} 返回 HTTP {error.code}{reason}") from None
         except (URLError, TimeoutError, OSError):
-            raise DeploymentError(f"{method} {path.partition('?')[0]} 连接失败或超时") from None
+            raise ServiceStarting(f"{method} {path.partition('?')[0]} 连接失败或超时") from None
         with response:
             body = response.read(MAX_RESPONSE + 1)
             if len(body) > MAX_RESPONSE:
@@ -261,6 +310,25 @@ class Deployment:
     def owned(self, logical, endpoint, name, create, *, marker=False):
         record = self.resources.get(logical)
         item = self.find(endpoint, name)
+        if not item and name.startswith("智慧学工-") and endpoint in ("/apps", "/agent"):
+            previous = self.find(endpoint, name.replace("智慧", "智汇", 1))
+            if previous:
+                ident = previous["id"]
+                if (not record or record.get("id") != ident) and OWNER not in (previous.get("description") or ""):
+                    raise DeploymentError(f"{logical} 的旧名称资源缺少管理记录")
+                if record and record.get("id") not in (None, ident):
+                    raise DeploymentError(f"{logical} 旧名称资源与本地 ID 不同")
+                path = f"{endpoint}/{ident}"
+                if endpoint == "/apps":
+                    self.request("POST", path + "/name", {"name": name})
+                else:
+                    detail = self.request("GET", path)
+                    fields = ("description", "role", "icon_type", "icon", "icon_background",
+                              "use_icon_as_answer_icon", "max_active_requests")
+                    self.request("PUT", path, dict({k: detail[k] for k in fields if k in detail}, name=name))
+                item = self.find(endpoint, name)
+                if not item or item["id"] != ident:
+                    raise DeploymentError(f"{logical} 更名后未找到原 ID")
         if item and record and record.get("id") not in (None, item["id"]):
             raise DeploymentError(f"{logical} 的远端 ID 与部署记录不一致")
         if item and not record and (not marker or OWNER not in (item.get("description") or "")):
@@ -272,16 +340,26 @@ class Deployment:
             self.save()
             item = create()
         record = self.resources.setdefault(logical, {})
+        record["name"] = name
         record["id"] = str(UUID(item["id"]))
         self.save()
         return record, item
 
     # ------------------------------------------------------------------ preflight
     def preflight(self):
-        _, headers, payload = self.console.request("POST", "/console/api/login", {
+        credentials = {
             "email": self.config["email"], "password": b64encode(self.config["password"].encode()).decode(),
             "remember_me": False, "language": "en-US",
-        })
+        }
+        deadline = time.monotonic() + 90
+        while True:
+            try:
+                _, headers, payload = self.console.request("POST", "/console/api/login", credentials, timeout=15)
+                break
+            except ServiceStarting:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(3)
         if payload.get("result") != "success":
             raise DeploymentError("Dify 工作区登录失败")
         if headers.get("X-Version") != self.spec["dify_version"]:
@@ -350,7 +428,12 @@ class Deployment:
         saved = self.keys.get(logical)
         if saved and saved["revision"] == revision and saved["id"] in {item["id"] for item in existing}:
             return saved["token"]
-        if saved and saved["id"] in {item["id"] for item in listed}:
+        if saved and create_options.get("dataset_ids") and saved["id"] in {item["id"] for item in listed}:
+            # Keep the running platform working until reindexing and both smoke checks finish.
+            self.state.setdefault("retired_knowledge_keys", []).append(saved["id"])
+            self.keys.pop(logical)
+            self.save()
+        elif saved and saved["id"] in {item["id"] for item in listed}:
             # Our own earlier key, bound to a dataset set that has since changed (a library was
             # added). Dify keys are immutable, so retire the stale one and issue a fresh key; the
             # platform picks the new token up on the next compose up.
@@ -459,6 +542,8 @@ class Deployment:
             data = node["data"]
             if data.get("type") == "knowledge-retrieval":
                 data["dataset_ids"] = [self.datasets[key.removeprefix("dataset:")] for key in data["dataset_ids"]]
+            elif data.get("type") == "llm":
+                data["model"].update(self.spec["models"]["llm"])
             elif data.get("type") == "agent":
                 if binding:
                     data["agent_binding"] = binding
@@ -532,6 +617,7 @@ class Deployment:
             published = self.request("GET", path + "/publish")
             if not published or published.get("marked_comment") != publish_note:
                 raise DeploymentError(f"{kind} 发布版本验证失败")
+        verify_publication(kind, workflow, published, env)
         record["version"] = published.get("version")
         self.save()
         if spec.get("service_api"):
@@ -558,9 +644,12 @@ class Deployment:
                   "icon": tool["icon"],
                   "parameters": [{"name": name, "description": description, "form": "llm"}
                                  for name, description in tool["parameters"].items()]}
+        definition = digest(values)
+        previous = self.resources.get(f"tool/{kind}", {})
         if not provider_id:
             self.request("POST", TOOLS + "/create", dict(values, workflow_app_id=app_id))
-        elif not current.get("synced") or current.get("name") != tool["name"] or current.get("label") != tool["label"]:
+        elif (not current.get("synced") or current.get("name") != tool["name"]
+              or current.get("label") != tool["label"] or previous.get("definition") != definition):
             self.request("POST", TOOLS + "/update", dict(values, workflow_tool_id=provider_id))
         current = self.request("GET", query)
         if not current.get("synced") or current["name"] != tool["name"]:
@@ -569,7 +658,8 @@ class Deployment:
                   "tool_name": tool["name"], "label": tool["label"], "credential_type": "unauthorized",
                   "workflow_app_id": app_id, "version": current.get("version")}
         self.tools[kind] = record
-        self.resources[f"tool/{kind}"] = {"id": current["workflow_tool_id"], "name": tool["name"], "app": app_id}
+        self.resources[f"tool/{kind}"] = {"id": current["workflow_tool_id"], "name": tool["name"], "app": app_id,
+                                         "definition": definition}
         self.save()
         return record
 
@@ -593,7 +683,7 @@ class Deployment:
         # Workspace Skills are bound through the skills endpoint (skill_ids), never as
         # ``config_skills`` file references in the Soul: those need a file_id.
         soul = agent_soul(prompt, workflow_tools=tools, skills=[])
-        expected = digest([soul, skill_ids])
+        expected = digest([soul, skills])
         if active != record.get("snapshot") and record.get("snapshot"):
             raise DeploymentError(f"{spec['name']} 发布版本存在外部修改")
         if record.get("hash") != expected or not active or bound.get("skill_ids") != skill_ids:
@@ -633,10 +723,16 @@ class Deployment:
         schedule = next((item for item in triggers if item.get("trigger_type") == "trigger-schedule"), None)
         if not webhook:
             raise DeploymentError("定期态势研判应用没有可用的 Webhook 触发器")
+        if not schedule:
+            raise DeploymentError("定期态势研判缺少定时触发器")
         for item in (webhook, schedule):
-            if item and item.get("status") != "enabled":
+            if item.get("status") != "enabled":
                 self.request("POST", f"/apps/{app_id}/trigger-enable",
                              {"trigger_id": item["id"], "enable_trigger": True})
+        enabled = {item["id"] for item in self.request("GET", f"/apps/{app_id}/triggers")["data"]
+                   if item.get("status") == "enabled"}
+        if not {webhook["id"], schedule["id"]} <= enabled:
+            raise DeploymentError("定期研判触发器未成功启用")
         detail = self.request("GET", f"/apps/{app_id}/workflows/triggers/webhook?node_id=" + webhook["node_id"])
         webhook_id = detail.get("webhook_id")
         if not webhook_id:
@@ -657,9 +753,9 @@ class Deployment:
         self.metadata(knowledge_key)
         knowledge_env = {
             "DIFY_KNOWLEDGE_BASE_URL": runtime_base, "DIFY_KNOWLEDGE_KEY": knowledge_key,
-            "DIFY_DATASET_ID": self.datasets["policy"],
-            "DIFY_DATASETS": ",".join(f"{spec['category']}={self.datasets[slug]}"
-                                      for slug, spec in self.spec["datasets"].items()),
+            "DIFY_DATASET_ID": self.datasets["news"],
+            "DIFY_DATASETS": ",".join(f"{category}={self.datasets[slug]}"
+                                      for slug, spec in self.spec["datasets"].items() for category in spec["categories"]),
             "DIFY_RERANK_PROVIDER": self.spec["models"]["rerank"]["provider"],
             "DIFY_RERANK_MODEL": self.spec["models"]["rerank"]["name"],
             "SSAP_STUDENT_DEPLOYMENT": "1",
@@ -694,18 +790,25 @@ class Deployment:
         self.api_key("ingest-workflow", f"/apps/{ingest_app}/api-keys", {}, revision=ingest_app)
         schema_app = self.application("table-schema", binding=self.agents["info"])
         self.api_key("table-schema", f"/apps/{schema_app}/api-keys", {}, revision=schema_app)
-        for application, agent in (("wall-information", "info"), ("wall-analysis", "insights")):
-            app_id = self.application(application, binding=self.agents[agent])
+        for application, agent in (("wall-information", None), ("wall-analysis", "insights")):
+            app_id = self.application(application, binding=self.agents[agent] if agent else None)
             self.api_key(application, f"/apps/{app_id}/api-keys", {}, revision=app_id)
         self.application("student-qa", binding=self.agents["student"], env=env)
         self.application("staff-assistant", binding=self.agents["staff"], env=env)
-        # 6. Scheduled insights fans out to its own webhook: publish once, read the webhook path,
-        #    publish again with the path in the environment, then refresh the tool providers.
-        self.application("scheduled-insights", binding=self.agents["insights"], env=env)
-        webhook = self.webhook_path(self.apps["scheduled-insights"])
-        # The webhook lives under /triggers/<id>, not under the Service API prefix: use the bare origin.
-        self.application("scheduled-insights", env=dict(env, SSAP_DIFY_PUBLIC_BASE_URL=self.service_url,
-                                                        SSAP_INSIGHTS_WEBHOOK_PATH=webhook))
+        # Reuse the last callback on subsequent starts to avoid publishing an incomplete schedule.
+        schedule_env = dict(env, SSAP_DIFY_PUBLIC_BASE_URL=self.service_url)
+        previous = self.state.get("insights_webhook_path")
+        if previous:
+            schedule_env["SSAP_INSIGHTS_WEBHOOK_PATH"] = previous
+        schedule_id = self.application("scheduled-insights", binding=self.agents["insights"], env=schedule_env)
+        webhook = self.webhook_path(schedule_id)
+        if previous != webhook:
+            schedule_env["SSAP_INSIGHTS_WEBHOOK_PATH"] = webhook
+            self.application("scheduled-insights", binding=self.agents["insights"], env=schedule_env)
+            if self.webhook_path(schedule_id) != webhook:
+                raise DeploymentError("定期研判发布后 Webhook 地址变化")
+            self.state["insights_webhook_path"] = webhook
+            self.save()
         print(f"应用发布完成：{len(self.spec['applications'])} 个", flush=True)
         # 7. One Service API key per Chatflow role.
         for kind, spec in self.spec["applications"].items():
@@ -812,12 +915,66 @@ def smoke(command, env, spec, *, password):
     print("Dify 学生端验收通过：实际工具调用、两项答复及两条资料引用", flush=True)
 
 
+def student_roundtrip(command, env, url, password):
+    """Ask one question as the demo student and confirm the Agent really ran a retrieval.
+
+    Writes nothing but the question's own audit row, and no answer text is asserted, so this
+    works on a workspace that holds real material only. Set DIFY_DEPLOY_SMOKE=1 for the fixture
+    smoke test above, which stages the synthetic corpus first.
+    """
+    mark = ["exec", "-T", "app", "python", "-m", "campus_start_checks", "audit-mark"]
+    before = compose(command, *mark, env=env, capture=True).strip().splitlines()[-1]
+    platform = Http(origin(url))
+    platform.request("POST", "/api/login", {"login": "student01", "password": password})
+    _, _, answer = platform.request("POST", "/api/questions",
+                                    {"text": "学工办事指引和校园活动有哪些最新资料？"}, timeout=240)
+    platform.request("POST", "/api/logout")
+    if answer.get("status") not in ("answered", "no_evidence"):
+        raise DeploymentError(f"学生问答未完成（status={answer.get('status')}）")
+    verdict = compose(command, *mark, before, env=env, capture=True).strip().splitlines()[-1]
+    if verdict != "retrieval-tool-completed":
+        raise DeploymentError(f"学生问答缺少实际调用检索工具的审计证据（{verdict}）")
+    cited = len(answer.get("sources") or [])
+    print(f"学生问答已通过：检索工具已调用，引用 {cited} 条", flush=True)
+
+
+def teacher_interfaces(url, password, note):
+    platform = Http(origin(url))
+    platform.request("POST", "/api/login", {"login": "teacher01", "password": password})
+    materials = platform.request("GET", "/api/staff/materials?" + urlencode({"search": "实习"}))[2]
+    insights = platform.request("GET", "/api/staff/insights")[2]
+    reports = platform.request("GET", "/api/staff/insights/reports")[2]
+    if not isinstance(materials, list) or not isinstance(insights.get("reports"), list) or not isinstance(reports, list):
+        raise DeploymentError("教师资料、研判或报告接口响应格式异常")
+    note("teacher", f"已通过教师权限和研判接口检查，已审核报告 {len(reports)} 份")
+    for board in ("today", "week"):
+        dashboard = platform.request("GET", "/api/staff/campus-wall/dashboard?board=" + board)[2]
+        note("dashboard_" + board, dashboard["status"])
+    platform.request("POST", "/api/logout")
+
+
+def teacher_smoke(command, env, url, password, note):
+    teacher_interfaces(url, password, note)
+    checks = json.loads(compose(command, "exec", "-T", "app", "python", "-m", "campus_start_checks",
+                                env=env, capture=True))
+    for key in ("retrieval", "intake", "today", "week"):
+        note(key, checks[key])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--docker", required=True)
     parser.add_argument("--report", type=Path, help="写入资源 ID 报告（JSON）")
     args = parser.parse_args()
+    summary = {"started": datetime.now(timezone.utc).isoformat(), "status": "running", "checks": {}}
+    report_path = None
+
+    def note(key, message):
+        summary["checks"][key] = message
+        print(f"[{key}] {message}", flush=True)
+        save_private(report_path, summary)
+
     try:
         config_path = args.config.resolve()
         config = private_json(config_path)
@@ -825,11 +982,14 @@ def main():
         state_path = config_path.with_name(config_path.name + ".state.json")
         command = [args.docker, "compose", "--env-file", str(ROOT / ".env")]
         with locked_state(state_path) as state:
+            report_path = config_path.with_name(config_path.name + ".startup.json")
+            note("version", f"Dify {spec['dify_version']}，DSL {spec['dsl_version']}")
             env = os.environ.copy()
             existing = compose(command, "config", "--environment", env=env, capture=True)
             variables = dict(line.split("=", 1) for line in existing.splitlines() if "=" in line)
-            if variables.get("DEMO_ACCOUNTS_ENABLED", "true").lower() != "true" or not variables.get("STUDENT_DEMO_PASSWORD"):
-                raise DeploymentError("学生合成资料验收要求启用 student01 测试账号并设置密码")
+            if (variables.get("DEMO_ACCOUNTS_ENABLED", "true").lower() != "true"
+                    or not all(variables.get(role + "_DEMO_PASSWORD") for role in ("STUDENT", "TEACHER"))):
+                raise DeploymentError("双端验收要求启用 student01、teacher01 并设置密码")
             if network := config.get("network"):
                 name = network["name"]
                 if not re.fullmatch(r"[a-zA-Z0-9_.-]+", name):
@@ -845,11 +1005,19 @@ def main():
                 })
                 command.extend(["-f", str(ROOT / "compose.yaml"), "-f", str(override)])
             deployment = Deployment(config, spec, state, state_path, docker=args.docker)
+            note("stage", "检查 Dify 服务和运行时")
+            prepare_runtime(args.docker, config, note)
+            note("stage", "部署知识库、技能、工具和工作流")
             with ExitStack() as cutover:
                 def begin_index_cutover(knowledge_env):
                     cutover.enter_context(hold_index_cutover(command, env | knowledge_env))
 
                 platform_env, platform_token = deployment.provision(begin_index_cutover)
+                note("published", f"已检查 {len(deployment.apps)} 个应用、{len(deployment.agents)} 个 Agent、"
+                     f"{len(deployment.tools)} 个工具、"
+                     f"{len(deployment.skills)} 个技能、{len(deployment.datasets)} 个知识库")
+                due = next_weekly(datetime.now(timezone.utc))
+                note("schedule", f"定时和 Webhook 触发器已启用，按计划推算下次执行时间 {due.isoformat()}，实际运行待验证")
                 # The committed DSLs stay workspace-neutral; record the real bindings privately for the next render.
                 save_private(config_path.with_name("agent-binding.json"),
                              {slug: {"binding_type": entry["binding_type"], "agent_id": entry["agent_id"],
@@ -865,12 +1033,45 @@ def main():
                 env["DIFY_INSIGHTS_TOKENS"] = ",".join(filter(None, [
                     entry.strip() for entry in variables.get("DIFY_INSIGHTS_TOKENS", "").split(",")
                 ] + [platform_token]))
+                note("stage", "构建平台并等待数据库和应用就绪")
                 compose(command, "up", "--build", "--wait", env=env)
-            smoke_config = dict(spec["smoke"], platform_test_url=config.get("platform_test_url", "http://localhost:8080"))
-            smoke(command, env, smoke_config, password=variables["STUDENT_DEMO_PASSWORD"])
-    except (DeploymentError, KeyError, ValueError, OSError) as error:
+            note("platform", "数据库和应用已就绪")
+            home = variables.get("CAMPUSWALL_HOME") or str(Path.home() / "apps/wechat/campuswall")
+            note("collector", collector_status(home))
+            platform_test_url = config.get("platform_test_url", "http://localhost:8080")
+            # The synthetic-corpus smoke test stages 13 demo fixtures; it is opt-in so a real-data
+            # workspace never gets them registered by a routine start.
+            if variables.get("DIFY_DEPLOY_SMOKE", "").lower() == "true":
+                note("stage", "学生问答验收（合成语料）")
+                smoke(command, env, dict(spec["smoke"], platform_test_url=platform_test_url),
+                      password=variables["STUDENT_DEMO_PASSWORD"])
+                note("student", "学生问答、引用和工具调用已通过")
+            else:
+                note("stage", "学生问答检查")
+                student_roundtrip(command, env, platform_test_url, variables["STUDENT_DEMO_PASSWORD"])
+                note("student", "学生问答已通过实际检索工具调用，未登记合成语料")
+            note("stage", "教师端验收和校园墙检查")
+            teacher_smoke(command, env, platform_test_url, variables["TEACHER_DEMO_PASSWORD"], note)
+            pending = state.get("retired_knowledge_keys", [])
+            if pending:
+                current_ids = {item["id"] for item in deployment.request("GET", "/datasets/api-keys")["data"]}
+                for ident in list(pending):
+                    if ident in current_ids and ident != deployment.keys["knowledge"]["id"]:
+                        deployment.request("DELETE", "/datasets/api-keys/" + ident)
+                    pending.remove(ident)
+                    deployment.save()
+            summary["checks"]["stage"] = "检查结束"
+            summary["status"] = "completed"
+            summary["finished"] = datetime.now(timezone.utc).isoformat()
+            save_private(report_path, summary)
+            print(f"启动报告 {report_path}", flush=True)
+    except (StartupError, DeploymentError, KeyError, ValueError, TypeError, OSError) as error:
         # Only print explicitly crafted errors. Other exceptions can contain remote data or secrets.
-        message = str(error) if isinstance(error, DeploymentError) else f"部署配置或响应结构错误（{type(error).__name__}）"
+        message = str(error) if isinstance(error, (StartupError, DeploymentError)) else f"部署配置或响应结构错误（{type(error).__name__}）"
+        if report_path and not isinstance(error, OSError):
+            summary.update(status="failed", finished=datetime.now(timezone.utc).isoformat(),
+                           failure=message.split(": ", 1)[0])
+            save_private(report_path, summary)
         print(f"Dify 初始化失败：{message}", file=sys.stderr)
         raise SystemExit(1) from None
 
