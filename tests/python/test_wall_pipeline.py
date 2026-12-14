@@ -467,23 +467,46 @@ class WallWorkflowTests(unittest.TestCase):
         phase_node = next(n for n in build_graphs.wall_analysis_graph()["nodes"] if n["id"] == "phase")
         scope = {}
         exec(phase_node["data"]["code"], scope)
-        topics = {f"校园公共议题示例名称{i:02d}": 10 + i for i in range(1, semantic.MAX_TOPICS + 1)}
+        # Full-load worst case: 100-char scope, 12 max-length (24-char) topics, 24 max-length (20-char) keywords,
+        # 12 max-length (160-char) findings, and 4-digit ranks.
+        topics = {f"校园公共服务与教学安排议题满载名称示例{i:02d}补齐文字"[:24]: 100 + i
+                  for i in range(1, semantic.MAX_TOPICS + 1)}
+        topic_list = list(topics)
+        keywords = [
+            {"topic": topic_list[i % len(topic_list)],
+             "label": f"校园高频关键词满载测试样本标签名称{i:02d}"[:20],
+             "count": 1200 + i}
+            for i in range(24)
+        ]
         findings = {
-            topic: {"topic": topic, "text": "讨论聚焦校园公共服务与教学安排的实务细节与核实诉求" * 6,
-                    "ranks": list(range(i, i + 20))}
+            topic: {"topic": topic, "text": ("讨论聚焦校园公共服务、教学安排与生活保障的实务细节与核实诉求，" * 6)[:160],
+                    "ranks": list(range(1900 + i, 1920 + i))}
             for i, topic in enumerate(topics, 1)
         }
         fixed = {
-            "scope": wall.SCHOOL, "board": "today", "board_label": wall.BOARDS["today"],
-            "at": "2026-12-14T10:00:00+08:00", "limit": 150, "sample_count": 150,
-            "classified_count": 150, "threshold": 10, "topics": topics, "keywords": [],
+            "scope": "中" * 100, "board": "today", "board_label": wall.BOARDS["today"],
+            "at": "2026-12-14T10:00:00.123456+08:00", "limit": 2000, "sample_count": 2000,
+            "classified_count": 2000, "threshold": 10, "topics": topics, "keywords": keywords,
             "points": [{"id": 1, "comparable": True, "counts": topics}],
         }
-        payload = wall.report_payload(fixed, findings, {topic: 3 for topic in topics})
+        payload = wall.report_payload(fixed, findings, {topic: 19 for topic in topics})
+        # Confirm that unsplit internal_metrics would indeed have exceeded Dify's 2000-char cap.
+        self.assertGreater(len(json.dumps(payload["internal_metrics"], ensure_ascii=False)), 2000)
+
+        platform_parts = wall.split_report_inputs(payload)
         outputs = scope["main"](json.dumps(payload, ensure_ascii=False))
         self.assertEqual(outputs["phase"], "report")
         for key, value in outputs.items():
-            self.assertLess(len(value), 2000, f"{key} exceeded Dify 2000-char ref limit: {len(value)}")
+            self.assertLessEqual(len(value), wall.REPORT_REF_LIMIT,
+                                 f"{key} exceeded {wall.REPORT_REF_LIMIT}-char guard: {len(value)}")
+        for key, value in platform_parts.items():
+            self.assertEqual(outputs[key], value)
+        # Reassembling split metrics + keywords and split evidence is completely lossless.
+        metrics_out = json.loads(outputs["internal_metrics"])
+        self.assertEqual(metrics_out["topic_counts"], topics)
+        self.assertEqual(len(metrics_out["topic_trends"]), semantic.MAX_TOPICS)
+        rebuilt_keywords = json.loads(outputs["keywords_part_1"]) + json.loads(outputs["keywords_part_2"])
+        self.assertEqual(rebuilt_keywords, keywords)
         merged = {}
         for part in ("evidence_part_1", "evidence_part_2", "evidence_part_3"):
             merged.update(json.loads(outputs[part]))
@@ -491,3 +514,10 @@ class WallWorkflowTests(unittest.TestCase):
         for topic, entry in merged.items():
             self.assertLessEqual(len(entry["evidence_ranks"]), 8)
             self.assertTrue(set(entry["evidence_ranks"]) <= set(findings[topic]["ranks"]))
+
+        # Fail-closed length check rejects an oversized slice instead of letting Dify truncate silently.
+        oversized = dict(payload, internal_metrics=dict(payload["internal_metrics"], scope="超" * 2000))
+        with self.assertRaises(ValueError):
+            wall.split_report_inputs(oversized)
+        with self.assertRaises(ValueError):
+            scope["main"](json.dumps(oversized, ensure_ascii=False))

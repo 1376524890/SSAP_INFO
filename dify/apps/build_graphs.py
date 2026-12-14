@@ -1705,11 +1705,15 @@ def wall_analysis_graph(agent_binding=None):
                  outputs={
                      "phase": {"type": "string"},
                      "internal_metrics": {"type": "string"},
+                     "keywords_part_1": {"type": "string"},
+                     "keywords_part_2": {"type": "string"},
                      "display_contract": {"type": "string"},
                      "evidence_part_1": {"type": "string"},
                      "evidence_part_2": {"type": "string"},
                      "evidence_part_3": {"type": "string"},
                  }, code="""import json
+
+MAX_REF_CHARS = 1900
 
 def _dump(value) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
@@ -1720,20 +1724,30 @@ def main(schema: str) -> dict:
     if phase not in ("evidence", "report"):
         raise ValueError("未知研判阶段")
     if phase != "report":
-        return {"phase": phase, "internal_metrics": "", "display_contract": "",
-                "evidence_part_1": "", "evidence_part_2": "", "evidence_part_3": ""}
+        return {
+            "phase": phase, "internal_metrics": "", "keywords_part_1": "",
+            "keywords_part_2": "", "display_contract": "",
+            "evidence_part_1": "", "evidence_part_2": "", "evidence_part_3": "",
+        }
     # Dify Agent Node v2 truncates each previous_node_output_ref at 2000 chars;
-    # split evidence_findings into <=4-topic chunks so every ref stays well under 2000 chars.
+    # split metrics/keywords and evidence into bounded slices and fail closed if any slice exceeds 1900 chars.
+    metrics = dict(data.get("internal_metrics") or {})
+    keywords = list(metrics.pop("keywords", []) or [])
     items = list((data.get("evidence_findings") or {}).items())
-    parts = [dict(items[i:i + 4]) for i in range(0, 12, 4)]
-    return {
+    outputs = {
         "phase": phase,
-        "internal_metrics": _dump(data.get("internal_metrics") or {}),
+        "internal_metrics": _dump(metrics),
+        "keywords_part_1": _dump(keywords[:12]),
+        "keywords_part_2": _dump(keywords[12:]),
         "display_contract": _dump(data.get("display_contract") or {}),
-        "evidence_part_1": _dump(parts[0]),
-        "evidence_part_2": _dump(parts[1]),
-        "evidence_part_3": _dump(parts[2]),
+        "evidence_part_1": _dump(dict(items[0:4])),
+        "evidence_part_2": _dump(dict(items[4:8])),
+        "evidence_part_3": _dump(dict(items[8:])),
     }
+    for name, value in outputs.items():
+        if len(value) > MAX_REF_CHARS:
+            raise ValueError(f"研判输入分片超长: {name}={len(value)}")
+    return outputs
 """)
     route = node("route", "if-else", 590, 300, title="区分证据与报告", logical_operator="and",
                  cases=[{"case_id": "evidence", "logical_operator": "and", "conditions": [
@@ -1752,8 +1766,8 @@ def main(schema: str) -> dict:
     report_task = (
         "【校园墙榜单综合研判】这是独立的校园墙榜单研判任务，严禁套用周期统计周报格式，严禁提及 change、unanswered 或使用周报小标题。\n"
         "输入 JSON 明确分为三块，请严格遵守各自边界：\n"
-        "1) internal_metrics：内部统计与可比性参考（含观察时间、采样上限、样本条数、阈值、各议题计数与 topic_trends），"
-        "仅用于把握议题强弱与是否可比，绝对禁止将其中的日期、时间、样本数、阈值、条数、占比或任何阿拉伯数字写入面向教师的展示正文。\n"
+        "1) internal_metrics 与 internal_keywords_part_1..2：内部统计、高频词计数与可比性参考（含观察时间、采样上限、样本条数、阈值、各议题计数、高频关键词与 topic_trends），"
+        "仅用于把握议题强弱、高频焦点词与是否可比，绝对禁止将其中的日期、时间、样本数、阈值、条数、占比或任何阿拉伯数字写入面向教师的展示正文。\n"
         "2) evidence_findings：各展示议题已经平台核验的累计发现及 evidence_ranks，作为分析内容和证据引用的唯一依据。\n"
         "3) display_contract：列出必须覆盖的 required_topics、可比标志 comparable 与正文写作规范。\n"
         "请严格输出包含四个顶层字段的 JSON 对象，区分教师展示正文、趋势判断与证据引用：\n"
@@ -1771,6 +1785,8 @@ def main(schema: str) -> dict:
                         task=(
                             report_task + "\n" + WALL_RULES + "\n"
                             "internal_metrics: {{#phase.internal_metrics#}}\n"
+                            "internal_keywords_part_1: {{#phase.keywords_part_1#}}\n"
+                            "internal_keywords_part_2: {{#phase.keywords_part_2#}}\n"
                             "display_contract: {{#phase.display_contract#}}\n"
                             "evidence_findings_part_1: {{#phase.evidence_part_1#}}\n"
                             "evidence_findings_part_2: {{#phase.evidence_part_2#}}\n"

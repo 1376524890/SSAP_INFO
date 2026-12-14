@@ -177,6 +177,32 @@ def clean_text(text, maximum):
             and not text.lstrip().startswith(("-", "*", "#", "•")))
 
 
+REPORT_REF_LIMIT = 1900
+
+
+def split_report_inputs(payload):
+    """Split Phase 4 report inputs into <2000-char slices matching the Dify phase Code node."""
+    def dump(value):
+        return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+    metrics = dict(payload.get("internal_metrics") or {})
+    keywords = list(metrics.pop("keywords", []) or [])
+    items = list((payload.get("evidence_findings") or {}).items())
+    parts = {
+        "internal_metrics": dump(metrics),
+        "keywords_part_1": dump(keywords[:12]),
+        "keywords_part_2": dump(keywords[12:]),
+        "display_contract": dump(payload.get("display_contract") or {}),
+        "evidence_part_1": dump(dict(items[0:4])),
+        "evidence_part_2": dump(dict(items[4:8])),
+        "evidence_part_3": dump(dict(items[8:])),
+    }
+    for name, value in parts.items():
+        if len(value) > REPORT_REF_LIMIT:
+            raise ValueError(f"研判输入分片超长: {name}={len(value)}")
+    return parts
+
+
 def comparable_snapshot_count(fixed):
     return sum(1 for point in fixed.get("points", []) if point.get("comparable"))
 
@@ -438,6 +464,7 @@ def semantic_step(db, row, info_key, analysis_key):
         else:
             findings = state.get("findings", {})
             payload = report_payload(fixed, findings, state.get("evidence_batches", {}))
+            split_report_inputs(payload)
             result, run = wall_call(payload, analysis_key,
                                     lambda output: validate_result(output, fixed, findings))
             publish_result(db, row, dict(result, run_id=run))
