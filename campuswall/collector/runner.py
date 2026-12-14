@@ -51,7 +51,13 @@ class Collector:
                 self.ocr = Ocr()
             except Exception as error:  # the page text stands on its own; only the check is lost
                 logger.warning("OCR 引擎不可用，登录页识别和截图核对本次不可用：%s", error)
-        self.wechat = WeChat(ocr=self.ocr, memory=config.runtime / "toolbar_row.json")
+        self.wechat = WeChat(
+            ocr=self.ocr,
+            memory=config.runtime / "toolbar_row.json",
+            entry_chat=config.entry_chat,
+            entry_text=config.entry_text,
+            expected_circle=config.expected_circle,
+        )
         self.platform = (Platform(config.base_url, config.token, timeout=config.request_timeout)
                          if config.token and config.base_url else None)
         self.delivery = Delivery(config, self.platform) if self.platform is not None else None
@@ -145,7 +151,7 @@ class Collector:
             # by the time the mini-program opens.
             self.wechat.bus
             self.wechat.wait_until_ready(self.config.login_wait, on_state=self.log_login_state)
-            frame = self.wechat.open_applet()
+            frame = self.ensure_target_applet()
             # On top, so the wheel and the screenshots reach the mini-program and not a window over it.
             self.wechat.raise_window(frame)
             for board in boards:
@@ -155,7 +161,7 @@ class Collector:
                 entry["status"] = "running"
                 self.save_state(state)
                 try:
-                    frame = self.wechat.applet(timeout=3) or self.wechat.open_applet()
+                    frame = self.ensure_target_applet()
                     self.collect_board(frame, board, entry, state)
                 except (atspi.AtSpiError, page.PageError, WeChatError, x11.DisplayError,
                         RuntimeError) as error:
@@ -243,6 +249,21 @@ class Collector:
     def log_login_state(self, state, detail):
         logger.warning("微信未就绪（%s）：%s", state, detail)
 
+    def ensure_target_applet(self):
+        """Ensure the mini-program is open on the target school circle, reopening from fixed chat if needed."""
+        frame = self.wechat.open_applet()
+        try:
+            page.verify_circle(frame, self.config.expected_circle)
+            return frame
+        except page.PageError:
+            if not self.config.entry_chat:
+                raise
+            logger.warning("当前小程序未处于目标学校圈子，关闭后从固定会话「%s」重新打开", self.config.entry_chat)
+            self.wechat.close_applet()
+            frame = self.wechat.open_from_chat()
+            page.verify_circle(frame, self.config.expected_circle)
+            return frame
+
     # ---- one board ------------------------------------------------------------------------------
     def collect_board(self, frame, board, entry, state):
         """Read the board from post ``entry['read'] + 1`` on, up to the configured limit."""
@@ -298,6 +319,8 @@ class Collector:
         entry["limit_reached"] = index >= limit
         if not entry["limit_reached"] and rounds >= limit * 6 + 200:
             entry["error"] = entry["error"] or "滚动轮次达到上限，未能读到榜单结尾"
+        if index == 0 and not entry["error"]:
+            raise page.PageError(f"「{board}」榜单读取 0 条帖子，疑似未进入目标学校圈子或页面未加载")
         if not entry["limit_reached"] and not entry["error"]:
             logger.info("「%s」共 %d 条，已全部读取", board, index)
         self.save_state(state)

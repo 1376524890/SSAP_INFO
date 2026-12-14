@@ -45,6 +45,10 @@ class LoginRequired(WeChatError):
         self.detail = detail
 
 
+CHAT_ALIASES = (("文件传输助手", "File Transfer"),)
+SEARCH_WORDS = ("Search", "搜索")
+
+
 def words_in(text, words):
     """Whether a sign-in screen text contains one of the words, spaces and case aside.
 
@@ -54,12 +58,76 @@ def words_in(text, words):
     return any(word.replace(" ", "").casefold() in folded for word in words)
 
 
+def _fold(text):
+    return "".join(str(text).split()).casefold()
+
+
+def _chat_variants(target):
+    folded = _fold(target)
+    variants = {folded}
+    for group in CHAT_ALIASES:
+        folded_group = {_fold(name) for name in group}
+        if folded in folded_group:
+            variants |= folded_group
+    return variants
+
+
+def find_chat_row(lines, width, target):
+    """Locate ``target`` in WeChat's left chat list and return its window-relative centre."""
+    variants = _chat_variants(target)
+    exact, partial = None, None
+    for text, _, (x, y, w, h) in lines:
+        if x < 55 or x >= width * 0.36 or y < 70:
+            continue
+        folded = _fold(text)
+        if not folded:
+            continue
+        centre = (x + w // 2, y + h // 2)
+        if folded in variants:
+            exact = exact or centre
+        elif any(v in folded or (len(folded) >= 2 and folded.rstrip(".…") and v.startswith(folded.rstrip(".…")))
+                 for v in variants):
+            partial = partial or centre
+    return exact or partial
+
+
+def find_search_box(lines, width):
+    """Locate WeChat's top-left search box and return its window-relative centre."""
+    for text, _, (x, y, w, h) in lines:
+        if x < width * 0.36 and y < 85 and words_in(text, SEARCH_WORDS):
+            return (x + w // 2, y + h // 2)
+    return None
+
+
+def find_entry_target(lines, width, height, targets):
+    """Locate the bottom-most matching mini-program card or link inside the right chat pane."""
+    wanted = [_fold(t) for t in targets if t and _fold(t)]
+    if not wanted:
+        return None
+    matches = []
+    for text, _, (x, y, w, h) in lines:
+        # Restrict strictly to the message area: exclude left chat list, top header, and composer/Send.
+        if x < width * 0.34 or y < 60 or y + h > height - 130:
+            continue
+        folded = _fold(text)
+        if any(item in folded for item in wanted):
+            matches.append((y, x + w // 2, y + h // 2))
+    if not matches:
+        return None
+    matches.sort(key=lambda item: item[0])
+    _, cx, cy = matches[-1]
+    return (cx, cy)
+
+
 class WeChat:
-    def __init__(self, bus=None, ocr=None, memory=None):
+    def __init__(self, bus=None, ocr=None, memory=None, *, entry_chat="", entry_text="", expected_circle=""):
         self._bus = bus
         self.ocr = ocr
         # Where the toolbar row that worked is kept between runs.
         self.memory = memory
+        self.entry_chat = entry_chat
+        self.entry_text = entry_text
+        self.expected_circle = expected_circle
 
     @property
     def bus(self):
@@ -155,11 +223,62 @@ class WeChat:
             time.sleep(0.4)
 
     # ---- the way in ------------------------------------------------------------------------------
+    def entry_targets(self):
+        if self.entry_text:
+            return [self.entry_text]
+        return [item for item in (self.expected_circle, APPLET, "#小程序") if item]
+
+    def open_from_chat(self, timeout=60):
+        """Open the target school's mini-program card or link from a fixed WeChat conversation."""
+        if not self.entry_chat:
+            raise WeChatError("未配置固定入口会话（applet.entry_chat）")
+        if self.ocr is None:
+            raise WeChatError("从固定会话打开小程序需要启用 OCR（collect.verify_pixels = true）")
+        main = x11.main_window(x11.wechat_pid())
+        if main is None:
+            raise LoginRequired(*self.login_state())
+        self.bus.pointer.activate(main.id)
+        time.sleep(0.5)
+        lines = self.ocr.lines(grab((main.x, main.y, main.width, main.height)))
+        chat = find_chat_row(lines, main.width, self.entry_chat)
+        if chat is not None:
+            self.bus.pointer.click(main.x + chat[0], main.y + chat[1])
+            time.sleep(0.8)
+        else:
+            search = find_search_box(lines, main.width)
+            if search is None:
+                raise WeChatError(f"微信主窗口未找到会话「{self.entry_chat}」或搜索框")
+            self.bus.pointer.click(main.x + search[0], main.y + search[1])
+            time.sleep(0.4)
+            self.bus.pointer.key("ctrl+a")
+            self.bus.pointer.type(self.entry_chat, delay_ms=60)
+            time.sleep(1.0)
+            self.bus.pointer.key("Return")
+            time.sleep(0.8)
+        chat_lines = self.ocr.lines(grab((main.x, main.y, main.width, main.height)))
+        targets = self.entry_targets()
+        card = find_entry_target(chat_lines, main.width, main.height, targets)
+        if card is None and chat is not None:
+            # First click on a newly raised Qt window under Openbox may only focus the window.
+            self.bus.pointer.click(main.x + chat[0], main.y + chat[1])
+            time.sleep(0.9)
+            chat_lines = self.ocr.lines(grab((main.x, main.y, main.width, main.height)))
+            card = find_entry_target(chat_lines, main.width, main.height, targets)
+        if card is None:
+            raise WeChatError(f"会话「{self.entry_chat}」消息区未找到匹配「{' / '.join(targets)}」的小程序卡片或链接")
+        self.bus.pointer.click(main.x + card[0], main.y + card[1])
+        frame = self.applet(timeout=min(35, timeout))
+        if frame is None:
+            raise WeChatError(f"点击会话「{self.entry_chat}」中的入口后未能打开小程序「{APPLET}」")
+        return frame
+
     def open_applet(self, timeout=90):
         """Open the mini-program window, or bring up the one that is already open."""
         frame = self.applet(timeout=3)
         if frame is not None:
             return frame
+        if self.entry_chat:
+            return self.open_from_chat(timeout=timeout)
         panel = self.open_panel()
         self.launch(panel)
         frame = self.applet(timeout=30)

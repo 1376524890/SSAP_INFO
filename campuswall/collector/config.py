@@ -55,6 +55,11 @@ class Config:
     novnc_web: str = "/usr/share/novnc"
     # Optional webhook that receives operational alerts as JSON when a person is needed.
     webhook: str = ""
+    # Optional fixed WeChat chat entry (Option B): open the school-specific mini-program card/link
+    # from a dedicated chat (e.g. "File Transfer" / "文件传输助手") instead of the generic panel.
+    entry_chat: str = ""
+    entry_text: str = ""
+    expected_circle: str = ""
 
     @classmethod
     def load(cls, path=None):
@@ -87,6 +92,9 @@ class Config:
             webhook=data.get("notify", {}).get("webhook", "").strip(),
             chunk_size=int(data.get("collect", {}).get("chunk_size", cls.chunk_size)),
             directory=Path(data.get("service", {}).get("directory", home())).resolve(),
+            entry_chat=str(data.get("applet", {}).get("entry_chat", cls.entry_chat)).strip(),
+            entry_text=str(data.get("applet", {}).get("entry_text", cls.entry_text)).strip(),
+            expected_circle=str(data.get("applet", {}).get("expected_circle", cls.expected_circle)).strip(),
         )
         if config.limit < 1 or config.chunk_size < 1 or config.verify_cards < 0:
             raise ConfigError("limit、chunk_size 须大于 0，verify_cards 不能为负")
