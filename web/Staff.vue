@@ -225,7 +225,7 @@ watch(current, () => {
 
 <template>
   <header class="staff-banner" @click="navigate">
-    <a href="/staff/" class="wordmark"><span class="brand-mark"><Icon name="topics" /></span>智慧学工</a>
+    <a href="/staff/" class="wordmark"><span class="brand-mark" aria-hidden="true"></span>智慧学工</a>
     <nav class="staff-navigation" aria-label="教师工作台导航">
       <a v-for="item in menu" :key="item.path" :href="item.path === '/staff/' ? boardUrl : item.path" :aria-label="item.title"
         :aria-current="(path === item.path || path === '/staff/topic' && item.path === '/staff/') ? 'page' : undefined">
@@ -253,7 +253,7 @@ watch(current, () => {
   <div class="staff-shell" @click="navigate" :class="{'overview': isDashboard, 'staff-viewport': desktopWorkspace}">
     <main class="staff-content" :class="{'staff-page-fill': desktopWorkspace}">
       <header class="page-heading dashboard-heading">
-        <img v-if="isDashboard" src="./folio.webp" class="overview-art" alt="">
+        <img v-if="isDashboard" src="./folio.webp" class="overview-art" alt="" aria-hidden="true">
         <div>
           <p v-if="isDashboard" class="page-scope">教师工作台 <span aria-hidden="true">/</span> 全校 · {{ boardLabel }}</p>
           <h1>{{ path === '/staff/topic' ? '专题研判详情' : page?.title }}</h1>

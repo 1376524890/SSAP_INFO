@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import Icon from './Icon.vue'
 
 const login = ref('')
 const password = ref('')
@@ -36,7 +35,7 @@ async function submit() {
 <template>
   <div class="sign-in">
     <header class="brand">
-      <span class="brand-mark"><Icon name="topics" /></span>
+      <span class="brand-mark" aria-hidden="true"></span>
       <span>智慧学工</span>
     </header>
     <div class="sign-in-grid">

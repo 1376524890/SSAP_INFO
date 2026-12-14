@@ -4,10 +4,15 @@ const wall = '/staff/?view=campus-wall'
 
 async function signIn(page, role = 'teacher') {
   await page.goto(base + '/login')
+  const icon = await page.locator('link[rel=icon]').getAttribute('href')
+  expect((await page.request.get(new URL(icon,base).href)).ok()).toBeTruthy()
   await page.getByLabel('学号／工号').fill(role + '01')
   await page.getByLabel('密码', {exact:true}).fill(process.env[role.toUpperCase() + '_DEMO_PASSWORD'])
   await page.getByRole('button', {name:'登录', exact:true}).click()
   await page.waitForURL(base + (role === 'teacher' ? '/staff/' : '/'))
+  await expect(page.locator('link[rel=icon]')).toHaveAttribute('href',icon)
+  await expect(page.locator('.brand-mark').first()).toBeVisible()
+  expect(await page.locator('.brand-mark').first().evaluate(el=>getComputedStyle(el).backgroundImage)).toContain(icon)
 }
 
 test('校园议题未采集时显示空状态，只提供真实数据刷新', async ({page}) => {
@@ -60,9 +65,12 @@ test('两个入口共用看板，已发布的每一期显示对应的明细和�
       }
     }
   }
-  for (const width of [320,390,768,1440]) {
+  for (const width of [320,390,768,1440,1920]) {
     await page.setViewportSize({width,height:844})
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
+    const art = await page.locator('.overview-art').boundingBox()
+    const controls = await page.locator('.wall-control').boundingBox()
+    expect(art.y + art.height).toBeLessThanOrEqual(controls.y)
   }
 })
 

@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import Ask from './Ask.vue'
-import Icon from './Icon.vue'
 import type { Profile } from './api'
 
 defineProps<{profile: Profile}>()
@@ -24,7 +23,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', dismissAccount
 <template>
   <div class="student-shell student-conversation">
     <header class="student-top">
-      <span class="brand-mark" aria-hidden="true"><Icon name="topics" /></span>
+      <span class="brand-mark" aria-hidden="true"></span>
       <strong>智慧学工</strong>
       <details ref="account" class="student-account" @keydown="closeAccount">
         <summary aria-label="账号设置" aria-controls="student-account-panel">
