@@ -274,16 +274,20 @@ workflow:
         metadata_filtering_conditions:
           logical_operator: and
           conditions: &id002
-          - name: role
+          - &id003
+            name: role
             comparison_operator: is
             value: '{{#scope.role#}}'
-          - name: publish_status
+          - &id004
+            name: publish_status
             comparison_operator: is
             value: published
-          - name: ssap_effective_day
+          - &id005
+            name: ssap_effective_day
             comparison_operator: ≤
             value: '{{#scope.campus_day#}}'
-          - name: ssap_expires_day
+          - &id006
+            name: ssap_expires_day
             comparison_operator: ≥
             value: '{{#scope.campus_day#}}'
           - name: department
@@ -332,6 +336,86 @@ workflow:
           conditions: *id002
         vision:
           enabled: false
+    - id: kr_staff_public
+      type: custom
+      width: 244
+      height: 92
+      position:
+        x: 1100
+        y: 360
+      positionAbsolute:
+        x: 1100
+        y: 360
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: knowledge-retrieval
+        title: 检索全校教师资料
+        desc: ''
+        selected: false
+        query_variable_selector:
+        - start
+        - query
+        dataset_ids:
+        - dataset:staff
+        retrieval_mode: multiple
+        multiple_retrieval_config:
+          top_k: 8
+          score_threshold: null
+          reranking_enable: true
+          reranking_mode: reranking_model
+          reranking_model: *id001
+          weights: null
+        metadata_filtering_mode: manual
+        metadata_model_config: null
+        metadata_filtering_conditions:
+          logical_operator: and
+          conditions:
+          - *id003
+          - *id004
+          - *id005
+          - *id006
+          - name: department
+            comparison_operator: is
+            value: public
+          - name: position
+            comparison_operator: is
+            value: public
+        vision:
+          enabled: false
+    - id: merge_staff
+      type: custom
+      width: 244
+      height: 90
+      position:
+        x: 1310
+        y: 280
+      positionAbsolute:
+        x: 1310
+        y: 280
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: code
+        title: 合并教师资料候选
+        desc: ''
+        selected: false
+        code_language: python3
+        code: "def main(scoped: list, public: list) -> dict:\n    merged = []\n    seen = set()\n    for item in [*(scoped or []), *(public or [])]:\n        if not isinstance(item, dict):\n            continue\n        meta = item.get(\"metadata\") or {}\n        doc_meta = meta.get(\"doc_metadata\") if isinstance(meta.get(\"doc_metadata\"), dict) else {}\n        vid = str(doc_meta.get(\"ssap_version_id\") or meta.get(\"ssap_version_id\") or \"\")\n        content = str(item.get(\"content\") or \"\")[:120]\n        key = (vid, content)\n        if key in seen:\n            continue\n        seen.add(key)\n        merged.append(item)\n    merged.sort(key=lambda entry: float((entry.get(\"metadata\") or {}).get(\"score\") or 0.0), reverse=True)\n    return {\"result\": merged}\n"
+        variables:
+        - variable: scoped
+          value_selector:
+          - kr_staff
+          - result
+        - variable: public
+          value_selector:
+          - kr_staff_public
+          - result
+        outputs:
+          result:
+            type: array[object]
     - id: empty
       type: custom
       width: 244
@@ -402,7 +486,7 @@ workflow:
         variables:
         - - kr_policy
           - result
-        - - kr_staff
+        - - merge_staff
           - result
         - - empty_to_arr
           - arr
@@ -659,6 +743,42 @@ workflow:
         isInLoop: false
         sourceType: if-else
         targetType: knowledge-retrieval
+    - id: route-staff-kr_staff_public
+      source: route
+      sourceHandle: staff
+      target: kr_staff_public
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: if-else
+        targetType: knowledge-retrieval
+    - id: kr_staff-source-merge_staff
+      source: kr_staff
+      sourceHandle: source
+      target: merge_staff
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: knowledge-retrieval
+        targetType: code
+    - id: kr_staff_public-source-merge_staff
+      source: kr_staff_public
+      sourceHandle: source
+      target: merge_staff
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: knowledge-retrieval
+        targetType: code
     - id: route-false-empty
       source: route
       sourceHandle: 'false'
@@ -695,8 +815,8 @@ workflow:
         isInLoop: false
         sourceType: knowledge-retrieval
         targetType: variable-aggregator
-    - id: kr_staff-source-agg
-      source: kr_staff
+    - id: merge_staff-source-agg
+      source: merge_staff
       sourceHandle: source
       target: agg
       targetHandle: target
@@ -705,7 +825,7 @@ workflow:
       data:
         isInIteration: false
         isInLoop: false
-        sourceType: knowledge-retrieval
+        sourceType: code
         targetType: variable-aggregator
     - id: empty_to_arr-source-agg
       source: empty_to_arr

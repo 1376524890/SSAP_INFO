@@ -3,7 +3,7 @@ import unittest
 from datetime import datetime, timedelta
 
 from collector.posts import CAMPUS_TIME
-from recovery.schedule import BACKOFF, MAX_ATTEMPTS, is_due
+from recovery.schedule import BACKOFF, MAX_ATTEMPTS, due_boards, is_due, parse_weekday, scheduled_boards
 
 ZONE = CAMPUS_TIME
 DAY = datetime(2026, 12, 10, 8, 0, tzinfo=ZONE)          # the daily time is 08:00
@@ -36,6 +36,24 @@ class ScheduleTest(unittest.TestCase):
     def test_it_stops_after_too_many_attempts(self):
         spent = {"attempts": MAX_ATTEMPTS, "last_attempt": (DAY - timedelta(hours=5)).isoformat()}
         self.assertFalse(is_due(DAY, "08:00", spent))
+
+
+    def test_week_board_runs_only_on_monday_while_today_runs_daily(self):
+        # 2026-12-14 is Monday; 2026-12-15 is Tuesday; 2026-12-20 is Sunday.
+        monday = datetime(2026, 12, 14, 8, 0, tzinfo=ZONE)
+        tuesday = datetime(2026, 12, 15, 8, 0, tzinfo=ZONE)
+        sunday = datetime(2026, 12, 20, 8, 0, tzinfo=ZONE)
+        self.assertEqual(monday.weekday(), 0)
+        self.assertEqual(scheduled_boards(monday, ("today", "week"), "mon"), ("today", "week"))
+        self.assertEqual(scheduled_boards(tuesday, ("today", "week"), "mon"), ("today",))
+        self.assertEqual(scheduled_boards(sunday, ("today", "week"), "mon"), ("today",))
+        self.assertEqual(due_boards(monday, "08:00", ("today", "week"), {}, "mon"), ("today", "week"))
+        self.assertEqual(due_boards(tuesday, "08:00", ("today", "week"), {}, "mon"), ("today",))
+        self.assertEqual(due_boards(tuesday, "08:00", ("week",), {}, "mon"), ())
+        self.assertEqual(due_boards(monday - timedelta(minutes=1), "08:00", ("today", "week"), {}, "mon"), ())
+        self.assertEqual(scheduled_boards(tuesday, ("today", "week"), ""), ("today", "week"))
+        with self.assertRaises(ValueError):
+            parse_weekday("funday")
 
 
 if __name__ == "__main__":

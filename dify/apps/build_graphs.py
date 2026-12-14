@@ -487,6 +487,25 @@ def main(body: str, status_code: int) -> dict:
 '''
 
 
+STAFF_MERGE_RESULTS = r'''def main(scoped: list, public: list) -> dict:
+    merged = []
+    seen = set()
+    for item in [*(scoped or []), *(public or [])]:
+        if not isinstance(item, dict):
+            continue
+        meta = item.get("metadata") or {}
+        doc_meta = meta.get("doc_metadata") if isinstance(meta.get("doc_metadata"), dict) else {}
+        vid = str(doc_meta.get("ssap_version_id") or meta.get("ssap_version_id") or "")
+        content = str(item.get("content") or "")[:120]
+        key = (vid, content)
+        if key in seen:
+            continue
+        seen.add(key)
+        merged.append(item)
+    merged.sort(key=lambda entry: float((entry.get("metadata") or {}).get("score") or 0.0), reverse=True)
+    return {"result": merged}
+'''
+
 def retrieval_tool_graph(*, title, description, categories, datasets, tool_role, app_label, tool_name):
     """Shared Workflow-Tool graph: Start → resolve context (HTTP) → If-Else → KR → candidates → authorize (HTTP) → End.
 
@@ -567,17 +586,44 @@ def retrieval_tool_graph(*, title, description, categories, datasets, tool_role,
         {"name": "ssap_effective_day", "comparison_operator": "≤", "value": "{{#scope.campus_day#}}"},
         {"name": "ssap_expires_day", "comparison_operator": "≥", "value": "{{#scope.campus_day#}}"},
     ]
+    base_filters = list(filters)
     if tool_role == "teacher":
         filters.extend([
             {"name": "department", "comparison_operator": "is", "value": "{{#scope.department#}}"},
             {"name": "position", "comparison_operator": "is", "value": "{{#scope.position#}}"},
         ])
+    agg_vars = []
+    agg_edges = []
     for i, (nid, title_, keys, case_id) in enumerate(lanes):
         # ``role`` is taken from the platform's answer (never from the model), so the staff
         # library is unreachable unless the platform itself says role=teacher.
         nodes.append(kr_node(nid, 1100, 40 + i * 160, title_, keys, ["start", "query"],
                              metadata_conditions={"logical_operator": "and", "conditions": filters}))
         edges.append(edge("route", nid, handle=case_id, stype="if-else", dtype="knowledge-retrieval"))
+        if tool_role == "teacher" and nid == "kr_staff":
+            # Also retrieve school-wide teacher materials (department="public", position="public"),
+            # such as campus wall detail volumes; platform /authorize enforces insights permission.
+            public_filters = base_filters + [
+                {"name": "department", "comparison_operator": "is", "value": "public"},
+                {"name": "position", "comparison_operator": "is", "value": "public"},
+            ]
+            pub_nid = "kr_staff_public"
+            merge_nid = "merge_staff"
+            nodes.append(kr_node(pub_nid, 1100, 40 + (i + 1) * 160, "检索全校教师资料", keys, ["start", "query"],
+                                 metadata_conditions={"logical_operator": "and", "conditions": public_filters}))
+            edges.append(edge("route", pub_nid, handle=case_id, stype="if-else", dtype="knowledge-retrieval"))
+            nodes.append(node(merge_nid, "code", 1310, 40 + i * 160 + 80, title="合并教师资料候选", height=90,
+                              code_language="python3", code=STAFF_MERGE_RESULTS,
+                              variables=[{"variable": "scoped", "value_selector": [nid, "result"]},
+                                         {"variable": "public", "value_selector": [pub_nid, "result"]}],
+                              outputs={"result": {"type": "array[object]"}}))
+            edges.append(edge(nid, merge_nid, stype="knowledge-retrieval", dtype="code"))
+            edges.append(edge(pub_nid, merge_nid, stype="knowledge-retrieval", dtype="code"))
+            agg_vars.append([merge_nid, "result"])
+            agg_edges.append((merge_nid, "code"))
+        else:
+            agg_vars.append([nid, "result"])
+            agg_edges.append((nid, "knowledge-retrieval"))
     # The Else branch must still terminate: reuse the activity lane's empty result via an empty template lane.
     nodes.append(node("empty", "template-transform", 1100, 700, title="未知类别", height=54, template="[]", variables=[]))
     edges.append(edge("route", "empty", handle="false", stype="if-else", dtype="template-transform"))
@@ -587,10 +633,10 @@ def retrieval_tool_graph(*, title, description, categories, datasets, tool_role,
     edges.append(edge("empty", "empty_to_arr", stype="template-transform", dtype="code"))
     # Exactly one of the lanes ran, so the aggregator only has to forward it.
     nodes.append(node("agg", "variable-aggregator", 1440, 300, title="合并检索", height=200, output_type="array[object]",
-                      variables=[[nid, "result"] for nid, _, _, _ in lanes] + [["empty_to_arr", "arr"]],
+                      variables=agg_vars + [["empty_to_arr", "arr"]],
                       advanced_settings={"group_enabled": False, "groups": []}))
-    for nid, _, _, _ in lanes:
-        edges.append(edge(nid, "agg", stype="knowledge-retrieval", dtype="variable-aggregator"))
+    for src_id, src_type in agg_edges:
+        edges.append(edge(src_id, "agg", stype=src_type, dtype="variable-aggregator"))
     edges.append(edge("empty_to_arr", "agg", stype="code", dtype="variable-aggregator"))
 
     # Candidate selection → platform authorization → tool output.

@@ -36,6 +36,8 @@ class Config:
     verify_cards: int = 0
     verify_pixels: bool = True
     daily_at: str = "08:00"
+    # Day of week for scheduled ``week`` board runs (mon..sun, or empty for every day).
+    weekly_day: str = "mon"
     timezone: str = "Asia/Shanghai"
     # How long one run waits for a person to sign WeChat in before it hands control back. The
     # daemon then keeps tending the desktop and starts the run again, so the wait does not hold
@@ -80,6 +82,7 @@ class Config:
             verify_cards=int(data.get("collect", {}).get("verify_cards", cls.verify_cards)),
             verify_pixels=bool(data.get("collect", {}).get("verify_pixels", cls.verify_pixels)),
             daily_at=data.get("schedule", {}).get("daily_at", cls.daily_at),
+            weekly_day=str(data.get("schedule", {}).get("weekly_day", cls.weekly_day)).strip(),
             timezone=data.get("schedule", {}).get("timezone", cls.timezone),
             login_wait=int(data.get("session", {}).get("login_wait", cls.login_wait)),
             tick=int(data.get("service", {}).get("tick", cls.tick)),
@@ -98,6 +101,11 @@ class Config:
         )
         if config.limit < 1 or config.chunk_size < 1 or config.verify_cards < 0:
             raise ConfigError("limit、chunk_size 须大于 0，verify_cards 不能为负")
+        from recovery.schedule import parse_weekday
+        try:
+            parse_weekday(config.weekly_day)
+        except ValueError as error:
+            raise ConfigError(str(error)) from None
         return config
 
     @property

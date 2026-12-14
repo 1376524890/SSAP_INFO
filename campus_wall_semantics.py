@@ -8,9 +8,10 @@ from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from campus_insights import MIN_EVENTS
-
-MAX_TOPICS = 12
+# Display threshold for campus wall boards (separate from department weekly stats MIN_EVENTS=10)
+# so 150-post snapshots consistently surface 6-8 substantive topics.
+MIN_EVENTS = 6
+MAX_TOPICS = 8
 MAX_POSTS = 8
 MAX_HISTORY_RANKS = 12
 MAX_EVIDENCE_TEXT = 12000

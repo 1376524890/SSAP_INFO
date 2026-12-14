@@ -296,7 +296,7 @@ class WallPipelineTests(unittest.TestCase):
                                     run_id=uuid4(), observed_at=now, limit=150, status="complete",
                                     entries=raw)
         tags = [{"rank": rank, "topic": topic, "summary": "讨论校园公共服务", "keywords": []}
-                for rank, topic in enumerate(["校内问路"] * 8 + ["学生座谈"] * 8 + [visible] * 10, 1)]
+                for rank, topic in enumerate(["校内问路"] * 4 + ["校园失物"] * 4 + ["学生座谈"] * 4 + ["社团招新"] * 4 + [visible] * 10, 1)]
         state = {"tags": tags, "taxonomy": {item["topic"]: item["topic"] for item in tags}}
         with connect() as db:
             wall.receive(db, snapshot)

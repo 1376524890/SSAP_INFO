@@ -21,7 +21,7 @@ import campus_operations
 import campus_store
 import campus_wall_details as details
 import campus_wall_semantics as semantic
-from campus_insights import MIN_EVENTS
+MIN_EVENTS = semantic.MIN_EVENTS
 from identity import connect
 
 BOARDS = {"today": "校友圈今日榜", "week": "校友圈本周榜"}
@@ -607,6 +607,13 @@ def create_latest_details(db):
             WHERE w.details_created_at IS NULL AND w.raw_entries IS NOT NULL
               AND w.info->'facts' ? 'classified_count' AND w.semantic_state ? 'tags'
               AND w.result->>'run_id' IS DISTINCT FROM 'simulated-local'
+              AND NOT EXISTS (
+                  SELECT 1 FROM campus_wall_observations newer
+                  WHERE newer.scope=w.scope AND newer.board=w.board AND newer.status='complete'
+                    AND newer.raw_entries IS NOT NULL AND newer.raw_entries <> '[]'::jsonb
+                    AND newer.result IS NULL AND NOT newer.failed AND newer.index_timed_out_at IS NULL
+                    AND (newer.observed_at, newer.id) > (w.observed_at, w.id)
+              )
             ORDER BY w.id LIMIT 1 FOR UPDATE OF w
         """).fetchone()
     if not row:

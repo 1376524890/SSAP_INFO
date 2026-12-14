@@ -21,8 +21,9 @@ verify_cards = 0
 chunk_size = 50
 
 [schedule]
-# 每天运行的时刻（timezone 所指时区）。
+# 每天运行的时刻（timezone 所指时区）。今日榜每日此时采集，本周榜仅在 weekly_day 当天此时采集。
 daily_at = "08:00"
+weekly_day = "mon"
 timezone = "Asia/Shanghai"
 
 [session]
