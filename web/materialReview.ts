@@ -12,8 +12,11 @@ export interface ReviewRow {
   submitted_at: string
   status: ReviewStatus
   relevance: Relevance
-  // The platform approved it on the Agent's suggestion; nobody reviewed it.
+  // The platform approved it on the Agent's judgement; nobody reviewed it.
   auto_approved?: boolean
+  // What the platform suggests for a pending ticket and why. The automatic decision follows it,
+  // so the queue never shows a suggestion the platform will not act on.
+  suggestion?: {action: 'approve' | 'reject' | 'review'; reason: string | null}
 }
 
 export type MaterialRelation = 'new_material' | 'new_version' | 'duplicate' | 'supersede_pending'

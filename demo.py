@@ -1187,8 +1187,7 @@ def material_catalog(request: Request, user=Depends(teacher)):
             LEFT JOIN campus_data_versions d ON d.catalog_id=v.id
             LEFT JOIN campus_dify_index i ON i.version_id=v.id
                 AND i.dataset_id=(%(targets)s::jsonb->>v.category)::uuid
-            WHERE (s.department='' OR s.department=%(department)s)
-              AND (v.department='' OR v.department=%(department)s)
+            WHERE (v.department='' OR v.department=%(department)s)
               AND v.audience_roles && ARRAY['teacher','student']::text[] AND (v.position='' OR v.position=%(position)s)
               AND (%(insights)s OR (v.wall_observation_id IS NULL AND d.id IS NULL AND NOT EXISTS (
                    SELECT 1 FROM campus_wall_observations w WHERE w.catalog_id=v.id)))

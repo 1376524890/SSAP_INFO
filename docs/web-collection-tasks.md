@@ -37,21 +37,32 @@
 
 ## 自动通过与回滚点
 
-信息整理判定为「值得收录」的采集网页在提单时自动通过，不进入待审核；工单标为「自动通过，未经人工审核」，提交人记为审核人。只有首次收录、整理正常结束、与已入库资料不重名也不高度相似的页面才自动通过。下面的工单仍由人判断，并在「需核对」里写明「自动通过未执行」的原因：
+采集网页的工单在提单时由平台按**一个判定**处理（`campus_material_review.suggestion`），队列显示的也是这个判定，所以标签不会承诺平台不做的事。
 
-- 信息整理没有判定为值得收录（未能判断、与来源无关或未判断）；
-- 修订版本，因为它会替换已审核的现行版本；
-- 与其他资料的正文高度相似，或已有标题相同的资料，可能是其他栏目的同一稿件；
-- 已过有效期、测试资料、整理中断或没有给出摘要。
+| 队列标签 | 依据 | 处理 |
+|---|---|---|
+| 值得收录 · 建议通过 | 信息整理判定值得收录，首次收录，整理正常结束，库里没有重复 | 自动通过 |
+| 建议拒绝 · 与学生和教师的工作都无关 | 信息整理判定 `off_topic` | 自动拒绝 |
+| 建议拒绝 · 资料已过期 | 失效日期早于今天，平台本来就不允许通过 | 自动拒绝 |
+| 建议拒绝 · 与已入库的资料正文几乎相同 / 有标题相同的一份 | 同一篇文章挂在多个栏目 | 自动拒绝 |
+| 请核对 · 新版本会替换已审核的现行版本 | 修订 | 留给人 |
+| 请核对 · 未能判断 / 没有给出判定 / 没有给出摘要 / 运行未完整结束 / 测试资料 | — | 留给人 |
 
-教师手动上传、粘贴或按网址提交的资料不自动通过，仍进入待审核。`SSAP_REVIEW_AUTO_APPROVE=off` 关闭自动通过，所有工单都进入待审核。
+自动通过走审核页的同一条流程，工单标为「自动通过，未经人工审核」，提交人记为审核人。教师手动上传、粘贴或按网址提交的资料不自动处理，标为「请核对 · 教师提交的资料，确认后入库」。`SSAP_REVIEW_AUTO_APPROVE=off` 关闭自动处理。
 
-自动通过的网页没有人读过，所以每次批量导入之前都留一个知识库回滚点（`knowledge_checkpoints`，记录当时知识库里的全部资料版本）：登记采集任务时自动记录一次；对已有的待审队列批量通过时由下面的命令记录。回滚只撤销回滚点没有包含的自动通过：Dify 中的文档移除，资料版本删除，工单回到待审核。此后人工通过、修改或撤回的资料不受影响。
+信息整理中断（超时、达到轮次上限）的页面在提单时**自动重新整理一次**：先移除没有判定的工单，再读一遍，否则工作流会把它当成自己的重复。仍中断的留在队列，可用 `refile` 再试。自动拒绝的工单可用 `reopen` 恢复为待审核——审核页没有撤销拒绝的入口。
+
+**可见范围**：通过审核入库的资料除了**学生信息**一律全校可检索，与它登记在哪个学院的来源下无关；学生信息归登记来源的学院，来源不分学院时归审核人的学院。来源的学院只决定谁能在该来源下登记、采集和审核。平台按资料自己的学院过滤读者，不再看来源的学院。
+
+自动通过的网页没有人读过，所以每次批量导入之前都留一个知识库回滚点（`knowledge_checkpoints`，记录当时知识库里的全部资料版本）：登记采集任务时自动记录一次；对已有的待审队列批量处理时由下面的命令记录。回滚只撤销回滚点没有包含的自动通过：Dify 中的文档移除，资料版本删除，工单回到待审核。此后人工通过、修改或撤回的资料不受影响。
 
 ```sh
-docker compose exec -T app python scripts/auto_approve_reviews.py plan                       # 哪些待审工单会被自动通过
-docker compose exec -T app python scripts/auto_approve_reviews.py apply --account teacher01  # 先记回滚点，再自动通过
+docker compose exec -T app python scripts/auto_approve_reviews.py plan                       # 哪些待审工单会被怎样处理
+docker compose exec -T app python scripts/auto_approve_reviews.py apply --account teacher01  # 有要通过的先记回滚点，再处理
 docker compose exec -T app python scripts/auto_approve_reviews.py reclassify --apply         # 待审的行政运转信息按分类规则归入工作资料
+docker compose exec -T app python scripts/auto_approve_reviews.py refile --apply             # 整理中断的网页重新整理
+docker compose exec -T app python scripts/auto_approve_reviews.py reopen 207 --apply --operator 实际操作人  # 恢复自动拒绝的工单
+docker compose exec -T app python scripts/auto_approve_reviews.py school-wide --apply        # 此前入库的资料改为全校可检索
 docker compose exec -T app python scripts/auto_approve_reviews.py checkpoints                # 回滚点，以及此后的自动通过
 docker compose exec -T app python scripts/auto_approve_reviews.py restore 3                  # 回滚到 3 号回滚点的计划
 docker compose exec -T app python scripts/auto_approve_reviews.py restore 3 --apply --operator 实际操作人

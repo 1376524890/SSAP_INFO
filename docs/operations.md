@@ -29,6 +29,8 @@ docker compose exec -T app python campus_operations.py --operator actual-operato
 |资料入库| `document`、`source`、`version`、`title`、`category`、`keywords`、`publisher`、`audience`、`department`、`audience_roles`、`original_url`、`body`、`effective_on`。可选 `position`、`official_url`、`expires_on`。活动须有带时区的 `activity_at`、`location`，并可填写 `activity_end_at`。工作资料限教师角色。链接使用原始 HTTP 或 HTTPS 地址。|
 |匿名事件导入| `department`、`source` 和 `events`。每条事件提供来源内稳定 UUID `external_id`、`topic`、`day`，可选 `unanswered`。主题为实习证明、就业签约、学院活动、政策与办事或其他议题。仅接受获准匿名来源或按事件口径授权的官方数据。|
 
+可见学院（`department`）只有**学生信息**需要：学生名册、成绩等归学院，其余资料留空即为全校可检索，与它登记在哪个学院的来源下无关。
+
 停用整个来源使用 `disable-source`。恢复之前已审核且仍有效的替代版本时，审核人员复核有效期限和适用范围后以已有版本号重新执行 `publish`。测试仅导入项目公开说明，应用启动时不填入假设的校方制度、活动或统计值。
 
 ## 匿名研判和周报

@@ -46,7 +46,9 @@ VISIBLE_VERSION_SQL = """
         FROM campus_versions v JOIN campus_documents d ON v.document = d.key
         JOIN campus_sources s ON d.source = s.key
         LEFT JOIN campus_attachments a ON a.version_id = v.id
-        WHERE s.active AND (s.department = '' OR s.department = %(department)s)
+        WHERE s.active
+          -- Only the version's own college scopes it: a source's college says who files and
+          -- reviews under that source, not who may read what was filed.
           AND v.state = 'published' AND v.effective_on <= %(today)s
           AND (v.expires_on IS NULL OR v.expires_on >= %(today)s)
           AND ((%(role)s = 'teacher' AND (v.audience_roles && ARRAY['teacher','student']::text[]))
@@ -125,7 +127,6 @@ def replacement_history(db, scope, current_ids):
         JOIN campus_versions replacement ON replacement.id=prior.superseded_by
         WHERE current.id=ANY(%(ids)s) AND current.state='published' AND s.active
           AND current.effective_on<=%(today)s AND (current.expires_on IS NULL OR current.expires_on>=%(today)s)
-          AND (s.department='' OR s.department=%(department)s)
           AND %(role)s=ANY(current.audience_roles) AND %(role)s=ANY(prior.audience_roles)
           AND %(role)s=ANY(replacement.audience_roles)
           AND (current.department='' OR current.department=%(department)s)

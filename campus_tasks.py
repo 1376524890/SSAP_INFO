@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 import campus_crawler as crawler
 import campus_checkpoints
 import campus_intake
+import campus_material_review as review
 import campus_store
 import campus_analysis
 from identity import connect
@@ -133,6 +134,42 @@ def submit_page(db, job, page, url, title, text, issued):
         ON CONFLICT(document) DO UPDATE SET digest=excluded.digest,ticket=excluded.ticket,checked=now()""",
                (document, digest, ticket))
     return '修订' if previous else '新增', ticket
+
+
+def refile(db, ticket_ids):
+    """Read the pages of tickets whose information run was interrupted once more.
+
+    Such a ticket carries no judgement, so nothing can be suggested for it. The interrupted ticket is
+    removed and the page filed again (campus_intake.submit), which gives it what every collected page
+    gets: the Agent's judgement and the platform's decision on it.
+    """
+    outcomes = []
+    for ticket_id in ticket_ids:
+        with db.cursor(row_factory=dict_row) as cur:
+            page = cur.execute(f"""
+                SELECT p.id, p.url, p.title, p.issued, t.material->>'body' AS body, j.account_id, j.source_id, j.origin,
+                       {ACCESS} AS allowed
+                  FROM material_review_tickets t JOIN web_pages p ON p.ticket=t.id
+                  JOIN web_collections j ON j.id=p.job
+                 WHERE t.id=%s AND t.status='pending' AND t.relevance=''
+            """, (ticket_id,)).fetchone()
+        # The page's text as the crawler handed it in: title, link and date, then the body.
+        lines = (page["body"] or "").split("\n", 3) if page else []
+        reason = None
+        if not page:
+            reason = "不是待审核、没有判定的采集网页"
+        elif not page["allowed"]:
+            reason = "采集权限已失效"
+        elif len(lines) != 4 or not lines[1].startswith("原文链接：") or not lines[2].startswith("发文日期："):
+            reason = "无法还原网页正文"
+        if reason:
+            outcomes.append({"id": ticket_id, "ticket": None, "reason": reason})
+            continue
+        review.discard(db, ticket_id)
+        stage, ticket = submit_page(db, page, page["id"], page["url"], lines[0], lines[3], page["issued"])
+        db.execute('UPDATE web_pages SET stage=%s,ticket=%s,checked=now() WHERE id=%s', (stage, ticket, page["id"]))
+        outcomes.append({"id": ticket_id, "ticket": ticket, "stage": stage, "reason": None})
+    return outcomes
 
 
 def process(db, job, page, url, depth):

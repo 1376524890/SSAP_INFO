@@ -4,8 +4,8 @@ The platform stays authoritative for who may submit, what the original text is a
 is; the information Agent decides what the material is — its source, category, department and scope —
 and the teacher can correct any of that in the review ticket. The workflow opens a review ticket and
 a teacher decides it, so a teacher never needs the Studio. The one exception is a page the directory
-collector read: when the Agent judges it worth filing, the platform approves the ticket itself
-(campus_material_review.approve_automatically) and the teacher never sees it in the queue.
+collector read: the platform decides its ticket itself on the Agent's judgement
+(campus_material_review.suggestion), and the teacher never sees it in the queue.
 """
 import asyncio
 import json
@@ -484,37 +484,54 @@ def submit(db, account_id, *, source_id, version, document, origin, upload=None,
         "document_text": body,
         "is_synthetic": False,
     }
+
+    def file():
+        """Run the information workflow once: its ticket, whether this run created it, its run and metrics."""
+        nonlocal timed_out
+        try:
+            return run_workflow(intake)
+        except IntakeRejected as rejection:
+            logger.info("资料提交被信息 Agent 退回，Dify 运行 %s，类别 %s", rejection.run_id, rejection.code)
+            duplicate = rejection.code == "duplicate_material"
+            raise review.intake_error(409 if duplicate else 422, rejection.code, str(rejection),
+                                      "请查看已有版本" if duplicate else "请按提示修改资料") from None
+        except IntakeTimedOut as timeout:
+            timed_out = True
+            run = timeout.run_id or f"timeout:{key}"
+            measured = review.RunMetrics.model_validate(timeout.metrics)
+            source = review.registered_source(db, source_id, {"*"})
+            lookup = review.lookup_versions(db, source_id, document, source, body=body)
+            evidence = comparison(intake, lookup)
+            submission = review.Submission.model_validate(ticket_payload(
+                intake, ticket_decision(evidence, lookup["today"]), {}, run,
+                failure="信息 Agent 运行超时，请核对并补充资料字段",
+            ))
+            receipt = review.submit(db, submission, {"*"})
+            return receipt["ticket_id"], receipt["created"], run, measured
+        except IntakeUnavailable as error:
+            logger.warning("资料提交提单失败：%s", error)
+            raise review.intake_error(503, "service_unreachable", str(error), "请联系管理员") from None
+
     timed_out = False
-    try:
-        ticket_id, created, run_id, metrics = run_workflow(intake)
-    except IntakeRejected as rejection:
-        logger.info("资料提交被信息 Agent 退回，Dify 运行 %s，类别 %s", rejection.run_id, rejection.code)
-        duplicate = rejection.code == "duplicate_material"
-        raise review.intake_error(409 if duplicate else 422, rejection.code, str(rejection),
-                                  "请查看已有版本" if duplicate else "请按提示修改资料") from None
-    except IntakeTimedOut as timeout:
-        timed_out = True
-        run_id = timeout.run_id or f"timeout:{key}"
-        metrics = review.RunMetrics.model_validate(timeout.metrics)
-        source = review.registered_source(db, source_id, {"*"})
-        lookup = review.lookup_versions(db, source_id, document, source, body=body)
-        evidence = comparison(intake, lookup)
-        submission = review.Submission.model_validate(ticket_payload(
-            intake, ticket_decision(evidence, lookup["today"]), {}, run_id,
-            failure="信息 Agent 运行超时，请核对并补充资料字段",
-        ))
-        receipt = review.submit(db, submission, {"*"})
-        ticket_id, created = receipt["ticket_id"], receipt["created"]
-    except IntakeUnavailable as error:
-        logger.warning("资料提交提单失败：%s", error)
-        raise review.intake_error(503, "service_unreachable", str(error), "请联系管理员") from None
-    ticket = review.record_runtime(db, ticket_id, source_id, document, version, run_id, metrics)
-    if not ticket:
-        ticket = db.execute("""
-            SELECT extraction_ok FROM material_review_tickets WHERE id=%s AND source_id=%s AND document=%s AND version=%s
-        """, (ticket_id, source_id, document, version)).fetchone()
-    if not ticket:
-        raise review.intake_error(503, "service_unreachable", "无法核对工单回执", "请联系管理员")
+    for attempt in (1, 2):
+        timed_out = False
+        ticket_id, created, run_id, metrics = file()
+        ticket = review.record_runtime(db, ticket_id, source_id, document, version, run_id, metrics)
+        if not ticket:
+            ticket = db.execute("""
+                SELECT extraction_ok FROM material_review_tickets WHERE id=%s AND source_id=%s AND document=%s AND version=%s
+            """, (ticket_id, source_id, document, version)).fetchone()
+        if not ticket:
+            raise review.intake_error(503, "service_unreachable", "无法核对工单回执", "请联系管理员")
+        # A run that was interrupted leaves a ticket with nothing judged in it. Read the page once
+        # more rather than leave it for a person. The interrupted ticket goes first: the workflow
+        # would meet it again and take the page for a duplicate of itself.
+        if attempt == 1 and created and review.interrupted_ticket(db, ticket_id):
+            logger.info("资料整理中断，重新整理一次：%s", document)
+            review.discard(db, ticket_id)
+            db.commit()
+            continue
+        break
     if timed_out or metrics.timed_out:
         db.commit()
         raise HTTPException(504, {"code": "workflow_timeout", "message": "资料整理运行超时，已保留审核工单",
@@ -522,16 +539,20 @@ def submit(db, account_id, *, source_id, version, document, origin, upload=None,
                                   "ticket_id": ticket_id})
     db.execute("INSERT INTO campus_audit(action, target, operator) VALUES ('material-submit', %s, %s)",
                (f"{document}:{version}", str(account_id)))
-    # A failure in the approval must not lose the ticket or stop the collection: the savepoint
-    # undoes its half, and the ticket waits in the queue like one nobody suggested approving.
-    try:
-        with db.transaction():
-            approved = review.approve_automatically(
-                db, ticket_id, account_id, campus_dify.configuration(), collected=collected) is True
-    except Exception:  # noqa: BLE001 - logged with its trace; the ticket stays pending
-        logger.exception("工单 %s 自动通过时出错，保留待审核", ticket_id)
-        approved = False
+    settled = None
+    if collected:
+        # A failure in the decision must not lose the ticket or stop the collection: the savepoint
+        # undoes its half, and the ticket waits in the queue for a person.
+        try:
+            with db.transaction():
+                settled = review.settle_automatically(db, ticket_id, account_id, campus_dify.configuration())
+        except Exception:  # noqa: BLE001 - logged with its trace; the ticket stays pending
+            logger.exception("工单 %s 自动处理时出错，保留待审核", ticket_id)
+            settled = None
+    outcome = settled[0] if settled else None
     return {"ticket_id": ticket_id, "created": created, "run_id": run_id, "document": document,
-            "version": version, "original_key": key, "characters": len(body), "approved": approved,
-            "code": "auto_approved" if approved else "accepted" if ticket[0] else "extraction_incomplete",
-            "suggestion": "" if approved or ticket[0] else "请打开工单核对并手动补充资料。"}
+            "version": version, "original_key": key, "characters": len(body),
+            "decision": outcome, "reason": settled[1] if settled else None,
+            "approved": outcome == "approved", "rejected": outcome == "rejected",
+            "code": "auto_approved" if outcome == "approved" else "accepted" if ticket[0] else "extraction_incomplete",
+            "suggestion": "" if outcome == "approved" or ticket[0] else "请打开工单核对并手动补充资料。"}

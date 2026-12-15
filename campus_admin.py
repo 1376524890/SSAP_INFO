@@ -590,7 +590,7 @@ def visibility(vid: int, item: Visibility, ctx=admin_context):
     row = db.execute(
         """UPDATE campus_versions v SET department=%s,position=%s,audience_roles=%s,
         audience=%s FROM campus_documents doc JOIN campus_sources s ON s.key=doc.source
-        WHERE v.id=%s AND doc.key=v.document AND (s.department='' OR s.department=%s)
+        WHERE v.id=%s AND doc.key=v.document AND (%s='' OR s.department='' OR s.department=%s)
         AND v.state='published' AND v.wall_observation_id IS NULL
         AND NOT EXISTS (SELECT 1 FROM campus_data_versions WHERE catalog_id=v.id)
         AND NOT EXISTS (SELECT 1 FROM campus_wall_observations WHERE catalog_id=v.id)
@@ -605,6 +605,7 @@ def visibility(vid: int, item: Visibility, ctx=admin_context):
             if item.roles == ["teacher"]
             else "学生",
             vid,
+            item.department,
             item.department,
         ),
     ).fetchone()
@@ -659,8 +660,10 @@ def edit_material_settings(vid: int, item: MaterialSettings, ctx=admin_context):
         """, (vid,)).fetchone()
     if not old:
         raise HTTPException(409, "只可编辑普通已发布资料；历史版本和专用数据保留原规则")
-    if old["source_department"] and old["source_department"] != item.department:
-        raise HTTPException(422, "可见学院必须与已登记来源一致")
+    # A material filed under a college's source may be opened to the whole school or stay with that
+    # college; the source's college does not hand it to another one.
+    if item.department and old["source_department"] and old["source_department"] != item.department:
+        raise HTTPException(422, "可见学院必须与已登记来源一致，留空则为全校")
     if old["category"] in ("工作资料","学生信息","校园热点") and item.roles != ["teacher"]:
         raise HTTPException(422, "该类别只能授权教师")
     after = dict(department=item.department, position=item.position, audience_roles=item.roles,

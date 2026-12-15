@@ -1,6 +1,6 @@
 """Knowledge-base checkpoints: a recorded state of the libraries to return to.
 
-The platform approves some review tickets itself (campus_material_review.approve_automatically), and
+The platform approves some review tickets itself (campus_material_review.settle_automatically), and
 nobody read those pages. So a bulk import of them starts from a checkpoint that lists every version
 the libraries held at that moment. Restoring the checkpoint takes the libraries back to it: exactly
 the automatic approvals the checkpoint did not contain are undone — their documents leave Dify,
