@@ -9,7 +9,7 @@ import secrets
 import psycopg
 from fastapi import Depends, HTTPException, Request, Response
 
-HOME = {"student": "/", "teacher": "/staff/"}
+HOME = {"student": "/", "teacher": "/staff/", "admin": "/admin/"}
 COOKIE = "ssap_session"
 HOURS = 8
 
@@ -40,9 +40,16 @@ def initialize(db):
         account_id bigint NOT NULL REFERENCES accounts(id), role text NOT NULL CHECK(role IN ('student','teacher')),
         department text NOT NULL DEFAULT '', position text NOT NULL DEFAULT '', insights boolean NOT NULL DEFAULT false,
         PRIMARY KEY(account_id, role), CHECK(role='teacher' OR (position='' AND NOT insights)))""")
+    db.execute("""ALTER TABLE accounts ADD COLUMN IF NOT EXISTS must_change boolean NOT NULL DEFAULT false;
+        ALTER TABLE accounts ADD COLUMN IF NOT EXISTS name text NOT NULL DEFAULT '';
+        ALTER TABLE accounts ADD COLUMN IF NOT EXISTS info jsonb NOT NULL DEFAULT '{}';
+        ALTER TABLE accounts ADD COLUMN IF NOT EXISTS created_at timestamptz;
+        ALTER TABLE accounts ALTER COLUMN created_at SET DEFAULT now();
+        ALTER TABLE accounts DROP CONSTRAINT IF EXISTS accounts_role_check;
+        ALTER TABLE accounts ADD CONSTRAINT accounts_role_check CHECK(role IN ('student','teacher','admin'))""")
     if os.getenv("DEMO_ACCOUNTS_ENABLED", "true").lower() != "true":
         return
-    for role in HOME:
+    for role in ("student", "teacher"):
         login = role + "01"
         if not db.execute("SELECT 1 FROM accounts WHERE login=%s", (login,)).fetchone():
             password = os.environ[role.upper() + "_DEMO_PASSWORD"]
@@ -69,15 +76,19 @@ def issue_session(db, account_id, request, response, role=None):
     response.set_cookie(COOKIE, token, max_age=HOURS*3600, httponly=True, samesite="strict",
                         secure=os.getenv("COOKIE_SECURE") == "true")
 
-def session_user(db, request, *, lock=False):
+def session_user(db, request, *, lock=False, restricted=False):
     if COOKIE not in request.cookies:
         return None
-    row = db.execute("""SELECT a.id,a.login,COALESCE(s.active_role,a.role) AS role
+    row = db.execute("""SELECT a.id,a.login,COALESCE(s.active_role,a.role) AS role,a.must_change
                           FROM sessions s JOIN accounts a ON a.id=s.account_id
                          WHERE s.digest=%s AND s.expires>now() AND a.active
                            AND (s.active_role IS NULL OR s.active_role=a.role OR EXISTS (
                                SELECT 1 FROM identity_spaces m WHERE m.account_id=a.id AND m.role=s.active_role))"""
                      + (" FOR SHARE OF a,s" if lock else ""), (session_digest(request),)).fetchone()
+    if row and row[3]:
+        if not restricted:
+            return None
+        return {"account_id": row[0], "login": row[1], "role": row[2], "home": "/password", "must_change": True}
     if row:
         return {"account_id": row[0], "login": row[1], "role": row[2], "home": HOME[row[2]]}
     return None
@@ -87,7 +98,7 @@ def current(request: Request):
     if COOKIE not in request.cookies:
         return None
     with connect() as db:
-        return session_user(db, request)
+        return session_user(db, request, restricted=request.url.path in ("/password", "/api/password", "/api/me", "/login"))
 
 
 def roles(db, user):
@@ -113,11 +124,11 @@ def manage():
         command = commands.add_parser(action)
         command.add_argument("login")
         if action in ("create", "role"):
-            command.add_argument("role", choices=HOME)
+            command.add_argument("role", choices=("student","teacher"))
     for action in ("grant-space", "revoke-space"):
         command = commands.add_parser(action)
         command.add_argument("login")
-        command.add_argument("role", choices=HOME)
+        command.add_argument("role", choices=("student","teacher"))
         command.add_argument("--operator", default=getpass.getuser())
         if action == "grant-space":
             command.add_argument("department")
@@ -129,15 +140,16 @@ def manage():
             for row in db.execute("SELECT login,role,active FROM accounts ORDER BY login"):
                 print(*row)
             return
-        if args.action in ("password", "create"):
+        if args.action == "create":
+            salt, digest = credential(args.login)
+            db.execute("INSERT INTO accounts(login,role,salt,digest,must_change) VALUES(%s,%s,%s,%s,true)",
+                       (args.login, args.role, salt, digest))
+            return
+        if args.action == "password":
             password = getpass.getpass("新密码（至少 12 个字符）：")
             if not 12 <= len(password) <= 256:
                 parser.error("密码长度须在 12 至 256 个字符之间")
             salt, digest = credential(password)
-        if args.action == "create":
-            db.execute("INSERT INTO accounts(login,role,salt,digest) VALUES(%s,%s,%s,%s)",
-                       (args.login, args.role, salt, digest))
-            return
         row = db.execute("SELECT id,role FROM accounts WHERE login=%s FOR UPDATE", (args.login,)).fetchone()
         if not row:
             parser.error("账号不存在")
@@ -162,7 +174,7 @@ def manage():
                 db.execute("DELETE FROM identity_spaces WHERE account_id=%s", (row[0],))
                 db.execute("UPDATE campus_access SET position='', insights=false WHERE account_id=%s", (row[0],))
         elif args.action == "password":
-            db.execute("UPDATE accounts SET salt=%s,digest=%s WHERE id=%s", (salt, digest, row[0]))
+            db.execute("UPDATE accounts SET salt=%s,digest=%s,must_change=true WHERE id=%s", (salt, digest, row[0]))
         else:
             db.execute("UPDATE accounts SET active=%s WHERE id=%s", (args.action == "enable", row[0]))
         db.execute("DELETE FROM sessions WHERE account_id=%s", (row[0],))

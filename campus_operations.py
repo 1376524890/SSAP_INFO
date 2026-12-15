@@ -35,7 +35,7 @@ class Material(BaseModel):
     source: str
     version: str = Field(min_length=1, max_length=60)
     title: str = Field(min_length=1, max_length=180)
-    category: Literal["政策", "办事指引", "活动", "就业实习", "工作资料", "官方入口", "新闻", "学工数据", "学生信息", "校园热点"]
+    category: Literal["政策", "办事指引", "活动", "就业实习", "工作资料", "官方入口", "新闻", "学工数据", "通用知识", "学生信息", "校园热点"]
     keywords: list[str] = Field(min_length=1, max_length=20)
     publisher: str = Field(min_length=1)
     audience: str = Field(min_length=1)

@@ -349,7 +349,7 @@ class GraphCodeNodeTest(unittest.TestCase):
         # One retrieval node over both student libraries: a Variable Aggregator
         # forwards only the first branch that has a value (seen live, 2026-12-08: three results lost).
         retrieval = next(n for n in graph["nodes"] if n["id"] == "kr_student")["data"]
-        self.assertEqual([self.bg.DATASETS[key] for key in ("affairs", "news")], retrieval["dataset_ids"])
+        self.assertEqual([self.bg.DATASETS[key] for key in ("affairs", "news", "general")], retrieval["dataset_ids"])
         self.assertEqual([e["source"] for e in graph["edges"] if e["target"] == "agg"], ["kr_student", "empty_to_arr"])
         # Candidates are authorized by the platform after retrieval; nothing enumerates versions up front.
         self.assertEqual([n["id"] for n in graph["nodes"] if n["data"]["type"] == "http-request"], ["resolve", "authorize"])
@@ -360,7 +360,7 @@ class GraphCodeNodeTest(unittest.TestCase):
         staff = self.bg.staff_retrieval_graph()
         self.assertEqual(sorted((e["sourceHandle"], e["target"]) for e in staff["edges"]
                                 if e["source"] == "route" and e["sourceHandle"] != "false"),
-                         sorted((key, "kr_" + key + suffix) for key in ("policy", "staff", "affairs", "records", "campus")
+                         sorted((key, "kr_" + key + suffix) for key in ("policy", "staff", "affairs", "general", "records", "campus")
                                 for suffix in ("", "_public")))
         scope = {}
         from dify.apps import build_graphs as _bg

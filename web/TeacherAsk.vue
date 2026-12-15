@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onDeactivated, onActivated, ref} from 'vue'
+import { nextTick, onDeactivated, onActivated, ref} from 'vue'
 import {api, type AnalysisQuery, type Answer, type Profile} from './api'
 import {isAtLatest, showLatest} from './conversation-scroll'
 import Icon from './Icon.vue'
@@ -37,6 +37,12 @@ onDeactivated(() => document.removeEventListener('pointerdown', dismissScope))
 const turns = ref<Turn[]>([])
 const conversation = ref('')
 const analysis = ref<AnalysisQuery>()
+const mappingOpen = ref(false)
+async function mapAttachment(file:{id:string;filename:string}) {
+  mappingOpen.value = true
+  await nextTick()
+  analysisPanel.value?.useAttachment(file)
+}
 const analysisPanel = ref<InstanceType<typeof AnalysisOptions>>()
 const historyPanel = ref<InstanceType<typeof ConversationHistory>>()
 const pending = ref('')
@@ -146,11 +152,11 @@ function answerTitle(answer: Answer) { return (answer.status && outcomeTitles[an
 
     <form class="teacher-composer" @submit.prevent="send">
       <div class="composer-tools">
-        <AnalysisOptions @imported="files?.refresh()" v-if="profile.insights" ref="analysisPanel" v-model="analysis" />
+        <AnalysisOptions v-if="mappingOpen && profile.insights" @imported="mappingOpen = false; analysis = undefined; files?.refresh()" ref="analysisPanel" v-model="analysis" />
         <p v-if="submitError" class="composer-error" role="alert">{{ submitError }} 可保留问题后重试。</p>
         <div v-if="useDocument" class="document-context">已带入工作资料 <button type="button" :disabled="Boolean(pending)" @click="useDocument = false">移除</button></div>
         <ChatFiles ref="files" v-model="conversation" teacher :disabled="Boolean(pending)"
-          @table="analysisPanel?.useAttachment($event)" />
+          @table="mapAttachment" />
       </div>
       <div class="teacher-input-row chat-composer">
         <button type="button" class="attach" aria-label="添加附件" :disabled="Boolean(pending)" @click="files?.open()">+</button>

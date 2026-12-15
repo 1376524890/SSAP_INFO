@@ -27,7 +27,7 @@ CREATE TABLE IF NOT EXISTS campus_versions (
     document text NOT NULL REFERENCES campus_documents(key),
     version text NOT NULL,
     title text NOT NULL,
-    category text NOT NULL CHECK (category IN ('政策','办事指引','活动','就业实习','工作资料','官方入口','学工数据','新闻','学生信息','校园热点')),
+    category text NOT NULL CHECK (category IN ('政策','办事指引','活动','就业实习','工作资料','官方入口','学工数据','通用知识','新闻','学生信息','校园热点')),
     keywords text[] NOT NULL,
     publisher text NOT NULL,
     audience text NOT NULL,
@@ -55,11 +55,11 @@ BEGIN
         SELECT 1 FROM pg_constraint
         WHERE conrelid = 'campus_versions'::regclass
           AND conname = 'campus_versions_category_check'
-          AND strpos(pg_get_constraintdef(oid), '校园热点') > 0
+          AND strpos(pg_get_constraintdef(oid), '通用知识') > 0
     ) THEN
         ALTER TABLE campus_versions DROP CONSTRAINT IF EXISTS campus_versions_category_check;
         ALTER TABLE campus_versions ADD CONSTRAINT campus_versions_category_check
-            CHECK (category IN ('政策','办事指引','活动','就业实习','工作资料','官方入口','学工数据','新闻','学生信息','校园热点'));
+            CHECK (category IN ('政策','办事指引','活动','就业实习','工作资料','官方入口','学工数据','通用知识','新闻','学生信息','校园热点'));
     END IF;
 END $$;
 CREATE UNIQUE INDEX IF NOT EXISTS campus_one_published_version ON campus_versions(document)
@@ -68,6 +68,7 @@ WHERE state = 'published';
 -- Retrieval-enrichment text written by the information Agent and approved by a human
 -- reviewer. Empty on legacy rows; it participates in Hybrid Search, the body stays the
 -- source of truth. Add idempotently so an existing database migrates on next start.
+ALTER TABLE campus_versions ADD COLUMN IF NOT EXISTS admin_tags text[] NOT NULL DEFAULT '{}';
 ALTER TABLE campus_versions ADD COLUMN IF NOT EXISTS search_summary text NOT NULL DEFAULT '';
 ALTER TABLE campus_versions ADD COLUMN IF NOT EXISTS aliases text[] NOT NULL DEFAULT '{}';
 ALTER TABLE campus_versions ADD COLUMN IF NOT EXISTS entities jsonb NOT NULL DEFAULT '[]'::jsonb;
@@ -262,6 +263,17 @@ ALTER TABLE material_review_tickets ADD COLUMN IF NOT EXISTS version_evidence js
 ALTER TABLE material_review_tickets ADD COLUMN IF NOT EXISTS reviewer_relation jsonb;
 ALTER TABLE material_review_tickets ADD COLUMN IF NOT EXISTS runtime_metrics jsonb NOT NULL DEFAULT '{}'::jsonb;
 ALTER TABLE material_review_tickets ADD COLUMN IF NOT EXISTS publication_mode text NOT NULL DEFAULT 'immediate';
+-- Whether the page is what the source publishes for its readers (core), describes itself
+-- (related) or does not belong (off_topic); '' when the Agent was not asked or could not tell.
+ALTER TABLE material_review_tickets ADD COLUMN IF NOT EXISTS relevance text NOT NULL DEFAULT '';
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'material_review_tickets'::regclass
+                   AND conname = 'material_review_tickets_relevance_check') THEN
+        ALTER TABLE material_review_tickets ADD CONSTRAINT material_review_tickets_relevance_check
+            CHECK (relevance IN ('', 'core', 'related', 'off_topic'));
+    END IF;
+END $$;
 ALTER TABLE material_review_tickets ADD COLUMN IF NOT EXISTS extraction_ok boolean NOT NULL DEFAULT true;
 ALTER TABLE campus_versions ADD COLUMN IF NOT EXISTS superseded_on date;
 ALTER TABLE campus_versions ADD COLUMN IF NOT EXISTS superseded_by bigint REFERENCES campus_versions(id);
@@ -528,3 +540,29 @@ CREATE TABLE IF NOT EXISTS web_collection_history (
     pages jsonb NOT NULL,
     PRIMARY KEY(job,started)
 );
+
+
+CREATE TABLE IF NOT EXISTS admin_ai (
+    provider text PRIMARY KEY, model text NOT NULL, secret bytea NOT NULL,
+    input_rate numeric NOT NULL CHECK (input_rate>=0), output_rate numeric NOT NULL CHECK(output_rate>=0),
+    checked_at timestamptz, connected boolean
+);
+CREATE TABLE IF NOT EXISTS ai_usage (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, recorded_at timestamptz NOT NULL DEFAULT now(),
+    provider text NOT NULL, model text NOT NULL, prompt bigint, completion bigint, cost numeric, currency text
+);
+CREATE OR REPLACE FUNCTION ssap_next_daily(at_time time) RETURNS timestamptz
+LANGUAGE sql STABLE AS $$
+    SELECT (local_now::date + at_time + CASE WHEN local_now::time >= at_time
+        THEN interval '1 day' ELSE interval '0 day' END) AT TIME ZONE 'Asia/Shanghai'
+    FROM (SELECT now() AT TIME ZONE 'Asia/Shanghai' AS local_now) x
+$$;
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid='web_collections'::regclass
+                   AND attname='daily_time' AND NOT attisdropped) THEN
+        ALTER TABLE web_collections ADD COLUMN daily_time time NOT NULL DEFAULT '08:00';
+        UPDATE web_collections SET next_run=ssap_next_daily(daily_time)
+        WHERE daily AND state IN ('done','partial','failed') AND next_run>now();
+    END IF;
+END $$;

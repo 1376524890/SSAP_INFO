@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import FilePicker from './FilePicker.vue'
+import UploadConfirm from './UploadConfirm.vue'
 import Icon from './Icon.vue'
 import { api, ApiError } from './api'
 
@@ -21,6 +23,8 @@ const document = ref('')
 const file = ref<File>()
 const pasted = ref('')
 const url = ref('')
+const management = location.pathname === '/admin/'
+const reviewUrl = management ? '/admin/?view=review&ticket=' : '/staff/materials?view=review&ticket='
 const recursive = ref(false)
 const directory = computed(() => mode.value === 'url' && recursive.value)
 const daily = ref(false)
@@ -124,6 +128,26 @@ async function registerSource() {
   }
 }
 
+const materialConfirm = ref<InstanceType<typeof UploadConfirm>>()
+const confirmationRows = computed(() => {
+  const rows = [{label:'提交方式',value:directory.value ? '目录采集' : modes.find(m => m.id===mode.value)?.title || ''},
+    {label:'资料来源',value:sources.value.find(s => s.source_id===sourceId.value)?.name || '自动整理来源'}]
+  if (mode.value === 'file' && file.value) rows.push({label:'资料文件',value:file.value.name + '（' + size(file.value.size) + '）'})
+  else if (mode.value === 'text') rows.push({label:'正文',value:pasted.value.trim().slice(0,140) + (pasted.value.trim().length>140 ? '…' : '')})
+  else if (mode.value === 'url') rows.push({label:'网址',value:url.value.trim()})
+  if (directory.value) rows.push({label:'采集范围',value:'深度 '+depth.value+' · 最多 '+limit.value+' 页 · '+(daily.value ? '每日采集':'单次采集')})
+  else {
+    rows.push({label:'版本',value:version.value.trim()})
+    if (document.value.trim()) rows.push({label:'资料编号',value:document.value.trim()})
+  }
+  return rows
+})
+function prepareSubmit() {
+  if (!ready.value) return
+  if (management) materialConfirm.value?.show()
+  else void submit()
+}
+
 async function submit() {
   if (!ready.value) return
   busy.value = true
@@ -132,12 +156,12 @@ async function submit() {
   interruptedTicket.value = ''
   try {
     if (directory.value) {
-      const task = await api<{id:number}>('/api/staff/tasks', {
+      const task = await api<{id:number}>('/api/admin/tasks', {
         method: 'POST', headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({root:url.value.trim(), source_id:sourceId.value, depth:depth.value,
           page_limit:limit.value, daily:daily.value})
       })
-      window.location.assign('/staff/tasks?selected=' + task.id)
+      window.location.assign('/admin/?view=tasks&selected=' + task.id)
       return
     }
     const body = new FormData()
@@ -171,7 +195,7 @@ onBeforeUnmount(() => controller.abort())
     <p class="submit-lede">提交资料后，平台会整理资料来源、类别、发布单位和适用范围，并生成审核工单。你可以在审核页面检查和修改整理结果。</p>
     <p v-if="!intakeConfigured" class="submit-note" role="status">资料整理服务暂不可用，请联系管理员。</p>
 
-    <form class="submit-form" @submit.prevent="submit">
+    <form class="submit-form" @submit.prevent="prepareSubmit">
       <fieldset class="submit-modes">
         <legend>提交方式</legend>
         <div class="submit-mode-tabs">
@@ -181,14 +205,14 @@ onBeforeUnmount(() => controller.abort())
         <p class="submit-hint">{{ modes.find(item => item.id === mode)?.hint }}</p>
 
         <label v-if="mode === 'file'" class="submit-file">资料文件
-          <input type="file" :accept="accept" required :disabled="busy" @change="pick">
+          <FilePicker label="选择资料文件" :name="file?.name" :accept="accept" :disabled="busy" @change="pick" />
         </label>
         <label v-else-if="mode === 'text'">资料正文
           <textarea v-model="pasted" rows="12" required :disabled="busy"
                     placeholder="粘贴资料正文，建议保留标题、发布单位、适用对象、生效日期与版本"></textarea>
         </label>
         <template v-else>
-          <div class="submit-mode-tabs">
+          <div v-if="management" class="submit-mode-tabs">
             <button type="button" :aria-pressed="!recursive" @click="recursive=false">单个网页</button>
             <button type="button" :aria-pressed="recursive" @click="recursive=true">目录采集</button>
           </div>
@@ -199,7 +223,7 @@ onBeforeUnmount(() => controller.abort())
             <p class="submit-hint">填写以 / 结尾的公开栏目地址。仅访问目录内的 HTML 网页，按正文变化生成审核工单。根目录计入网页数量。</p>
             <label>链接深度<input v-model.number="depth" type="number" min="1" max="6" required></label>
             <label>每次最多采集网页数<input v-model.number="limit" type="number" min="1" max="500" required></label>
-            <label>执行频率<select v-model="daily"><option :value="false">仅本次</option><option :value="true">每次结束后间隔 24 小时</option></select></label>
+            <label>执行频率<select v-model="daily"><option :value="false">仅本次</option><option :value="true">每日 08:00（北京时间，可在任务管理修改）</option></select></label>
           </template>
         </template>
         <p v-if="mode === 'file' && file" class="submit-hint">已选择 {{ file.name }}（{{ size(file.size) }}）</p>
@@ -262,12 +286,15 @@ onBeforeUnmount(() => controller.abort())
     </form>
 
     <p v-if="error" class="review-message" role="alert">{{ error }}
-      <a v-if="interruptedTicket" :href="'/staff/materials?view=review&ticket=' + encodeURIComponent(interruptedTicket)">打开审核工单</a>
+      <a v-if="interruptedTicket" :href="reviewUrl + encodeURIComponent(interruptedTicket)">打开审核工单</a>
     </p>
+    <UploadConfirm v-if="management" ref="materialConfirm"
+      :title="directory ? '确认创建采集任务' : '确认提交资料'"
+      :submit-label="directory ? '确认创建' : '确认提交'" :rows="confirmationRows" @confirm="submit" />
     <dialog ref="failure" class="submit-failure" aria-labelledby="submit-failure-title">
       <h2 id="submit-failure-title">操作未成功</h2>
       <p>{{ error }}</p>
-      <a v-if="interruptedTicket" :href="'/staff/materials?view=review&ticket=' + encodeURIComponent(interruptedTicket)">打开审核工单</a>
+      <a v-if="interruptedTicket" :href="reviewUrl + encodeURIComponent(interruptedTicket)">打开审核工单</a>
       <form method="dialog"><button class="button">知道了</button></form>
     </dialog>
     <div v-if="receipt" class="submit-receipt" role="status">
@@ -275,7 +302,7 @@ onBeforeUnmount(() => controller.abort())
       <div>
         <p><strong>{{ receipt.created ? '已提交审核工单' : '该资料版本已有工单' }}</strong> 编号 {{ receipt.ticket_id }}</p>
         <p>资料 {{ receipt.document }} · {{ receipt.version }} · 正文 {{ receipt.characters }} 字</p>
-        <p><a :href="'/staff/materials?view=review&ticket=' + encodeURIComponent(receipt.ticket_id)">打开审核工单</a>
+        <p><a :href="reviewUrl + encodeURIComponent(receipt.ticket_id)">打开审核工单</a>
           {{ receipt.suggestion || '核对资料内容后决定是否入库。' }}</p>
       </div>
     </div>

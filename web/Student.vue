@@ -41,6 +41,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', dismissAccount
             <p id="student-statistics-help">仅记录主题及是否有答复。默认关闭，仅在本次打开的页面生效。</p>
           </div>
           <button v-if="profile.available_roles?.includes('teacher')" type="button" class="link-button" @click="$emit('switchSpace', 'teacher')">切换为教师</button>
+          <a class="link-button" href="/profile">个人信息</a>
           <button type="button" class="link-button" @click="$emit('logout')">退出登录</button>
         </section>
       </details>

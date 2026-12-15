@@ -90,6 +90,7 @@ workflow:
           - policy
           - service
           - career
+          - general
           description: 知识类别（学生端仅作提示，教师端指定知识库）
         - variable: request_context_id
           label: request_context_id
@@ -238,6 +239,7 @@ workflow:
         dataset_ids:
         - dataset:affairs
         - dataset:news
+        - dataset:general
         retrieval_mode: multiple
         multiple_retrieval_config:
           top_k: 8

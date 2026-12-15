@@ -192,6 +192,22 @@ def parse(filename, content, kind, mapping, sheet, department=None):
         return title, read_rows(rows, kind, mapping, department)
 
 
+def preview_rows(kind, parsed):
+    """Show at most five normalized rows without disclosing stored identifier digests."""
+    from itertools import islice
+    sample = []
+    for entry in islice(parsed.values(), 5):
+        if kind == "activities":
+            sample.append({"activity_id": "已校验", "category": entry})
+        elif kind == "roster":
+            sample.append({"student_id": "已校验（脱敏）", **entry})
+        elif kind == "scholarships":
+            sample.append({k: "已校验（脱敏）" if k == "student_id" else v for k,v in entry.items()})
+        else:
+            sample.append({"activity_id": "已校验", "student_id": "已校验（脱敏）"})
+    return sample
+
+
 def link_catalog(db, scope, kind, month, version_id):
     department = scope["department"]
     source_key = "table-" + sha256(department.encode()).hexdigest()[:40]

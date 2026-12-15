@@ -5,13 +5,16 @@ import { dateTime } from './api'
 import { decideReview, getReview, listReviews, ReviewError, type ReviewDecision, type ReviewRow, type ReviewStatus, type ReviewTicket, type ReviewUpdate, type MaterialRelation } from './materialReview'
 
 const label: Record<ReviewStatus, string> = {pending: '待审核', approved: '已同意', needs_edit: '已退回', rejected: '已拒绝'}
+// The platform files a page that names no publishing or effective date under this date: in
+// effect for as long as it is published. See campus_version_payload.LONG_EFFECTIVE.
+const LONG_EFFECTIVE = '0001-01-01'
 const publication = {not_published: '未发布', indexing: '正在更新搜索内容', published: '已发布，可搜索', index_failed: '搜索内容更新失败', scheduled: '已安排定时生效'}
 const relationNames: Record<MaterialRelation, string> = {
   new_material: '首次收录', new_version: '新版本', duplicate: '重复投递', supersede_pending: '新版本，待生效或已有待审版本',
 }
 const confidenceNames = {high: '高', medium: '中', low: '低'}
 const paragraphNames = {unchanged: '不变', added: '新增', removed: '删除', modified: '修改'}
-const categories = ['政策', '办事指引', '活动', '就业实习', '工作资料', '官方入口', '新闻', '学工数据', '学生信息']
+const categories = ['政策', '办事指引', '活动', '就业实习', '工作资料', '官方入口', '新闻', '学工数据', '通用知识', '学生信息']
 const choices = [{id: 'student', text: '学生'}, {id: 'teacher', text: '教师'}, {id: 'all', text: '在校师生'}] as const
 const relations = ['new_material', 'new_version', 'supersede_pending'] as const
 const actions: {id: ReviewDecision; title: string}[] = [
@@ -47,6 +50,8 @@ const reviewTitle = ref('')
 const searchSummary = ref('')
 const keywords = ref('')
 const effective = computed(() => effectiveOn.value || ticket.value?.effective_on || '')
+const longLived = computed(() => effective.value === LONG_EFFECTIVE)
+const relevanceNames = {core: '值得收录 · 建议通过', related: '未能判断 · 请核对', off_topic: '与来源无关 · 建议拒绝', '': '未判断'}
 const isFuture = computed(() => effective.value > new Date().toLocaleDateString('sv-SE', {timeZone: 'Asia/Shanghai'}))
 const currentVersion = computed(() => correctedDocument.value.trim() && correctedDocument.value.trim() !== ticket.value?.document
   ? undefined : ticket.value?.current_version)
@@ -125,7 +130,7 @@ async function open(id: string) {
     if (!controller.signal.aborted) {
       ticket.value = data
       if (data.extraction_ok === false) {
-        effectiveOn.value = data.effective_on || ''
+        effectiveOn.value = data.effective_on === LONG_EFFECTIVE ? '' : data.effective_on || ''
         category.value = data.category
         audience.value = choices.find(option => option.text === data.audience)?.id
         locationText.value = data.location || ''
@@ -163,7 +168,8 @@ async function submit() {
     }
     if (current.extraction_ok === false) {
       update.confirm_incomplete = confirmed.value
-      update.effective_on = effectiveOn.value
+      // Left blank, the platform keeps the ticket's own date: a page without one is long-lived.
+      if (effectiveOn.value) update.effective_on = effectiveOn.value
       update.category = category.value
       update.audience = audience.value
       update.title = reviewTitle.value.trim()
@@ -222,7 +228,9 @@ onBeforeUnmount(() => { queueRequest?.abort(); detailRequest?.abort(); writeRequ
       <ul v-if="rows.length" class="review-list">
         <li v-for="row in rows" :key="row.id">
           <button type="button" :disabled="busy" :aria-pressed="selectedId === row.id" @click="open(row.id)">
-            <strong>{{ row.title }}</strong><span>{{ row.category }} · {{ row.source_name }}</span>
+            <strong>{{ row.title }}</strong>
+            <span v-if="row.status === 'pending' && row.relevance" class="review-relevance" :class="row.relevance">{{ relevanceNames[row.relevance] }}</span>
+            <span>{{ row.category }} · {{ row.source_name }}</span>
             <span>{{ formatDate(row.submitted_at) }} · {{ label[row.status] }}</span>
           </button>
         </li>
@@ -238,7 +246,7 @@ onBeforeUnmount(() => { queueRequest?.abort(); detailRequest?.abort(); writeRequ
         <dl class="ticket-meta">
           <dt>资料来源</dt><dd>{{ ticket.source_name }} <a v-if="sourceLink" :href="sourceLink" target="_blank" rel="noopener noreferrer">打开原文 ↗</a></dd>
           <dt>适用对象</dt><dd>{{ ticket.audience || '待确认' }}</dd>
-          <dt>有效期</dt><dd>{{ ticket.effective_on || '待确认' }}{{ ticket.expires_on ? ' 至 ' + ticket.expires_on : '' }}</dd>
+          <dt>有效期</dt><dd>{{ longLived ? '长期有效（正文未标明发布或生效日期）' : ticket.effective_on || '待确认' }}{{ ticket.expires_on ? ' 至 ' + ticket.expires_on : '' }}</dd>
           <dt>资料编号及版本</dt><dd>{{ ticket.document }} · {{ ticket.version }}</dd>
           <dt>比对版本</dt><dd>{{ ticket.version_note || '暂无说明' }}</dd>
           <template v-if="ticket.version_evidence?.relation">
@@ -308,7 +316,9 @@ onBeforeUnmount(() => { queueRequest?.abort(); detailRequest?.abort(); writeRequ
               </div>
               <div v-if="ticket.extraction_ok === false" class="review-fields">
                 <label>资料标题 <input v-model="reviewTitle" maxlength="180" required></label>
-                <label>生效日期 <input v-model="effectiveOn" type="date" required></label>
+                <label>生效日期 <span class="muted">{{ longLived && !effectiveOn ? '正文未标明日期，留空即按长期有效收录' : '' }}</span>
+                  <input v-model="effectiveOn" type="date">
+                </label>
                 <label>资料类别 <select v-model="category" required><option v-for="item in categories" :key="item">{{ item }}</option></select></label>
                 <label>适用对象 <select v-model="audience" :disabled="teacherOnly" required><option v-for="item in choices" :key="item.id" :value="item.id">{{ item.text }}</option></select></label>
                 <template v-if="category === '活动'">
@@ -367,7 +377,10 @@ onBeforeUnmount(() => { queueRequest?.abort(); detailRequest?.abort(); writeRequ
 .review-list button { width:100%; text-align:left; display:grid; gap:4px; padding:10px; color:var(--blue); background:var(--surface); border:1px solid transparent; border-radius:7px; overflow-wrap:anywhere; }
 .review-list button[aria-pressed="true"] { background:var(--surface); border-color:var(--muted); }
 .review-list span,.review-note span { font-size:.75rem; color:var(--muted); }
-.review-badge { flex:none; border-radius:5px; padding:4px 8px; background:var(--surface); color:var(--blue); font-size:.76rem; }
+.review-relevance { justify-self:start; border-radius:5px; padding:2px 7px; background:var(--surface); color:var(--blue); }
+.review-relevance.core { background:var(--insight); }
+.review-relevance.off_topic { color:var(--muted); text-decoration:line-through; }
+.review-relevance.related { color:#694313; }.review-badge { flex:none; border-radius:5px; padding:4px 8px; background:var(--surface); color:var(--blue); font-size:.76rem; }
 .ticket-meta { display:grid; grid-template-columns:auto 1fr; gap:7px 14px; background:#f3f7fc; padding:11px; margin-block:10px; border-radius:7px; font-size:.86rem; }
 .ticket-meta dt { color:var(--muted); }.ticket-meta dd { margin:0; }
 .review-evidence,.review-source { padding:10px 0; border-bottom:1px solid var(--surface); font-size:.88rem; line-height:1.65; }

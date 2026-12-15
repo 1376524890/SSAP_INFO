@@ -88,10 +88,10 @@ class ManagedDatasetsTest(unittest.TestCase):
         groups = spec["datasets"]
         self.assertEqual(set(groups), set(build_graphs.DATASETS))
         self.assertEqual({group["name"] for group in groups.values()},
-                         {"学工数据", "新闻政策", "学生信息", "校园热点", "教师工作"})
+                         {"学工数据", "新闻政策", "通用知识", "学生信息", "校园热点", "教师工作"})
         self.assertCountEqual([c for group in groups.values() for c in group["categories"]], campus_dify.INDEXABLE)
         for role, graph, keys in [
-            ("student", build_graphs.student_retrieval_graph(), {"affairs", "news"}),
+            ("student", build_graphs.student_retrieval_graph(), {"affairs", "news", "general"}),
             ("teacher", build_graphs.staff_retrieval_graph(), set(groups)),
         ]:
             nodes = {n["id"]: n["data"] for n in graph["nodes"]}
@@ -140,7 +140,7 @@ class ManagedDatasetsTest(unittest.TestCase):
         from dify.apps import build_graphs
         student = next(n for n in build_graphs.student_retrieval_graph()["nodes"] if n["id"] == "kr_student")
         self.assertEqual(student["data"]["dataset_ids"],
-                         ["dataset:affairs", "dataset:news"])
+                         ["dataset:affairs", "dataset:news", "dataset:general"])
         staff = next(n for n in build_graphs.staff_retrieval_graph()["nodes"] if n["id"] == "kr_staff")
         self.assertEqual(staff["data"]["dataset_ids"], ["dataset:faculty"])
 

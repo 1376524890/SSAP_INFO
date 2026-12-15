@@ -30,7 +30,7 @@ ACCESS = """
     EXISTS (SELECT 1 FROM material_review_grants g JOIN accounts a ON a.id=g.account_id
             JOIN campus_sources s ON s.key=j.source_id
             WHERE a.active AND a.id=j.account_id AND s.active
-            AND (a.role='teacher' OR EXISTS(SELECT 1 FROM identity_spaces m
+            AND (a.role IN ('teacher','admin') OR EXISTS(SELECT 1 FROM identity_spaces m
                 WHERE m.account_id=a.id AND m.role='teacher'))
             AND (g.department='' OR g.department=s.department))
 """
@@ -68,9 +68,9 @@ def restart(db, job):
                next_run=now(),message='' WHERE id=%s""", (job,))
 
 
-def control(db, account, job, action):
+def control(db, account, job, action, *, administrator=False):
     row = db.execute(f"""SELECT state,daily FROM web_collections j
-        WHERE id=%s AND account_id=%s AND {ACCESS} FOR UPDATE""", (job, account)).fetchone()
+        WHERE id=%s AND (%s OR (account_id=%s AND {ACCESS})) FOR UPDATE""", (job, administrator, account)).fetchone()
     if not row:
         raise HTTPException(404, '任务不可用')
     state, daily = row
@@ -83,7 +83,9 @@ def control(db, account, job, action):
     elif action == 'restart' and state in ('done', 'partial', 'failed'):
         restart(db, job)
     elif action == 'daily':
-        db.execute("UPDATE web_collections SET daily=NOT daily WHERE id=%s", (job,))
+        db.execute("""UPDATE web_collections SET daily=NOT daily,
+                   next_run=CASE WHEN state IN ('done','partial','failed') THEN ssap_next_daily(daily_time)
+                   ELSE next_run END WHERE id=%s""", (job,))
     else:
         raise HTTPException(409, '任务状态已变化，请刷新')
     return {'id': job}
@@ -178,7 +180,7 @@ def step():
                 count(ticket) FROM web_pages WHERE job=%s""", (key,)).fetchone()
             state = 'failed' if errors == total else 'partial' if errors or job['limited'] or not articles else 'done'
             note = '达到网页上限' if job['limited'] else '没有取得可审核的正文' if not articles else ''
-            db.execute("""UPDATE web_collections SET state=%s,message=%s,next_run=now()+interval '24 hours'
+            db.execute("""UPDATE web_collections SET state=%s,message=%s,next_run=ssap_next_daily(daily_time)
                        WHERE id=%s""", (state, note, key))
             return True
         db.execute("UPDATE web_collections SET state='running',message='' WHERE id=%s", (key,))
@@ -234,14 +236,15 @@ def calculate(db, scope, metric, *args, **kwargs):
 
 
 def queue(db, profile, selected=None):
+    admin = profile.get('role') == 'admin'
     account, department = profile['account_id'], profile['department']
     with db.cursor(row_factory=dict_row) as cur:
-        jobs = cur.execute(f"""SELECT j.id,j.root AS title,j.state,j.started,j.daily,j.next_run,j.message,
+        jobs = cur.execute(f"""SELECT j.id,j.root AS title,j.state,j.started,j.daily,to_char(j.daily_time,'HH24:MI') AS daily_time,j.next_run,j.message,
                 count(p.id) AS total,count(p.checked) AS completed,
                 count(p.ticket) AS articles,count(*) FILTER(WHERE p.stage LIKE '失败%%') AS errors,
                 max(p.stage) FILTER(WHERE p.checked IS NULL AND p.stage<>'queued') AS phase
             FROM web_collections j LEFT JOIN web_pages p ON p.job=j.id
-            WHERE j.account_id=%s AND {ACCESS} GROUP BY j.id ORDER BY j.started DESC""", (account,)).fetchall()
+            WHERE %s OR (j.account_id=%s AND {ACCESS}) GROUP BY j.id ORDER BY j.started DESC""", (admin,account)).fetchall()
         for job in jobs:
             job['kind'] = '信息采集'
         details = []
@@ -265,8 +268,8 @@ def queue(db, profile, selected=None):
                 a.started,CASE WHEN a.state='running' AND a.started<now()-interval '10 minutes'
                 THEN 'interrupted' ELSE a.state END AS state,a.result_id
                 FROM analysis_runs a LEFT JOIN campus_analysis_results r ON r.id=a.result_id
-                WHERE a.account_id=%s AND a.department=%s ORDER BY a.started DESC LIMIT 100""",
-                                    (account, department)).fetchall())
+                WHERE %s OR (a.account_id=%s AND a.department=%s) ORDER BY a.started DESC LIMIT 100""",
+                                    (admin, account, department)).fetchall())
             jobs.extend(cur.execute("""SELECT id,'态势研判' AS kind,scope,board,run_id,observed_at AS started,
                 scope||' · '||CASE board WHEN 'today' THEN '校友圈今日榜' ELSE '校友圈本周榜' END AS title,
                 CASE WHEN status='failed' OR failed THEN 'failed' WHEN status='partial' THEN 'partial'
@@ -281,7 +284,7 @@ def queue(db, profile, selected=None):
                      WHEN info IS NULL THEN jsonb_array_length(coalesce(semantic_state->'tags','[]'))
                      ELSE coalesce((semantic_state->>'analyzed')::int,0) END AS completed,
                 attempts,status AS collection_status
-                FROM campus_wall_observations WHERE scope IN ('全校',%s) ORDER BY observed_at DESC LIMIT 100""",
-                                    (department,)).fetchall())
+                FROM campus_wall_observations WHERE %s OR scope IN ('全校',%s) ORDER BY observed_at DESC LIMIT 100""",
+                                    (admin, department)).fetchall())
     return {'items': sorted(jobs, key=lambda j: j['started'], reverse=True), 'pages': details, 'history': history,
             'today': campus_store.today()}

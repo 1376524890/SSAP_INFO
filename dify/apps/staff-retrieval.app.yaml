@@ -89,6 +89,7 @@ workflow:
           - policy
           - staff
           - affairs
+          - general
           - records
           - campus
           description: 知识类别（学生端仅作提示，教师端指定知识库）
@@ -248,6 +249,23 @@ workflow:
             comparison_operator: is
             value: affairs
           - id: auth_affairs
+            varType: string
+            variable_selector:
+            - scope
+            - role
+            comparison_operator: is
+            value: teacher
+        - case_id: general
+          logical_operator: and
+          conditions:
+          - id: c_general
+            varType: string
+            variable_selector:
+            - start
+            - category
+            comparison_operator: is
+            value: general
+          - id: auth_general
             varType: string
             variable_selector:
             - scope
@@ -649,7 +667,7 @@ workflow:
         outputs:
           result:
             type: array[object]
-    - id: kr_records
+    - id: kr_general
       type: custom
       width: 244
       height: 92
@@ -659,6 +677,120 @@ workflow:
       positionAbsolute:
         x: 1100
         y: 1000
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: knowledge-retrieval
+        title: 检索通用知识知识库
+        desc: ''
+        selected: false
+        query_variable_selector:
+        - start
+        - query
+        dataset_ids:
+        - dataset:general
+        retrieval_mode: multiple
+        multiple_retrieval_config:
+          top_k: 8
+          score_threshold: null
+          reranking_enable: true
+          reranking_mode: reranking_model
+          reranking_model: *id001
+          weights: null
+        metadata_filtering_mode: manual
+        metadata_model_config: null
+        metadata_filtering_conditions:
+          logical_operator: and
+          conditions: *id005
+        vision:
+          enabled: false
+    - id: kr_general_public
+      type: custom
+      width: 244
+      height: 92
+      position:
+        x: 1100
+        y: 1150
+      positionAbsolute:
+        x: 1100
+        y: 1150
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: knowledge-retrieval
+        title: 检索全校通用知识
+        desc: ''
+        selected: false
+        query_variable_selector:
+        - start
+        - query
+        dataset_ids:
+        - dataset:general
+        retrieval_mode: multiple
+        multiple_retrieval_config:
+          top_k: 8
+          score_threshold: null
+          reranking_enable: true
+          reranking_mode: reranking_model
+          reranking_model: *id001
+          weights: null
+        metadata_filtering_mode: manual
+        metadata_model_config: null
+        metadata_filtering_conditions:
+          logical_operator: and
+          conditions:
+          - *id002
+          - *id003
+          - *id004
+          - name: department
+            comparison_operator: is
+            value: public
+        vision:
+          enabled: false
+    - id: merge_general
+      type: custom
+      width: 244
+      height: 90
+      position:
+        x: 1310
+        y: 1075
+      positionAbsolute:
+        x: 1310
+        y: 1075
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: code
+        title: 合并教师资料候选
+        desc: ''
+        selected: false
+        code_language: python3
+        code: "def main(scoped: list, public: list) -> dict:\n    merged = []\n    seen = set()\n    for item in [*(scoped or []), *(public or [])]:\n        if not isinstance(item, dict):\n            continue\n        meta = item.get(\"metadata\") or {}\n        doc_meta = meta.get(\"doc_metadata\") if isinstance(meta.get(\"doc_metadata\"), dict) else {}\n        vid = str(doc_meta.get(\"ssap_version_id\") or meta.get(\"ssap_version_id\") or \"\")\n        content = str(item.get(\"content\") or \"\")[:120]\n        key = (vid, content)\n        if key in seen:\n            continue\n        seen.add(key)\n        merged.append(item)\n    merged.sort(key=lambda entry: float((entry.get(\"metadata\") or {}).get(\"score\") or 0.0), reverse=True)\n    return {\"result\": merged}\n"
+        variables:
+        - variable: scoped
+          value_selector:
+          - kr_general
+          - result
+        - variable: public
+          value_selector:
+          - kr_general_public
+          - result
+        outputs:
+          result:
+            type: array[object]
+    - id: kr_records
+      type: custom
+      width: 244
+      height: 92
+      position:
+        x: 1100
+        y: 1320
+      positionAbsolute:
+        x: 1100
+        y: 1320
       sourcePosition: right
       targetPosition: left
       selected: false
@@ -693,10 +825,10 @@ workflow:
       height: 92
       position:
         x: 1100
-        y: 1150
+        y: 1470
       positionAbsolute:
         x: 1100
-        y: 1150
+        y: 1470
       sourcePosition: right
       targetPosition: left
       selected: false
@@ -737,10 +869,10 @@ workflow:
       height: 90
       position:
         x: 1310
-        y: 1075
+        y: 1395
       positionAbsolute:
         x: 1310
-        y: 1075
+        y: 1395
       sourcePosition: right
       targetPosition: left
       selected: false
@@ -769,10 +901,10 @@ workflow:
       height: 92
       position:
         x: 1100
-        y: 1320
+        y: 1640
       positionAbsolute:
         x: 1100
-        y: 1320
+        y: 1640
       sourcePosition: right
       targetPosition: left
       selected: false
@@ -807,10 +939,10 @@ workflow:
       height: 92
       position:
         x: 1100
-        y: 1470
+        y: 1790
       positionAbsolute:
         x: 1100
-        y: 1470
+        y: 1790
       sourcePosition: right
       targetPosition: left
       selected: false
@@ -851,10 +983,10 @@ workflow:
       height: 90
       position:
         x: 1310
-        y: 1395
+        y: 1715
       positionAbsolute:
         x: 1310
-        y: 1395
+        y: 1715
       sourcePosition: right
       targetPosition: left
       selected: false
@@ -883,10 +1015,10 @@ workflow:
       height: 54
       position:
         x: 1100
-        y: 1640
+        y: 1960
       positionAbsolute:
         x: 1100
-        y: 1640
+        y: 1960
       sourcePosition: right
       targetPosition: left
       selected: false
@@ -903,10 +1035,10 @@ workflow:
       height: 80
       position:
         x: 1340
-        y: 1640
+        y: 1960
       positionAbsolute:
         x: 1340
-        y: 1640
+        y: 1960
       sourcePosition: right
       targetPosition: left
       selected: false
@@ -950,6 +1082,8 @@ workflow:
         - - merge_staff
           - result
         - - merge_affairs
+          - result
+        - - merge_general
           - result
         - - merge_records
           - result
@@ -1330,6 +1464,54 @@ workflow:
         isInLoop: false
         sourceType: knowledge-retrieval
         targetType: code
+    - id: route-general-kr_general
+      source: route
+      sourceHandle: general
+      target: kr_general
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: if-else
+        targetType: knowledge-retrieval
+    - id: route-general-kr_general_public
+      source: route
+      sourceHandle: general
+      target: kr_general_public
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: if-else
+        targetType: knowledge-retrieval
+    - id: kr_general-source-merge_general
+      source: kr_general
+      sourceHandle: source
+      target: merge_general
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: knowledge-retrieval
+        targetType: code
+    - id: kr_general_public-source-merge_general
+      source: kr_general_public
+      sourceHandle: source
+      target: merge_general
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: knowledge-retrieval
+        targetType: code
     - id: route-records-kr_records
       source: route
       sourceHandle: records
@@ -1476,6 +1658,18 @@ workflow:
         targetType: variable-aggregator
     - id: merge_affairs-source-agg
       source: merge_affairs
+      sourceHandle: source
+      target: agg
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: code
+        targetType: variable-aggregator
+    - id: merge_general-source-agg
+      source: merge_general
       sourceHandle: source
       target: agg
       targetHandle: target

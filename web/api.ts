@@ -1,6 +1,7 @@
 export interface Profile {
   login: string
-  role: 'student' | 'teacher'
+  must_change?: boolean
+  role: 'student' | 'teacher' | 'admin'
   available_roles: Array<'student' | 'teacher'>
   home: string
   department: string

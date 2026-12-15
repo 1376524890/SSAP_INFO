@@ -286,7 +286,7 @@ def run_summary(events):
         elif kind == "workflow_finished":
             run_id = run_id or str(data.get("workflow_run_id") or event.get("workflow_run_id") or "")
             status, error = str(data.get("status") or ""), str(data.get("error") or "")
-    return {"workflow_run_id": run_id, "workflow_id": workflow_id, "status": status, "error": error,
+    return {"usage": usage, "workflow_run_id": run_id, "workflow_id": workflow_id, "status": status, "error": error,
             "nodes": {key: value for key, value in nodes.items() if key}}
 
 

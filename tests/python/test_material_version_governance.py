@@ -14,7 +14,7 @@ import campus_store
 from campus_validity_migration import current_versions
 from campus_dify import Knowledge, date_conditions
 from campus_version_governance import comparison, scan, ticket_decision
-from campus_version_payload import ticket_payload
+from campus_version_payload import LONG_EFFECTIVE, ticket_payload
 from identity import connect
 
 
@@ -41,6 +41,51 @@ class GovernanceCodeTest(unittest.TestCase):
         self.assertEqual(result["scores"][0]["body"], 1.0)
         self.assertTrue(any("疑似重复" in flag for flag in result["flags"]))
         self.assertEqual([condition["comparison_operator"] for condition in date_conditions(739959)], ["≤", "≥"])
+
+    def test_publishing_date_is_the_effective_date_and_undated_pages_are_long_lived(self):
+        # A crawled page carries its own date under 发文日期; the day it was read is not a date of the material.
+        body = "# 关于组织蓝桥杯报名的通知\n原文链接：https://example.edu/info/1069/7797.htm\n发文日期：2026-12-11\n\n各年级同学："
+        result = comparison({"document": "web-notice", "document_text": body, "version": "web-1"},
+                            {"today": "2026-12-15", "source": {}, "lineage": [], "candidates": []})
+        self.assertEqual(result["metadata"]["effective_on"], "2026-12-11")
+        payload = ticket_payload({"document_text": body}, ticket_decision(result, "2026-12-15"), {}, "run-1")
+        self.assertEqual(payload["effective_on"], "2026-12-11")
+        self.assertTrue(payload["extraction_ok"] is False)  # no Agent result: still incomplete
+        self.assertNotIn("正文未标明发布或生效日期，按长期有效收录", payload["quality_flags"])
+        # No date anywhere: the version is in effect for as long as it is published.
+        undated = "# 学院简介\n原文链接：https://example.edu/xygk/xyjj.htm\n发文日期：未标明\n\n学院成立于 2004 年。"
+        result = comparison({"document": "web-intro", "document_text": undated, "version": "web-1"},
+                            {"today": "2026-12-15", "source": {}, "lineage": [], "candidates": []})
+        self.assertEqual(result["metadata"]["effective_on"], "")
+        payload = ticket_payload({"document_text": undated}, ticket_decision(result, "2026-12-15"), {}, "run-1")
+        self.assertEqual(payload["effective_on"], LONG_EFFECTIVE)
+        self.assertNotEqual(payload["effective_on"], "2026-12-15")
+        self.assertIn("正文未标明发布或生效日期，按长期有效收录", payload["quality_flags"])
+
+    def test_relevance_is_kept_on_the_ticket_and_flags_uncertain_pages(self):
+        body = "# 学院简介\n原文链接：https://example.edu/xygk/xyjj.htm\n\n学院简介正文。"
+        result = comparison({"document": "web-intro", "document_text": body, "version": "web-1"},
+                            {"today": "2026-12-15", "source": {}, "lineage": [], "candidates": []})
+        decision = ticket_decision(result, "2026-12-15")
+        complete = {"extraction_ok": True, "title": "学院简介", "category": "通用知识", "audience": "all",
+                    "effective_on": "", "summary": "学" * 30, "search_summary": "检" * 80,
+                    "keywords": ["关键词%d" % i for i in range(6)]}
+        core = ticket_payload({"document_text": body}, decision, complete | {"relevance": "core"}, "run-1")
+        self.assertEqual(core["relevance"], "core")
+        self.assertTrue(core["extraction_ok"])
+        self.assertFalse(any("收录" in flag and ("建议" in flag or "未能判断" in flag) for flag in core["quality_flags"]))
+        # The Agent could not place the page: the teacher decides, and the ticket says so.
+        related = ticket_payload({"document_text": body}, decision, complete | {"relevance": "related"}, "run-1")
+        self.assertEqual(related["relevance"], "related")
+        self.assertTrue(any("未能判断是否值得收录" in flag for flag in related["quality_flags"]))
+        # A bibliography or a partner university page: filed, with a suggestion to decline.
+        off = ticket_payload({"document_text": body}, decision, complete | {"relevance": "off_topic"}, "run-1")
+        self.assertEqual(off["relevance"], "off_topic")
+        self.assertTrue(any("建议不予收录" in flag for flag in off["quality_flags"]))
+        # An Agent that was not asked, or answered outside the vocabulary, leaves no judgement.
+        unknown = ticket_payload({"document_text": body}, decision, complete | {"relevance": "unsure"}, "run-1")
+        self.assertEqual(unknown["relevance"], "")
+        self.assertFalse(any("值得收录" in flag or "不予收录" in flag for flag in unknown["quality_flags"]))
 
 
 def yaml_check_skills():

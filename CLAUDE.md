@@ -87,6 +87,28 @@ sudo docker exec ssap_info-app-1 python scripts/register_fixtures.py --status   
 - 手建的旧知识库（带无元数据的 `service-internship-certificate.md` 之类旧合成文档）已于 2026-12-09 清理；现在只有部署脚本管理的 5 个库，里面都是带元数据的 `ssap-<marker>` 文档。
 - 平台类别新增了 `就业实习`（`campus.sql` 用 `DO $$ ... ALTER TABLE` 幂等放宽 CHECK）。
 
+## 5a. 目录采集的类别口径与审核阈值（2026-12-15 实测）
+
+整站采集（`web_collections`）会把学院简介、师资页、书目全部送进审核队列：`ie.cufe.edu.cn` 一次 299 页 → 164 条工单。三个类别的边界必须分清（第一版混了，110 条介绍性页面被整批拒绝；第二版又把它们全塞进学工数据——用户再次纠正）：
+
+| 类别 | 含义 | Dify 库 | 谁能看 |
+|---|---|---|---|
+| **学工数据** | 与学生发展**直接相关**：政策、通知、新闻、办事指引、活动、招生就业 | `affairs` | 学生可检索 |
+| **通用知识** | 学校其他相关信息：学院概况、院系机构、师资与领导介绍、专业与课程、科研项目、著作书目、合作院校 | `general` | 学生可检索 |
+| **学生信息** | 学生个人成长档案：名册、成绩、评优、谈话记录 | `records` | 仅教师（`Material.check_scope` 强制） |
+
+学生问答检索 **学工数据 + 新闻政策 + 通用知识** 三个库；教师六个库全查。只有完全没有读者的页面才拒绝。
+
+信息 Agent 的 prompt（`build_graphs.py: INFO_AGENT_PROMPT`）写明这个三分法，并输出 `relevance`：`core`（值得师生检索，按口径归通用知识或学工数据）/ `off_topic`（与来源职责无关）/ `related`（无法判断）。`ticket_payload` 把它写进 `material_review_tickets.relevance` 并给 `off_topic`/`related` 各加一条 flag；待审队列按它排序，core 在前。
+
+**发布日期与采集日期分开**：`comparison()` 把正文"发文日期"（`submit_page` 拼进正文的，来自 `web_pages.issued`）作为 `effective_on`，有显式"生效日期"标签仍优先；都没有的用 `LONG_EFFECTIVE = 0001-01-01`（`campus_version_payload`），表示长期有效、立即可见，**不再拿采集当天兜底**。`decide()` 对 `extraction_ok=false` 只要求类别和适用对象，不再要日期。
+
+两个运维脚本（都走正规路径、默认只打印计划）：
+- `scripts/decide_pending_reviews.py`：批量决定待审工单，`--reopen` 把此前批量拒绝的恢复为待审再按新口径决定。
+- `scripts/recategorize_materials.py`：把已入库版本在类别间迁移。**只改 `category`**，其余交给索引循环：`campus_indexing.synchronize` 发现某行所在库 ≠ 版本类别对应的库，就按撤回处理（删远端文档+行），`next_job` 下一轮登记进新库。**不要用 `cancel_publication` 做迁移**——它按 document 清空所有版本的索引请求，同一份资料若有待生效版本会连坐。
+
+改了 `INFO_FIELDS`、prompt 或 `manifest.yml` 的 datasets **必须 `./start.sh`**（会建新库、重发 Agent 和检索工具）。启动检查的学生问答接受 `answered` / `no_evidence` / `partial`——检查目的是确认 Agent 调了检索工具，学工数据库还在填充时 `partial` 是正确回答。
+
 ## 6. 验证链路（真实 Dify）
 
 ```bash
