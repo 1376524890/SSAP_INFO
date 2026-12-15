@@ -87,6 +87,20 @@ sudo docker exec ssap_info-app-1 python scripts/register_fixtures.py --status   
 - 手建的旧知识库（带无元数据的 `service-internship-certificate.md` 之类旧合成文档）已于 2026-12-09 清理；现在只有部署脚本管理的 5 个库，里面都是带元数据的 `ssap-<marker>` 文档。
 - 平台类别新增了 `就业实习`（`campus.sql` 用 `DO $$ ... ALTER TABLE` 幂等放宽 CHECK）。
 
+## 5a. 目录采集的审核口径（2026-12-15 实测）
+
+整站采集（`web_collections`）会把学院简介、师资页、书目全部送进审核队列：`ie.cufe.edu.cn` 一次 299 页 → 164 条工单。两条口径必须分清，之前混了导致 110 条介绍性页面被整批拒绝：
+
+- **`学工数据` = 面向学生的通用校园知识**，学生可检索（`campus_store` 学生可见类别含它，映射 `affairs` 库，学生问答只查学工数据 + 新闻政策两库）。学院概况、院系机构、师资与领导介绍、校园新闻、通知都归这里——学生问"院长是谁"要有答案。
+- **`学生信息` = 学生个人成长档案**（名册、成绩、评优、谈话），仅教师。**不是**介绍学院人员或机构的页面。`Material.check_scope` 把它和 `工作资料` 强制为 teacher-only。
+- 只有著作书目、合作院校介绍这种没有读者的页面才拒绝。
+
+信息 Agent 的 prompt（`build_graphs.py: INFO_AGENT_PROMPT`）写明了这个边界，并输出 `relevance`：`core`（值得师生检索）/ `off_topic`（书目、与来源职责无关）/ `related`（无法判断）。`ticket_payload` 把它写进 `material_review_tickets.relevance` 并给 `off_topic`/`related` 各加一条 flag；待审队列按它排序，core 在前。
+
+**发布日期与采集日期分开**：`comparison()` 把正文"发文日期"（`submit_page` 拼进正文的，来自 `web_pages.issued`）作为 `effective_on`，有显式"生效日期"标签仍优先；都没有的用 `LONG_EFFECTIVE = 0001-01-01`（`campus_version_payload`），表示长期有效、立即可见，**不再拿采集当天兜底**（之前 115 条 `extraction_ok=false` 的主因就是这个）。`decide()` 对 `extraction_ok=false` 只要求类别和适用对象，不再要日期。
+
+批量处理已有队列用 `scripts/decide_pending_reviews.py`（走正规 `decide()`；默认只打印计划；`--reopen` 把此前批量拒绝的恢复为待审再按新口径决定）。改了 `INFO_FIELDS` 或 prompt **必须 `./start.sh`** 重发 info Agent 与入库审核工作流。
+
 ## 6. 验证链路（真实 Dify）
 
 ```bash
