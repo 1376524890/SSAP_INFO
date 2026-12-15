@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {computed, defineAsyncComponent, ref} from 'vue'
-import TeacherAnswerText from './TeacherAnswerText.vue'
+import AnswerText from './AnswerText.vue'
 import {api, type Analysis} from './api'
 
 const Trend = defineAsyncComponent(() => import('./Trend.vue'))
@@ -89,7 +89,7 @@ async function save() {
     <button type="button" class="button secondary" :disabled="busy" @click="openReport">{{ reportOpen ? '收起报告' : '编辑报告' }}</button>
     <div v-if="reportOpen">
       <label>报告正文 <textarea v-model="report" rows="8" maxlength="20000" :disabled="busy"></textarea></label>
-      <details><summary>预览报告正文</summary><TeacherAnswerText :text="report" /></details>
+      <details><summary>预览报告正文</summary><AnswerText :text="report" /></details>
       <button type="button" class="button secondary" :disabled="busy" @click="save">保存报告</button>
       <p v-if="saved" role="status">{{ saved }}</p>
     </div>

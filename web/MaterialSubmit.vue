@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AnswerText from './AnswerText.vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import FilePicker from './FilePicker.vue'
 import UploadConfirm from './UploadConfirm.vue'
@@ -302,8 +303,8 @@ onBeforeUnmount(() => controller.abort())
       <div>
         <p><strong>{{ receipt.created ? '已提交审核工单' : '该资料版本已有工单' }}</strong> 编号 {{ receipt.ticket_id }}</p>
         <p>资料 {{ receipt.document }} · {{ receipt.version }} · 正文 {{ receipt.characters }} 字</p>
-        <p><a :href="reviewUrl + encodeURIComponent(receipt.ticket_id)">打开审核工单</a>
-          {{ receipt.suggestion || '核对资料内容后决定是否入库。' }}</p>
+        <p><a :href="reviewUrl + encodeURIComponent(receipt.ticket_id)">打开审核工单</a></p>
+        <AnswerText :text="receipt.suggestion || '核对资料内容后决定是否入库。'" />
       </div>
     </div>
   </section>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AnswerText from './AnswerText.vue'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import AnalysisOptions from './AnalysisOptions.vue'
 import TeacherAsk from './TeacherAsk.vue'
@@ -387,7 +388,7 @@ watch(current, () => {
           </aside>
           <article ref="reportBrief" class="card report-brief" aria-labelledby="report-brief-title" aria-live="polite">
             <header><h2 id="report-brief-title" tabindex="-1">{{ period === 0 ? '本周工作参考' : '历史工作参考' }}</h2><p>{{ timeRange(activeReport) }}</p></header>
-            <ul v-if="activeReport.topics.length"><li v-for="topic in activeReport.topics" :key="topic.topic"><h3>{{ topic.topic }}</h3><p>{{ topic.work }}</p></li></ul>
+            <ul v-if="activeReport.topics.length"><li v-for="topic in activeReport.topics" :key="topic.topic"><h3>{{ topic.topic }}</h3><AnswerText :text="topic.work" /></li></ul>
             <p v-else>该统计窗口暂无达到展示门槛的议题。</p>
           </article>
         </div>
@@ -406,7 +407,7 @@ watch(current, () => {
               <div class="card"><h2>本次观察</h2><p>共 {{ selectedTopic.count }} 条帖子。较上次可比观测变化：{{ formatChange(selectedTopic) }}。</p></div>
               <div class="card"><h2>统计范围</h2><p>{{ snapshot.scope }} ／ 按帖子计数</p><p>分母：本期纳入展示的 {{ activeReport.total }} 条帖子。</p></div>
               <div class="card"><h2>来源及证据</h2><table v-if="selectedTopic.sources.length"><thead><tr><th>来源</th><th>帖子数</th></tr></thead><tbody><tr v-for="source in selectedTopic.sources" :key="source.name"><td>{{ source.name }}</td><td>{{ source.count }}</td></tr></tbody></table><p v-else>来源明细依小样本规则隐藏。</p><a :href="boardUrl">查看观测依据</a></div>
-              <div class="card"><h2>工作参考</h2><p>{{ selectedTopic.work }}</p><a href="/staff/materials">查阅有效资料</a></div>
+              <div class="card"><h2>工作参考</h2><AnswerText :text="selectedTopic.work" /><a href="/staff/materials">查阅有效资料</a></div>
             </div>
             <div class="actions"><a class="button secondary" :href="boardUrl">返回议题看板</a><a class="button" :href="askUrl(boardLabel + selectedTopic.topic + '有哪些具体帖子？')">查询榜单帖子</a></div>
           </template>
