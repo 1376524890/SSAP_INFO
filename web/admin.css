@@ -257,6 +257,7 @@
 
 /* A fixed navigation rail with its own scroll context; workspace scroll never moves it. */
 .console.management {
+  --admin-inline-inset: clamp(16px, 1.5vw, 30px);
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
   height: 100dvh;
@@ -264,10 +265,12 @@
 }
 .console.management .layout {
   width: 100%;
+  max-width: none;
   min-height: 0;
-  margin: 0 auto;
-  padding-block: 0;
-  grid-template-columns: 188px minmax(0, 1fr);
+  margin: 0;
+  padding: 0;
+  gap: 0;
+  grid-template-columns: 210px minmax(0, 1fr);
   transition: grid-template-columns .18s ease;
 }
 .console.management .layout > nav {
@@ -280,7 +283,7 @@
 }
 .console.management .layout > main {
   min-height: 0;
-  padding-block: 28px;
+  padding: 28px var(--admin-inline-inset);
   overflow: auto;
   scrollbar-width: thin;
   scrollbar-gutter: stable;
@@ -293,7 +296,7 @@
 }
 .management .nav-toggle svg, .management nav a svg { width: 18px; height: 18px; flex: none; }
 .management .layout > nav a { display: flex; align-items: center; gap: 9px; white-space: nowrap; }
-.console.management .layout.nav-collapsed { grid-template-columns: 54px minmax(0, 1fr); }
+.console.management .layout.nav-collapsed { grid-template-columns: 62px minmax(0, 1fr); }
 .management .nav-collapsed nav a { justify-content: center; padding-inline: 4px; }
 .management .nav-collapsed .nav-control { justify-content: center; }
 .management .nav-collapsed nav a span { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); }
@@ -383,16 +386,15 @@
 .console.management .layout > nav {
   background: linear-gradient(180deg,#e8f0fb 0%,#eef3f9 53%,#e8f2ef 100%);
   border-inline-end: 1px solid #dbe6ef;
-  margin-inline: -10px 0;
-  padding-inline: 10px;
-  border-radius: 0 0 14px 14px;
+  margin-inline: 0;
+  padding-inline: 12px;
 }
 .management nav .nav-data-label { color: #285789; }
 .management nav .nav-system-label { color: #286b60; border-top: 1px solid #d8e5e6; margin-top: 6px; }
 .management nav a.nav-data svg { color: #346ca7; }
 .management nav a.nav-system svg { color: #2c7b6a; }
 .management nav a.nav-system:is([aria-current],:hover) { background: #d5ebe5; color: #175b4f; }
-.management .nav-collapsed nav { padding-inline: 6px; }
+.console.management .layout.nav-collapsed > nav { padding-inline: 7px; }
 .management .admin-topbar button.profile-trigger {
   display: flex; align-items: center; gap: 8px; min-height: 38px;
   padding: 4px 10px 4px 5px; border-radius: 24px; border-color: #dae5ef; background: #f8fbff;
@@ -406,7 +408,7 @@
 }
 .management .profile-caret { color: #486987; font-size: 12px; }
 .management .admin-profile-popover {
-  margin: 0; inset: 62px 4vw auto auto; width: min(298px,92vw); padding: 15px;
+  margin: 0; inset: 62px var(--admin-inline-inset) auto auto; width: min(298px,92vw); padding: 15px;
   color: var(--ink); background: #fff; border: 1px solid var(--line); border-radius: 14px;
   box-shadow: 0 14px 48px #193d642b; box-sizing: border-box;
 }
@@ -466,7 +468,6 @@
 }
 @media (max-width:850px) {
   .console.management .layout > nav { margin-inline:0; border-inline-end:0; }
-  .management .admin-profile-popover { inset-inline-end:3vw; }
   .management .material-detail-meta { grid-template-columns:1fr; }
 }
 
@@ -512,7 +513,7 @@
 .console.management > .admin-topbar {
   background: linear-gradient(112deg, #ffffff 25%, #f6faff 100%);
   border-bottom-color: #dbe7f4;
-  padding-block: 11px;
+  padding: 11px var(--admin-inline-inset);
 }
 .management .admin-brand {
   display: inline-flex;

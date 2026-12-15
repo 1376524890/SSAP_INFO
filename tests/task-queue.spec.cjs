@@ -34,6 +34,16 @@ test('独立测试环境的管理员首次登录、任务调度和取消', async
   await login(page, 'admin', password)
   await expect(page).toHaveURL(base + '/admin/')
   await expect(page.getByRole('heading', { name: '问答活跃度' })).toBeVisible()
+  const originalViewport = page.viewportSize()
+  await page.setViewportSize({ width: 1920, height: 958 })
+  const layout = await page.evaluate(() => ({
+    left: document.querySelector('.console .layout > nav').getBoundingClientRect().left,
+    right: document.querySelector('.console .layout > main').getBoundingClientRect().right,
+    viewport: window.innerWidth,
+  }))
+  expect(layout.left).toBe(0)
+  expect(layout.right).toBe(layout.viewport)
+  if (originalViewport) await page.setViewportSize(originalViewport)
   for (const [view, title] of Object.entries({
     ai: '保存配置',
     materials: '搜索',
