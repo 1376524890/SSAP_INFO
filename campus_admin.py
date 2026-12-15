@@ -34,6 +34,10 @@ def initialize(db):
         if row[1] != "admin":
             raise ValueError("admin 登录名已被占用，请先核实原账号")
         return
+    # An operator may rename the bootstrap account (the console cannot change a login). Then
+    # there is nothing to bootstrap, and SSAP_ADMIN_PASSWORD is no longer consulted.
+    if db.execute("SELECT 1 FROM accounts WHERE role='admin'").fetchone():
+        return
     if len(password) < 16:
         raise ValueError("SSAP_ADMIN_PASSWORD 至少需要 16 个字符")
     uid = db.execute(
