@@ -14,11 +14,13 @@ import secrets
 from time import monotonic
 from hashlib import sha256
 from urllib.error import HTTPError, URLError
+from urllib.parse import urldefrag
 from urllib.request import Request as UrlRequest, build_opener
 
 from fastapi import HTTPException
 import httpx
 
+import campus_crawler
 import campus_material_review as review
 from campus_version_governance import comparison, ticket_decision
 from campus_version_payload import ticket_payload
@@ -76,6 +78,20 @@ def document_key(name):
         # them apart with a short digest of the name.
         key = "material-" + sha256(stem.encode()).hexdigest()[:12]
     return key[:64]
+
+
+def automatic_document(source_id, filename, body, url, uploaded):
+    if url:
+        kind, identity = "web", urldefrag(url).url
+    elif uploaded:
+        kind = "file"
+        identity = VERSION_SUFFIX.sub("", os.path.splitext(filename)[0]).strip().casefold()
+    else:
+        kind = "text"
+        identity = body.splitlines()[0].strip("# *")
+        if len(identity) < 4 or len(identity) > 120:
+            identity = body
+    return kind + "-" + sha256((source_id + "\n" + identity).encode()).hexdigest()[:24]
 
 
 def default_source(db, account_id, *, department=None):
@@ -372,6 +388,7 @@ def read_url(url):
     try:
         with build_opener().open(UrlRequest(url, headers={"Accept": "text/*,application/json"}), timeout=15) as r:
             content = r.read(MAX_URL_BYTES + 1)
+            media_type = r.headers.get_content_type()
     except HTTPError as error:
         error.close()
         raise HTTPException(422, f"网址无法读取（HTTP {error.code}）") from None
@@ -382,10 +399,21 @@ def read_url(url):
     filename = os.path.basename(parts.path) or "index.md"
     if "." not in filename:
         filename += ".html"
-    try:
-        text = extract(filename, content)
-    except Exception:
-        text = content.decode("utf-8", "replace")
+    if media_type in ("text/html", "application/xhtml+xml"):
+        try:
+            _, title, text, _ = campus_crawler.extract(content, url, url)
+        except ValueError as error:
+            raise HTTPException(422, "网页正文解析失败") from error
+        if not text:
+            raise HTTPException(422, "未取得网页正文，请指定文章详情页或使用目录采集")
+        text = title + "\n" + text
+    elif media_type == "text/plain":
+        text = content.decode("utf-8-sig")
+    else:
+        try:
+            text = extract(filename, content)
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from error
     return filename, content, (text or "").strip()[:MAX_TEXT]
 
 
@@ -413,7 +441,14 @@ def submit(db, account_id, *, source_id, version, document, origin, upload=None,
     source_id = row[0]
     # The key names the material, the version names the revision, so a resubmission of the same
     # document supersedes the earlier version instead of becoming a separate document.
-    document = document or document_key(filename or url or "material")
+    if not document:
+        # Keep existing file lineages. New keys distinguish sources and preserve Chinese names.
+        legacy = document_key(filename)
+        existing = upload is not None and db.execute("""
+            SELECT 1 FROM campus_documents WHERE key=%s AND source=%s
+            UNION ALL SELECT 1 FROM material_review_tickets WHERE document=%s AND source_id=%s LIMIT 1
+        """, (legacy, source_id, legacy, source_id)).fetchone()
+        document = legacy if existing else automatic_document(source_id, filename, body, url, upload is not None)
     # The form suggests a version for a document the teacher names, but the suggestion can be stale
     # by the time the form is submitted. Take the next free one whenever the chosen version is taken
     # and the teacher did not type the version themselves; otherwise the platform answers 409 for a
@@ -425,9 +460,9 @@ def submit(db, account_id, *, source_id, version, document, origin, upload=None,
         version = next_version(version, used)
     key = f"{document}-{secrets.token_hex(6)}"
     db.execute("""
-        INSERT INTO material_originals(key, source_id, uploaded_by, filename, content)
-        VALUES (%s,%s,%s,%s,%s)
-    """, (key, source_id, account_id, filename, content))
+        INSERT INTO material_originals(key, source_id, uploaded_by, filename, content, submitted_url)
+        VALUES (%s,%s,%s,%s,%s,%s)
+    """, (key, source_id, account_id, filename, content, url or None))
     # The workflow calls back into the platform on its own connection, so the original must be
     # committed before the run: submit() looks it up to accept the link.
     db.commit()

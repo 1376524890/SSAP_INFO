@@ -168,6 +168,27 @@ def list_history(request: Request, user=Depends(signed_in)):
         return campus_history.list_conversations(db, user)
 
 
+@app.post("/api/conversations/{conversation_id}/title")
+def name_conversation(conversation_id: UUID, request: Request, user=Depends(signed_in)):
+    key = os.getenv("DIFY_CONVERSATION_TITLE_KEY")
+    if not key or not os.getenv("DIFY_CHAT_BASE_URL"):
+        raise HTTPException(503, "对话命名工作流尚未部署")
+    with connect() as db:
+        locked_session(db, request, user)
+        claim = campus_history.claim_title(db, user, conversation_id)
+    if not claim:
+        return {"title": None}
+    requested_at, questions = claim
+    # Release database and session locks before waiting for Dify.
+    try:
+        proposal, _ = campus_intake.run_workflow({"questions": questions}, api_key=key, schema_only=True)
+    except (campus_intake.IntakeUnavailable, campus_intake.IntakeRejected, campus_intake.IntakeTimedOut):
+        raise HTTPException(502, "对话命名失败，请稍后重试") from None
+    with connect() as db:
+        locked_session(db, request, user)
+        return {"title": campus_history.save_title(db, user, conversation_id, requested_at, proposal)}
+
+
 @app.get("/api/conversations/{conversation_id}")
 def read_history(conversation_id: UUID, request: Request, user=Depends(signed_in)):
     with connect() as db:
@@ -1302,6 +1323,72 @@ def control_collection(job: int, action: Literal["pause", "resume", "restart", "
     with connect() as db:
         locked_session(db, request, user)
         return campus_tasks.control(db, user["account_id"], job, action, administrator=True)
+
+
+class BatchEntry(BaseModel):
+    number: int = Field(ge=1, le=40)
+    ticket: int | None = Field(default=None, ge=1, le=material_review.MAX_ID)
+    table: UUID | None = None
+
+
+class BatchReview(BaseModel):
+    entries: list[BatchEntry] = Field(min_length=2, max_length=40)
+
+
+def batch_evidence(db, user, entries):
+    tickets = {entry.ticket for entry in entries if entry.ticket}
+    tables = {entry.table for entry in entries if entry.table}
+    if (len({entry.number for entry in entries}) != len(entries)
+            or len(tickets) + len(tables) != len(entries)
+            or any((entry.ticket is None) == (entry.table is None) for entry in entries)):
+        raise HTTPException(422, "每个序号须对应一份不同的工单或表格识别记录")
+    items = {}
+    if tickets:
+        rows = db.execute("""
+            SELECT t.id, t.material->>'title', t.summary, t.version, t.material->>'effective_on',
+                   t.material->>'audience', s.name, t.version_note, t.revision
+            FROM material_review_tickets t JOIN campus_sources s ON s.key=t.source_id
+            WHERE t.id=ANY(%(ids)s) AND """ + material_review.VISIBLE,
+            {"ids": list(tickets), "account": user["account_id"]}).fetchall()
+        for key, title, summary, version, effective, audience, source, note, revision in rows:
+            items[key] = dict(title=title, summary=summary[:400], version=version, effective_on=effective,
+                              audience=audience, source=source, changes=note[:200], revision=revision)
+    if tables:
+        scope = campus_store.profile(db, user, insights=True)
+        rows = db.execute("""
+            SELECT id,proposal FROM campus_table_schema_runs WHERE id=ANY(%s) AND account_id=%s
+              AND department=%s AND created_at > now() - interval '1 day'
+        """, (list(tables), user["account_id"], scope["department"])).fetchall()
+        for key, proposal in rows:
+            items[key] = dict(table=campus_analysis.KIND_LABELS[proposal["kind"]],
+                              fields=[campus_analysis.FIELD_LABELS[k] for k in proposal["mapping"]])
+    if len(items) != len(entries):
+        raise HTTPException(404, "审核工单不可查看或表格识别记录已失效")
+    evidence = [dict(number=entry.number, **items[entry.ticket or entry.table]) for entry in entries]
+    return evidence
+
+
+@app.post("/api/staff/materials/batch-review")
+def review_batch(item: BatchReview, request: Request, user=Depends(admin)):
+    material_review.check_origin(request)
+    key = os.getenv("DIFY_BATCH_REVIEW_KEY")
+    if not key or not os.getenv("DIFY_CHAT_BASE_URL"):
+        raise HTTPException(503, "混合资料归纳工作流尚未部署")
+    with connect() as db:
+        locked_session(db, request, user)
+        evidence = batch_evidence(db, user, item.entries)
+    try:
+        result, run_id = campus_intake.run_workflow({"items": evidence}, api_key=key, schema_only=True)
+    except (campus_intake.IntakeUnavailable, campus_intake.IntakeRejected, campus_intake.IntakeTimedOut):
+        raise HTTPException(502, "本批归纳失败，已生成的工单仍可审核") from None
+    if (not isinstance(result, dict) or set(result) != {"summary", "review"}
+            or not all(isinstance(v, str) and v.strip() and len(v) <= 1500 for v in result.values())):
+        raise HTTPException(502, "批次归纳格式无效")
+    with connect() as db:
+        locked_session(db, request, user)
+        if evidence != batch_evidence(db, user, item.entries):
+            raise HTTPException(409, "资料已修改，请重新归纳")
+    return dict(result, run_id=run_id)
 
 
 @app.post("/api/staff/materials/submit")

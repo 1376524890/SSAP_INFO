@@ -169,6 +169,7 @@ def comparison(intake, lookup):
     threshold = lookup.get("duplicate_similarity", 0.98)
     similar_threshold = lookup.get("related_similarity", 0.7)
     scores, duplicate, suspected = [], None, False
+    automatic = re.fullmatch(r"(?:text|web|file)-[a-f0-9]{24}", intake["document"])
     for row in versions + lookup.get("candidates", []):
         prior = normalize(row["body"])
         old_title, previous_fields, _ = parse_document(row["body"])
@@ -186,6 +187,9 @@ def comparison(intake, lookup):
                        "matched_fields": [field for field in FIELDS if values(fields, field)
                                           and normalize(values(fields, field)) == normalize(values(previous_fields, field))],
                        "changed_fields": [change["field"] for change in changes]})
+        # Only auto-assigned keys may coalesce identical originals across documents.
+        if automatic and same_content and row["state"] in ("pending", "published"):
+            duplicate = duplicate or row
         if same_document and not number_differs and row["state"] in ("published", "superseded", "pending", "scheduled") and (
                 same_content or score >= threshold and row["version"] != intake["version"] and not changes):
             duplicate = duplicate or row

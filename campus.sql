@@ -121,6 +121,8 @@ CREATE TABLE IF NOT EXISTS conversations (
     dify_conversation_id text
 );
 ALTER TABLE conversations ADD COLUMN IF NOT EXISTS dify_conversation_id text;
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS title text;
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS title_requested_at timestamptz;
 CREATE UNIQUE INDEX IF NOT EXISTS conversations_dify ON conversations(dify_conversation_id) WHERE dify_conversation_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS conversations_owner ON conversations(account_id,role,updated_at DESC);
 CREATE TABLE IF NOT EXISTS conversation_turns (
@@ -308,6 +310,8 @@ CREATE TABLE IF NOT EXISTS material_originals (
     content bytea NOT NULL CHECK (octet_length(content) BETWEEN 1 AND 20971520),
     created_at timestamptz NOT NULL DEFAULT now()
 );
+
+ALTER TABLE material_originals ADD COLUMN IF NOT EXISTS submitted_url text;
 
 CREATE TABLE IF NOT EXISTS campus_wall_batches (
     department text NOT NULL,

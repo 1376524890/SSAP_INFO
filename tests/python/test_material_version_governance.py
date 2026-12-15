@@ -8,6 +8,7 @@ from uuid import uuid4
 from fastapi import HTTPException
 
 import campus_indexing
+import campus_intake
 import campus_material_review as review
 import campus_operations as operations
 import campus_store
@@ -141,6 +142,27 @@ class GovernanceDatabaseTest(unittest.TestCase):
             intake, ticket_decision(evidence, lookup["today"]), {}, f"{self.source}-{version}",
             failure="整理中断，保留待审工单"))
         return review.submit(self.db, item, {"信息学院"})
+
+    def test_mixed_upload_pending_duplicate_and_stable_versions(self):
+        body = "# 校园志愿活动报名指南\n办理地点：学生中心\n申请条件：在校学生\n报名时限：本周五"
+        self.submit("pending-activity", body)
+        source = review.registered_source(self.db, self.source, {"信息学院"})
+        key = campus_intake.automatic_document(self.source, "material.md", body, "", False)
+        lookup = review.lookup_versions(self.db, self.source, key, source, body=body)
+        self.assertTrue(any(row["state"] == "pending" for row in lookup["candidates"]))
+        evidence = comparison(dict(document=key, version="v2", document_text=body), lookup)
+        self.assertEqual(evidence["relation"], "duplicate")
+        revised = body.replace("本周五", "下周一")
+        self.assertEqual(key, campus_intake.automatic_document(self.source, "material.md", revised, "", False))
+        other = comparison(dict(document=key, version="v2", document_text=revised), lookup)
+        self.assertNotEqual(other["relation"], "duplicate")
+        file_key = campus_intake.automatic_document(self.source, "评奖指南-v1.pdf", body, "", True)
+        self.assertEqual(file_key, campus_intake.automatic_document(self.source, "评奖指南-v2.docx", revised, "", True))
+        self.assertNotEqual(file_key, campus_intake.automatic_document(self.source, "助学指南-v1.pdf", body, "", True))
+        def web(path):
+            return campus_intake.automatic_document(self.source, "index.html", body, "https://example.edu/" + path, False)
+        self.assertEqual(web("a/index.html"), web("a/index.html#notice"))
+        self.assertNotEqual(web("a/index.html"), web("b/index.html"))
 
     def test_cutover_only_checks_active_published_and_current_versions(self):
         knowledge = Knowledge("http://127.0.0.1/v1", "", uuid4())

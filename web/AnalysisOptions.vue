@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import {computed, ref, watch} from 'vue'
+import {computed, ref, useId, watch} from 'vue'
 import {api, type AnalysisQuery} from './api'
 import FilePicker from './FilePicker.vue'
 import UploadConfirm from './UploadConfirm.vue'
 
-const props = defineProps<{uploadOnly?: boolean}>()
+const props = defineProps<{uploadOnly?: boolean; batchFile?: File}>()
 const query = defineModel<AnalysisQuery | undefined>()
 const emit = defineEmits<{imported: []}>()
 const metric = ref('attendance_rate')
@@ -46,7 +46,9 @@ const kind = ref<keyof typeof kinds>('activities')
 const month = ref('')
 const mapping = ref<Record<string, string>>({})
 const fields = computed(() => [...required[kind.value], ...(optional[kind.value] || [])])
-const file = ref<File>()
+const file = ref<File | undefined>(props.batchFile)
+const headerId = useId()
+
 const attachment = ref<{id:string; filename:string}>()
 const selected = computed(() => file.value || attachment.value)
 const importPanel = ref<HTMLDetailsElement>()
@@ -81,6 +83,7 @@ async function recognize() {
   recognizing.value = true
   error.value = ''
   recognition.value = ''
+  proposalId.value = ''
   const form = new FormData()
   if (attachment.value) form.set('attachment_id', attachment.value.id)
   else if (file.value) form.set('file', file.value)
@@ -96,6 +99,7 @@ async function recognize() {
       mapping.value = result.mapping
       proposalId.value = result.proposal_id || ''
       recognition.value = '已填入信息 Agent 建议。请确认表型、统计月份和字段映射，再导入。'
+      return proposalId.value
     }
   } catch (failure) { error.value = (failure as Error).message }
   finally { recognizing.value = false }
@@ -154,12 +158,12 @@ function useAttachment(item: {id:string; filename:string}) {
   if (panel.value) panel.value.open = true
   if (importPanel.value) importPanel.value.open = true
 }
-defineExpose({valid: computed(() => !enabled.value || valid.value), useAttachment})
+defineExpose({recognize, valid: computed(() => !enabled.value || valid.value), useAttachment})
 </script>
 
 <template>
   <details :open="uploadOnly" ref="panel" class="analysis-options" :class="{ 'data-table-upload': uploadOnly }">
-    <summary><span>{{ uploadOnly ? '数据表格' : '业务表格' }}</span></summary>
+    <summary><span>{{ batchFile?.name || (uploadOnly ? '数据表格' : '业务表格') }}</span></summary>
     <template v-if="!uploadOnly">
     <label><input v-model="enabled" type="checkbox"> 设置统计条件</label>
     <div v-if="enabled" class="analysis-fields">
@@ -196,7 +200,7 @@ defineExpose({valid: computed(() => !enabled.value || valid.value), useAttachmen
       <p v-if="attachment">已选对话表格 {{ attachment.filename }}</p>
       <p>按类型和月份提交完整表格。新版本用于之后的计算，已经保存的结果保留原版本。</p>
       <fieldset :disabled="recognizing || uploading" class="analysis-fields">
-        <label>XLSX/CSV <FilePicker label="选择数据表格" accept=".xlsx,.csv" :name="file?.name" @change="choose" /></label>
+        <label v-if="!batchFile">XLSX/CSV <FilePicker label="选择数据表格" accept=".xlsx,.csv" :name="file?.name" @change="choose" /></label>
         <label>工作表名 <input v-model="sheet" placeholder="有多个工作表时填写" maxlength="100"></label>
         <button type="button" class="button secondary" :disabled="!file" @click="recognize">
           {{ recognizing ? '正在识别' : '让信息 Agent 识别字段' }}
@@ -205,9 +209,9 @@ defineExpose({valid: computed(() => !enabled.value || valid.value), useAttachmen
         <label>数据月份 {{ kind === 'scholarships' ? '（未标注时可留空）' : '' }} <input v-model="month" type="month"></label>
         <label v-for="field in fields" :key="field">
           {{ fieldLabels[field] }}对应表头{{ required[kind].includes(field) ? '' : '（可选）' }}
-          <input v-model="mapping[field]" :list="headers.length ? 'table-headers' : undefined" maxlength="80">
+          <input v-model="mapping[field]" :list="headers.length ? headerId : undefined" maxlength="80">
         </label>
-        <datalist id="table-headers"><option v-for="header in headers" :key="header" :value="header" /></datalist>
+        <datalist :id="headerId"><option v-for="header in headers" :key="header" :value="header" /></datalist>
       </fieldset>
       <p v-if="recognition" role="status">{{ recognition }}</p>
       <button type="button" class="button secondary"

@@ -126,8 +126,14 @@ def matching_documents(db, source_id, document, position, body, threshold):
                    v.effective_on::text, v.expires_on::text, v.body, v.location, v.position
             FROM campus_versions v JOIN campus_documents d ON d.key=v.document
             WHERE d.source=%s AND v.document<>%s AND v.position=%s AND v.state='published'
-            ORDER BY v.id DESC
-        """, (source_id, document, position))
+            UNION ALL
+            SELECT 'ticket:' || id, document, version, material->>'title', status,
+                   material->>'effective_on', material->>'expires_on', material->>'body',
+                   material->>'location', material->>'position'
+            FROM material_review_tickets WHERE source_id=%s AND document<>%s
+              AND material->>'position'=%s AND status='pending'
+            ORDER BY version_id DESC
+        """, (source_id, document, position, source_id, document, position))
         for row in query:
             score = similarity(normalized, normalize(row["body"]))
             if score < threshold:
