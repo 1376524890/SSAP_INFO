@@ -27,7 +27,7 @@ CREATE TABLE IF NOT EXISTS campus_versions (
     document text NOT NULL REFERENCES campus_documents(key),
     version text NOT NULL,
     title text NOT NULL,
-    category text NOT NULL CHECK (category IN ('政策','办事指引','活动','就业实习','工作资料','官方入口','学工数据','新闻','学生信息','校园热点')),
+    category text NOT NULL CHECK (category IN ('政策','办事指引','活动','就业实习','工作资料','官方入口','学工数据','通用知识','新闻','学生信息','校园热点')),
     keywords text[] NOT NULL,
     publisher text NOT NULL,
     audience text NOT NULL,
@@ -55,11 +55,11 @@ BEGIN
         SELECT 1 FROM pg_constraint
         WHERE conrelid = 'campus_versions'::regclass
           AND conname = 'campus_versions_category_check'
-          AND strpos(pg_get_constraintdef(oid), '校园热点') > 0
+          AND strpos(pg_get_constraintdef(oid), '通用知识') > 0
     ) THEN
         ALTER TABLE campus_versions DROP CONSTRAINT IF EXISTS campus_versions_category_check;
         ALTER TABLE campus_versions ADD CONSTRAINT campus_versions_category_check
-            CHECK (category IN ('政策','办事指引','活动','就业实习','工作资料','官方入口','学工数据','新闻','学生信息','校园热点'));
+            CHECK (category IN ('政策','办事指引','活动','就业实习','工作资料','官方入口','学工数据','通用知识','新闻','学生信息','校园热点'));
     END IF;
 END $$;
 CREATE UNIQUE INDEX IF NOT EXISTS campus_one_published_version ON campus_versions(document)

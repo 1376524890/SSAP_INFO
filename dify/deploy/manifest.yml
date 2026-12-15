@@ -10,6 +10,7 @@ models:
 datasets:
   affairs: {name: 学工数据, categories: [学工数据, 办事指引, 活动, 就业实习, 官方入口]}
   news: {name: 新闻政策, categories: [新闻, 政策]}
+  general: {name: 通用知识, categories: [通用知识]}
   records: {name: 学生信息, categories: [学生信息]}
   campus: {name: 校园热点, categories: [校园热点]}
   faculty: {name: 教师工作, categories: [工作资料]}
@@ -102,20 +103,20 @@ tools:
   student-retrieval:
     name: ssap_student_material_retrieval
     label: 学生资料检索工具
-    description: 同时检索学工数据和新闻政策中的学生可见资料，返回平台授权后的资料
+    description: 同时检索学工数据、新闻政策和通用知识中的学生可见资料，返回平台授权后的资料
     icon: {background: "#ECFDF5", content: "\U0001F50E"}
     parameters:
       query: 学生问题或子问题
-      category: activity、policy、service 或 career（仅作提示，不限制检索范围）
+      category: activity、policy、service、career 或 general（仅作提示，不限制检索范围）
       request_context_id: 平台签发的请求上下文标识
   staff-retrieval:
     name: ssap_staff_material_retrieval
     label: 教师资料检索工具
-    description: 按教师身份检索全校及当前学院的学工数据、新闻政策、学生信息、校园热点或教师工作资料，返回平台授权后的资料
+    description: 按教师身份检索全校及当前学院的学工数据、新闻政策、通用知识、学生信息、校园热点或教师工作资料，返回平台授权后的资料
     icon: {background: "#ECFDF5", content: "\U0001F50E"}
     parameters:
       query: 教师问题
-      category: 学工数据用 affairs，新闻政策用 policy，学生信息用 records，校园热点用 campus，教师工作用 staff
+      category: 学工数据用 affairs，新闻政策用 policy，通用知识用 general，学生信息用 records，校园热点用 campus，教师工作用 staff
       request_context_id: 平台签发的请求上下文标识
   staff-insights:
     name: ssap_anonymous_insights_query

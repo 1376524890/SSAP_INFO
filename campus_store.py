@@ -51,7 +51,7 @@ VISIBLE_VERSION_SQL = """
           AND (v.expires_on IS NULL OR v.expires_on >= %(today)s)
           AND ((%(role)s = 'teacher' AND (v.audience_roles && ARRAY['teacher','student']::text[]))
             OR (%(role)s = 'student' AND 'student' = ANY(v.audience_roles)
-                AND v.category IN ('学工数据','活动','办事指引','就业实习','官方入口','新闻','政策')))
+                AND v.category IN ('学工数据','通用知识','活动','办事指引','就业实习','官方入口','新闻','政策')))
           AND (v.department = '' OR v.department = %(department)s)
           AND (v.position = '' OR v.position = %(position)s)
           AND (%(insights)s OR (v.wall_observation_id IS NULL AND

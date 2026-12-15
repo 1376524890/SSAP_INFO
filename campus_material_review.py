@@ -18,7 +18,7 @@ from campus_store import today
 MAX_ID = 2**63 - 1
 DecisionName = Literal["approved", "needs_edit", "rejected"]
 Status = Literal["pending", "approved", "needs_edit", "rejected", "all"]
-CATEGORIES = Literal["政策", "办事指引", "活动", "就业实习", "工作资料", "官方入口", "新闻", "学工数据", "学生信息"]
+CATEGORIES = Literal["政策", "办事指引", "活动", "就业实习", "工作资料", "官方入口", "新闻", "学工数据", "通用知识", "学生信息"]
 
 # Route the platform serves an uploaded original on; see demo.material_original.
 UPLOADED_ORIGINAL_ROUTE = "/api/materials/originals/"

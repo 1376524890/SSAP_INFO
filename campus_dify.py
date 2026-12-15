@@ -25,7 +25,7 @@ def date_conditions(day):
         {"name": EFFECTIVE_DAY, "comparison_operator": "≤", "value": day},
         {"name": EXPIRES_DAY, "comparison_operator": "≥", "value": day},
     ]
-INDEXABLE = ("政策", "办事指引", "活动", "就业实习", "工作资料", "学工数据", "新闻", "学生信息", "校园热点", "官方入口")
+INDEXABLE = ("政策", "办事指引", "活动", "就业实习", "工作资料", "学工数据", "通用知识", "新闻", "学生信息", "校园热点", "官方入口")
 INDEX_LOCK = 0x5353415044494659
 MAX_REPLY = 4 * 1024 * 1024
 MAX_QUERY = 250

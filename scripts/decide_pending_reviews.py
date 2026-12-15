@@ -2,11 +2,12 @@
 
 One directory collection of a site fills the review queue with the whole site. What the site
 publishes falls into three groups, and the platform's categories say which library each goes
-to. ``学工数据`` is what a student may look up: campus news and notices, but also the
-introduction of the school, its departments, its staff and its leaders — a student asking who
-the dean is has a right to an answer. ``学生信息`` is a student's own record (roster, grades,
-awards), for teachers only, and is never the place for a page about a teacher or an office.
-Only a book list or a partner-university page has no reader here, and is declined.
+to. ``学工数据`` is what bears directly on a student's own business: policies, notices, news,
+service guides, admissions and careers. ``通用知识`` is everything else the school publishes
+about itself — department and programme introductions, staff and leader pages, research
+projects, book lists, partner universities — which a student may still look up. ``学生信息``
+is a student's own record (roster, grades, awards), for teachers only, and is never the place
+for a page about a teacher or an office. Only a page with no reader at all is declined.
 
 This is a one-off operator script. It goes through ``material_review.decide`` so versions,
 originals, audit rows and index requests are written exactly as they are from the review
@@ -33,15 +34,13 @@ from identity import connect  # noqa: E402
 # A date no page carries: the version is in effect from the start and has no expiry.
 LONG_EFFECTIVE = "0001-01-01"
 BULK_NOTE = "整站采集批量审核"
-GENERAL = "学工数据"
+GENERAL = "通用知识"
 
-# Pages of ie.cufe.edu.cn that describe the school and its people: general knowledge for students.
-INTRO_PATH = re.compile(r"^/(zzjg1|xygk|djgz|szdw12|English|rcpy11/bkzy1|rcpy11/sbzy1|jxky/kyxm1)")
-# Columns under /info/ that hold staff profiles and degree-programme introductions.
-INTRO_COLUMN = re.compile(r"^/info/(1387|1388|1389|1427|1428|1299|1301|1489|1302|1303|1304)/")
-# No reader looks these up: a bibliography or a partner university's own page.
-DECLINE_PATH = re.compile(r"^/rcpy11/gjhz1/")
-DECLINE_COLUMN = re.compile(r"^/info/(1471|1475|1477)/")
+# Pages of ie.cufe.edu.cn about the school itself: introductions, people, books, partners. They
+# belong to 通用知识, the library of everything the school publishes that is not a student's own business.
+GENERAL_PATH = re.compile(r"^/(zzjg1|xygk|djgz|szdw12|English|rcpy11/bkzy1|rcpy11/sbzy1|rcpy11/gjhz1|jxky/kyxm1)")
+# Columns under /info/ that hold staff profiles, degree programmes and the faculty book list.
+GENERAL_COLUMN = re.compile(r"^/info/(1387|1388|1389|1427|1428|1299|1301|1489|1471|1475|1477|1302|1303|1304)/")
 PERSON = re.compile(r"^[一-龥·]{2,4}$")
 PUBLICATION = re.compile(r"^[《〈].*[》〉]$")
 
@@ -52,9 +51,11 @@ RECATEGORIZE = {"蓝桥杯": "办事指引", "开题答辩": "办事指引", "�
 
 def classify(path, title, category):
     """('core', category) to file, ('decline', None) to close, (None, category) to ask."""
-    if not path or DECLINE_PATH.search(path) or DECLINE_COLUMN.search(path) or PUBLICATION.match(title):
+    if not path:
+        # An earlier run of a page whose web_pages row now points at a later ticket; that later
+        # ticket has been decided, this one only repeats it.
         return "decline", None
-    if INTRO_PATH.search(path) or INTRO_COLUMN.search(path) or PERSON.match(title):
+    if GENERAL_PATH.search(path) or GENERAL_COLUMN.search(path) or PERSON.match(title) or PUBLICATION.match(title):
         return "core", GENERAL
     if not re.search(r"^/info/\d+/", path):
         return None, category
@@ -129,9 +130,9 @@ def describe(item):
     if item["duplicate"]:
         return "同一稿件已在其他栏目通过"
     if item["kind"] == "core":
-        return ("学院概况、机构或人员介绍，学生可查的通用知识" if item["category"] == GENERAL
-                else "面向师生的通知、政策或新闻")
-    return "书目或与来源职责无关的页面，没有检索价值" if item["kind"] == "decline" else "需教师判断"
+        return ("学院概况、机构、人员或书目，学校其他相关信息" if item["category"] == GENERAL
+                else "与学生发展直接相关的通知、政策或新闻")
+    return "重复或孤儿工单" if item["kind"] == "decline" else "需教师判断"
 
 
 def main():

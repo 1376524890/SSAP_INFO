@@ -108,7 +108,7 @@ const activeReport = computed(() => {
   return {start: data.observedAt, end: data.observedAt, topics, total: topics.reduce((sum, item) => sum + item.count, 0)}
 })
 const selectedTopic = computed(() => activeReport.value?.topics.find(topic => topic.topic === params.value.get('name')))
-const categories = [...(props.profile.insights ? ['校园墙明细'] : []), '政策', '办事指引', '工作资料', '活动', '官方入口', '就业实习', '新闻', '学工数据', '学生信息', '校园热点']
+const categories = [...(props.profile.insights ? ['校园墙明细'] : []), '政策', '办事指引', '工作资料', '活动', '官方入口', '就业实习', '新闻', '学工数据', '通用知识', '学生信息', '校园热点']
 const matches = computed(() => (library.value ?? []).filter(item => (category.value === '校园墙明细'
   ? item.wall_observation_id != null
   : (!category.value || category.value === item.category) && (item.wall_observation_id == null || !!filter.value.trim()))

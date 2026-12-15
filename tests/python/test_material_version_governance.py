@@ -67,7 +67,7 @@ class GovernanceCodeTest(unittest.TestCase):
         result = comparison({"document": "web-intro", "document_text": body, "version": "web-1"},
                             {"today": "2026-12-15", "source": {}, "lineage": [], "candidates": []})
         decision = ticket_decision(result, "2026-12-15")
-        complete = {"extraction_ok": True, "title": "学院简介", "category": "学工数据", "audience": "all",
+        complete = {"extraction_ok": True, "title": "学院简介", "category": "通用知识", "audience": "all",
                     "effective_on": "", "summary": "学" * 30, "search_summary": "检" * 80,
                     "keywords": ["关键词%d" % i for i in range(6)]}
         core = ticket_payload({"document_text": body}, decision, complete | {"relevance": "core"}, "run-1")

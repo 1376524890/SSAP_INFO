@@ -14,7 +14,7 @@ const relationNames: Record<MaterialRelation, string> = {
 }
 const confidenceNames = {high: '高', medium: '中', low: '低'}
 const paragraphNames = {unchanged: '不变', added: '新增', removed: '删除', modified: '修改'}
-const categories = ['政策', '办事指引', '活动', '就业实习', '工作资料', '官方入口', '新闻', '学工数据', '学生信息']
+const categories = ['政策', '办事指引', '活动', '就业实习', '工作资料', '官方入口', '新闻', '学工数据', '通用知识', '学生信息']
 const choices = [{id: 'student', text: '学生'}, {id: 'teacher', text: '教师'}, {id: 'all', text: '在校师生'}] as const
 const relations = ['new_material', 'new_version', 'supersede_pending'] as const
 const actions: {id: ReviewDecision; title: string}[] = [
