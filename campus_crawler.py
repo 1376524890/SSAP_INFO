@@ -9,11 +9,35 @@ from urllib.parse import urljoin, urlsplit, urlunsplit, unquote, quote, parse_qs
 from urllib.robotparser import RobotFileParser
 
 import httpx
-from bs4 import BeautifulSoup, ParserRejectedMarkup
+from bs4 import (BeautifulSoup, Comment, Declaration, Doctype, NavigableString, ParserRejectedMarkup,
+                 ProcessingInstruction, Tag)
 from campus_version_payload import parse_date
 
 BOT = "SSAPCollector"
 MAX_BYTES = 4 * 1024 * 1024
+# Characters a page needs in its main area before it is offered as material.
+MIN_TEXT = 30
+# Article bodies as the common campus content systems mark them. VSB numbers its ids (vsb_content_4_1091).
+BODY = ('article, .v_news_content, .wp_articlecontent, #vsb_content, [id^="vsb_content_"], .article-content, '
+        '.TRS_Editor, #zoom, [itemprop="articleBody"]')
+TITLES = ('.arti_title, .article-title, .news_title, h2.title, article h1', 'h1')
+HEADINGS = ('h1', 'h2', 'h3', 'h4')
+BLOCKS = {'address', 'article', 'aside', 'blockquote', 'center', 'dd', 'details', 'div', 'dl', 'dt', 'fieldset',
+          'figcaption', 'figure', 'form', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'header', 'li', 'main', 'ol', 'p',
+          'pre', 'section', 'summary', 'table', 'tbody', 'thead', 'tfoot', 'tr', 'ul'}
+# Class and id tokens of page furniture, matched as whole tokens: `heading` is not `head`.
+FURNITURE = {'nav', 'navbar', 'navigation', 'menu', 'submenu', 'crumb', 'crumbs', 'breadcrumb', 'breadcrumbs',
+             'footer', 'foot', 'copyright', 'banner', 'carousel', 'sidebar', 'header', 'head', 'login', 'search',
+             'pager', 'pagination', 'pages'}
+NON_TEXT = (Comment, Declaration, Doctype, ProcessingInstruction)
+TOKEN = re.compile(r'[A-Z]+(?![a-z])|[A-Z][a-z0-9]*|[a-z0-9]+')
+HIDDEN = re.compile(r'display\s*:\s*none|visibility\s*:\s*hidden', re.I)
+TRAIL = re.compile(r'^\s*(?:您现在|您当前|您|你|当前|现在|所在)?(?:的)?(?:位置|路径)\s*[:：]')
+STEP = re.compile(r'^\s*(?:上|下)一[篇个条页部]?\S{0,4}\s*[:：]')
+PAGER = re.compile(r'共\d+页|首页.*(?:上页|下页|尾页|末页)|(?:上页|下页).*首页')
+# Dates, times, counts and separators say nothing: they do not make a page an article.
+SILENT = re.compile(r'[\d\s./:：年月日时秒分,，、;；|｜>》»›<‹\-—–_…·()（）\[\]【】]*')
+ZERO = dict.fromkeys(map(ord, '\u200b\u200c\u200d\ufeff'))
 
 
 def canonical(url):
@@ -112,11 +136,310 @@ def fetch(url, root):
     raise ValueError('重定向次数过多')
 
 
+
+def squash(text):
+    """Text without any whitespace, for comparisons."""
+    return ''.join(str(text).translate(ZERO).split())
+
+
+def tidy(text):
+    """Text without zero-width characters and with runs of whitespace reduced to one space."""
+    return ' '.join(str(text).translate(ZERO).split())
+
+
+def says(text):
+    """Whether a piece of text is more than a date, a count or a separator."""
+    return not SILENT.fullmatch(text)
+
+
+def skipped(tag, skip):
+    """Whether an element, or an element around it, is in a set of element ids."""
+    return id(tag) in skip or any(id(a) in skip for a in tag.parents)
+
+
+def leading_words(tag):
+    """The text an element starts with, up to its first child element."""
+    parts = []
+    for side in tag.contents:
+        if isinstance(side, Tag):
+            break
+        if isinstance(side, NavigableString) and not isinstance(side, NON_TEXT):
+            parts.append(str(side))
+    return ''.join(parts)
+
+
+def nearest(siblings):
+    """The first sibling that is an element or says something."""
+    for side in siblings:
+        if isinstance(side, Tag) or squash(side):
+            return side
+    return None
+
+
+def furniture(base):
+    """Elements that are page furniture rather than content, as a set of element ids: those named so by
+    class or id, hidden boxes, the line of links that says where the page sits, and "下一页：…" items.
+    Also returns the last link of that line, if any."""
+    found = set()
+    for tag in base.find_all(True):
+        if tag.name == 'a':
+            continue
+        named = ' '.join(tag.get('class', [])) + ' ' + (tag.get('id') or '')
+        if (FURNITURE.intersection(word.lower() for word in TOKEN.findall(named))
+                or HIDDEN.search(tag.get('style') or '')):
+            found.add(id(tag))
+    last = ''
+    for a in base.find_all('a'):
+        node = a.parent
+        for _ in range(3):
+            if node is None or node is base:
+                break
+            if TRAIL.match(leading_words(node)):
+                found.add(id(node))
+                last = tidy(a.get_text()) or last
+                break
+            node = node.parent
+        side = nearest(a.previous_siblings)
+        label = tidy(side.get_text() if isinstance(side, Tag) else side) if side is not None else ''
+        node = a.parent
+        if STEP.match(label) and node is not None and node is not base and len(squash(node.get_text())) <= 120:
+            found.add(id(node))
+    return found, last
+
+
+def pagers(base, own, link):
+    """Short elements that only page through a list ("首页 上页 1 下页 尾页", "共3页 …"), as element ids."""
+    found = set()
+    for tag in base.find_all(True):
+        size = own.get(id(tag), 0) + link.get(id(tag), 0)
+        if tag.name != 'a' and 0 < size <= 80 and PAGER.search(squash(tag.get_text())):
+            found.add(id(tag))
+    return found
+
+
+def measure(root, skip):
+    """Own (non-link) and link text length of every element under root, by element id; skipped elements
+    count as empty. Also returns, by element id, the pieces of text directly inside each element."""
+    own, link, words, inside, excluded, direct, linked = {}, {}, {}, {}, set(), {}, {}
+    inside[id(root)] = False
+    for node in root.descendants:
+        parent = node.parent
+        if isinstance(node, Tag):
+            inside[id(node)] = inside[id(parent)] or node.name == 'a'
+            if id(node) in skip or id(parent) in excluded:
+                excluded.add(id(node))
+        elif isinstance(node, NavigableString) and not isinstance(node, NON_TEXT):
+            if id(parent) in excluded:
+                continue
+            text = tidy(node)
+            if text:
+                if inside[id(parent)]:
+                    linked[id(parent)] = linked.get(id(parent), 0) + len(text)
+                else:
+                    direct[id(parent)] = direct.get(id(parent), 0) + len(text)
+                    words.setdefault(id(parent), []).append(text)
+    for tag in reversed([node for node in root.descendants if isinstance(node, Tag)]):
+        key = id(tag)
+        o, l = (0, 0) if key in skip else (direct.get(key, 0), linked.get(key, 0))
+        for child in tag.children:
+            if isinstance(child, Tag):
+                o, l = o + own[id(child)], l + link[id(child)]
+        own[key], link[key] = o, l
+    children = [c for c in root.children if isinstance(c, Tag)]
+    own[id(root)] = direct.get(id(root), 0) + sum(own[id(c)] for c in children)
+    link[id(root)] = linked.get(id(root), 0) + sum(link[id(c)] for c in children)
+    return own, link, words
+
+
+def has_body_text(root, words, titled):
+    """Find prose in a discarded sibling, ignoring repeated page titles."""
+    todo = [root]
+    while todo:
+        node = todo.pop()
+        if id(node) in titled or node.name in (*HEADINGS, "header", "h5", "h6"):
+            continue
+        if any(says(word) for word in words.get(id(node), ())):
+            return True
+        todo.extend(child for child in node.children if isinstance(child, Tag))
+    return False
+
+
+def descend(body, own, words, titled):
+    """Strip wrappers without dropping shorter blocks of the same article."""
+    node = body
+    while True:
+        children = [c for c in node.children if isinstance(c, Tag) and own[id(c)]]
+        best = max(children, key=lambda c: own[id(c)], default=None)
+        if best is None or own[id(best)] < 0.6 * max(own[id(node)], 1):
+            return node
+        if (any(says(word) for word in words.get(id(node), ()))
+                or any(has_body_text(c, words, titled) for c in children if c is not best)):
+            return node
+        node = best
+
+
+def render(node, skip, without=()):
+    """One line per block, nested blocks on their own line, a table row's cells on one line."""
+    lines, buf = [], []
+
+    def flush():
+        line = tidy(''.join(buf))
+        del buf[:]
+        if line:
+            lines.append(line)
+
+    stack = [(iter(node.children), False)]
+    while stack:
+        try:
+            child = next(stack[-1][0])
+        except StopIteration:
+            if stack.pop()[1]:
+                flush()
+            continue
+        if id(child) in skip or id(child) in without:
+            continue
+        if isinstance(child, NavigableString):
+            if not isinstance(child, NON_TEXT):
+                buf.append(str(child))
+        elif child.name == 'br':
+            flush()
+        elif child.name == 'tr':
+            flush()
+            cells = [tidy(cell.get_text()) for cell in child.find_all(['td', 'th'])]
+            line = ' | '.join(cell for cell in cells if cell)
+            if line:
+                lines.append(line)
+        else:
+            block = child.name in BLOCKS
+            if block:
+                flush()
+            stack.append((iter(child.children), block))
+    flush()
+    return '\n'.join(lines)
+
+
+def around(box, skip):
+    """Headings near the box, nearest first: the one at its top, then those above it at each level
+    around it. A heading inside the content names the page only when nothing precedes it there."""
+    node, child = box, None
+    for _ in range(6):
+        for h in node.find_all(HEADINGS):
+            if skipped(h, skip) or not squash(h.get_text()):
+                continue
+            led = after = False
+            for part in node.descendants:
+                if part is h:
+                    break
+                if part is child:
+                    after = True
+                    break
+                if isinstance(part, NavigableString) and squash(part) and not skipped(part.parent, skip):
+                    led = True
+                    break
+            if not led and not after:
+                yield h
+            break
+        for sibling in reversed([s for s in node.previous_siblings if isinstance(s, Tag)]):
+            found = [h for h in sibling.find_all(HEADINGS) if not skipped(h, skip) and squash(h.get_text())]
+            if sibling.name in HEADINGS and not skipped(sibling, skip) and squash(sibling.get_text()):
+                found.append(sibling)
+            yield from reversed(found)
+        if node.parent is None or node.name in ('body', 'html'):
+            return
+        node, child = node.parent, node
+
+
+def title_of(soup, box, skip, crumb):
+    """What names the page. The heading nearest to the box: the one the content system marks, or another
+    at the top of the box or right above it when the page title starts with it, so that "学院简介" is
+    preferred over "学院简介-信息学院-中央财经大学信息学院" and the masthead's site name is skipped;
+    else the last link of the trail on the same condition; else the title tag."""
+    groups = [[tag for tag in soup.select(selector) if squash(tag.get_text())] for selector in TITLES]
+    named = next((group for group in groups if group), [])
+    page = squash(soup.title.get_text()) if soup.title else ''
+    for h in around(box, skip):
+        text = squash(h.get_text())
+        if any(h is tag for tag in named) or len(text) >= 2 and page.startswith(text):
+            return tidy(h.get_text()), h
+    if named:
+        tag = next((tag for tag in named if not skipped(tag, skip)), named[0])
+        return tidy(tag.get_text()), tag
+    if len(squash(crumb)) >= 2 and page.startswith(squash(crumb)):
+        return tidy(crumb), None
+    return (tidy(soup.title.get_text()) if soup.title else ''), None
+
+
+def repeating(base, title):
+    """Headings that only repeat the page title, such as the same heading in the side column, as ids."""
+    if not title:
+        return set()
+    return {id(h) for h in base.find_all(HEADINGS) if len(squash(h.get_text())) >= 2
+            and title.startswith(squash(h.get_text()))}
+
+
+def under(tag, titled):
+    return id(tag) in titled or any(id(a) in titled for a in tag.parents)
+
+
+def small(tag, limit=40):
+    """An element and its descendant elements, as long as there are few: a label is short."""
+    found = []
+    for node in tag.descendants:
+        if isinstance(node, Tag):
+            found.append(node)
+            if len(found) > limit:
+                return []
+    return [tag, *found]
+
+
+def label_beside(anchor, box, words, titled):
+    """The text of the page's own that sits next to a link: a role above a name, a label before it."""
+    node = anchor
+    for _ in range(4):
+        parent = node.parent
+        if parent is None or parent is box:
+            return ''
+        for side in (nearest(node.previous_siblings), nearest(node.next_siblings)):
+            if side is None:
+                continue
+            if isinstance(side, NavigableString):
+                if says(tidy(side)):
+                    return tidy(side)
+                continue
+            tags = small(side)
+            if not tags or any(under(tag, titled) for tag in tags):
+                continue
+            for tag in tags:
+                for word in words.get(id(tag), ()):
+                    if says(word):
+                        return word
+        node = parent
+    return ''
+
+
+def issued_of(soup):
+    stamp = soup.select_one('meta[property="article:published_time"],meta[name="PubDate"],'
+                            'meta[name="publishdate"],time[datetime],.arti_update,.publish-time')
+    issued = ''
+    if stamp:
+        issued = parse_date(stamp.get('content') or stamp.get('datetime') or stamp.get_text())
+    if not issued:
+        match = re.search(r'(?:发布时间|发布日期|发文日期|时间)\s*[:：]\s*([0-9年月日./-]+)',
+                          soup.get_text(' ', strip=True))
+        issued = parse_date(match[1]) if match else ''
+    return issued or None
+
+
 def extract(body, url, root):
     if b'\x00' in body:
         raise ValueError('网页含有二进制数据')
     soup = BeautifulSoup(body, 'html.parser')
-    for tag in soup.select('script,style,form,footer,aside,noscript,template,[hidden]'):
+    for tag in soup.select('script,style,noscript,template,iframe,svg,object,embed,[hidden],footer,aside'):
+        tag.decompose()
+    # A content system wraps an article in its vote or comment form: keep what is inside, drop the controls.
+    for tag in soup.select('form'):
+        tag.unwrap()
+    for tag in soup.select('input,select,textarea,button,label'):
         tag.decompose()
     links = {}
     for a in soup.select('a[href]'):
@@ -129,27 +452,41 @@ def extract(body, url, root):
             links[target] = None
     for tag in soup.select('nav'):
         tag.decompose()
-    article = soup.select_one('article, .v_news_content, .wp_articlecontent, #vsb_content, '
-                              '.article-content, .TRS_Editor, #zoom, [itemprop="articleBody"]')
-    heading = (soup.select_one('.arti_title, .article-title, .news_title, h2.title, article h1')
-               or soup.select_one('h1') or soup.title)
-    stamp = soup.select_one('meta[property="article:published_time"],meta[name="PubDate"],'
-                            'meta[name="publishdate"],time[datetime],.arti_update,.publish-time')
-    issued = ''
-    if stamp:
-        issued = parse_date(stamp.get('content') or stamp.get('datetime') or stamp.get_text())
-    if not issued:
-        match = re.search(r'(?:发布时间|发布日期|发文日期|时间)\s*[:：]\s*([0-9年月日./-]+)',
-                          soup.get_text(' ', strip=True))
-        issued = parse_date(match[1]) if match else ''
-    if not article:
-        article = soup.select_one('main, .content, #content') or soup.body
-        if not article or not article.select_one('p') or len(article.select('a')) > len(article.select('p')):
+    base = soup.body
+    if base is None:
+        return list(links), '', '', None
+    skip, crumb = furniture(base)
+    marked = [tag for tag in soup.select(BODY) if not skipped(tag, skip)]
+    if marked:
+        # Several articles on one page is a blog index, not a page of its own.
+        if len(soup.select('article')) > 1 and marked[0].name == 'article':
             return list(links), '', '', None
-    if len(soup.select('article')) > 1 and article.name == 'article':
+        box = next((tag for tag in marked if squash(tag.get_text())), marked[0])
+        least = MIN_TEXT
+    else:
+        # No marked body: the main area is the innermost element holding most of the page's own text.
+        own, link, words = measure(base, skip)
+        more = pagers(base, own, link)
+        if more:
+            skip |= more
+            own, link, words = measure(base, skip)
+        titled = repeating(base, squash(soup.title.get_text()) if soup.title else '')
+        box = descend(base, own, words, titled)
+        plain = sum(len(word) for tag in [box, *box.find_all(True)] for word in words.get(id(tag), ())
+                    if says(word) and not under(tag, titled))
+        anchors = [a for a in box.select('a') if not skipped(a, skip) and squash(a.get_text())]
+        total, linked = own[id(box)] + link[id(box)], link[id(box)]
+        # An article is prose, or a short structured page such as roles above names where at least two
+        # links have a label of their own. A list or portal page is mostly links and stays a directory,
+        # and so does a page with nothing but its title above the links.
+        prose = plain >= MIN_TEXT and total >= MIN_TEXT
+        structured = not prose and plain >= 6 and 2 * plain >= linked and len(
+            {label for a in anchors if (label := label_beside(a, box, words, titled))}) >= 2
+        if not (prose or structured) or len(anchors) >= 10 and linked > 2 * plain:
+            return list(links), '', '', None
+        least = MIN_TEXT if prose else MIN_TEXT // 2
+    title, used = title_of(soup, box, skip, crumb)
+    text = render(box, skip | repeating(base, squash(title)), without={id(used)} if used is not None else ())
+    if not title or len(text) < least:
         return list(links), '', '', None
-    title = heading.get_text(' ', strip=True) if heading else ''
-    text = '\n'.join(' '.join(line.split()) for line in article.get_text('\n', strip=True).splitlines() if line.strip())
-    if not title or len(text) < 30:
-        return list(links), '', '', None
-    return list(links), title[:180], text, issued or None
+    return list(links), title[:180], text, issued_of(soup)

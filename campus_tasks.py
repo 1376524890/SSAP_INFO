@@ -74,7 +74,9 @@ def control(db, account, job, action):
     if not row:
         raise HTTPException(404, '任务不可用')
     state, daily = row
-    if action == 'pause' and state in ('running', 'queued'):
+    if action == 'cancel':
+        cancel(db, job)
+    elif action == 'pause' and state in ('running', 'queued'):
         db.execute("UPDATE web_collections SET state='paused' WHERE id=%s", (job,))
     elif action == 'resume' and state == 'paused':
         db.execute("UPDATE web_collections SET state='queued',next_run=now() WHERE id=%s", (job,))
@@ -85,6 +87,16 @@ def control(db, account, job, action):
     else:
         raise HTTPException(409, '任务状态已变化，请刷新')
     return {'id': job}
+
+
+def cancel(db, job):
+    """Remove a collection task with its pages and past runs, so the directory can be registered again.
+    The review tickets it produced are the teacher's to approve or reject, and stay. A page the task is
+    still reading is dropped: its access check no longer finds the task. One that is already being filed
+    finishes and keeps its ticket."""
+    db.execute('DELETE FROM web_collection_history WHERE job=%s', (job,))
+    db.execute('DELETE FROM web_pages WHERE job=%s', (job,))
+    db.execute('DELETE FROM web_collections WHERE id=%s', (job,))
 
 
 def submit_page(db, job, page, url, title, text, issued):
