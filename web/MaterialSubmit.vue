@@ -203,7 +203,7 @@ function prepareSubmit() {
 }
 
 async function submitEntry(item: Entry) {
-  item.status = '信息 Agent 正在整理…'
+  item.status = '正在整理…'
   item.failed = false
   const body = new FormData()
   body.set('source_id', sourceId.value)
@@ -232,7 +232,7 @@ async function submitMixed() {
   for (const item of results.value) {
     if (item.file && table(item.file)) {
       const index = tables.value.push(item.file) - 1
-      item.status = '信息 Agent 正在识别表头…'
+      item.status = '正在识别表头…'
       await nextTick()
       item.proposal = await panels.get(index)!.recognize()
       item.status = item.proposal ? '表头已识别，请在下方核对月份和字段' : '请在下方检查表格识别结果'
@@ -290,7 +290,7 @@ onBeforeUnmount(() => controller.abort())
 <template>
   <section class="card submit-panel" aria-labelledby="submit-title">
     <div class="work-section-header"><h2 id="submit-title">提交资料</h2><span v-if="receipt">已创建审核工单</span></div>
-    <p v-if="management" class="submit-lede">一次可录入最多 40 项。信息 Agent 逐项整理，取得至少两份有效结果后归纳本批资料。请保持页面打开，待处理完成后再离开。</p>
+    <p v-if="management" class="submit-lede">一次可录入最多 40 项。系统逐项整理，取得至少两份有效结果后归纳本批资料。请保持页面打开，待处理完成后再离开。</p>
     <p v-else class="submit-lede">提交资料后，平台会整理资料来源、类别、发布单位和适用范围，并生成审核工单。你可以在审核页面检查和修改整理结果。</p>
     <p v-if="!intakeConfigured" class="submit-note" role="status">资料整理服务暂不可用，请联系管理员。</p>
 
@@ -404,9 +404,9 @@ onBeforeUnmount(() => controller.abort())
         <div><strong>{{ i + 1 }}. {{ item.label }}</strong><p :class="item.failed ? 'review-message' : 'submit-hint'">{{ item.status }}</p></div>
         <a v-if="item.ticket" :href="reviewUrl + encodeURIComponent(item.ticket)">审核工单 {{ item.ticket }}</a>
       </div>
-      <p v-if="summarizing">信息 Agent 正在归纳已取得工单和表头识别结果的资料…</p>
+      <p v-if="summarizing">正在归纳已取得工单和表头识别结果的资料…</p>
       <div v-if="batch" class="batch-summary">
-        <h3>信息 Agent · 本批归纳</h3>
+        <h3>本批归纳</h3>
         <p>{{ batch.summary }}</p>
         <h4>版本与审核建议</h4>
         <p>{{ batch.review }}</p>

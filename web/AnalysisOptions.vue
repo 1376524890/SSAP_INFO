@@ -93,12 +93,12 @@ async function recognize() {
       headers: string[]; proposal_id?: string}>('/api/staff/data/recognize', {method: 'POST', body: form})
     headers.value = result.headers
     if (result.kind === 'unknown') {
-      recognition.value = '信息 Agent 未能确定表型，请手工核对。'
+      recognition.value = '未能确定表型，请手工核对。'
     } else {
       kind.value = result.kind
       mapping.value = result.mapping
       proposalId.value = result.proposal_id || ''
-      recognition.value = '已填入信息 Agent 建议。请确认表型、统计月份和字段映射，再导入。'
+      recognition.value = '已填入字段识别建议。请确认表型、统计月份和字段映射，再导入。'
       return proposalId.value
     }
   } catch (failure) { error.value = (failure as Error).message }
@@ -203,7 +203,7 @@ defineExpose({recognize, valid: computed(() => !enabled.value || valid.value), u
         <label v-if="!batchFile">XLSX/CSV <FilePicker label="选择数据表格" accept=".xlsx,.csv" :name="file?.name" @change="choose" /></label>
         <label>工作表名 <input v-model="sheet" placeholder="有多个工作表时填写" maxlength="100"></label>
         <button type="button" class="button secondary" :disabled="!file" @click="recognize">
-          {{ recognizing ? '正在识别' : '让信息 Agent 识别字段' }}
+          {{ recognizing ? '正在识别' : '自动识别字段' }}
         </button>
         <label>数据类型 <select v-model="kind" @change="changeKind"><option v-for="(name, key) in kinds" :key="key" :value="key">{{ name }}</option></select></label>
         <label>数据月份 {{ kind === 'scholarships' ? '（未标注时可留空）' : '' }} <input v-model="month" type="month"></label>
