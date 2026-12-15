@@ -68,3 +68,27 @@ class Billing(TestCase):
         self.assertEqual(out["balance_state"], "unavailable")
         self.assertEqual(out["prices"], {})
         self.assertEqual(out["balances"], [])
+
+    def test_new_presets_use_fixed_compatibility_paths(self):
+        expected = {
+            "硅基流动": "https://api.siliconflow.cn/v1",
+            "Kimi（月之暗面）": "https://api.moonshot.cn/v1",
+            "火山方舟": "https://ark.cn-beijing.volces.com/api/v3",
+            "OpenAI": "https://api.openai.com/v1",
+            "Google Gemini": "https://generativelanguage.googleapis.com/v1beta/openai",
+            "Groq": "https://api.groq.com/openai/v1",
+        }
+        for provider, url in expected.items():
+            with self.subTest(provider=provider):
+                self.assertEqual(billing.provider_for(url + "/"), provider)
+                self.assertEqual(billing.PROVIDERS[provider], (url, ""))
+                req = httpx.Request("GET", url + "/models")
+                with patch.object(httpx, "get", return_value=httpx.Response(200, request=req, json={"data":[{"id":"test-model"}]})) as call:
+                    result = billing.snapshot(provider, "test-key")
+                call.assert_called_once_with(url + "/models", headers={"Authorization": "Bearer test-key"},
+                                             timeout=6, follow_redirects=False)
+                self.assertEqual(result["models"], ["test-model"])
+                self.assertEqual(result["balance_state"], "unsupported")
+        self.assertEqual(billing.output_limit("OpenAI", 16), {"max_completion_tokens": 16})
+        self.assertEqual(billing.output_limit("Groq", 16), {"max_completion_tokens": 16})
+        self.assertEqual(billing.output_limit("DeepSeek", 16), {"max_tokens": 16})

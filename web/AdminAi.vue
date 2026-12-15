@@ -11,7 +11,7 @@ type Usage = { model_options: string[]; daily: {day:string;calls:number;tokens:n
 type Diagnostic = { provider:string; model:string; kind:'models'|'test'; ok:boolean;
   message:string; duration_ms:number; models?:string[] }
 const panel = ref<'settings' | 'usage'>('settings')
-const settings = ref<{ settings: Setting[]; presets: Record<string,[string,string]> }>()
+const settings = ref<{ settings: Setting[]; presets: Record<string,[string,string]>; addresses: Record<string,string> }>()
 const address = ref(''), provider = ref('DeepSeek'), model = ref(''), secret = ref(''), input = ref(0), output = ref(0)
 const activity = ref<Usage>(), days = ref('7'), usageModel = ref('')
 const busy = ref(false), usageBusy = ref(false), usageError = ref(''), message = ref(''), error = ref(false)
@@ -30,8 +30,8 @@ const refreshedAt = computed(() => snapshot.value?.fetched_at
   ? new Date(snapshot.value.fetched_at).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}) : '')
 function domain() { 
   const clean = address.value.replace(/\/+$/, '')
-  if (clean === 'https://api.deepseek.com/v1') return 'DeepSeek'
-  return Object.entries(settings.value?.presets || {}).find(([,entry]) => entry[0] === clean)?.[0] || ''
+  const match = /^(https:\/\/)([^/]+)(.*)$/.exec(clean)
+  return match ? settings.value?.addresses?.[match[1] + match[2].toLowerCase() + match[3]] || '' : ''
 }
 let refreshTimer: number | undefined, poll: number | undefined, syncSeq = 0
 function discoverLater() {
@@ -41,7 +41,9 @@ function discoverLater() {
 function changeAddress() {
   ++syncSeq
   fetching.value = false
-  provider.value = domain()
+  const next = domain()
+  if (next !== provider.value) secret.value = ''
+  provider.value = next
   model.value = current.value?.model || settings.value?.presets[provider.value]?.[1] || ''
   input.value = Number(current.value?.input_rate || 0)
   output.value = Number(current.value?.output_rate || 0)
@@ -81,6 +83,12 @@ const usageIncomplete = computed(() => (activity.value?.daily || []).reduce((a,b
 const max = computed(() => Math.max(1,...(activity.value?.daily || []).map(row => Number(row.tokens))))
 const numbers = new Intl.NumberFormat('zh-CN')
 let usageSeq = 0
+function choosePreset(event: Event) {
+  const name = (event.target as HTMLSelectElement).value
+  const url = settings.value?.presets[name]?.[0]
+  if (!url || url === address.value) return
+  address.value = url
+}
 function choose() {
   address.value = settings.value?.presets[provider.value]?.[0] || ''
   secret.value = ''
@@ -177,6 +185,12 @@ onUnmounted(() => { ++syncSeq; window.clearInterval(poll); window.clearTimeout(r
           <div class="chart-heading"><div><p class="material-eyebrow">连接设置</p><h2>接入模型服务</h2></div>
             <span class="ai-badge" :class="{ configured: current }">{{ current ? '已配置' : '未配置' }}</span>
           </div>
+          <div class="ai-model-block ai-provider-choice">
+            <label>服务商预设<select :value="provider" :disabled="busy" @change="choosePreset">
+              <option value="" disabled>选择官方服务商</option>
+              <option v-for="(_,name) in settings.presets" :key="name" :value="name">{{ name }}</option>
+            </select></label>
+          </div>
           <div class="fields ai-fields ai-credentials">
             <label>API 地址<input v-model.trim="address" list="ssap-provider-addresses" type="url" required
                 maxlength="320" :disabled="busy" />
@@ -185,7 +199,7 @@ onUnmounted(() => { ++syncSeq; window.clearInterval(poll); window.clearTimeout(r
             <label>API Key<input type="password" autocomplete="new-password" v-model.trim="secret"
                 :placeholder="current ? '留空使用已保存密钥' : '填写服务商密钥'" :disabled="busy" /></label>
           </div>
-          <p v-if="address && !provider" class="hint">请选择已适配的官方 API 地址：DeepSeek、通义千问、智谱或 OpenRouter。</p>
+          <p v-if="address && !provider" class="hint">此地址未适配，请从上方预设中选择；项目专属域名与 Anthropic 地址不通用。</p>
           <p v-else class="hint">{{ provider }} · 填好后自动读取模型和计费信息，不发起生成请求。</p>
           <div class="ai-model-block">
             <label>使用的模型<input v-model.trim="model" list="ssap-provider-models" maxlength="120"
@@ -241,7 +255,7 @@ onUnmounted(() => { ++syncSeq; window.clearInterval(poll); window.clearTimeout(r
             <summary>已配置服务 · {{ settings.settings.length }}</summary>
             <div v-for="s in settings.settings" :key="s.provider" class="ai-service">
               <strong>{{ s.provider }}</strong><span class="ai-badge">{{ s.connected === null ? '连接未记录' : s.connected ? '已连通' : '连接失败' }}</span>
-              <p>{{ s.model }}</p><div class="line"><button type="button" :disabled="busy" @click="provider=s.provider; choose()">查看计费</button>
+              <p>{{ s.model }}</p><div class="line"><button type="button" :disabled="busy" @click="address=settings.presets[s.provider][0]; secret=''; changeAddress()">查看计费</button>
                 <button type="button" :disabled="busy" @click="action('report',s.provider)">分析看板</button></div>
             </div>
           </details>

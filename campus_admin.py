@@ -776,6 +776,7 @@ def models(ctx=admin_context):
     cur = ctx[0].cursor(row_factory=dict_row)
     return {
         "presets": PROVIDERS,
+        "addresses": campus_ai_billing.URLS,
         "settings": cur.execute("""SELECT provider,model,input_rate,output_rate,checked_at,connected
         FROM admin_ai ORDER BY provider""").fetchall(),
         "usage": cur.execute("""SELECT provider,model,currency,count(*) AS calls,
@@ -879,7 +880,7 @@ def inspect_provider(provider: str, item: Model, kind: Literal["models", "test"]
             response = httpx.post(url + "/chat/completions", headers=headers, timeout=25, follow_redirects=False,
                                   json={"model": item.model,
                                         "messages": [{"role":"user", "content":"请仅回复 OK"}],
-                                        "max_tokens": 16})
+                                        **campus_ai_billing.output_limit(provider, 16)})
         response.raise_for_status()
         data = response.json()
         if kind == "models":
@@ -945,7 +946,7 @@ def query(
                 json={
                     "model": row[0],
                     "messages": [{"role": "user", "content": question}],
-                    "max_tokens": 16 if action == "check" else 800,
+                    **campus_ai_billing.output_limit(provider, 16 if action == "check" else 800),
                 },
             )
         response.raise_for_status()

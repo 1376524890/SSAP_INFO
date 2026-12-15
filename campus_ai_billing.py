@@ -15,10 +15,19 @@ PROVIDERS = {
     "通义千问": ("https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus"),
     "智谱": ("https://open.bigmodel.cn/api/paas/v4", "glm-4-plus"),
     "OpenRouter": ("https://openrouter.ai/api/v1", ""),
+    "硅基流动": ("https://api.siliconflow.cn/v1", ""),
+    "Kimi（月之暗面）": ("https://api.moonshot.cn/v1", ""),
+    "火山方舟": ("https://ark.cn-beijing.volces.com/api/v3", ""),
+    "OpenAI": ("https://api.openai.com/v1", ""),
+    "Google Gemini": ("https://generativelanguage.googleapis.com/v1beta/openai", ""),
+    "Groq": ("https://api.groq.com/openai/v1", ""),
 }
 URLS = {value[0]: name for name, value in PROVIDERS.items()}
 URLS["https://api.deepseek.com/v1"] = "DeepSeek"
-URLS["https://dashscope.aliyuncs.com/compatible-mode/v1"] = "通义千问"
+
+
+def output_limit(provider, maximum):
+    return {"max_completion_tokens" if provider in ("OpenAI", "Groq") else "max_tokens": maximum}
 
 
 def provider_for(address):
@@ -27,7 +36,7 @@ def provider_for(address):
         raise ValueError("请输入不含参数的官方 API 地址")
     provider = URLS.get(f"{v.scheme}://{v.netloc.lower()}{v.path.rstrip('/')}")
     if not provider:
-        raise ValueError("该地址尚未适配；支持 DeepSeek、通义千问、智谱和 OpenRouter 的官方 OpenAI 兼容地址")
+        raise ValueError("该地址尚未适配，请从官方服务商预设中选择")
     return provider
 
 

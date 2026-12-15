@@ -561,3 +561,5 @@
 .management .ai-price table :is(td,th) { padding:7px 8px; }
 @media(max-width:1050px) { .management .ai-provider-layout { grid-template-columns:minmax(0,1fr); } }
 @media(max-width:620px) { .management .ai-credentials { grid-template-columns:minmax(0,1fr); } }
+
+.management .ai-provider-choice { border-top:0; padding-bottom:0; max-width:320px; }
