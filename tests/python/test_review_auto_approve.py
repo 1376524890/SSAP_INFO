@@ -18,8 +18,17 @@ from identity import connect
 PROCUREMENT = "中央财经大学学院南路校区管网改造工程-1-3号楼地沟暖管更换项目监理服务 自行采购需求及结果公示"
 
 
+# A random address with no digits in it: a run of eleven digits inside an address is what the
+# platform's 个人手机号码 rule looks for, and a hex string produces one every few hundred pages.
+LETTERS = str.maketrans("0123456789", "ghjklmnpqr")
+
+
+def path():
+    return uuid4().hex.translate(LETTERS)
+
+
 def body(title, issued="未标明", extra=""):
-    return f"# {title}\n原文链接：https://example.edu/{uuid4().hex}.htm\n发文日期：{issued}\n\n{extra or title}正文。"
+    return f"# {title}\n原文链接：https://example.edu/{path()}.htm\n发文日期：{issued}\n\n{extra or title}正文。"
 
 
 def filed(title, **overrides):
@@ -41,15 +50,19 @@ class WorkInformation(unittest.TestCase):
                       "中央财经大学学院南路校区子衿食场废弃油脂收集运输服务项目自采项目公告",
                       "中央财经大学云盘扩容及运维服务项目结果公示表",
                       "中央财经大学引入社会餐饮企业承办食堂项目遴选结果公告",
-                      "中央财经大学2026年度人才招聘拟录用人选公示（第十三批）", "关于报送学校事业编制外用工情况的通知"):
-            self.assertTrue(payload.OPERATIONS.search(title), title)
+                      "中央财经大学2026年度人才招聘拟录用人选公示（第十三批）", "关于报送学校事业编制外用工情况的通知",
+                      "中央财经大学学院南路校区电梯配件维修采购项目自行采购需求及结果公示"):
+            self.assertTrue(payload.work_information(title), title)
 
     def test_student_pages_are_not_mistaken_for_it(self):
         for title in ("关于遴选2026年大学生创新创业训练计划项目的通知",
                       "关于2026年上半年全国大学外语四、六级口语考试及笔试期间部分楼宇实行封闭管理的通告",
                       "中财MBA卓越讲坛第72讲—“科技前沿”系列", "信息学院2027届硕士研究生学位论文开题答辩公告",
-                      "关于第十五届“挑战杯”中国大学生创业计划竞赛拟推荐参赛项目的公示"):
-            self.assertIsNone(payload.OPERATIONS.search(title), title)
+                      "关于第十五届“挑战杯”中国大学生创业计划竞赛拟推荐参赛项目的公示",
+                      # A job ad is employment information whoever the hiring department is.
+                      "中央财经大学采购与招标管理中心行政管理岗招聘启事（非事业编制）",
+                      "中央财经大学2026年度第一批博士后研究人员招收简章"):
+            self.assertFalse(payload.work_information(title), title)
 
     def test_operations_are_teacher_material_whatever_the_agent_called_them(self):
         page = placed(PROCUREMENT, filed(PROCUREMENT))
@@ -114,10 +127,10 @@ class OneSource(unittest.TestCase):
 
     def ticket(self, name, title, relevance="core", *, category="新闻", issued="未标明", expires="", synthetic=False,
                version="v1"):
-        path = uuid4().hex
+        address = path()
         intake = dict(source_id=self.source, document=name, version=version, is_synthetic=synthetic,
-                      document_text=body(title, issued).replace("example.edu/", "example.edu/" + path),
-                      source_url=f"https://example.edu/{path}.htm")
+                      document_text=body(title, issued).replace("example.edu/", "example.edu/" + address),
+                      source_url=f"https://example.edu/{address}.htm")
         evidence = comparison(intake, {"today": "2026-12-15", "source": {}, "lineage": [], "candidates": []})
         result = filed(title, category=category, expires_on=expires, relevance=relevance)
         item = review.Submission.model_validate(payload.ticket_payload(

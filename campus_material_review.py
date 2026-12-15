@@ -14,7 +14,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, HttpUrl, Valid
 from campus_dify import review_index_category
 import campus_operations as operations
 from campus_version_governance import comparison, normalize, similarity
-from campus_version_payload import OPERATIONS, WORK_INFORMATION
+from campus_version_payload import WORK_INFORMATION, work_information
 from campus_store import today
 
 logger = logging.getLogger(__name__)
@@ -713,7 +713,7 @@ def reclassify_pending(db, source_id=None, *, apply=False):
     changed = []
     for row in rows:
         material = row["material"]
-        if not OPERATIONS.search(material["title"]):
+        if not work_information(material["title"]):
             continue
         relevance = row["relevance"] if interrupted(row) else "core"
         if (relevance == row["relevance"] and material["category"] == "工作资料"

@@ -36,6 +36,14 @@ OPERATIONS = re.compile(
     r"|遴选结果|遴选公告|人才招聘拟录用|拟录用人选|编制外用工|事业编制外|人才引进计划"
     r"|信息公开工作.{0,6}报告|职工子女")
 WORK_INFORMATION = "采购、招标、人事等学校行政运转信息，与学生发展无关，归入工作资料"
+# A post the school is hiring for is employment information like any other, whoever the department
+# is: its 行政管理岗招聘启事 is not a procurement notice.
+VACANCY = re.compile(r"岗位招聘|招聘启事|招收")
+
+
+def work_information(title):
+    """Whether a page with this title is the school's operational business, which is 工作资料."""
+    return bool(OPERATIONS.search(title or "")) and not VACANCY.search(title or "")
 
 
 def ticket_payload(intake, decision, result, run_id, *, failure=""):
@@ -68,8 +76,7 @@ def ticket_payload(intake, decision, result, run_id, *, failure=""):
     # or could not be placed (related). Every page is filed; the ticket says which, and the queue
     # shows the suggestion.
     relevance = result.get("relevance") if result.get("relevance") in ("core", "related", "off_topic") else ""
-    work_information = bool(OPERATIONS.search(title))
-    if work_information:
+    if work_information(title):
         category, audience = "工作资料", "teacher"
         # Worth filing for teachers. Only the Agent's own answer may be corrected: when its run
         # was interrupted the page stays unjudged, for a person to decide.
