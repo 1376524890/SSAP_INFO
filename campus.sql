@@ -547,6 +547,23 @@ CREATE TABLE IF NOT EXISTS admin_ai (
     input_rate numeric NOT NULL CHECK (input_rate>=0), output_rate numeric NOT NULL CHECK(output_rate>=0),
     checked_at timestamptz, connected boolean
 );
+-- api_url is set only for the 自定义 provider (its OpenAI-compatible root); presets keep NULL.
+-- Peak rates are optional and only meaningful together with a peak window (Beijing wall-clock HH:MM).
+ALTER TABLE admin_ai ADD COLUMN IF NOT EXISTS api_url text;
+ALTER TABLE admin_ai ADD COLUMN IF NOT EXISTS peak_input_rate numeric CHECK (peak_input_rate>=0);
+ALTER TABLE admin_ai ADD COLUMN IF NOT EXISTS peak_output_rate numeric CHECK (peak_output_rate>=0);
+ALTER TABLE admin_ai ADD COLUMN IF NOT EXISTS peak_start text;
+ALTER TABLE admin_ai ADD COLUMN IF NOT EXISTS peak_end text;
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='admin_ai_peak_window_check') THEN
+        ALTER TABLE admin_ai ADD CONSTRAINT admin_ai_peak_window_check CHECK (NOT (
+            (peak_start IS NULL) <> (peak_end IS NULL)
+            OR (peak_start IS NOT NULL AND peak_start !~ '^([01][0-9]|2[0-3]):[0-5][0-9]$')
+            OR (peak_end IS NOT NULL AND peak_end !~ '^([01][0-9]|2[0-3]):[0-5][0-9]$')
+            OR (peak_start IS NOT NULL AND (peak_input_rate IS NULL OR peak_output_rate IS NULL))
+        ));
+    END IF;
+END $$;
 CREATE TABLE IF NOT EXISTS ai_usage (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, recorded_at timestamptz NOT NULL DEFAULT now(),
     provider text NOT NULL, model text NOT NULL, prompt bigint, completion bigint, cost numeric, currency text

@@ -9,6 +9,7 @@ const TaskQueue = defineAsyncComponent(() => import('./TaskQueue.vue'))
 const MaterialSubmit = defineAsyncComponent(() => import('./MaterialSubmit.vue'))
 const MaterialReview = defineAsyncComponent(() => import('./MaterialReview.vue'))
 const AnalysisOptions = defineAsyncComponent(() => import('./AnalysisOptions.vue'))
+const AdminCharts = defineAsyncComponent(() => import('./AdminCharts.vue'))
 const props = defineProps<{ profile: Profile }>()
 const personal = ref<{ name: string; info?: { email?: string; phone?: string } }>()
 const nickname = computed(() => personal.value?.name?.trim() || props.profile.login)
@@ -43,8 +44,6 @@ interface Group {
 }
 interface ActivityDay { day: string; student: number; teacher: number }
 const stats = ref<{ activity: ActivityDay[]; recalls: Group[] } & Record<string, unknown>>()
-const activityMax = computed(() => Math.max(1, ...(stats.value?.activity ?? []).flatMap(d => [d.student, d.teacher])))
-const recallTotal = computed(() => (stats.value?.recalls ?? []).reduce((total, row) => total + row.n, 0))
 const sidebarCollapsed = ref(localStorage.getItem('ssap.adminNavCollapsed') === '1')
 const pageIcons: Record<string, string> = {
   dashboard: 'trend', upload: 'upload', review: 'tasks', materials: 'guide',
@@ -471,33 +470,7 @@ onMounted(() => {
               ><b>{{ stats[k] }}</b>
             </div>
           </div>
-          <div class="charts">
-            <section class="sheet activity-card">
-              <div class="chart-heading"><div><h2>问答活跃度</h2><p>近 7 天 · 每日有问答记录的去重账号</p></div>
-              <div class="chart-legend"><span>学生</span><span>教师</span></div></div>
-              <div class="activity-chart">
-                <div class="activity-day" v-for="d in stats.activity" :key="d.day">
-                  <div class="activity-columns" role="group" :aria-label="d.day + '，学生 ' + d.student + ' 人，教师 ' + d.teacher + ' 人'">
-                    <div v-for="role in (['student', 'teacher'] as const)" :key="role" class="activity-column"
-                      :class="role" :style="{ '--height': 100 * d[role] / activityMax + '%' }"
-                      :title="roles[role] + ' ' + d[role] + ' 人'">
-                      <b>{{ d[role] }}</b><i aria-hidden="true"></i>
-                    </div>
-                  </div>
-                  <span>{{ d.day.slice(5).replace('-', '/') }}</span>
-                </div>
-              </div>
-            </section>
-            <section class="sheet recall-card">
-              <div class="chart-heading"><div><h2>资料召回次数</h2><p>近 7 天 · 同一轮同一版本去重</p></div><strong>{{ recallTotal }}</strong></div>
-              <p v-if="!stats.recalls.length" class="chart-empty">近 7 天暂无成功召回记录</p>
-              <div class="recall-list" v-else>
-                <div class="bar" v-for="g in stats.recalls" :key="g.label">
-                  <span>{{ g.label }}</span><span class="bar-track"><i :style="{ width: (100 * g.n) / stats.recalls[0].n + '%' }"></i></span><b>{{ g.n }}</b>
-                </div>
-              </div>
-            </section>
-          </div>
+          <AdminCharts class="charts" :activity="stats.activity" :recalls="stats.recalls" />
           <section class="sheet changes-card" aria-labelledby="changes-title">
             <div class="chart-heading"><div><h2 id="changes-title">最新资料变动</h2><p>按记录时间从新到旧排列 · 北京时间</p></div>
               <a href="?view=materials">查看数据维护</a>

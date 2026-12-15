@@ -1,15 +1,21 @@
-"""Read-only metadata adapters. Credentials are sent only to fixed, first-party API roots."""
+"""Read-only metadata adapters. Credentials are sent only to fixed, first-party API roots,
+or to the administrator's own OpenAI-compatible endpoint (CUSTOM)."""
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from urllib.parse import urlsplit
 
 import httpx
 from bs4 import BeautifulSoup
 
+BEIJING = timezone(timedelta(hours=8))
+
 DEEP_PRICE = "https://api-docs.deepseek.com/zh-cn/quick_start/pricing/"
 ROUTER_DOC = "https://openrouter.ai/docs/api/api-reference/models/get-models"
 FX_URL = "https://api.frankfurter.dev/v1/latest"
+# Any OpenAI-compatible endpoint the administrator runs themselves (gateway, One-API, vLLM, Ollama…).
+# It has no fixed address and no price/balance adapter; the URL is stored per row in admin_ai.api_url.
+CUSTOM = "自定义"
 PROVIDERS = {
     "DeepSeek": ("https://api.deepseek.com", "deepseek-flash"),
     "通义千问": ("https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus"),
@@ -21,23 +27,62 @@ PROVIDERS = {
     "OpenAI": ("https://api.openai.com/v1", ""),
     "Google Gemini": ("https://generativelanguage.googleapis.com/v1beta/openai", ""),
     "Groq": ("https://api.groq.com/openai/v1", ""),
+    CUSTOM: ("", ""),
 }
-URLS = {value[0]: name for name, value in PROVIDERS.items()}
+URLS = {value[0]: name for name, value in PROVIDERS.items() if value[0]}
 URLS["https://api.deepseek.com/v1"] = "DeepSeek"
+HOSTS = {urlsplit(value[0]).hostname.lower(): name for name, value in PROVIDERS.items() if value[0]}
+# Registrable domains behind the presets. A custom endpoint may not *imitate* one of them:
+# `api.deepseek.com.example.com` would otherwise pass as a gateway and receive a DeepSeek key.
+OFFICIAL_DOMAINS = tuple(sorted({host.split(".", 1)[1] for host in HOSTS if "." in host}))
+# Peak windows are Beijing wall-clock HH:MM; a request inside [peak_start, peak_end) takes the peak tier.
+PEAK_WINDOW = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
 
 
 def output_limit(provider, maximum):
     return {"max_completion_tokens" if provider in ("OpenAI", "Groq") else "max_tokens": maximum}
 
 
-def provider_for(address):
+def canonical(address):
+    """Normalize an API root to scheme://host/path without a trailing slash; reject anything with a query."""
     v = urlsplit(address.strip())
     if v.query or v.fragment or v.username or v.password or "?" in address or "#" in address:
-        raise ValueError("请输入不含参数的官方 API 地址")
-    provider = URLS.get(f"{v.scheme}://{v.netloc.lower()}{v.path.rstrip('/')}")
-    if not provider:
-        raise ValueError("该地址尚未适配，请从官方服务商预设中选择")
-    return provider
+        raise ValueError("请输入不含参数和凭据的 API 地址")
+    if v.scheme not in ("http", "https") or not v.netloc:
+        raise ValueError("API 地址须为 http(s) 地址")
+    return f"{v.scheme}://{v.netloc.lower()}{v.path.rstrip('/')}"
+
+
+def provider_for(address):
+    """Match a first-party root exactly; any other well-formed http(s) root is a 自定义 endpoint.
+    An official host on an odd path (`api.deepseek.com/beta`, a port suffix, a full `/chat/completions`
+    URL) is therefore a custom endpoint too — the admin may legitimately use a vendor's alternate entry.
+    Only a lookalike of an official host is refused, because that is where a key could leak."""
+    clean = canonical(address)
+    provider = URLS.get(clean)
+    if provider:
+        return provider
+    # hostname (no port): an official host with a port or on an odd path is still that vendor's own box.
+    parts = urlsplit(clean)
+    host = (parts.hostname or "").lower()
+    if host in HOSTS:
+        # Vendors are HTTPS-only; a plaintext URL to them is a typo that would send the key in the clear.
+        if parts.scheme != "https":
+            raise ValueError("官方服务商地址须使用 https")
+        return CUSTOM
+    if any(official in host for official in OFFICIAL_DOMAINS):
+        raise ValueError("该地址疑似仿冒官方服务商域名，请核对后改用预设")
+    return CUSTOM
+
+
+def peak_tier(peak_start, peak_end, at):
+    """Which tier a request falls into: 'standard' when no window is configured, else 'peak' or 'offpeak'.
+    Times are Beijing wall-clock HH:MM; a window may wrap midnight (e.g. 22:00–06:00)."""
+    if not (peak_start and peak_end):
+        return "standard"
+    local = at.astimezone(BEIJING).strftime("%H:%M")
+    inside = peak_start <= local < peak_end if peak_start <= peak_end else local >= peak_start or local < peak_end
+    return "peak" if inside else "offpeak"
 
 
 def number(value):
@@ -123,8 +168,9 @@ def usd_to_cny():
     return rate, stamp.isoformat()
 
 
-def snapshot(provider, key):
-    url = PROVIDERS[provider][0]
+def snapshot(provider, key, api_url=""):
+    # CUSTOM endpoints carry their own root; every other provider has a fixed first-party address.
+    url = canonical(api_url) if provider == CUSTOM else PROVIDERS[provider][0]
     # OpenRouter catalog is public; validate the key through /key separately.
     models_state, rows = status(lambda: get(url + "/models", None if provider == "OpenRouter" else key).json()["data"])
     if not isinstance(rows, list):
@@ -137,6 +183,10 @@ def snapshot(provider, key):
     result = dict(provider=provider, models=model_ids, models_state=models_state, price_state="unsupported",
                   balance_state="unsupported", price_source=None, prices={}, balances=[],
                   fetched_at=datetime.now(timezone.utc).isoformat(), fx=None)
+    if provider == CUSTOM:
+        # Nothing to read: the admin supplies rates by hand and checks balance in the vendor console.
+        result["api_url"] = url
+        return result
     fx = None
     def convert(value, currency):
         nonlocal fx
