@@ -1,6 +1,9 @@
 <script setup lang="ts">
 defineProps<{ name: string }>()
 const paths: Record<string, string> = {
+  collapse: 'M3 4h18v16H3z M8 4v16m8-12-4 4 4 4',
+  upload: 'M4 15v5h16v-5M12 16V4m-5 5 5-5 5 5',
+  people: 'M16 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2m10-12a4 4 0 1 1-8 0 4 4 0 0 1 8 0m6 12v-2a4 4 0 0 0-3-4m0-10a4 4 0 0 1 0 8',
   tasks: 'M3 6l1.5 1.5L7 4m3 2h11M3 12l1.5 1.5L7 10m3 2h11M3 18l1.5 1.5L7 16m3 2h11',
   home: 'M3 10.5 12 3l9 7.5V21H3z M9 21v-7h6v7',
   ask: 'M4 5h16v12H9l-5 4z M8 9h8m-8 4h5',

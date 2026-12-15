@@ -43,6 +43,8 @@ def initialize(db):
     db.execute("""ALTER TABLE accounts ADD COLUMN IF NOT EXISTS must_change boolean NOT NULL DEFAULT false;
         ALTER TABLE accounts ADD COLUMN IF NOT EXISTS name text NOT NULL DEFAULT '';
         ALTER TABLE accounts ADD COLUMN IF NOT EXISTS info jsonb NOT NULL DEFAULT '{}';
+        ALTER TABLE accounts ADD COLUMN IF NOT EXISTS created_at timestamptz;
+        ALTER TABLE accounts ALTER COLUMN created_at SET DEFAULT now();
         ALTER TABLE accounts DROP CONSTRAINT IF EXISTS accounts_role_check;
         ALTER TABLE accounts ADD CONSTRAINT accounts_role_check CHECK(role IN ('student','teacher','admin'))""")
     if os.getenv("DEMO_ACCOUNTS_ENABLED", "true").lower() != "true":

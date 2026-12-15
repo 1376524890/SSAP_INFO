@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onMounted, ref } from 'vue'
 import { api, type Profile } from './api'
+import Icon from './Icon.vue'
 import './admin.css'
 const TaskQueue = defineAsyncComponent(() => import('./TaskQueue.vue'))
 const MaterialSubmit = defineAsyncComponent(() => import('./MaterialSubmit.vue'))
@@ -36,25 +37,65 @@ interface Group {
   label: string
   n: number
 }
-const stats = ref<{ roles: Group[]; categories: Group[] } & Record<string, unknown>>()
-const colors = ['#235aa4', '#21a28c', '#ecac4f']
-const ring = computed(() => {
-  const groups = stats.value?.roles || []
-  let start = 0
-  const total = groups.reduce((n, g) => n + g.n, 0)
-  return (
-    'conic-gradient(' +
-    groups
-      .map((g, i) => {
-        const end = start + (360 * g.n) / total
-        const part = colors[i] + ' ' + start + 'deg ' + end + 'deg'
-        start = end
-        return part
-      })
-      .join(',') +
-    ')'
-  )
+interface ActivityDay { day: string; student: number; teacher: number }
+const stats = ref<{ activity: ActivityDay[]; recalls: Group[] } & Record<string, unknown>>()
+const activityMax = computed(() => Math.max(1, ...(stats.value?.activity ?? []).flatMap(d => [d.student, d.teacher])))
+const recallTotal = computed(() => (stats.value?.recalls ?? []).reduce((total, row) => total + row.n, 0))
+const sidebarCollapsed = ref(localStorage.getItem('ssap.adminNavCollapsed') === '1')
+const pageIcons: Record<string, string> = {
+  dashboard: 'trend', upload: 'upload', review: 'tasks', materials: 'guide',
+  tasks: 'calendar', ai: 'ask', accounts: 'people',
+}
+function toggleSidebar() {
+  sidebarCollapsed.value = !sidebarCollapsed.value
+  localStorage.setItem('ssap.adminNavCollapsed', sidebarCollapsed.value ? '1' : '0')
+}
+interface MaterialChange {
+  event_id: string
+  happened_at: string
+  action: string
+  title: string
+  document: string
+  version: string
+  category: string
+}
+interface MaterialChanges { items: MaterialChange[]; categories: string[]; has_more: boolean }
+const actions: Record<string, string> = {
+  'material-submit': '提交资料', 'import-files': '导入资料', 'publish-request': '提交发布',
+  publish: '发布版本', 'material-access': '调整权限', 'admin-withdraw': '撤回版本',
+  'table-upload': '导入数据表格',
+}
+const changeFilter = ref({ category: '', q: '', start: '', end: '' })
+const appliedFilter = ref({ ...changeFilter.value })
+const changeData = ref<MaterialChanges>({ items: [], categories: [], has_more: false })
+const changeBusy = ref(false), changeError = ref('')
+const changeViewport = ref<HTMLElement>()
+const changeTime = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+  year: 'numeric', hourCycle: 'h23',
 })
+async function loadChanges(append = false) {
+  if (changeBusy.value) return
+  changeBusy.value = true
+  changeError.value = ''
+  const filters = new URLSearchParams({ offset: String(append ? changeData.value.items.length : 0) })
+  for (const [key, value] of Object.entries(appliedFilter.value)) if (value.trim()) filters.set(key, value.trim())
+  try {
+    const data = await api<MaterialChanges>('/api/admin/material-changes?' + filters)
+    changeData.value = { ...data, items: append ? [...changeData.value.items, ...data.items] : data.items }
+    if (!append && changeViewport.value) changeViewport.value.scrollTop = 0
+  } catch (error) {
+    changeError.value = (error as Error).message
+  } finally {
+    changeBusy.value = false
+  }
+}
+function applyChanges(reset = false) {
+  if (changeBusy.value) return
+  if (reset) changeFilter.value = { category: '', q: '', start: '', end: '' }
+  appliedFilter.value = { ...changeFilter.value }
+  void loadChanges()
+}
 const blank = () => ({
   login: '',
   name: '',
@@ -76,6 +117,7 @@ type Person = ReturnType<typeof blank> & {
   must_change: boolean
   info: Record<string, string>
   grants: string[]
+  created_at: string | null
 }
 interface Material {
   id: number
@@ -95,6 +137,77 @@ interface Material {
 }
 const people = ref<Person[]>([]),
   materials = ref<Material[]>([])
+const accountFilters = ref({ role: '', department: '', status: '' })
+const accountDepartments = ref<string[]>([])
+const accountColumns = {
+  name: '姓名 / 账号', role: '身份', department: '学院 / 岗位', status: '状态', created_at: '创建时间',
+} as const
+type AccountSort = keyof typeof accountColumns
+const accountSort = ref<AccountSort>('created_at')
+const accountDirection = ref<'asc' | 'desc'>('desc')
+function sortAccounts(column: AccountSort) {
+  if (busy.value) return
+  accountDirection.value = accountSort.value === column && accountDirection.value === 'asc' ? 'desc' : 'asc'
+  accountSort.value = column
+  search()
+}
+const addMenu = ref<HTMLDetailsElement>()
+const importDialog = ref<HTMLDialogElement>()
+const importFile = ref<File>()
+const importDepartment = ref('')
+const importBusy = ref(false)
+const importError = ref('')
+type ImportPreview = { count: number; rows: Pick<Person, 'name' | 'login' | 'role' | 'department'>[] }
+const importPreview = ref<ImportPreview>()
+function addAccount() {
+  if (addMenu.value) addMenu.value.open = false
+  edit()
+}
+async function openImport(department: string) {
+  if (addMenu.value) addMenu.value.open = false
+  importDepartment.value = department
+  importFile.value = undefined
+  importPreview.value = undefined
+  importError.value = ''
+  await nextTick()
+  const dialog = importDialog.value
+  const input = dialog?.querySelector<HTMLInputElement>('input[type=file]')
+  if (input) input.value = ''
+  if (dialog && !dialog.open) dialog.showModal()
+}
+async function transferAccounts(preview: boolean) {
+  if (!importFile.value || importBusy.value) return
+  if (!preview && !importPreview.value) return
+  importBusy.value = true
+  importError.value = ''
+  if (preview) importPreview.value = undefined
+  const data = new FormData()
+  data.append('file', importFile.value)
+  const filters = new URLSearchParams({ preview: String(preview), default_department: importDepartment.value })
+  try {
+    const result = await api<ImportPreview>(base + 'import?' + filters, { method: 'POST', body: data })
+    if (preview) {
+      importPreview.value = result
+    } else {
+      importDialog.value?.close()
+      void run(async () => {
+        offset.value = 0
+        await load()
+        message.value = '已导入 ' + result.count + ' 个账号'
+      })
+    }
+  } catch (e) {
+    importError.value = (e as Error).message
+  } finally {
+    importBusy.value = false
+  }
+}
+function chooseImport(e: Event) {
+  importFile.value = (e.target as HTMLInputElement).files?.[0]
+  importPreview.value = undefined
+  importError.value = ''
+  if (importFile.value) void transferAccounts(true)
+}
 const form = ref(blank()),
   editing = ref<number>(),
   editor = ref(false)
@@ -108,7 +221,7 @@ const fields: Record<string, string> = {
   phone: '电话',
   email: '邮箱',
 }
-const q = ref(''),
+const q = ref(view === 'materials' ? new URLSearchParams(location.search).get('q') || '' : ''),
   offset = ref(0),
   busy = ref(false),
   message = ref(''),
@@ -151,7 +264,16 @@ async function load() {
   const path = base + view + '?q=' + encodeURIComponent(q.value) + '&offset=' + offset.value
   if (view === 'dashboard') stats.value = await api(path)
   if (view === 'materials') materials.value = await api(path)
-  if (view === 'accounts') people.value = await api(path)
+  if (view === 'accounts') {
+    const params = new URLSearchParams({ q: q.value, offset: String(offset.value), ...accountFilters.value,
+      sort: accountSort.value, direction: accountDirection.value })
+    const [rows, departments] = await Promise.all([
+      api<Person[]>(base + 'accounts?' + params),
+      api<string[]>(base + 'account-departments'),
+    ])
+    people.value = rows
+    accountDepartments.value = departments
+  }
   if (view === 'ai') {
     ai.value = await api(path)
     choose()
@@ -234,19 +356,6 @@ function account(row: Person, action: string) {
     await load()
   })
 }
-function upload(e: Event) {
-  const input = e.target as HTMLInputElement
-  const file = input.files?.[0]
-  if (!file) return
-  const data = new FormData()
-  data.append('file', file)
-  input.value = ''
-  void run(async () => {
-    const result = await api<{ count: number }>(base + 'import', { method: 'POST', body: data })
-    message.value = '已导入 ' + result.count + ' 个账号'
-    await load()
-  })
-}
 function maintain(row: Material) {
   selected.value = row
   access.value = { department: row.department, position: row.position, roles: [...row.audience_roles] }
@@ -280,7 +389,10 @@ function modelAction(action: string, which = provider.value) {
     await load()
   })
 }
-onMounted(() => run(load))
+onMounted(() => {
+  void run(load)
+  if (view === 'dashboard') void loadChanges()
+})
 </script>
 <template>
   <div class="management console">
@@ -289,12 +401,22 @@ onMounted(() => run(load))
       ><a href="/profile">{{ profile.login }} · 个人信息</a
       ><button @click="$emit('logout')">退出登录</button>
     </header>
-    <div class="layout">
-      <nav aria-label="管理端">
+    <div class="layout" :class="{ 'nav-collapsed': sidebarCollapsed }">
+      <nav id="management-navigation" aria-label="管理端">
+        <div class="nav-control">
+          <button type="button" class="nav-toggle" :aria-expanded="!sidebarCollapsed"
+            aria-controls="management-navigation"
+            :aria-label="sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'"
+            :title="sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'" @click="toggleSidebar">
+            <Icon :name="sidebarCollapsed ? 'arrow' : 'collapse'" />
+          </button>
+        </div>
         <template v-for="(title, key) in pages" :key="key">
           <small v-if="key === 'dashboard'">数据管理</small
           ><small v-if="key === 'tasks'">系统管理</small>
-          <a :href="'?view=' + key" :aria-current="view === key ? 'page' : undefined">{{ title }}</a>
+          <a :href="'?view=' + key" :aria-current="view === key ? 'page' : undefined" :title="title" :aria-label="title">
+            <Icon :name="pageIcons[key]" /><span>{{ title }}</span>
+          </a>
         </template>
       </nav>
       <main>
@@ -309,57 +431,134 @@ onMounted(() => run(load))
             </div>
           </div>
           <div class="charts">
-            <section class="sheet">
-              <h2>已发布资料分类</h2>
-              <p v-if="!stats.categories.length">暂无已发布资料</p>
-              <div class="bar" v-for="g in stats.categories" :key="g.label">
-                {{ g.label }}<i :style="{ width: (100 * g.n) / stats.categories[0].n + '%' }"></i
-                ><b>{{ g.n }}</b>
+            <section class="sheet activity-card">
+              <div class="chart-heading"><div><h2>问答活跃度</h2><p>近 7 天 · 每日有问答记录的去重账号</p></div>
+              <div class="chart-legend"><span>学生</span><span>教师</span></div></div>
+              <div class="activity-chart">
+                <div class="activity-day" v-for="d in stats.activity" :key="d.day">
+                  <div class="activity-columns" role="group" :aria-label="d.day + '，学生 ' + d.student + ' 人，教师 ' + d.teacher + ' 人'">
+                    <div v-for="role in (['student', 'teacher'] as const)" :key="role" class="activity-column"
+                      :class="role" :style="{ '--height': 100 * d[role] / activityMax + '%' }"
+                      :title="roles[role] + ' ' + d[role] + ' 人'">
+                      <b>{{ d[role] }}</b><i aria-hidden="true"></i>
+                    </div>
+                  </div>
+                  <span>{{ d.day.slice(5).replace('-', '/') }}</span>
+                </div>
               </div>
             </section>
-            <section class="sheet">
-              <h2>账号身份分布</h2>
-              <div class="ring" :style="{ background: ring }">
-                <b>{{ stats.users }}</b>
+            <section class="sheet recall-card">
+              <div class="chart-heading"><div><h2>资料召回次数</h2><p>近 7 天 · 同一轮同一版本去重</p></div><strong>{{ recallTotal }}</strong></div>
+              <p v-if="!stats.recalls.length" class="chart-empty">近 7 天暂无成功召回记录</p>
+              <div class="recall-list" v-else>
+                <div class="bar" v-for="g in stats.recalls" :key="g.label">
+                  <span>{{ g.label }}</span><span class="bar-track"><i :style="{ width: (100 * g.n) / stats.recalls[0].n + '%' }"></i></span><b>{{ g.n }}</b>
+                </div>
               </div>
-              <p v-for="(g, i) in stats.roles" :key="g.label">
-                <span :style="{ color: colors[i] }">●</span>　{{ roles[g.label] }}　{{ g.n }}
-              </p>
             </section>
           </div>
+          <section class="sheet changes-card" aria-labelledby="changes-title">
+            <div class="chart-heading"><div><h2 id="changes-title">最新资料变动</h2><p>按记录时间从新到旧排列 · 北京时间</p></div>
+              <a href="?view=materials">查看数据维护</a>
+            </div>
+            <form class="changes-filter" aria-label="筛选最新资料变动" @submit.prevent="applyChanges()">
+              <label>分类标签<select v-model="changeFilter.category">
+                <option value="">全部标签</option><option v-for="c in changeData.categories" :key="c">{{ c }}</option>
+              </select></label>
+              <label>内容搜索<input type="search" maxlength="120" placeholder="搜索标题、正文或关键词" v-model="changeFilter.q" /></label>
+              <label>开始日期<input type="date" v-model="changeFilter.start" :max="changeFilter.end || undefined" /></label>
+              <label>结束日期<input type="date" v-model="changeFilter.end" :min="changeFilter.start || undefined" /></label>
+              <button class="primary" :disabled="changeBusy">筛选</button>
+              <button type="button" :disabled="changeBusy" @click="applyChanges(true)">重置</button>
+            </form>
+            <p v-if="changeError" class="feedback failed" role="alert">{{ changeError }}</p>
+            <div class="changes-viewport" ref="changeViewport" tabindex="0" aria-label="滚动查看最新资料变动">
+              <ul v-if="changeData.items.length" class="change-list">
+                <li v-for="row in changeData.items" :key="row.event_id">
+                  <div class="change-description">
+                    <a :href="'?view=materials&q=' + encodeURIComponent(row.document)">{{ row.title }}</a>
+                    <small>{{ row.version }}</small>
+                  </div>
+                  <span class="change-tag">{{ row.category }}</span>
+                  <span class="change-action">{{ actions[row.action] || row.action }}</span>
+                  <time :datetime="row.happened_at">{{ changeTime.format(new Date(row.happened_at)) }}</time>
+                </li>
+              </ul>
+              <p class="chart-empty" v-else-if="!changeBusy && !changeError">没有符合条件的资料变动</p>
+              <button type="button" class="changes-more" v-if="changeData.has_more" :disabled="changeBusy" @click="loadChanges(true)">加载更多</button>
+              <p v-if="changeBusy" role="status">正在加载资料变动…</p>
+            </div>
+          </section>
         </template>
         <template v-if="view === 'upload'">
           <p>
-            上传身份　{{ roles[profile.role] }} · {{ profile.login }}　业务表格归属
+            上传身份　{{ roles[profile.role] }} · {{ profile.login }}　数据表格归属
             {{ profile.department }}
           </p>
           <MaterialSubmit />
-          <div class="sheet"><AnalysisOptions upload-only /></div>
+          <section class="sheet upload-table"><AnalysisOptions upload-only /></section>
         </template>
         <MaterialReview v-if="view === 'review'" />
         <TaskQueue v-if="view === 'tasks'" />
-        <template v-if="view === 'accounts' || view === 'materials'">
-          <form class="line" @submit.prevent="search()">
-            <input
-              type="search"
-              v-model="q"
-              :placeholder="view === 'accounts' ? '搜索账号、姓名、学院' : '搜索标题、版本、上传人'"
-            /><button :disabled="busy">搜索</button>
-            <button v-if="view === 'accounts'" type="button" class="primary" @click="edit()">
-              新增账号
-            </button>
-            <a v-else href="?view=upload">上传版本</a>
-          </form>
-        </template>
+        <form v-if="view === 'materials'" class="line" @submit.prevent="search()">
+          <input type="search" v-model="q" placeholder="搜索标题、版本、上传人" />
+          <button :disabled="busy">搜索</button><a href="?view=upload">上传版本</a>
+        </form>
         <template v-if="view === 'accounts'">
-          <details class="sheet">
-            <summary>Excel 批量导入</summary>
-            <p>
-              第一张工作表填写学号或工号（文本格式）、姓名、学院。可以补充岗位、年级、专业、班级、学生工作、电话、邮箱。每次最多
-              1000 人。重复账号会终止整批导入。
-            </p>
-            <input type="file" :disabled="busy" accept=".xlsx" @change="upload" />
-          </details>
+          <form class="line account-toolbar" aria-label="搜索和筛选账号" @submit.prevent="search()">
+            <input type="search" v-model="q" maxlength="120" aria-label="搜索账号"
+              placeholder="搜索账号、姓名、学院" />
+            <select v-model="accountFilters.role" aria-label="按身份筛选" @change="search()">
+              <option value="">全部身份</option>
+              <option v-for="(label, key) in roles" :key="key" :value="key">{{ label }}</option>
+            </select>
+            <select v-model="accountFilters.department" aria-label="按学院筛选" @change="search()">
+              <option value="">全部学院</option>
+              <option v-for="name in accountDepartments" :key="name">{{ name }}</option>
+            </select>
+            <select v-model="accountFilters.status" aria-label="按状态筛选" @change="search()">
+              <option value="">全部状态</option><option value="active">正常</option>
+              <option value="pending">待修改密码</option><option value="disabled">已停用</option>
+            </select>
+            <button :disabled="busy">搜索</button>
+            <details class="account-add" ref="addMenu">
+              <summary>添加账号 <span aria-hidden="true">▾</span></summary>
+              <div class="account-add-options">
+                <button type="button" @click="addAccount">单个添加</button>
+                <button type="button" @click="openImport(profile.department)">Excel 批量导入</button>
+              </div>
+            </details>
+          </form>
+          <dialog class="account-import sheet" ref="importDialog" aria-labelledby="account-import-title"
+            @cancel="importBusy && $event.preventDefault()">
+            <div class="chart-heading">
+              <div><h2 id="account-import-title">Excel 导入预览</h2>
+                <p>自动识别姓名和学号或工号。检查列表后再确认写入。</p>
+              </div>
+              <button type="button" aria-label="关闭导入预览" :disabled="importBusy" @click="importDialog?.close()">关闭</button>
+            </div>
+            <div class="fields import-fields">
+              <label>选择 Excel 文件<input type="file" accept=".xlsx" :disabled="importBusy" @change="chooseImport" /></label>
+              <label>默认学院（表中未填写时使用）<input v-model.trim="importDepartment" maxlength="100"
+                :disabled="importBusy" @input="importPreview = undefined" /></label>
+            </div>
+            <p v-if="importError" class="feedback failed" role="alert">{{ importError }}</p>
+            <p v-if="importBusy" role="status">正在处理表格…</p>
+            <template v-if="importPreview">
+              <p>识别到 {{ importPreview.count }} 个账号，尚未写入。</p>
+              <div class="scroll import-preview-scroll" tabindex="0" aria-label="滚动查看导入预览">
+                <table><thead><tr><th>姓名</th><th>学号 / 工号</th><th>身份</th><th>学院</th></tr></thead>
+                  <tbody><tr v-for="row in importPreview.rows" :key="row.login">
+                    <td>{{ row.name }}</td><td>{{ row.login }}</td><td>{{ roles[row.role] }}</td><td>{{ row.department }}</td>
+                  </tr></tbody>
+                </table>
+              </div>
+            </template>
+            <div class="line import-actions">
+              <button type="button" :disabled="!importFile || importBusy" @click="transferAccounts(true)">重新预览</button>
+              <button type="button" class="primary" :disabled="!importPreview || importBusy" @click="transferAccounts(false)">确认导入</button>
+            </div>
+          </dialog>
           <form class="sheet" v-if="editor" @submit.prevent="save">
             <h2>{{ editing ? '编辑账号' : '新增账号' }}</h2>
             <div class="fields">
@@ -401,11 +600,13 @@ onMounted(() => run(load))
             <table>
               <thead>
                 <tr>
-                  <th>姓名 / 账号</th>
-                  <th>身份</th>
-                  <th>学院 / 岗位</th>
-                  <th>状态</th>
-                  <th>管理</th>
+                  <th v-for="(label, column) in accountColumns" :key="column" scope="col"
+                    :aria-sort="accountSort === column ? (accountDirection === 'asc' ? 'ascending' : 'descending') : 'none'">
+                    <button type="button" class="account-sort" @click="sortAccounts(column)">
+                      {{ label }} <span aria-hidden="true">{{ accountSort === column ? (accountDirection === 'asc' ? '↑' : '↓') : '↕' }}</span>
+                    </button>
+                  </th>
+                  <th scope="col">管理</th>
                 </tr>
               </thead>
               <tbody>
@@ -420,6 +621,7 @@ onMounted(() => run(load))
                     >
                   </td>
                   <td>{{ !row.active ? '已停用' : row.must_change ? '待修改密码' : '正常' }}</td>
+                  <td><time v-if="row.created_at" :datetime="row.created_at">{{ changeTime.format(new Date(row.created_at)) }}</time><span v-else class="muted">未记录</span></td>
                   <td>
                     <button v-if="row.role !== 'admin'" @click="edit(row)">编辑</button>
                     <template v-if="row.login !== profile.login"

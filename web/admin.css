@@ -254,3 +254,128 @@
     padding: 15px;
   }
 }
+
+/* A fixed navigation rail with its own scroll context; workspace scroll never moves it. */
+.console.management {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  height: 100dvh;
+  overflow: hidden;
+}
+.console.management .layout {
+  width: 100%;
+  min-height: 0;
+  margin: 0 auto;
+  padding-block: 0;
+  grid-template-columns: 188px minmax(0, 1fr);
+  transition: grid-template-columns .18s ease;
+}
+.console.management .layout > nav {
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  margin-block: 0;
+  padding-block: 14px 24px;
+  scrollbar-width: thin;
+}
+.console.management .layout > main {
+  min-height: 0;
+  padding-block: 28px;
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-gutter: stable;
+  overscroll-behavior-y: contain;
+}
+.management .nav-control { display: flex; justify-content: flex-end; }
+.management .nav-toggle {
+  display: grid; place-items: center; width: 34px; height: 34px;
+  color: var(--ink); border: 1px solid var(--line); border-radius: 9px; background: #fff;
+}
+.management .nav-toggle svg, .management nav a svg { width: 18px; height: 18px; flex: none; }
+.management .layout > nav a { display: flex; align-items: center; gap: 9px; white-space: nowrap; }
+.console.management .layout.nav-collapsed { grid-template-columns: 54px minmax(0, 1fr); }
+.management .nav-collapsed nav a { justify-content: center; padding-inline: 4px; }
+.management .nav-collapsed .nav-control { justify-content: center; }
+.management .nav-collapsed nav a span { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); }
+.management .nav-collapsed nav small { font-size: 0; margin: 8px 6px 3px; padding: 0; border-top: 1px solid var(--line); }
+.management .chart-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.management .chart-heading h2 { margin: 0; }
+.management .chart-heading p { margin: 4px 0 0; font-size: 13px; color: #506680; }
+.management .chart-heading strong { color: var(--accent); font-size: 26px; }
+.management .chart-legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 13px; }
+.management .chart-legend span::before { content: ''; display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; background: #2f6db7; }
+.management .chart-legend span + span::before { background: #1c887a; }
+.management .activity-chart { display: grid; grid-template-columns: repeat(7,minmax(0,1fr)); gap: 5px; margin-top: 20px; }
+.management .activity-day { display: grid; text-align: center; color: #506680; font-size: 12px; }
+.management .activity-columns { display: flex; gap: 4px; align-items: end; justify-content: center; height: 108px; border-bottom: 1px solid var(--line); margin-bottom: 6px; }
+.management .activity-column { width: min(43%,20px); height: max(3px,var(--height)); position: relative; }
+.management .activity-column i { display: block; height: 100%; border-radius: 4px 4px 0 0; background: #2f6db7; }
+.management .activity-column.teacher i { background: #1c887a; }
+.management .activity-column b { position: absolute; bottom: 100%; left: 50%; transform: translateX(-50%); color: var(--ink); font-size: 10px; }
+.management .recall-list { max-height: 220px; overflow: auto; margin-top: 10px; }
+.management .recall-card .bar { margin: 9px 0; }
+.management .bar-track { border-radius: 5px; background: #edf2f8; }
+.management .bar-track i { display: block; height: 9px; border-radius: 5px; }
+.management .changes-filter { display: grid; grid-template-columns: minmax(105px,.65fr) minmax(155px,1.25fr) repeat(2,minmax(120px,.8fr)) auto auto; align-items: end; gap: 10px; margin: 14px 0; }
+.management .changes-filter label { font-size: 13px; min-width: 0; }
+.management .changes-filter label :is(input,select) { margin: 3px 0 0; box-sizing: border-box; }
+.management .changes-filter :is(input,select,button) { height: 40px; }
+.management .changes-filter button { white-space: nowrap; }
+@media (max-width:1100px) {
+  .management .changes-filter { grid-template-columns: repeat(auto-fit,minmax(130px,1fr)); }
+}
+.management .changes-viewport { max-height: 340px; overflow: auto; padding: 0 4px; overscroll-behavior: contain; scrollbar-width: thin; }
+.management .change-list { padding: 0; margin: 0; list-style: none; }
+.management .change-list li { padding: 11px 2px; display: grid; grid-template-columns: minmax(0,1fr) 7em 6em auto; align-items: center; gap: 8px; border-bottom: 1px solid var(--line); }
+.management .change-description { min-width: 0; overflow-wrap: anywhere; }
+.management .change-description small { display:block; color: #506680; }
+.management .change-tag { border-radius: 5px; padding: 2px 7px; background: #eaf1fa; color: #23518b; justify-self: start; }
+.management .change-action, .management .change-tag, .management .change-list time { font-size: 12px; }
+.management .changes-more { margin: 12px auto 4px; display: block; }
+.management .chart-empty { font-size: 14px; color: #506680; }
+.management .upload-table .data-table-upload { margin: 0; border: 0; padding: 0; }
+.management .upload-table .data-table-upload > summary {
+  color: #142d49; font-size: 18px; font-weight: 700; padding: 0 0 12px;
+}
+.management .upload-table .data-table-upload[open] > summary { border-bottom: 1px solid var(--line); margin-bottom: 12px; }
+@media (max-width:850px) {
+  .console.management .layout, .console.management .layout.nav-collapsed {
+    display: grid; grid-template-columns: minmax(0,1fr); grid-template-rows: auto minmax(0,1fr); gap: 0;
+  }
+  .console.management .layout > nav {
+    overflow-x: auto; overflow-y: hidden; padding: 9px 0 5px;
+  }
+  .management .nav-control { display: none; }
+  .management .nav-collapsed nav a { padding: 8px 12px; }
+  .management .nav-collapsed nav a span { position: static; width: auto; height: auto; margin: 0; clip-path: none; }
+  .console.management .layout > main { padding-top: 15px; }
+  .management .change-list li { grid-template-columns: minmax(0,1fr) auto; }
+}
+@media (prefers-reduced-motion:reduce) {
+  .console.management .layout { transition: none; }
+}
+.management .account-toolbar { gap: 8px; }
+.management .account-toolbar input { flex: 1 1 180px; min-width: 0; }
+.management .account-add { position: relative; }
+.management .account-add > summary {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  list-style: none; border-radius: 9px; padding: 8px 13px; color: white; background: var(--accent);
+}
+.management .account-add > summary::-webkit-details-marker { display: none; }
+.management .account-add-options {
+  position: absolute; z-index: 4; top: calc(100% + 5px); right: 0; min-width: 148px;
+  padding: 5px; border: 1px solid var(--line); border-radius: 9px; background: white; box-shadow: 0 4px 14px #153b6420;
+}
+.management .account-add-options button { display: block; text-align: left; width: 100%; border-color: transparent; }
+.management .account-add-options button:hover { background: #eef5fd; }
+.management .sheet button.account-sort { padding: 2px 0; border: 0; text-align: left; color: inherit; font-weight: 650; }
+.management .account-sort span { color: var(--accent); }
+.management .account-import {
+  position: fixed; inset: 0; margin: auto; width: min(740px,92vw); max-height: 88dvh;
+  box-sizing: border-box; overflow: auto; color: var(--ink);
+}
+.management .account-import::backdrop { background: #12264078; }
+.management .import-fields { margin: 16px 0 0; }
+.management .import-preview-scroll { max-height: 36dvh; }
+.management .import-preview-scroll td:last-child { min-width: 76px; }
+.management .import-actions { justify-content: flex-end; margin-bottom: 0; }

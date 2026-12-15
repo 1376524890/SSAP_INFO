@@ -3,6 +3,7 @@
 import hmac
 import os
 import secrets
+from datetime import date
 from decimal import Decimal
 from io import BytesIO
 from typing import Literal
@@ -10,7 +11,7 @@ from zipfile import BadZipFile, ZipFile
 
 import httpx
 from cryptography.fernet import Fernet
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, UploadFile
 from openpyxl import load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
 from psycopg.rows import dict_row
@@ -210,22 +211,48 @@ def save_account(ctx, item, uid=None):
     return dict(result, id=uid)
 
 
+ACCOUNT_SORT = {
+    "name": "coalesce(nullif(a.name,''),a.login)",
+    "role": "a.role",
+    "department": "c.department",
+    "status": "CASE WHEN NOT a.active THEN 2 WHEN a.must_change THEN 1 ELSE 0 END",
+    "created_at": "a.created_at",
+}
+
+
+@router.get("/admin/account-departments")
+def account_departments(ctx=admin_context):
+    return [r[0] for r in ctx[0].execute("""
+        SELECT DISTINCT department FROM campus_access WHERE department<>'' ORDER BY 1
+    """).fetchall()]
+
+
 @router.get("/admin/accounts")
-def accounts(q: str = "", offset: int = 0, ctx=admin_context):
-    return (
-        ctx[0]
-        .cursor(row_factory=dict_row)
-        .execute(
-            """SELECT a.id,a.login,a.role,a.name,a.active,
+def accounts(
+    q: str = Query("", max_length=120),
+    offset: int = Query(0, ge=0),
+    role: Literal["", "student", "teacher", "admin"] = "",
+    department: str = Query("", max_length=120),
+    status: Literal["", "active", "pending", "disabled"] = "",
+    sort: Literal["name","role","department","status","created_at"] = "created_at",
+    direction: Literal["asc","desc"] = "desc",
+    ctx=admin_context,
+):
+    order = ACCOUNT_SORT[sort]
+    # Both pieces of SQL syntax are selected from constants; filter values stay bound.
+    order_dir = "ASC" if direction == "asc" else "DESC"
+    return ctx[0].cursor(row_factory=dict_row).execute(
+        f"""SELECT a.id,a.login,a.role,a.name,a.active,a.created_at,
         a.must_change,a.info,c.department,c.position,c.insights,
         ARRAY(SELECT concat(g.department,' / ',g.position) FROM material_review_grants g
-            WHERE g.account_id=a.id) AS grants FROM accounts a LEFT JOIN campus_access c
-        ON c.account_id=a.id WHERE concat_ws(' ',a.login,a.name,c.department) ILIKE %s
-        ORDER BY a.id DESC LIMIT 50 OFFSET %s""",
-            ("%" + q + "%", max(offset, 0)),
-        )
-        .fetchall()
-    )
+            WHERE g.account_id=a.id) AS grants FROM accounts a LEFT JOIN campus_access c ON c.account_id=a.id
+        WHERE concat_ws(' ',a.login,a.name,c.department,c.position) ILIKE %s
+          AND (%s='' OR a.role=%s) AND (%s='' OR c.department=%s)
+          AND (%s='' OR %s=CASE WHEN NOT a.active THEN 'disabled'
+                               WHEN a.must_change THEN 'pending' ELSE 'active' END)
+        ORDER BY {order} {order_dir} NULLS LAST, a.id DESC LIMIT 50 OFFSET %s""",
+        ("%" + q.strip() + "%", role, role, department, department, status, status, offset),
+    ).fetchall()
 
 
 @router.post("/admin/accounts")
@@ -267,69 +294,98 @@ def manage(
 
 
 HEADERS = {
-    "学号": "login",
-    "工号": "login",
-    "姓名": "name",
-    "学院": "department",
-    "岗位": "position",
-    "年级": "grade",
-    "专业": "major",
-    "班级": "class_name",
-    "学生工作": "work",
-    "电话": "phone",
-    "邮箱": "email",
+    "学号": "login", "学生学号": "login", "工号": "login", "教工号": "login", "教职工号": "login",
+    "姓名": "name", "学生姓名": "name", "教师姓名": "name",
+    "学院": "department", "所属学院": "department", "院系": "department",
+    "岗位": "position", "年级": "grade", "专业": "major", "班级": "class_name", "学生工作": "work",
+    "电话": "phone", "手机号": "phone", "邮箱": "email",
 }
+STUDENT_HEADERS = {"学号", "学生学号"}
+STAFF_HEADERS = {"工号", "教工号", "教职工号"}
 
 
-@router.post("/admin/import")
-def import_accounts(file: UploadFile, ctx=admin_context):
-    raw = file.file.read(5_000_001)
+def parse_account_workbook(raw: bytes, default_department: str):
     if len(raw) > 5_000_000:
         raise HTTPException(413, "文件超过 5 MB")
+    book = None
     try:
         with ZipFile(BytesIO(raw)) as archive:
             if sum(i.file_size for i in archive.infolist()) > 32_000_000:
                 raise HTTPException(413, "工作簿展开后过大")
         book = load_workbook(BytesIO(raw), read_only=True)
         sheet = book.worksheets[0]
-        if (sheet.max_row or 0) > 1001 or (sheet.max_column or 0) > 32:
+        if (sheet.max_row or 0) > 1008 or (sheet.max_column or 0) > 32:
             raise HTTPException(422, "最多 1000 条记录、32 列")
-        rows = sheet.iter_rows(values_only=True)
-        keys = [str(k).strip() for k in next(rows)]
-        role = "student" if "学号" in keys else "teacher"
-        if (
-            len(set(keys)) != len(keys)
-            or len({"学号", "工号"}.intersection(keys)) != 1
-            or not {"姓名", "学院"} <= set(keys)
-        ):
-            raise HTTPException(422, "请提供学号或工号、姓名、学院，表头不得重复")
-        records = []
-        for n, row in enumerate(rows, 2):
-            if all(v is None for v in row):
+        rows = sheet.iter_rows(max_row=1008, max_col=min(sheet.max_column or 32, 32))
+        for line, row in enumerate(rows, 1):
+            if line > 8:
+                raise HTTPException(422, "前 8 行未识别到姓名与学号或工号的表头")
+            keys = ["".join(str(cell.value or "").split()) for cell in row]
+            if any(HEADERS.get(k) == "name" for k in keys) and (STUDENT_HEADERS | STAFF_HEADERS).intersection(keys):
+                break
+        else:
+            raise HTTPException(422, "未识别到姓名与学号或工号")
+        mapped = [HEADERS.get(k) for k in keys]
+        relevant = [k for k in mapped if k]
+        if len(relevant) != len(set(relevant)):
+            raise HTTPException(422, "识别到重复字段，请保留一列姓名和一列学号或工号")
+        role = "student" if STUDENT_HEADERS.intersection(keys) else "teacher"
+        records, seen = [], set()
+        for n, row in enumerate(rows, line + 1):
+            if not any(cell.value is not None for cell in row):
                 continue
-            fields = {
-                HEADERS[k]: str(v).strip()
-                for k, v in zip(keys, row)
-                if k in HEADERS and v is not None
-            }
-            if not isinstance(
-                row[keys.index("学号" if role == "student" else "工号")], str
-            ):
-                raise HTTPException(422, f"第 {n} 行请将账号保存为文本，保留前导零")
-            records.append(Account(role=role, **fields))
-        book.close()
-    except (
-        BadZipFile,
-        InvalidFileException,
-        ValueError,
-        StopIteration,
-        KeyError,
-        IndexError,
-        OSError,
-    ) as exc:
+            fields = {}
+            for key, cell in zip(mapped, row):
+                if not key or cell.value is None:
+                    continue
+                value = cell.value
+                if cell.data_type == "f":
+                    raise HTTPException(422, f"第 {n} 行含公式，请粘贴计算结果后导入")
+                if key == "login" and type(value) is int and 0 <= value < 10**15:
+                    zeros = getattr(cell, "number_format", "") or ""
+                    value = str(value).zfill(len(zeros)) if zeros and set(zeros) == {"0"} else str(value)
+                if key == "login" and not isinstance(value, str):
+                    raise HTTPException(422, f"第 {n} 行的账号无法可靠识别，请将学号或工号设为文本")
+                fields[key] = str(value).strip()
+            fields["department"] = fields.get("department") or default_department
+            if not all(fields.get(k) for k in ("login", "name", "department")):
+                raise HTTPException(422, f"第 {n} 行缺少姓名、账号或学院；未提供学院时请填写默认学院")
+            try:
+                item = Account(role=role, **fields)
+            except ValueError as exc:
+                raise HTTPException(422, f"第 {n} 行字段格式不符合账号要求") from exc
+            if role == "student" and item.position:
+                raise HTTPException(422, f"第 {n} 行学生账号不能配置教师岗位")
+            if item.login in seen:
+                raise HTTPException(422, f"第 {n} 行账号与本文件前面的记录重复")
+            seen.add(item.login)
+            records.append(item)
+        if not records or len(records) > 1000:
+            raise HTTPException(422, "请提供 1 至 1000 条记录")
+        return records
+    except (BadZipFile, InvalidFileException, ValueError, KeyError, IndexError, OSError) as exc:
         raise HTTPException(422, "请核对 Excel 文件及必填字段") from exc
-    if not records or len(records) > 1000:
-        raise HTTPException(422, "请提供 1 至 1000 条记录")
+    finally:
+        if book is not None:
+            book.close()
+
+
+@router.post("/admin/import")
+def import_accounts(
+    file: UploadFile, preview: bool = False,
+    default_department: str = Query("", max_length=120), ctx=admin_context,
+):
+    db = ctx[0]
+    records = parse_account_workbook(file.file.read(5_000_001), default_department.strip())
+    login_list = [item.login for item in records]
+    existing = db.execute("SELECT login FROM accounts WHERE login=ANY(%s) ORDER BY login", (login_list,)).fetchall()
+    if existing:
+        raise HTTPException(409, f"已有 {len(existing)} 个同名账号，未导入："
+                            + "、".join(row[0] for row in existing[:10]))
+    if preview:
+        return {"count": len(records), "rows": [
+            item.model_dump(include={"login","name","role","department"}) for item in records
+        ]}
     for item in records:
         save_account(ctx, item)
     return {"count": len(records)}
@@ -365,14 +421,71 @@ def dashboard(ctx=admin_context):
             (SELECT count(*) FROM campus_versions WHERE state='published') AS published,
             (SELECT count(*) FROM material_review_tickets WHERE status='pending') AS pending,
             (SELECT count(*) FROM web_collections WHERE daily) AS daily""").fetchone()
-        counts["categories"] = (
-            cur.execute("""SELECT category AS label,count(*) AS n FROM campus_versions
-            WHERE state='published' GROUP BY category ORDER BY n DESC""").fetchall()
-        )
-        counts["roles"] = cur.execute(
-            "SELECT role AS label,count(*) AS n FROM accounts WHERE active GROUP BY role ORDER BY role"
-        ).fetchall()
+        counts["activity"] = cur.execute("""
+            WITH bounds AS (SELECT (now() AT TIME ZONE 'Asia/Shanghai')::date AS day),
+            daily AS (
+                SELECT (recorded_at AT TIME ZONE 'Asia/Shanghai')::date AS day,
+                    count(DISTINCT operator) FILTER (WHERE target::jsonb->>'role'='student') AS student,
+                    count(DISTINCT operator) FILTER (WHERE target::jsonb->>'role'='teacher') AS teacher
+                FROM campus_audit, bounds
+                WHERE action='dify_turn' AND recorded_at >= ((bounds.day-6)::timestamp AT TIME ZONE 'Asia/Shanghai')
+                GROUP BY 1
+            )
+            SELECT (bounds.day - days.n)::date AS day, coalesce(daily.student,0) AS student,
+                   coalesce(daily.teacher,0) AS teacher
+            FROM bounds CROSS JOIN generate_series(0,6) AS days(n)
+            LEFT JOIN daily ON daily.day=bounds.day - days.n ORDER BY 1
+        """).fetchall()
+        counts["recalls"] = cur.execute("""
+            SELECT v.category AS label, count(*) AS n
+            FROM (
+                SELECT DISTINCT i.request_context_hash, ids.version_id
+                FROM dify_tool_invocations i CROSS JOIN LATERAL unnest(i.result_version_ids) AS ids(version_id)
+                WHERE i.status='succeeded'
+                AND i.completed_at >= (((now() AT TIME ZONE 'Asia/Shanghai')::date-6)::timestamp AT TIME ZONE 'Asia/Shanghai')
+            ) hits JOIN campus_versions v ON v.id=hits.version_id
+            GROUP BY v.category ORDER BY n DESC, label
+        """).fetchall()
         return counts
+
+
+@router.get("/admin/material-changes")
+def material_changes(
+    q: str = Query("", max_length=120),
+    category: str = Query("", max_length=40),
+    start: date | None = None,
+    end: date | None = None,
+    offset: int = Query(0, ge=0, le=100000),
+    ctx=admin_context,
+):
+    if start and end and start > end:
+        raise HTTPException(422, "开始日期不能晚于结束日期")
+    db = ctx[0]
+    rows = db.cursor(row_factory=dict_row).execute("""
+        WITH events AS (
+            SELECT 'audit:' || a.id AS event_id, a.recorded_at AS happened_at, a.action,
+                   v.id AS version_id
+            FROM campus_audit a
+            JOIN campus_versions v ON
+                (a.action IN ('material-submit','import-files','publish-request','publish')
+                 AND a.target=v.document||':'||v.version)
+                OR (a.action IN ('material-access','admin-withdraw')
+                    AND split_part(a.target,' ',1)=v.id::text)
+            UNION ALL
+            SELECT 'table:' || d.id, d.uploaded_at, 'table-upload', d.catalog_id
+            FROM campus_data_versions d WHERE d.catalog_id IS NOT NULL
+        )
+        SELECT e.event_id, e.happened_at, e.action, v.title, v.document, v.version, v.category
+        FROM events e JOIN campus_versions v ON v.id=e.version_id
+        WHERE (%(category)s='' OR v.category=%(category)s)
+          AND (%(start)s::date IS NULL OR e.happened_at >= (%(start)s::date::timestamp AT TIME ZONE 'Asia/Shanghai'))
+          AND (%(end)s::date IS NULL OR e.happened_at < ((%(end)s::date+1)::timestamp AT TIME ZONE 'Asia/Shanghai'))
+          AND (%(q)s='' OR strpos(lower(concat_ws(' ',v.title,v.document,v.version,v.body,
+                 v.search_summary,array_to_string(v.keywords,' '))),lower(%(q)s))>0)
+        ORDER BY e.happened_at DESC, e.event_id DESC LIMIT 21 OFFSET %(offset)s
+    """, {"q": q.strip(), "category": category, "start": start, "end": end, "offset": offset}).fetchall()
+    categories = [row[0] for row in db.execute("SELECT DISTINCT category FROM campus_versions ORDER BY 1")]
+    return {"items": rows[:20], "categories": categories, "has_more": len(rows) > 20}
 
 
 @router.get("/admin/materials")

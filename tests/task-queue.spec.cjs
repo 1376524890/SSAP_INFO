@@ -33,15 +33,16 @@ test('独立测试环境的管理员首次登录、任务调度和取消', async
   await expect(page).toHaveURL(base + '/login')
   await login(page, 'admin', password)
   await expect(page).toHaveURL(base + '/admin/')
-  await expect(page.getByRole('heading', { name: '账号身份分布' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: '问答活跃度' })).toBeVisible()
   for (const [view, title] of Object.entries({
-    accounts: '新增账号',
     ai: '保存配置',
     materials: '搜索',
   })) {
     await page.goto(base + '/admin/?view=' + view)
     await expect(page.getByRole('button', { name: title, exact: true })).toBeVisible()
   }
+  await page.goto(base + '/admin/?view=accounts')
+  await expect(page.locator('summary').filter({ hasText: '添加账号' })).toBeVisible()
   const root = 'https://ie.cufe.edu.cn/'
   const headers = { Origin: base }
   const response = await page.request.post(base + '/api/admin/tasks', {

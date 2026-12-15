@@ -136,8 +136,8 @@ defineExpose({valid: computed(() => !enabled.value || valid.value), useAttachmen
 </script>
 
 <template>
-  <details :open="uploadOnly" ref="panel" class="analysis-options">
-    <summary>业务表格</summary>
+  <details :open="uploadOnly" ref="panel" class="analysis-options" :class="{ 'data-table-upload': uploadOnly }">
+    <summary><span>{{ uploadOnly ? '数据表格' : '业务表格' }}</span></summary>
     <template v-if="!uploadOnly">
     <label><input v-model="enabled" type="checkbox"> 设置统计条件</label>
     <div v-if="enabled" class="analysis-fields">
