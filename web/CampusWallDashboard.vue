@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import AnswerText from './AnswerText.vue'
+import WallAssessment from './WallAssessment.vue'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { api } from './api'
 import WallChart from './WallChart.vue'
@@ -222,7 +222,7 @@ function selectTopic(value: string, openDetail = false) {
           <header><h2>态势研判</h2><span>{{ time(data.observedAt) }}</span></header>
           <strong>{{ topic || '全部议题' }}</strong>
           <p v-if="selectedRow" class="wall-muted">{{ selectedRow.count }} 条 · 占展示帖子 {{ (selectedRow.count * 100 / displayedCount).toFixed(1) }}%</p>
-          <AnswerText :text="assessment ?? ''" />
+          <WallAssessment :text="assessment ?? ''" />
           <button v-if="picked" type="button" class="link-button" @click="selectTopic(picked, true)">查看议题简报与依据 →</button>
           <p><a :href="question">向教师助手提问 →</a></p>
         </section>
@@ -256,7 +256,7 @@ function selectTopic(value: string, openDetail = false) {
         </div>
         <section class="card wall-card wall-agent" aria-labelledby="wall-analysis-title">
           <header><h2 id="wall-analysis-title">态势研判</h2><span>关联榜单证据</span></header>
-          <AnswerText class="wall-analysis" :text="assessment ?? ''" />
+          <WallAssessment class="wall-analysis" :text="assessment ?? ''" />
           <p><a :href="question">向教师助手提问 →</a></p>
           <button v-if="picked && data.observations.length" type="button" class="link-button" @click="showEvidence">查看依据</button>
         </section>

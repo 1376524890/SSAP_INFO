@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import { renderAnswer } from './answerMarkdown'
 
 const props = defineProps<{ text: string }>()
-const html = computed(() => renderAnswer(props.text))
+const html = computed(() => renderAnswer(props.text).trim())
 </script>
 
 <template>
