@@ -105,9 +105,9 @@ sudo docker exec ssap_info-app-1 python scripts/register_fixtures.py --status   
 
 两个运维脚本（都走正规路径、默认只打印计划）：
 - `scripts/decide_pending_reviews.py`：批量决定待审工单，`--reopen` 把此前批量拒绝的恢复为待审再按新口径决定。
-- `scripts/recategorize_materials.py`：把已入库版本在类别间迁移（改 category → `cancel_publication` 让索引循环删旧库文档 → `queue_index` 写新库）。
+- `scripts/recategorize_materials.py`：把已入库版本在类别间迁移。**只改 `category`**，其余交给索引循环：`campus_indexing.synchronize` 发现某行所在库 ≠ 版本类别对应的库，就按撤回处理（删远端文档+行），`next_job` 下一轮登记进新库。**不要用 `cancel_publication` 做迁移**——它按 document 清空所有版本的索引请求，同一份资料若有待生效版本会连坐。
 
-改了 `INFO_FIELDS`、prompt 或 `manifest.yml` 的 datasets **必须 `./start.sh`**（会建新库、重发 Agent 和检索工具）。
+改了 `INFO_FIELDS`、prompt 或 `manifest.yml` 的 datasets **必须 `./start.sh`**（会建新库、重发 Agent 和检索工具）。启动检查的学生问答接受 `answered` / `no_evidence` / `partial`——检查目的是确认 Agent 调了检索工具，学工数据库还在填充时 `partial` 是正确回答。
 
 ## 6. 验证链路（真实 Dify）
 
