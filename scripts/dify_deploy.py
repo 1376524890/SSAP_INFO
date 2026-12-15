@@ -285,6 +285,9 @@ class Deployment:
         self.skills = {}         # logical key -> {id, version}
         self.agents = {}         # logical key -> {binding, snapshot}
         self.apps = {}           # logical key -> app id
+        # What this run actually re-published on Dify. The student smoke test costs a real Agent
+        # turn (a minute or so) and only means something when a workflow, Agent or Skill changed.
+        self.changed = set()
         self.tools = {}          # logical key -> workflow tool provider record
 
     def save(self):
@@ -514,6 +517,7 @@ class Deployment:
                     "files": [{"path": "SKILL.md", "content": content}], "expected_updated_at": current["updated_at"],
                 })
             latest = self.request("POST", skill_path + "/publish", {"publish_note": f"{OWNER}:{expected}"})
+            self.changed.add(name)
         self.skills[name] = {"id": record["id"], "version": latest["id"]}
         return self.skills[name]
 
@@ -613,6 +617,7 @@ class Deployment:
             record["draft_hash"] = self.request("GET", path + "/draft")["hash"]
             self.save()
             self.request("POST", path + "/publish", {"marked_comment": publish_note})
+            self.changed.add(kind)
             record["draft_hash"] = self.request("GET", path + "/draft")["hash"]
             published = self.request("GET", path + "/publish")
             if not published or published.get("marked_comment") != publish_note:
@@ -694,6 +699,7 @@ class Deployment:
                 "version_note": OWNER,
             })
             self.request("POST", path + "/publish", {"version_note": f"{OWNER}:{expected}"})
+            self.changed.add(slug)
             active = (self.request("GET", path + "/composer")["active_config_snapshot"])["id"]
             record.update(hash=expected, snapshot=active)
             self.save()
@@ -1050,9 +1056,14 @@ def main():
                       password=variables["STUDENT_DEMO_PASSWORD"])
                 note("student", "学生问答、引用和工具调用已通过")
             else:
-                note("stage", "学生问答检查")
-                student_roundtrip(command, env, platform_test_url, variables["STUDENT_DEMO_PASSWORD"])
-                note("student", "学生问答已通过实际检索工具调用，未登记合成语料")
+                # One real Agent turn proves the retrieval tool is wired; it says nothing new when
+                # nothing on Dify changed in this run. SSAP_STUDENT_SMOKE=1 forces it.
+                if deployment.changed or variables.get("SSAP_STUDENT_SMOKE", "").lower() == "true":
+                    note("stage", "学生问答检查" + (f"（本次发布：{', '.join(sorted(deployment.changed))}）" if deployment.changed else ""))
+                    student_roundtrip(command, env, platform_test_url, variables["STUDENT_DEMO_PASSWORD"])
+                    note("student", "学生问答已通过实际检索工具调用，未登记合成语料")
+                else:
+                    note("student", "Dify 应用、Agent 与技能均未变化，跳过学生问答检查（SSAP_STUDENT_SMOKE=1 可强制）")
             note("stage", "教师端验收和校园墙检查")
             teacher_smoke(command, env, platform_test_url, variables["TEACHER_DEMO_PASSWORD"], note)
             pending = state.get("retired_knowledge_keys", [])
