@@ -498,3 +498,45 @@
 .management .ssap-upload-confirm footer button.confirm {
   color:#fff; background:var(--accent); border-color:var(--accent);
 }
+
+/* Reuse the student/teacher folio artwork; keep texture out of reading surfaces. */
+.management:is(.console,.admin-personal) {
+  background-color: #f3f7fc;
+  background-image:
+    radial-gradient(circle at 1px 1px, #3769981a 0.65px, transparent 1.35px),
+    radial-gradient(ellipse 78% 380px at 12% -60px, #dceefe 0%, transparent 78%),
+    radial-gradient(ellipse 68% 400px at 94% 14%, #e2eafa 0%, transparent 76%),
+    linear-gradient(170deg, #f8fbff 0%, #f0f5fb 64%, #f7f9fd 100%);
+  background-size: 21px 21px, auto, auto, auto;
+}
+.console.management > .admin-topbar {
+  background: linear-gradient(112deg, #ffffff 25%, #f6faff 100%);
+  border-bottom-color: #dbe7f4;
+  padding-block: 11px;
+}
+.management .admin-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  letter-spacing: .04em;
+  white-space: nowrap;
+}
+.management .admin-brand img { display: block; flex: none; width: 42px; height: 42px; object-fit: contain; }
+.management .admin-brand strong { color: #142d49; line-height: 1.25; font-weight: 700; }
+.management .admin-brand .admin-brand-badge {
+  display: inline-flex; align-items: center; min-height: 24px;
+  padding-inline: 8px; color: #24578e; background: #e6f0fc; border: 1px solid #d6e6fa;
+  font-weight: 650; font-size: 12px; letter-spacing: .02em; border-radius: 8px; margin-left: 3px;
+}
+@media (max-width:480px) {
+  .management .admin-brand { gap: 6px; }
+  .management .admin-brand img { width: 34px; height: 34px; }
+  .management .admin-brand strong { font-size: 17px; }
+  .management .admin-brand .admin-brand-badge { padding-inline: 5px; margin-left: 0; font-size: 11px; }
+  .console.management > .admin-topbar { padding-block: 8px; gap: 7px; }
+  .management .profile-trigger-name { max-width: 86px; }
+}
+@media (forced-colors: active) {
+  .management:is(.console,.admin-personal), .console.management > .admin-topbar { background: Canvas; }
+}

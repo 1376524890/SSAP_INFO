@@ -416,7 +416,10 @@ onMounted(() => {
 <template>
   <div class="management console">
     <header class="admin-topbar">
-      <a class="brand" href="/admin/">智慧学工 <span>管理端</span></a>
+      <a class="brand admin-brand" href="/admin/" aria-label="智慧学工管理端">
+        <img src="./folio.webp" width="42" height="42" alt="" />
+        <strong>智慧学工</strong><span class="admin-brand-badge">管理端</span>
+      </a>
       <button type="button" class="profile-trigger" popovertarget="admin-profile-popover"
         :aria-label="nickname + '，打开账号菜单'">
         <span class="profile-avatar">{{ nickname.slice(0,1).toUpperCase() }}</span>
