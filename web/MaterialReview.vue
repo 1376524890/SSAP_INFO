@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AnswerText from './AnswerText.vue'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import Icon from './Icon.vue'
 import { dateTime } from './api'
@@ -263,7 +264,7 @@ onBeforeUnmount(() => { queueRequest?.abort(); detailRequest?.abort(); writeRequ
             </dd>
           </template>
         </dl>
-        <section class="review-evidence"><h3>资料整理摘要</h3><p class="preserve">{{ ticket.summary || '暂无摘要' }}</p>
+        <section class="review-evidence"><h3>资料整理摘要</h3><AnswerText :text="ticket.summary || '暂无摘要'" />
           <template v-if="ticket.quality_flags.length"><h3>需核对</h3><ul><li v-for="(flag, i) in ticket.quality_flags" :key="i">{{ flag }}</li></ul></template>
         </section>
         <section v-if="ticket.version_evidence?.relation" class="review-evidence">

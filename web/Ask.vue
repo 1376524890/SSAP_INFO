@@ -3,7 +3,7 @@ import { ref } from 'vue'
 import { isAtLatest, showLatest } from './conversation-scroll'
 import ChatFiles from './ChatFiles.vue'
 import ConversationHistory from './ConversationHistory.vue'
-import AnswerText from './TeacherAnswerText.vue'
+import AnswerText from './AnswerText.vue'
 import { api, dateTime, params, type Answer, type Citation } from './api'
 
 const outcomeLabel = (answer: Answer) => {
@@ -121,8 +121,7 @@ async function send() {
         <p class="question">{{ turn.question }}</p>
         <div class="card answer-card" :class="{ notice: ['unanswered', 'unavailable'].includes(turn.answer.mode) || turn.answer.status === 'conflict' }">
           <h2>{{ outcomeLabel(turn.answer) }}</h2>
-          <AnswerText v-if="student" :text="turn.answer.answer" />
-          <p v-else class="preserve">{{ turn.answer.answer }}</p>
+          <AnswerText :text="turn.answer.answer" />
           <p v-if="turn.answer.attachment_names?.length">本轮附件 {{ turn.answer.attachment_names.join('、') }}</p>
           <section v-for="(conflict, index) in turn.answer.conflicts" :key="index" class="answer-conflict">
             <h3>{{ conflict.field }}</h3>

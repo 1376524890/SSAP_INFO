@@ -7,7 +7,7 @@ import ChatFiles from './ChatFiles.vue'
 import ConversationHistory from './ConversationHistory.vue'
 import AnalysisOptions from './AnalysisOptions.vue'
 import AnalysisResult from './AnalysisResult.vue'
-import TeacherAnswerText from './TeacherAnswerText.vue'
+import AnswerText from './AnswerText.vue'
 
 defineProps<{profile: Profile}>()
 type Turn = {question: string; answer?: Answer}
@@ -133,12 +133,12 @@ function answerTitle(answer: Answer) { return (answer.status && outcomeTitles[an
           <p class="teacher-question">{{ turn.question }}</p>
           <div v-if="turn.answer" class="teacher-answer" :class="{warning: ['unavailable','unanswered'].includes(turn.answer.mode) || turn.answer.status === 'conflict'}">
             <h2>{{ answerTitle(turn.answer) }}</h2>
-            <TeacherAnswerText :text="turn.answer.answer" />
+            <AnswerText :text="turn.answer.answer" />
             <AnalysisResult v-if="turn.answer.analysis" :result="turn.answer.analysis" :answer="turn.answer.answer" />
             <p v-if="turn.answer.pending_fields?.length" class="answer-to-verify">待核：{{ turn.answer.pending_fields.join('、') }}</p>
             <details v-if="turn.answer.sources.length" class="teacher-sources" open><summary>依据与出处 · {{ turn.answer.sources.length }} 项</summary>
               <ol><li v-for="source in turn.answer.sources" :key="source.title + source.version">
-                <strong>{{ source.title }}</strong><span>{{ source.publisher }} · {{ source.version }} · {{ source.audience }}</span>
+                <strong>{{ source.title }}</strong><span>{{ source.publisher }} · {{ source.version }}<template v-if="source.effective_on"> · {{ source.effective_on }}生效</template> · {{ source.audience }}</span>
                 <p v-if="source.excerpt">{{ source.excerpt }}</p>
                 <a :href="source.citation_url || source.original_url" :target="source.original_url.startsWith('/') ? undefined : '_blank'" rel="noopener noreferrer">{{ (source.original_url.startsWith('/staff/reports') || source.original_url.startsWith('/api/staff/data/')) ? '查看统计口径' : '查看原文' }}</a>
               </li></ol>
