@@ -4,7 +4,7 @@ import hmac
 import json
 import os
 import secrets
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from io import BytesIO
 from time import monotonic
@@ -20,6 +20,8 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field
 
+import campus_ai_billing
+from campus_ai_billing import BEIJING, PROVIDERS
 import campus_analysis
 import campus_material_review
 import campus_operations
@@ -707,11 +709,7 @@ def remove(vid: int, ctx=admin_context):
     return {"removed": True}
 
 
-PROVIDERS = {
-    "DeepSeek": ("https://api.deepseek.com", "deepseek-chat"),
-    "通义千问": ("https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus"),
-    "智谱": ("https://open.bigmodel.cn/api/paas/v4", "glm-4-plus"),
-}
+
 
 
 def cipher():
@@ -726,6 +724,33 @@ class Model(BaseModel):
     secret: str = Field(default="", max_length=1024, pattern=r"^[!-~]*$")
     input_rate: Decimal = Field(ge=0, le=1000000)
     output_rate: Decimal = Field(ge=0, le=1000000)
+    api_url: str = Field(default="", max_length=320)
+    peak_input_rate: Decimal | None = Field(default=None, ge=0, le=1000000)
+    peak_output_rate: Decimal | None = Field(default=None, ge=0, le=1000000)
+    peak_start: str | None = Field(default=None, pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$")
+    peak_end: str | None = Field(default=None, pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$")
+
+
+def resolve_url(provider, api_url="", db=None):
+    """The API root for a provider. Presets are fixed; 自定义 carries its own stored or submitted root."""
+    if provider == campus_ai_billing.CUSTOM:
+        if not api_url and db is not None:
+            row = db.execute("SELECT api_url FROM admin_ai WHERE provider=%s", (provider,)).fetchone()
+            api_url = row[0] if row else ""
+        try:
+            return campus_ai_billing.canonical(api_url or "")
+        except ValueError as exc:
+            raise HTTPException(422, "请填写自定义服务的 OpenAI 兼容 API 地址") from exc
+    return PROVIDERS[provider][0]
+
+
+def check_peak(item):
+    if (item.peak_start is None) != (item.peak_end is None):
+        raise HTTPException(422, "高峰时段的起止时间须同时填写")
+    if item.peak_start is not None and (item.peak_input_rate is None or item.peak_output_rate is None):
+        raise HTTPException(422, "填写高峰时段后请同时填写高峰单价")
+    if item.peak_start is not None and item.peak_start == item.peak_end:
+        raise HTTPException(422, "高峰时段起止时间不能相同")
 
 
 @router.put("/admin/ai")
@@ -733,6 +758,8 @@ def configure(item: Model, ctx=admin_context):
     db = ctx[0]
     if item.provider not in PROVIDERS:
         raise HTTPException(422, "请选择预设服务商")
+    check_peak(item)
+    url = resolve_url(item.provider, item.api_url, db)
     if item.secret:
         secret = cipher().encrypt(item.secret.encode())
     else:
@@ -743,20 +770,35 @@ def configure(item: Model, ctx=admin_context):
             raise HTTPException(422, "首次配置请填写 API Key")
         secret = row[0]
     db.execute(
-        """INSERT INTO admin_ai(provider,model,secret,input_rate,output_rate) VALUES(%s,%s,%s,%s,%s)
+        """INSERT INTO admin_ai(provider,model,secret,input_rate,output_rate,api_url,
+               peak_input_rate,peak_output_rate,peak_start,peak_end)
+        VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
         ON CONFLICT(provider) DO UPDATE SET model=excluded.model,secret=excluded.secret,input_rate=excluded.input_rate,
-        output_rate=excluded.output_rate,checked_at=NULL,connected=NULL""",
-        (item.provider, item.model, secret, item.input_rate, item.output_rate),
+        output_rate=excluded.output_rate,api_url=excluded.api_url,peak_input_rate=excluded.peak_input_rate,
+        peak_output_rate=excluded.peak_output_rate,peak_start=excluded.peak_start,peak_end=excluded.peak_end,
+        checked_at=NULL,connected=NULL""",
+        (item.provider, item.model, secret, item.input_rate, item.output_rate,
+         url if item.provider == campus_ai_billing.CUSTOM else None,
+         item.peak_input_rate, item.peak_output_rate, item.peak_start, item.peak_end),
     )
     audit(ctx, "ai-config", item.provider)
     return {"saved": True}
 
 
-def record_usage(db, provider, model, usage, rates=None):
+def record_usage(db, provider, model, usage, rates=None, peak=None):
+    """rates is (input_rate, output_rate) in CNY per million tokens; peak is the optional
+    (peak_input_rate, peak_output_rate, peak_start, peak_end). The tier follows the request's Beijing
+    time, so an off-peak call is never billed at the peak rate."""
     prompt, completion = usage.get("prompt_tokens"), usage.get("completion_tokens")
     cost, currency = usage.get("total_price"), usage.get("currency")
-    if rates and prompt is not None and completion is not None:
-        cost, currency = (rates[0] * prompt + rates[1] * completion) / 1_000_000, "CNY"
+    if provider == "OpenRouter" and usage.get("cost") is not None:
+        cost, currency = usage["cost"], "USD"
+    if cost is None and prompt is not None and completion is not None:
+        chosen = rates
+        if peak and all(v is not None for v in peak[:2]) and campus_ai_billing.peak_tier(peak[2], peak[3], datetime.now(BEIJING)) == "peak":
+            chosen = peak[:2]
+        if chosen and any(chosen):
+            cost, currency = (chosen[0] * prompt + chosen[1] * completion) / 1_000_000, "CNY"
     db.execute(
         """INSERT INTO ai_usage(provider,model,prompt,completion,cost,currency)
         VALUES(%s,%s,%s,%s,%s,%s)""",
@@ -776,7 +818,9 @@ def models(ctx=admin_context):
     cur = ctx[0].cursor(row_factory=dict_row)
     return {
         "presets": PROVIDERS,
-        "settings": cur.execute("""SELECT provider,model,input_rate,output_rate,checked_at,connected
+        "addresses": campus_ai_billing.URLS,
+        "settings": cur.execute("""SELECT provider,model,input_rate,output_rate,checked_at,connected,
+               api_url,peak_input_rate,peak_output_rate,peak_start,peak_end
         FROM admin_ai ORDER BY provider""").fetchall(),
         "usage": cur.execute("""SELECT provider,model,currency,count(*) AS calls,
         sum(prompt) AS prompt,sum(completion) AS completion,sum(cost) AS cost FROM ai_usage
@@ -798,13 +842,14 @@ def usage_report(
             groups AS (
                 SELECT (recorded_at AT TIME ZONE 'Asia/Shanghai')::date AS day,
                        count(*) AS calls, coalesce(sum(prompt),0)+coalesce(sum(completion),0) AS tokens,
+                       sum(prompt) AS prompt, sum(completion) AS completion,
                        count(*) FILTER (WHERE prompt IS NULL OR completion IS NULL) AS incomplete
                 FROM ai_usage,local_day
                 WHERE recorded_at>=((local_day.day-(%(days)s-1))::timestamp AT TIME ZONE 'Asia/Shanghai')
                   AND (%(model)s='' OR model=%(model)s)
                 GROUP BY 1
             )
-            SELECT d.day,coalesce(g.calls,0) AS calls,coalesce(g.tokens,0) AS tokens,
+            SELECT d.day,coalesce(g.calls,0) AS calls,coalesce(g.tokens,0) AS tokens,g.prompt,g.completion,
                 coalesce(g.incomplete,0) AS incomplete FROM dates d LEFT JOIN groups g USING(day) ORDER BY 1
         """, params).fetchall()
         providers = cur.execute("""
@@ -815,7 +860,45 @@ def usage_report(
               AND (%(model)s='' OR model=%(model)s)
             GROUP BY provider,model,currency ORDER BY calls DESC, provider,model
         """, params).fetchall()
-        return {"model_options": model_options, "daily": daily, "providers": providers}
+    rate_info = None
+    if any(str(r["currency"]).upper() == "USD" and r["cost"] is not None for r in providers):
+        db.commit()  # No writes; avoid retaining the session lock during exchange-rate lookup.
+        _, rate_info = campus_ai_billing.status(campus_ai_billing.usd_to_cny)
+    for r in providers:
+        currency = str(r.pop("currency")).upper()
+        cost = r.pop("cost")
+        r["cost_cny"] = None
+        r["converted"] = False
+        if cost is not None and currency in ("CNY", "RMB"):
+            r["cost_cny"] = cost
+        elif cost is not None and currency == "USD" and rate_info:
+            r["cost_cny"] = cost * rate_info[0]
+            r["converted"] = True
+        r["cost_unconverted"] = cost is not None and r["cost_cny"] is None
+    return {"model_options": model_options, "daily": daily, "providers": providers,
+            "fx_date": rate_info[1] if rate_info else None}
+
+
+class ModelDiscovery(BaseModel):
+    api_url: str = Field(max_length=320)
+    secret: str = Field(default="", max_length=1024, pattern=r"^[!-~]*$")
+
+
+@router.post("/admin/ai/discover")
+def discover(item: ModelDiscovery, ctx=admin_context):
+    try:
+        provider = campus_ai_billing.provider_for(item.api_url)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    key = item.secret
+    if not key:
+        row = ctx[0].execute("SELECT secret FROM admin_ai WHERE provider=%s", (provider,)).fetchone()
+        if not row:
+            raise HTTPException(422, "首次配置请填写 API Key")
+        key = cipher().decrypt(bytes(row[0])).decode()
+    audit(ctx, "ai-discover", provider)
+    ctx[0].commit()  # Release the session lock before contacting service providers.
+    return campus_ai_billing.snapshot(provider, key, item.api_url)
 
 
 @router.post("/admin/ai/{provider}/inspect")
@@ -830,9 +913,11 @@ def inspect_provider(provider: str, item: Model, kind: Literal["models", "test"]
             raise HTTPException(422, "请填写 API Key 或使用已保存的密钥")
         key = cipher().decrypt(bytes(row[0])).decode()
     started = monotonic()
-    url = PROVIDERS[provider][0]
+    url = resolve_url(provider, item.api_url, db)
     headers = {"Authorization": "Bearer " + key}
     result = {"provider": provider, "model": item.model, "kind": kind, "ok": False}
+    if provider == campus_ai_billing.CUSTOM:
+        result["api_url"] = url
     audit(ctx, "ai-inspect-" + kind, provider)
     try:
         if kind == "models":
@@ -841,7 +926,7 @@ def inspect_provider(provider: str, item: Model, kind: Literal["models", "test"]
             response = httpx.post(url + "/chat/completions", headers=headers, timeout=25, follow_redirects=False,
                                   json={"model": item.model,
                                         "messages": [{"role":"user", "content":"请仅回复 OK"}],
-                                        "max_tokens": 16})
+                                        **campus_ai_billing.output_limit(provider, 16)})
         response.raise_for_status()
         data = response.json()
         if kind == "models":
@@ -853,7 +938,8 @@ def inspect_provider(provider: str, item: Model, kind: Literal["models", "test"]
         else:
             usage = data.get("usage")
             record_usage(db, provider, item.model, usage if isinstance(usage,dict) else {},
-                         (item.input_rate, item.output_rate))
+                         (item.input_rate, item.output_rate),
+                         (item.peak_input_rate, item.peak_output_rate, item.peak_start, item.peak_end))
             response_text = data["choices"][0]["message"].get("content")
             if not isinstance(response_text,str) or not response_text.strip():
                 raise ValueError("empty completion")
@@ -879,19 +965,19 @@ def query(
 ):
     db = ctx[0]
     row = db.execute(
-        "SELECT model,secret,input_rate,output_rate FROM admin_ai WHERE provider=%s",
+        "SELECT model,secret,input_rate,output_rate,api_url,peak_input_rate,peak_output_rate,peak_start,peak_end FROM admin_ai WHERE provider=%s",
         (provider,),
     ).fetchone()
     if not row or provider not in PROVIDERS:
         raise HTTPException(404, "请先配置模型")
-    url = PROVIDERS[provider][0]
+    url = resolve_url(provider, row[4], db)
     headers = {"Authorization": "Bearer " + cipher().decrypt(bytes(row[1])).decode()}
     if action == "balance" and provider != "DeepSeek":
         raise HTTPException(422, "该服务商请在控制台查询余额")
     audit(ctx, "ai-" + action, provider)
     try:
         if action == "balance":
-            response = httpx.get(url + "/user/balance", headers=headers, timeout=10)
+            response = httpx.get(url + "/user/balance", headers=headers, timeout=10, follow_redirects=False)
         else:
             question = (
                 "请仅回复 OK"
@@ -903,10 +989,11 @@ def query(
                 url + "/chat/completions",
                 headers=headers,
                 timeout=45,
+                follow_redirects=False,
                 json={
                     "model": row[0],
                     "messages": [{"role": "user", "content": question}],
-                    "max_tokens": 16 if action == "check" else 800,
+                    **campus_ai_billing.output_limit(provider, 16 if action == "check" else 800),
                 },
             )
         response.raise_for_status()
@@ -919,7 +1006,8 @@ def query(
                 )
             }
         message = data["choices"][0]["message"]["content"]
-        record_usage(db, provider, row[0], data.get("usage") or {}, row[2:])
+        record_usage(db, provider, row[0], data.get("usage") or {}, (row[2], row[3]),
+                     (row[5], row[6], row[7], row[8]))
         db.execute(
             "UPDATE admin_ai SET checked_at=now(),connected=true WHERE provider=%s",
             (provider,),
