@@ -190,6 +190,17 @@ class GraphCodeNodeTest(unittest.TestCase):
         self.assertEqual(out["evidence"], [{"version_id": "42", "title": "指引"}])
         self.assertEqual(json.loads(out["envelope"])["answer"], "请携带学生证。")
 
+    def test_check_node_keeps_markdown_and_pending_fields_separate(self):
+        answer = ("报名须在规定时间内完成。\n\n## 报名方式\n1. 选择**院校报名**\n2. 核对信息\n\n"
+                  "|事项|要求|\n|---|---|\n|资格|在校生|\n\n> 缴费时间待核实。")
+        out = self.run_node("check", status="partial", answer=answer, route="activity",
+                            pending_fields=["缴费时间"], sub_questions=[],
+                            evidence_refs=[{"version_id": "42", "title": "报名通知"}], metrics_used=[])
+        self.assertEqual(out["answer"], answer)
+        self.assertEqual(json.loads(out["envelope"])["answer"], answer)
+        self.assertEqual(out["pending_fields"], ["缴费时间"])
+        self.assertEqual(out["evidence"], [{"version_id": "42", "title": "报名通知"}])
+
     def test_check_node_downgrades_answered_without_platform_version(self):
         # Synthetic corpus markers (demo-v1-…) have no platform row: never show them as evidence.
         out = self.run_node("check", status="answered", answer="有依据", route="policy", pending_fields=[],

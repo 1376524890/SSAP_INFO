@@ -186,8 +186,8 @@
 .report-filter select { max-width: min(240px, 100%); }
 .trend-subtitle, .report-brief header p, .report-method p { color: var(--muted); font-size: .86rem; }
 .report-brief { scroll-margin-top: 134px; }
-.report-brief ul { list-style: none; padding: 0; }
-.report-brief li { padding-block: 10px; border-bottom: 1px solid var(--border); }
+.report-brief > ul { list-style: none; padding: 0; }
+.report-brief > ul > li { padding-block: 10px; border-bottom: 1px solid var(--border); }
 .report-method summary { cursor: pointer; font-weight: 650; scroll-margin-top: 134px; }
 .empty-trend { min-height: 190px; display: grid; place-items: center; color: var(--muted); }
 .empty-trend-label { text-align: center; }

@@ -134,13 +134,13 @@ workflow:
 
           按照你的工作方法处理这个问题：先理解学生在问什么，判断属于 activity / policy / service / career 哪类，需要检索时调用「学生资料检索工具」（query=问题或子问题，category=类别，request_context_id=上面给出的标识）。同时问多个独立事项时最多拆 3 个子问题，每个子问题最多检索一次。
 
-          只引用工具返回的现行资料，在答复正文写明版本和生效日期，并提示近期失效日期。用户询问旧规定时根据 superseded_versions 说明替代日期和新版本。evidence_refs 只能填工具返回的现行 version_id 与 title。
+          只引用工具返回的现行资料，并提示近期失效日期。用户询问旧规定时根据 superseded_versions 说明替代日期和新版本。evidence_refs 只能填工具返回的现行 version_id 与 title。
 
           最后通过 final_output 返回结构化结果。status 取值：answered（有依据）、partial（部分有依据，pending_fields 列出待核实要点）、conflict（两份现行资料要求不一致，分列依据，不替学生选边）、clarify（缺少事项名称无法判断）、no_evidence（没有依据，说明无法确认并引导前往官方办事入口）。
 
           查询本人申请进度、本人记录等个人业务状态时：status=no_evidence，route=personal，answer 说明平台目前无法查询个人状态并引导前往官方办事入口。
 
-          工具调用失败或没有返回资料时不要编造，按 no_evidence 或 partial 处理并在 pending_fields 说明。'
+          工具调用失败或没有返回资料时不要编造，按 no_evidence 或 partial 处理并在 pending_fields 说明。普通答复按系统提示组织 answer，开头直接回答问题，按需使用 Markdown 清单、步骤或比较表。'
         agent_declared_outputs:
         - id: null
           name: status
@@ -161,7 +161,7 @@ workflow:
         - id: null
           name: answer
           type: string
-          description: 给学生的中文答复正文，纯文本，不要 JSON 或 Markdown 代码块
+          description: 给学生的中文答复正文，可用 Markdown 分段、列表和表格，不要 JSON 或代码块
           required: true
           file: null
           array_item: null
