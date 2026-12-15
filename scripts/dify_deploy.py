@@ -929,7 +929,10 @@ def student_roundtrip(command, env, url, password):
     _, _, answer = platform.request("POST", "/api/questions",
                                     {"text": "学工办事指引和校园活动有哪些最新资料？"}, timeout=240)
     platform.request("POST", "/api/logout")
-    if answer.get("status") not in ("answered", "no_evidence"):
+    # partial is a real answer too: the Agent ran its retrieval and found some of what was
+    # asked for, which is all this check needs on a workspace whose 学工数据 library is still
+    # filling up. Only a failure of the Agent itself (unavailable, clarify) is a problem.
+    if answer.get("status") not in ("answered", "no_evidence", "partial"):
         raise DeploymentError(f"学生问答未完成（status={answer.get('status')}）")
     verdict = compose(command, *mark, before, env=env, capture=True).strip().splitlines()[-1]
     if verdict != "retrieval-tool-completed":
