@@ -50,10 +50,10 @@ def ticket_payload(intake, decision, result, run_id, *, failure=""):
     effective = metadata["effective_on"] or parse_date(intake.get("effective_on")) or parse_date(result.get("effective_on"))
     expires = metadata["expires_on"] or parse_date(intake.get("expires_on")) or parse_date(result.get("expires_on"))
     activity = intake.get("activity_at") or result.get("activity_at")
-    # Only pages whose place is unclear go to a reviewer by hand. The Agent reads the page and
-    # says whether it is what the source publishes for its readers (core), describes the source
-    # itself (related) or does not belong (off_topic). A page that is not core is filed, but the
-    # ticket says so, and the queue shows it as a suggestion to decline.
+    # Only pages whose value is unclear go to a reviewer by hand. The Agent reads the page and
+    # says whether it is worth a student's or a teacher's query (core), does not belong (off_topic)
+    # or could not be placed (related). Every page is filed; the ticket says which, and the queue
+    # shows the suggestion.
     relevance = result.get("relevance") if result.get("relevance") in ("core", "related", "off_topic") else ""
     incomplete = bool(failure or inadequate_enrichment or not result.get("extraction_ok") or audience not in ("student", "teacher", "all")
                       or category not in CATEGORIES.values() or category == "活动" and not (activity and location))
@@ -62,11 +62,9 @@ def ticket_payload(intake, decision, result, run_id, *, failure=""):
     if incomplete:
         flags.append(failure or "信息 Agent 整理不完整，请核对并补充资料字段")
     if relevance == "off_topic":
-        flags.append("与来源面向师生的核心内容无关，建议不予收录")
+        flags.append("与来源职责无关，建议不予收录")
     elif relevance == "related":
-        flags.append("属于来源的介绍性内容，是否收录需教师判断")
-    elif not relevance and not incomplete:
-        flags.append("未能判断是否属于来源的核心内容，请教师核对")
+        flags.append("未能判断是否值得收录，请教师核对")
     if not effective:
         flags.append("正文未标明发布或生效日期，按长期有效收录")
         effective = LONG_EFFECTIVE

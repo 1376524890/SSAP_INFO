@@ -1,17 +1,24 @@
-"""Decide pending review tickets in bulk through the regular approval path.
+"""Decide review tickets of a whole-site collection in bulk through the regular approval path.
 
-One directory collection of a site fills the review queue with the whole site: department
-introductions, staff profiles, book lists. The teacher asked to approve what the site
-publishes for its students and teachers (notices, policies, news, recruitment) and close
-the rest without filing it. This is a one-off operator script for such a queue; it goes
-through ``material_review.decide`` so versions, originals, audit rows and index requests
-are written exactly as they are from the review page.
+One directory collection of a site fills the review queue with the whole site. What the site
+publishes falls into three groups, and the platform's categories say which library each goes
+to. ``学工数据`` is what a student may look up: campus news and notices, but also the
+introduction of the school, its departments, its staff and its leaders — a student asking who
+the dean is has a right to an answer. ``学生信息`` is a student's own record (roster, grades,
+awards), for teachers only, and is never the place for a page about a teacher or an office.
+Only a book list or a partner-university page has no reader here, and is declined.
+
+This is a one-off operator script. It goes through ``material_review.decide`` so versions,
+originals, audit rows and index requests are written exactly as they are from the review
+page. ``--reopen`` puts back to pending the tickets an earlier bulk run declined, so a
+corrected classification can be applied to them.
 
 Usage (inside the app container)::
 
     python scripts/decide_pending_reviews.py                   # print the plan, change nothing
-    python scripts/decide_pending_reviews.py --apply --account teacher01
-    python scripts/decide_pending_reviews.py --apply --account teacher01 --only-ids 44,63
+    python scripts/decide_pending_reviews.py --apply --account teacher01 --knowledge
+    python scripts/decide_pending_reviews.py --reopen          # reopen earlier bulk declines first
+    python scripts/decide_pending_reviews.py --apply --only-ids 44,63
 """
 import argparse
 import re
@@ -20,37 +27,45 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import campus_material_review as review  # noqa: E402
+import campus_operations as operations  # noqa: E402
 from identity import connect  # noqa: E402
 
 # A date no page carries: the version is in effect from the start and has no expiry.
 LONG_EFFECTIVE = "0001-01-01"
+BULK_NOTE = "整站采集批量审核"
+GENERAL = "学工数据"
 
-# Directories of ie.cufe.edu.cn that are about the institution rather than for its readers.
-EDGE_PATH = re.compile(r"^/(zzjg1|rcpy11|xygk|djgz|jxky|English|szdw12)")
-# Columns under /info/ that hold staff profiles and publications.
-EDGE_COLUMN = re.compile(r"^/info/(1387|1388|1389|1427|1428|1299|1301|1489|1471|1475|1477|1302|1303|1304)/")
+# Pages of ie.cufe.edu.cn that describe the school and its people: general knowledge for students.
+INTRO_PATH = re.compile(r"^/(zzjg1|xygk|djgz|szdw12|English|rcpy11/bkzy1|rcpy11/sbzy1|jxky/kyxm1)")
+# Columns under /info/ that hold staff profiles and degree-programme introductions.
+INTRO_COLUMN = re.compile(r"^/info/(1387|1388|1389|1427|1428|1299|1301|1489|1302|1303|1304)/")
+# No reader looks these up: a bibliography or a partner university's own page.
+DECLINE_PATH = re.compile(r"^/rcpy11/gjhz1/")
+DECLINE_COLUMN = re.compile(r"^/info/(1471|1475|1477)/")
 PERSON = re.compile(r"^[一-龥·]{2,4}$")
 PUBLICATION = re.compile(r"^[《〈].*[》〉]$")
 
-
-# Notices the Agent left as 工作资料, which the platform restricts to teachers. A notice or a
-# news report for students belongs to a student-visible category.
+# A notice the Agent left as 工作资料, which the platform keeps for teachers. A notice for
+# students belongs in a category students can see.
 RECATEGORIZE = {"蓝桥杯": "办事指引", "开题答辩": "办事指引", "招聘会": "就业实习", "党建": "新闻", "讲座": "新闻"}
 
 
 def classify(path, title, category):
-    """core: the site speaks to students and teachers. edge: it describes itself. None: ask."""
-    if not path:
-        # An earlier run of a page whose web_pages row now points at a later ticket. The later
-        # ticket has been decided; this one only repeats it.
-        return "edge"
-    if EDGE_PATH.search(path) or EDGE_COLUMN.search(path):
-        return "edge"
+    """('core', category) to file, ('decline', None) to close, (None, category) to ask."""
+    if not path or DECLINE_PATH.search(path) or DECLINE_COLUMN.search(path) or PUBLICATION.match(title):
+        return "decline", None
+    if INTRO_PATH.search(path) or INTRO_COLUMN.search(path) or PERSON.match(title):
+        return "core", GENERAL
     if not re.search(r"^/info/\d+/", path):
-        return None
-    if PERSON.match(title) or PUBLICATION.match(title) or len(title) < 6:
-        return "edge"
-    return "core"
+        return None, category
+    if len(title) < 6:
+        return "decline", None
+    if category == "工作资料":
+        return "core", next((fix for word, fix in RECATEGORIZE.items() if word in title), GENERAL)
+    if category == "学生信息":
+        # The Agent filed a page about a person or an office as a student record.
+        return "core", GENERAL
+    return "core", category
 
 
 def issued_from_body(body):
@@ -68,37 +83,55 @@ def plan(db):
     """).fetchall()
     items, seen = [], set()
     for ticket_id, document, material, extraction_ok, revision, category, path, issued in rows:
-        kind = classify(path, material["title"], category)
-        if kind == "core" and category == "工作资料":
-            category = next((fix for word, fix in RECATEGORIZE.items() if word in material["title"]), category)
+        kind, category = classify(path, material["title"], category)
         # One article is often published under several columns with different URLs and therefore
         # different document keys. File it once, under the lowest ticket id.
         repeated = kind == "core" and material["title"] in seen
         seen.add(material["title"])
-        item = {"id": ticket_id, "document": document, "title": material["title"], "category": category,
-                "path": path, "kind": kind, "extraction_ok": extraction_ok, "revision": revision,
-                "effective_on": issued or issued_from_body(material["body"]) or LONG_EFFECTIVE,
-                "duplicate": repeated}
-        items.append(item)
+        items.append({"id": ticket_id, "document": document, "title": material["title"], "category": category,
+                      "path": path, "kind": "decline" if repeated else kind, "extraction_ok": extraction_ok,
+                      "revision": revision,
+                      "effective_on": issued or issued_from_body(material["body"]) or LONG_EFFECTIVE,
+                      "duplicate": repeated})
     return items
 
 
+def reopen(db):
+    """Put tickets an earlier bulk run declined back to pending, with an audit row each."""
+    rows = db.execute("""
+        SELECT id, revision FROM material_review_tickets
+        WHERE status='rejected' AND reviewer_note LIKE %s AND version_id IS NULL
+    """, (BULK_NOTE + "%",)).fetchall()
+    for ticket_id, _ in rows:
+        db.execute("UPDATE material_review_tickets SET status='pending', revision=revision+1, "
+                   "reviewed_at=NULL, reviewed_by=NULL, reviewer_relation=NULL WHERE id=%s", (ticket_id,))
+        operations.audit(db, "material-review-reopen", str(ticket_id), BULK_NOTE)
+    return len(rows)
+
+
 def decide(db, account, item, knowledge):
-    if item["kind"] == "core" and not item["duplicate"]:
+    if item["kind"] == "core":
         decision = review.Decision(
             expected_revision=item["revision"], decision="approved", publication_mode="immediate",
-            reviewer_note="整站采集批量审核：属于面向师生的通知、政策或新闻，予以通过。",
+            reviewer_note=f"{BULK_NOTE}：{item['why']}，归入{item['category']}。",
             confirm_incomplete=True, effective_on=item["effective_on"],
             category=item["category"], audience="all",
         )
     else:
-        reason = ("同一稿件已在其他栏目通过" if item["duplicate"] else
-                  "非面向师生的核心内容（机构、人员、专业或书目介绍），暂不收录")
         decision = review.Decision(
             expected_revision=item["revision"], decision="rejected",
-            reviewer_note=f"整站采集批量审核：{reason}。",
+            reviewer_note=f"{BULK_NOTE}：{item['why']}。",
         )
     return review.decide(db, account, item["id"], decision, knowledge)
+
+
+def describe(item):
+    if item["duplicate"]:
+        return "同一稿件已在其他栏目通过"
+    if item["kind"] == "core":
+        return ("学院概况、机构或人员介绍，学生可查的通用知识" if item["category"] == GENERAL
+                else "面向师生的通知、政策或新闻")
+    return "书目或与来源职责无关的页面，没有检索价值" if item["kind"] == "decline" else "需教师判断"
 
 
 def main():
@@ -107,6 +140,7 @@ def main():
     parser.add_argument("--account", default="teacher01", help="login of the reviewing teacher")
     parser.add_argument("--only-ids", default="", help="comma-separated ticket ids to decide; others are listed only")
     parser.add_argument("--knowledge", action="store_true", help="load the Dify knowledge configuration (indexes on approval)")
+    parser.add_argument("--reopen", action="store_true", help="put earlier bulk declines back to pending before planning")
     args = parser.parse_args()
     only = {int(part) for part in args.only_ids.split(",") if part.strip()}
     knowledge = None
@@ -118,23 +152,28 @@ def main():
         if not account:
             raise SystemExit(f"账号 {args.account} 不存在或已停用")
         review.grants(db, account[0])
+        if args.reopen:
+            count = reopen(db)
+            db.commit()
+            print(f"已将 {count} 条批量拒绝的工单恢复为待审核")
         items = plan(db)
         for item in items:
-            if only and item["id"] not in only:
-                continue
-            print(f"{item['id']:>4} {item['kind'] or 'ask':<5} {'dup' if item['duplicate'] else '   '} "
-                  f"{item['category']:<6} {item['effective_on']} {item['path']}  {item['title'][:40]}")
+            item["why"] = describe(item)
+        chosen = [item for item in items if not only or item["id"] in only]
+        for item in chosen:
+            print(f"{item['id']:>4} {item['kind'] or 'ask':<7} {'dup' if item['duplicate'] else '   '} "
+                  f"{str(item['category']):<6} {item['effective_on']} {item['path']}  {item['title'][:40]}")
         counts = {}
-        for item in items:
-            if not only or item["id"] in only:
-                counts[item["kind"] or "ask"] = counts.get(item["kind"] or "ask", 0) + 1
+        for item in chosen:
+            key = item["kind"] or "ask"
+            counts[key] = counts.get(key, 0) + 1
         print("计划：", counts)
         if not args.apply:
             print("未写入。加 --apply 执行。")
             return
         done = {"approved": 0, "rejected": 0, "failed": 0}
-        for item in items:
-            if only and item["id"] not in only:
+        for item in chosen:
+            if not item["kind"]:
                 continue
             try:
                 result = decide(db, account[0], item, knowledge)

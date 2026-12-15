@@ -67,22 +67,25 @@ class GovernanceCodeTest(unittest.TestCase):
         result = comparison({"document": "web-intro", "document_text": body, "version": "web-1"},
                             {"today": "2026-12-15", "source": {}, "lineage": [], "candidates": []})
         decision = ticket_decision(result, "2026-12-15")
-        complete = {"extraction_ok": True, "title": "学院简介", "category": "官方入口", "audience": "all",
+        complete = {"extraction_ok": True, "title": "学院简介", "category": "学工数据", "audience": "all",
                     "effective_on": "", "summary": "学" * 30, "search_summary": "检" * 80,
                     "keywords": ["关键词%d" % i for i in range(6)]}
         core = ticket_payload({"document_text": body}, decision, complete | {"relevance": "core"}, "run-1")
         self.assertEqual(core["relevance"], "core")
         self.assertTrue(core["extraction_ok"])
-        self.assertFalse(any("核心内容" in flag for flag in core["quality_flags"]))
+        self.assertFalse(any("收录" in flag and ("建议" in flag or "未能判断" in flag) for flag in core["quality_flags"]))
+        # The Agent could not place the page: the teacher decides, and the ticket says so.
         related = ticket_payload({"document_text": body}, decision, complete | {"relevance": "related"}, "run-1")
         self.assertEqual(related["relevance"], "related")
-        self.assertTrue(any("介绍性内容" in flag for flag in related["quality_flags"]))
+        self.assertTrue(any("未能判断是否值得收录" in flag for flag in related["quality_flags"]))
+        # A bibliography or a partner university page: filed, with a suggestion to decline.
         off = ticket_payload({"document_text": body}, decision, complete | {"relevance": "off_topic"}, "run-1")
+        self.assertEqual(off["relevance"], "off_topic")
         self.assertTrue(any("建议不予收录" in flag for flag in off["quality_flags"]))
-        # An Agent that was not asked, or answered outside the vocabulary, leaves the page uncertain.
+        # An Agent that was not asked, or answered outside the vocabulary, leaves no judgement.
         unknown = ticket_payload({"document_text": body}, decision, complete | {"relevance": "unsure"}, "run-1")
         self.assertEqual(unknown["relevance"], "")
-        self.assertTrue(any("未能判断" in flag for flag in unknown["quality_flags"]))
+        self.assertFalse(any("值得收录" in flag or "不予收录" in flag for flag in unknown["quality_flags"]))
 
 
 def yaml_check_skills():

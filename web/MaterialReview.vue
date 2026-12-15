@@ -51,7 +51,7 @@ const searchSummary = ref('')
 const keywords = ref('')
 const effective = computed(() => effectiveOn.value || ticket.value?.effective_on || '')
 const longLived = computed(() => effective.value === LONG_EFFECTIVE)
-const relevanceNames = {core: '核心内容 · 建议通过', related: '介绍性内容 · 请判断', off_topic: '与核心内容无关 · 建议拒绝', '': '未判断相关性'}
+const relevanceNames = {core: '值得收录 · 建议通过', related: '未能判断 · 请核对', off_topic: '与来源无关 · 建议拒绝', '': '未判断'}
 const isFuture = computed(() => effective.value > new Date().toLocaleDateString('sv-SE', {timeZone: 'Asia/Shanghai'}))
 const currentVersion = computed(() => correctedDocument.value.trim() && correctedDocument.value.trim() !== ticket.value?.document
   ? undefined : ticket.value?.current_version)
@@ -380,8 +380,7 @@ onBeforeUnmount(() => { queueRequest?.abort(); detailRequest?.abort(); writeRequ
 .review-relevance { justify-self:start; border-radius:5px; padding:2px 7px; background:var(--surface); color:var(--blue); }
 .review-relevance.core { background:var(--insight); }
 .review-relevance.off_topic { color:var(--muted); text-decoration:line-through; }
-.review-relevance.related { color:#694313; }
-.review-badge { flex:none; border-radius:5px; padding:4px 8px; background:var(--surface); color:var(--blue); font-size:.76rem; }
+.review-relevance.related { color:#694313; }.review-badge { flex:none; border-radius:5px; padding:4px 8px; background:var(--surface); color:var(--blue); font-size:.76rem; }
 .ticket-meta { display:grid; grid-template-columns:auto 1fr; gap:7px 14px; background:#f3f7fc; padding:11px; margin-block:10px; border-radius:7px; font-size:.86rem; }
 .ticket-meta dt { color:var(--muted); }.ticket-meta dd { margin:0; }
 .review-evidence,.review-source { padding:10px 0; border-bottom:1px solid var(--surface); font-size:.88rem; line-height:1.65; }
