@@ -8,10 +8,10 @@ research projects, book lists, partner universities). The teacher asked for both
 searchable by students, and for the second group to move.
 
 A version's category decides which Dify library holds it (``manifest.yml`` datasets), so
-moving it means: change ``campus_versions.category``, let the indexer drop the document
-from the old library (``campus_operations.cancel_publication``), and queue it for the new
-one (``campus_operations.queue_index``). Already indexed documents are re-created with the
-new ``category`` metadata; the body is unchanged.
+moving it means changing ``campus_versions.category``. The indexer does the rest: it finds
+the version's row in a library it no longer belongs to, removes the remote document and
+the row, and registers the version in the new library on its next round. Nothing here
+touches the other versions of the same document or their index requests.
 
 Usage (inside the app container)::
 
@@ -62,15 +62,19 @@ def plan(db, category):
 
 
 def move(db, account, item, knowledge):
+    """Change the category; the indexer moves the document between libraries.
+
+    ``campus_operations.cancel_publication`` is deliberately not used: it clears the index
+    request of every version of the document, which would leave a pending version of the same
+    material unindexed when it later takes effect. ``campus_indexing.synchronize`` removes a
+    row whose library no longer matches the version's category together with its remote
+    document, and ``next_job`` registers the version in the new library."""
     with db.transaction():
         db.execute("SELECT 1 FROM campus_documents WHERE key=%s FOR UPDATE", (item["document"],))
         db.execute("UPDATE campus_versions SET category=%s WHERE id=%s", (item["to"], item["id"]))
-        document, version = item["document"], item["version"]
-        operations.cancel_publication(db, document)
-        if knowledge and knowledge.manages(item["to"]):
-            operations.queue_index(db, knowledge.dataset_for(item["to"]), item["id"], document, version,
-                                   str(account), cancel_others=False)
-        operations.audit(db, "recategorize", f"{document}:{version}:{item['from']}→{item['to']}", str(account))
+        db.execute("UPDATE campus_dify_index SET next_attempt=now() WHERE version_id=%s", (item["id"],))
+        operations.audit(db, "recategorize",
+                         f"{item['document']}:{item['version']}:{item['from']}→{item['to']}", str(account))
 
 
 def main():

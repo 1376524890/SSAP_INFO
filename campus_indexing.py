@@ -119,7 +119,11 @@ def synchronize(db, knowledge, job):
     marker = job["marker"]
     name = f"ssap-{marker}"
     document_id = job["document_id"]
-    if not wanted(job):
+    # A version filed under another category belongs to another library. Its row here is left over
+    # from the move and is dropped like a withdrawn one; the indexer registers the version in the
+    # new library on its next round.
+    wrong_library = knowledge.manages(job["category"]) and job["dataset_id"] != knowledge.dataset_for(job["category"])
+    if wrong_library or not wanted(job):
         matches = set(knowledge.find_documents(name, dataset=job["dataset_id"]))
         if document_id:
             matches.add(document_id)
