@@ -114,7 +114,16 @@ const matches = computed(() => (library.value ?? []).filter(item => (category.va
   : (!category.value || category.value === item.category) && (item.wall_observation_id == null || !!filter.value.trim()))
   && [item.title, item.publisher, ...item.keywords, ...(item.wall_observation_id ? [item.body] : [])].some(value => value.toLowerCase().includes(filter.value.trim().toLowerCase()))))
 const reader = ref<HTMLElement>()
-watch(selectedDocument, () => { if (reader.value) reader.value.scrollTop = 0 })
+// The page scrolls, not the reader. When the teacher reads part of one document and picks another
+// from the sticky list, bring the top of the new one into view; otherwise the viewport stays halfway
+// down and the new document looks opened at a random page. On a phone selectMaterial() does this
+// together with moving focus to the heading.
+watch(selectedDocument, async () => {
+  if (window.matchMedia('(max-width: 850px)').matches) return
+  await nextTick()
+  const top = reader.value?.getBoundingClientRect().top ?? 0
+  if (top < 0 || top > window.innerHeight / 2) reader.value?.scrollIntoView({block: 'start'})
+}, {flush: 'post'})
 const selected = computed(() => matches.value.find(item => item.document === selectedDocument.value) ?? matches.value[0])
 function clearMaterialFilters() {
   filter.value = ''
