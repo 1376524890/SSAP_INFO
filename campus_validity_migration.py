@@ -11,7 +11,12 @@ from campus_store import initialize, today
 from identity import connect, initialize as initialize_identity
 
 READY = "SSAP_VALIDITY_READY"
+# Waiting for the index lock, and the floor for the check itself. The check then gets
+# SECONDS_PER_VERSION more for every version it has to verify: each one costs three real
+# retrievals on Dify, so a fixed budget runs out on a workspace that has grown past ~150
+# versions and reports the version it happened to be on (seen live, 2026-12-15: 270 versions).
 CHECK_SECONDS = 600
+SECONDS_PER_VERSION = 6
 
 
 def current_versions(db, knowledge, day):
@@ -139,6 +144,9 @@ def main():
             initialize(db)
             migrate_requests(db, knowledge)
         try:
+            versions = len(current_versions(db, knowledge, today()))
+            deadline = monotonic() + CHECK_SECONDS + SECONDS_PER_VERSION * versions
+            print(f"存量索引检查：{versions} 个当前有效版本，时限 {CHECK_SECONDS + SECONDS_PER_VERSION * versions} 秒", flush=True)
             checked = prepare(db, knowledge, deadline)
         except KnowledgeError as error:
             raise SystemExit(str(error)) from None
