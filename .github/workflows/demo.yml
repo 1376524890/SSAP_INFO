@@ -56,7 +56,7 @@ jobs:
           set -a
           source .env
           set +a
-          npx playwright test tests/task-queue.spec.cjs --workers=1
+          SSAP_ADMIN_TEST=isolated npx playwright test tests/task-queue.spec.cjs --workers=1
       - name: Run live department data and attachment checks
         run: |
           set -a

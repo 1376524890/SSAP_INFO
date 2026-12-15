@@ -2,6 +2,7 @@
 import {computed, ref, watch} from 'vue'
 import {api, type AnalysisQuery} from './api'
 
+defineProps<{uploadOnly?: boolean}>()
 const query = defineModel<AnalysisQuery | undefined>()
 const emit = defineEmits<{imported: []}>()
 const metric = ref('attendance_rate')
@@ -135,9 +136,10 @@ defineExpose({valid: computed(() => !enabled.value || valid.value), useAttachmen
 </script>
 
 <template>
-  <details ref="panel" class="analysis-options">
-    <summary>表格分析与导入</summary>
-    <label><input v-model="enabled" type="checkbox"> 对当前问题使用表格统计</label>
+  <details :open="uploadOnly" ref="panel" class="analysis-options">
+    <summary>业务表格</summary>
+    <template v-if="!uploadOnly">
+    <label><input v-model="enabled" type="checkbox"> 设置统计条件</label>
     <div v-if="enabled" class="analysis-fields">
       <label>统计指标
         <select v-model="metric">
@@ -166,8 +168,9 @@ defineExpose({valid: computed(() => !enabled.value || valid.value), useAttachmen
       </label>
       <p v-if="!valid" role="status">输入 1 至 12 个 YYYY-MM 格式的月份，以逗号分隔。</p>
     </div>
-    <details ref="importPanel">
-      <summary>导入数据版本</summary>
+    </template>
+    <details :open="uploadOnly" ref="importPanel">
+      <summary>选择表格与字段</summary>
       <p v-if="attachment">已选对话表格 {{ attachment.filename }}</p>
       <p>按类型和月份提交完整表格。新版本用于之后的计算，已经保存的结果保留原版本。</p>
       <fieldset :disabled="recognizing || uploading" class="analysis-fields">

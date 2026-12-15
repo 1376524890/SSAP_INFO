@@ -539,3 +539,29 @@ CREATE TABLE IF NOT EXISTS web_collection_history (
     pages jsonb NOT NULL,
     PRIMARY KEY(job,started)
 );
+
+
+CREATE TABLE IF NOT EXISTS admin_ai (
+    provider text PRIMARY KEY, model text NOT NULL, secret bytea NOT NULL,
+    input_rate numeric NOT NULL CHECK (input_rate>=0), output_rate numeric NOT NULL CHECK(output_rate>=0),
+    checked_at timestamptz, connected boolean
+);
+CREATE TABLE IF NOT EXISTS ai_usage (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, recorded_at timestamptz NOT NULL DEFAULT now(),
+    provider text NOT NULL, model text NOT NULL, prompt bigint, completion bigint, cost numeric, currency text
+);
+CREATE OR REPLACE FUNCTION ssap_next_daily(at_time time) RETURNS timestamptz
+LANGUAGE sql STABLE AS $$
+    SELECT (local_now::date + at_time + CASE WHEN local_now::time >= at_time
+        THEN interval '1 day' ELSE interval '0 day' END) AT TIME ZONE 'Asia/Shanghai'
+    FROM (SELECT now() AT TIME ZONE 'Asia/Shanghai' AS local_now) x
+$$;
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid='web_collections'::regclass
+                   AND attname='daily_time' AND NOT attisdropped) THEN
+        ALTER TABLE web_collections ADD COLUMN daily_time time NOT NULL DEFAULT '08:00';
+        UPDATE web_collections SET next_run=ssap_next_daily(daily_time)
+        WHERE daily AND state IN ('done','partial','failed') AND next_run>now();
+    END IF;
+END $$;

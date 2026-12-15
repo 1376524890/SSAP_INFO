@@ -35,7 +35,7 @@ def profile(db, user, *, insights=False):
     result = dict(user, department="", position="", insights=False)
     if access:
         result.update(zip(("department", "position", "insights"), access))
-    if insights and (user["role"] != "teacher" or not result["insights"] or not result["department"]):
+    if insights and (user["role"] not in ("teacher","admin") or not result["insights"] or not result["department"]):
         raise HTTPException(403, "当前账号没有研判数据权限")
     return result
 

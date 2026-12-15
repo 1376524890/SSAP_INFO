@@ -30,6 +30,7 @@ from fastapi import (Depends, FastAPI, File, Form, HTTPException, Path, Query, R
                      Response, UploadFile)
 from fastapi.responses import FileResponse, RedirectResponse
 import identity
+import campus_admin
 from fastapi.staticfiles import StaticFiles
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field, HttpUrl, model_validator
@@ -53,6 +54,7 @@ async def lifespan(app):
         campus_store.initialize(db)
         campus_context.initialize(db)
         campus_audit.initialize(db)
+        campus_admin.initialize(db)
     # Classification, retrieval and generation live in Dify Chatflow; there is no local AI path.
     dify_chat = campus_dify_chat.configuration()
     if dify_chat is None:
@@ -74,6 +76,8 @@ async def lifespan(app):
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
+app.include_router(campus_admin.router)
+
 @app.middleware("http")
 async def private_response(request: Request, call_next):
     response = await call_next(request)
@@ -90,7 +94,8 @@ def login(item: Login, request: Request, response: Response):
     with connect() as db:
         account_id, role = identity.authenticate(db, item.login.strip(), item.password)
         identity.issue_session(db, account_id, request, response)
-    return {"home": identity.HOME[role]}
+        change = db.execute("SELECT must_change FROM accounts WHERE id=%s", (account_id,)).fetchone()[0]
+    return {"home": "/password" if change else identity.HOME[role]}
 
 @app.post("/api/logout")
 def logout(request: Request, response: Response):
@@ -118,11 +123,21 @@ def ready():
 def signed_in(user=Depends(identity.current)):
     if user is None:
         raise HTTPException(401, "请登录")
+    if user["role"] == "admin":
+        raise HTTPException(403, "请使用管理端")
     return user
 
 
 student = identity.require_role("student")
 teacher = identity.require_role("teacher")
+admin = identity.require_role("admin")
+
+def staff_member(user=Depends(identity.current)):
+    if not user:
+        raise HTTPException(401, "请登录")
+    if user["role"] not in ("teacher", "admin"):
+        raise HTTPException(403, "需要教师或管理权限")
+    return user
 
 
 class SpaceChange(BaseModel):
@@ -396,11 +411,11 @@ class WallRetry(BaseModel):
 
 @app.post("/api/staff/campus-wall/index-retry")
 @app.post("/api/staff/campus-wall/analysis-retry")
-def staff_wall_retry(item: WallRetry, request: Request, user=Depends(teacher)):
+def staff_wall_retry(item: WallRetry, request: Request, user=Depends(staff_member)):
     with connect() as db:
         locked_session(db, request, user)
         profile = campus_store.profile(db, user, insights=True)
-        if item.scope not in (campus_wall_pipeline.SCHOOL, profile["department"]):
+        if user["role"] != "admin" and item.scope not in (campus_wall_pipeline.SCHOOL, profile["department"]):
             raise HTTPException(403, "当前账号无权重试此校园墙范围")
         config = campus_wall_pipeline.configuration()
         if config is None:
@@ -435,8 +450,10 @@ def citation(version_id: int, user=Depends(signed_in)):
 
 @app.get("/api/materials/originals/{key}")
 def material_original(request: Request, key: str = Path(pattern=r"^[a-z0-9][a-z0-9_-]{0,100}$"),
-                      user=Depends(signed_in)):
+                      user=Depends(identity.current)):
     """Serve uploaded originals only under current publication or review permissions."""
+    if not user:
+        raise HTTPException(401, "请登录")
     with connect() as db:
         locked_session(db, request, user)
         scope = campus_store.profile(db, user)
@@ -449,6 +466,9 @@ def material_original(request: Request, key: str = Path(pattern=r"^[a-z0-9][a-z0
         visible = db.execute("SELECT v.id " + campus_store.VISIBLE_VERSION_SQL + """
             AND s.key=%(source)s AND right(v.original_url, length(%(suffix)s))=%(suffix)s LIMIT 1
         """, dict(scope, today=campus_store.today(), source=source_id, suffix=url_suffix)).fetchone()
+        if user["role"] == "admin":
+            visible = db.execute("SELECT 1 FROM material_review_grants WHERE account_id=%s AND department=''",
+                                 (user["account_id"],)).fetchone()
         if not visible and user["role"] == "teacher":
             visible = db.execute("""
                 SELECT 1 FROM campus_sources s JOIN material_review_grants g ON g.account_id=%s
@@ -525,7 +545,7 @@ def table_input(db, user, scope, file, attachment_id):
 @app.post("/api/staff/data/recognize")
 def recognize_data_version(request: Request, sheet: str = Form(default="", max_length=100),
                            file: UploadFile | None = File(None), attachment_id: UUID | None = Form(None),
-                           user=Depends(teacher)):
+                           user=Depends(staff_member)):
     material_review.check_origin(request)
     with connect() as db:
         locked_session(db, request, user)
@@ -584,7 +604,7 @@ def import_data_version(request: Request,
                         mapping: str = Form(max_length=4000), sheet: str = Form(default="", max_length=100),
                         proposal_id: UUID | None = Form(default=None),
                         file: UploadFile | None = File(None), attachment_id: UUID | None = Form(None),
-                        user=Depends(teacher)):
+                        user=Depends(staff_member)):
     material_review.check_origin(request)
     if not month and kind != "scholarships":
         raise HTTPException(422, "请选择表格的统计月份")
@@ -734,6 +754,8 @@ def ask_via_dify(item, request, user, question):
         agent_status = result.pop("agent_status", None)
         context_hash = result.pop("context_hash", "")
         run = result.pop("run", None) or {}
+        if run.get("usage"):
+            campus_admin.record_usage(db, "Dify", user["role"], run["usage"])
         elapsed = result.pop("elapsed", 0.0)
         ttft = result.pop("ttft", None)
         reason = result.pop("reason", "")
@@ -1159,7 +1181,7 @@ def material_catalog(request: Request, user=Depends(teacher)):
 def staff_material_review_queue(request: Request, status: material_review.Status = "pending",
                                 limit: int = Query(30, ge=1, le=100),
                                 cursor: int | None = Query(None, ge=1, le=material_review.MAX_ID),
-                                user=Depends(teacher)):
+                                user=Depends(staff_member)):
     with connect() as db:
         locked_session(db, request, user)
         return material_review.list_tickets(db, user["account_id"], status, limit, cursor)
@@ -1167,7 +1189,7 @@ def staff_material_review_queue(request: Request, status: material_review.Status
 
 @app.get("/api/staff/material-reviews/{ticket_id}")
 def staff_material_review_detail(request: Request, ticket_id: int = Path(ge=1, le=material_review.MAX_ID),
-                                 user=Depends(teacher)):
+                                 user=Depends(staff_member)):
     with connect() as db:
         locked_session(db, request, user)
         return material_review.detail(db, user["account_id"], ticket_id, request.app.state.knowledge)
@@ -1175,7 +1197,7 @@ def staff_material_review_detail(request: Request, ticket_id: int = Path(ge=1, l
 
 @app.post("/api/staff/material-reviews/{ticket_id}/decision")
 def staff_material_review_decision(item: material_review.Decision, request: Request,
-                                   ticket_id: int = Path(ge=1, le=material_review.MAX_ID), user=Depends(teacher)):
+                                   ticket_id: int = Path(ge=1, le=material_review.MAX_ID), user=Depends(staff_member)):
     material_review.check_origin(request)
     with connect() as db:
         locked_session(db, request, user)
@@ -1184,7 +1206,7 @@ def staff_material_review_decision(item: material_review.Decision, request: Requ
 
 @app.get("/api/staff/material-sources")
 def staff_material_sources(request: Request, document: str = Query(default="", max_length=64),
-                           user=Depends(teacher)):
+                           user=Depends(staff_member)):
     """Registered sources a teacher may submit material under, for the 工作资料库 upload form."""
     with connect() as db:
         locked_session(db, request, user)
@@ -1207,6 +1229,7 @@ def staff_material_sources(request: Request, document: str = Query(default="", m
                 scope = [row[0] for row in query.execute("""
                     SELECT DISTINCT department FROM campus_sources WHERE department <> ''
                     UNION SELECT DISTINCT department FROM identity_spaces WHERE department <> ''
+                    UNION SELECT DISTINCT department FROM campus_access WHERE department <> ''
                     ORDER BY 1
                 """).fetchall()]
         with db.cursor() as query:
@@ -1229,7 +1252,7 @@ class SourceDraft(BaseModel):
 
 
 @app.post("/api/staff/material-sources")
-def staff_material_source_register(item: SourceDraft, request: Request, user=Depends(teacher)):
+def staff_material_source_register(item: SourceDraft, request: Request, user=Depends(staff_member)):
     """Register a source the teacher may submit under.
 
     The department comes from the teacher's own review grant, so a teacher cannot open a source for
@@ -1255,28 +1278,28 @@ def staff_material_source_register(item: SourceDraft, request: Request, user=Dep
                 "homepage": str(item.homepage)}
 
 
-@app.get("/api/staff/tasks")
-def staff_tasks(request: Request, selected: int | None = None, user=Depends(teacher)):
+@app.get("/api/admin/tasks")
+def staff_tasks(request: Request, selected: int | None = None, user=Depends(admin)):
     with connect() as db:
         locked_session(db, request, user)
         return campus_tasks.queue(db, campus_store.profile(db, user), selected)
 
 
-@app.post("/api/staff/tasks")
-def collect_directory(item: campus_tasks.Directory, request: Request, user=Depends(teacher)):
+@app.post("/api/admin/tasks")
+def collect_directory(item: campus_tasks.Directory, request: Request, user=Depends(admin)):
     material_review.check_origin(request)
     with connect() as db:
         locked_session(db, request, user)
         return campus_tasks.create(db, user["account_id"], item, str(request.base_url).rstrip("/"))
 
 
-@app.post("/api/staff/tasks/{job}/{action}")
+@app.post("/api/admin/tasks/{job}/{action}")
 def control_collection(job: int, action: Literal["pause", "resume", "restart", "daily", "cancel"],
-                       request: Request, user=Depends(teacher)):
+                       request: Request, user=Depends(admin)):
     material_review.check_origin(request)
     with connect() as db:
         locked_session(db, request, user)
-        return campus_tasks.control(db, user["account_id"], job, action)
+        return campus_tasks.control(db, user["account_id"], job, action, administrator=True)
 
 
 @app.post("/api/staff/materials/submit")
@@ -1287,7 +1310,7 @@ def staff_material_submit(request: Request,
                           version_explicit: str = Form(default="", pattern=r"^$|^(true|false)$"),
                           url: str = Form(default="", max_length=2000),
                           text: str = Form(default="", max_length=50000),
-                          file: UploadFile | None = File(default=None), user=Depends(teacher)):
+                          file: UploadFile | None = File(default=None), user=Depends(staff_member)):
     """Submit material to the deployed information Agent for teacher review.
 
     A teacher may attach a file, paste the text, or name a URL. The platform stores the original and
@@ -1296,7 +1319,7 @@ def staff_material_submit(request: Request,
     """
     material_review.check_origin(request)
     if file and (file.filename or "").lower().endswith((".xlsx", ".csv")):
-        raise HTTPException(422, "请在教师对话的「表格分析与导入」提交业务表格")
+        raise HTTPException(422, "请在资料上传页面导入业务表格")
     with connect() as db:
         locked_session(db, request, user)
         material_review.grants(db, user["account_id"])
@@ -1613,10 +1636,16 @@ def page(path: str, user=Depends(identity.current)):
     if not user:
         return RedirectResponse("/login", status_code=303)
     home = user["home"]
+    if path in ("password", "profile") or user["role"] == "admin" and path == "admin/":
+        if user.get("must_change") and path != "password":
+            return RedirectResponse("/password", status_code=303)
+        return FileResponse("static/index.html")
+    if user["role"] == "admin":
+        return RedirectResponse(home, status_code=303)
     student_paths = {"", "ask"}
     if path == "staff/definitions" and user["role"] == "teacher":
         return RedirectResponse("/staff/reports?view=method#statistical-method", status_code=303)
-    staff_paths = {"staff/", "staff/topic", "staff/ask", "staff/materials", "staff/reports", "staff/tasks"}
+    staff_paths = {"staff/", "staff/topic", "staff/ask", "staff/materials", "staff/reports"}
     allowed = student_paths if user["role"] == "student" else staff_paths
     if path not in allowed:
         return RedirectResponse(home, status_code=303)

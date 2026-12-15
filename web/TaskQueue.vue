@@ -4,7 +4,7 @@ import { api } from './api'
 
 interface Task {
   id:number; kind:string; title:string; state:string; started:string; phase?:string
-  total?:number; completed?:number; daily?:boolean; next_run?:string; message?:string
+  total?:number; completed?:number; daily?:boolean; daily_time?:string; next_run?:string; message?:string
   articles?:number; errors?:number; scope?:string; board?:string; run_id?:string
   result_id?:string; collection_status?:string
 }
@@ -33,7 +33,7 @@ let sequence = 0
 async function refresh() {
   const request = ++sequence
   try {
-    const response = await api<Queue>('/api/staff/tasks?selected='+selected.value)
+    const response = await api<Queue>('/api/admin/tasks?selected='+selected.value)
     if (sequence === request) { data.value = response; error.value = '' }
   } catch (e) {
     if (sequence === request) { data.value = undefined; error.value = (e as Error).message }
@@ -48,13 +48,23 @@ async function change(row:Task, action:string) {
   pending.value = true
   try {
     const wall = row.kind === '态势研判'
-    await api(wall ? '/api/staff/campus-wall/'+action : '/api/staff/tasks/'+row.id+'/'+action, {
+    await api(wall ? '/api/staff/campus-wall/'+action : '/api/admin/tasks/'+row.id+'/'+action, {
       method:'POST', headers:{'Content-Type':'application/json'},
       body:wall ? JSON.stringify({scope:row.scope,board:row.board,run_id:row.run_id}) : undefined
     })
     await refresh()
   } catch(e) { error.value = (e as Error).message }
   finally { pending.value = false }
+}
+const clocks = ref<Record<number,string>>({})
+async function schedule(row:Task) {
+  pending.value=true
+  try {
+    await api('/api/admin/tasks/'+row.id+'/schedule', {method:'PUT',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({time:clocks.value[row.id] || row.daily_time})})
+    await refresh()
+  } catch(e) { error.value=(e as Error).message }
+  finally {pending.value=false}
 }
 async function cancel(row:Task) {
   const lines = [`取消「${row.title}」？任务会从队列移除，不再采集剩余网页，执行记录一并删除。`]
@@ -87,13 +97,13 @@ onBeforeUnmount(() => { clearInterval(timer); sequence++ })
     </div>
     <p v-if="error" role="alert">{{ error }}</p>
     <p v-else-if="!rows" role="status">正在读取任务…</p>
-    <p v-else-if="!rows.length">暂无相关任务。可从工作资料库的「提交资料 → 指定网址」创建目录采集任务。</p>
+    <p v-else-if="!rows.length">暂无相关任务。可从数据管理的「提交资料 → 指定网址」创建目录采集任务。</p>
     <article v-for="row in rows" :key="row.kind+row.id">
       <div class="summary">
         <div>
           <small>{{ row.kind }} · {{ stamp(row.started) }}</small>
           <h2>{{ row.title }}</h2>
-          <small v-if="row.daily">每隔 24 小时执行<span v-if="['done','partial','failed'].includes(row.state) && row.next_run"> · 下次 {{ stamp(row.next_run) }}</span></small>
+          <small v-if="row.daily">每日 {{ row.daily_time }}（UTC+8）<span v-if="['done','partial','failed'].includes(row.state) && row.next_run"> · 下次 {{ stamp(row.next_run) }}</span></small>
         </div>
         <div>
           <strong :data-state="row.state">{{ labels[row.state] }}</strong> {{ row.phase }}
@@ -110,15 +120,15 @@ onBeforeUnmount(() => { clearInterval(timer); sequence++ })
           <button v-if="['running','queued'].includes(row.state)" :disabled="pending" @click="change(row,'pause')">暂停后续网页</button>
           <button v-else-if="row.state==='paused'" :disabled="pending" @click="change(row,'resume')">继续采集</button>
           <button v-else :disabled="pending" @click="change(row,'restart')">重新采集</button>
-          <button :disabled="pending" @click="change(row,'daily')">{{ row.daily?'停止定期采集':'开启每日采集' }}</button>
+          <label>北京时间 <input type="time" :value="clocks[row.id] || row.daily_time" @input="clocks[row.id]=($event.target as HTMLInputElement).value"></label>
+          <button :disabled="pending" @click="schedule(row)">保存每日时间</button>
+          <button v-if="row.daily" :disabled="pending" @click="change(row,'daily')">{{ row.daily?'停止定期采集':'开启每日采集' }}</button>
           <button class="danger" :disabled="pending" @click="cancel(row)">取消任务</button>
         </div>
         <div class="actions" v-else-if="row.kind==='态势研判'">
-          <a :href="'/staff/?board='+row.board">查看看板</a>
           <button v-if="row.state==='timeout'" :disabled="pending" @click="change(row,'index-retry')">重试索引</button>
           <button v-if="row.state==='failed' && row.collection_status==='complete'" :disabled="pending" @click="change(row,'analysis-retry')">重试研判</button>
         </div>
-        <a v-else-if="row.result_id" :href="'/api/staff/data/results/'+row.result_id+'/excel'">下载分析结果</a>
       </div>
       <div v-if="row.kind==='信息采集' && selected===row.id" class="pages">
         <details v-if="data?.history.length">
@@ -129,7 +139,7 @@ onBeforeUnmount(() => { clearInterval(timer); sequence++ })
           <a :href="p.url" target="_blank" rel="noreferrer">{{ p.title || p.url }}</a>
           <small>{{ p.issued?'发布日期 '+p.issued:'' }} {{ p.checked?'核查于 '+stamp(p.checked):'' }}</small>
           <span>{{ labels[p.stage] || p.stage }} {{ publication(p) }}</span>
-          <a v-if="p.ticket" :href="'/staff/materials?view=review&ticket='+p.ticket">工单 #{{ p.ticket }}</a>
+          <a v-if="p.ticket" :href="'/admin/?view=review&ticket='+p.ticket">工单 #{{ p.ticket }}</a>
         </div>
       </div>
     </article>

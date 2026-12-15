@@ -16,7 +16,11 @@ onMounted(async () => {
   window.addEventListener('pageshow', revalidateRestoredPage)
   try {
     const account = await api<Profile>('/api/me')
-    const load = account.role === 'student' ? () => import('./Student.vue') : () => import('./Staff.vue')
+    const load = account.must_change || ['/profile','/password'].includes(location.pathname)
+      ? () => import('./Profile.vue') : account.role === 'admin' ? () => import('./Admin.vue') : account.role === 'student' ? () => import('./Student.vue') : () => import('./Staff.vue')
+    if (account.must_change || location.pathname === '/profile' || location.pathname === '/password')
+      document.title = '智慧学工 · 个人信息'
+    else if (account.role === 'admin') document.title = '智慧学工 · 管理端'
     profile.value = account
     phase.value = 'workspace'
     workspace.value = (await load()).default
@@ -71,7 +75,7 @@ async function logout() {
         <button class="button secondary portal-retry" type="button" @click="retry">重新加载</button>
       </template>
       <template v-else>
-        <p class="portal-status" role="status">{{ phase === 'identity' ? '正在连接学工平台' : profile?.role === 'teacher' ? '正在打开教师工作台' : '正在打开学生服务' }}</p>
+        <p class="portal-status" role="status">{{ phase === 'identity' ? '正在连接学工平台' : profile?.role === 'admin' ? '正在打开管理端' : profile?.role === 'teacher' ? '正在打开教师工作台' : '正在打开学生服务' }}</p>
         <div class="portal-track" aria-hidden="true"><span></span></div>
       </template>
     </div>

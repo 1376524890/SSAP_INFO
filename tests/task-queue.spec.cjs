@@ -1,71 +1,67 @@
 const { test, expect } = require('@playwright/test')
+const { randomUUID } = require('node:crypto')
 const base = process.env.SSAP_UI_URL || 'http://localhost:8080'
-const collection = {
-  id:7, kind:'信息采集', title:'https://example.edu.cn/news/', state:'paused', started:'2026-12-15T01:58:36+08:00',
-  daily:false, next_run:'2026-12-15T01:58:36+08:00', message:'', total:77, completed:6, articles:3, errors:0, phase:'读取网页',
-}
-const running = {
-  id:8, kind:'信息采集', title:'https://example.edu.cn/notice.htm', state:'running', started:'2026-12-15T02:10:00+08:00',
-  daily:false, next_run:'2026-12-15T02:10:00+08:00', message:'', total:12, completed:1, articles:0, errors:0, phase:'读取网页',
-}
-const wall = {
-  id:'run-1', kind:'态势研判', title:'信息学院 · 校友圈今日榜', state:'done', started:'2026-12-14T12:09:25+08:00',
-  total:150, completed:150, scope:'信息学院', board:'today', run_id:'run-1',
-}
-const empty = {items:[], pages:[], history:[], today:'2026-12-15'}
-
-// The queue page is real; its own API is answered here so the test never touches a teacher's tasks.
-async function serve(page, items) {
-  const sent = []
-  let current = items
-  await page.route('**/api/staff/tasks**', route => {
-    if (route.request().method() === 'POST') {
-      sent.push(route.request().url())
-      current = current.filter(row => !route.request().url().endsWith('/'+row.id+'/cancel'))
-    }
-    return route.fulfill({json:{...empty, items:current}})
-  })
-  return sent
-}
-
-test.beforeEach(async ({page}) => {
+async function login(page, login, password) {
   await page.goto(base + '/login')
-  await page.getByLabel('学号／工号').fill('teacher01')
-  await page.getByLabel('密码', {exact:true}).fill(process.env.TEACHER_DEMO_PASSWORD)
-  await page.getByRole('button',{name:'登录',exact:true}).click()
+  await page.getByLabel('学号／工号').fill(login)
+  await page.getByLabel('密码', { exact: true }).fill(password)
+  await page.getByRole('button', { name: '登录', exact: true }).click()
+}
+test('教师工作区移除任务和常驻表格工具，服务端限制访问', async ({ page }) => {
+  await login(page, 'teacher01', process.env.TEACHER_DEMO_PASSWORD)
   await expect(page).toHaveURL(base + '/staff/')
+  await page.goto(base + '/staff/ask')
+  await expect(page.locator('#teacher-question')).toBeVisible()
+  await expect(page.getByText('任务队列')).toHaveCount(0)
+  await expect(page.getByText('业务表格')).toBeHidden()
+  await expect(page.getByText('表格分析与导入')).toHaveCount(0)
+  expect((await page.request.get(base + '/api/admin/tasks')).status()).toBe(403)
+  await page.goto(base + '/profile')
+  await expect(page.getByLabel('联系电话')).toBeVisible()
 })
 
-test('采集任务可以取消：确认后才发出，任务随即离开队列，只有采集任务有这个按钮', async ({page}) => {
-  const sent = await serve(page, [collection, wall])
-  const dialogs = []
-  page.on('dialog', async dialog => { dialogs.push(dialog.message()); await dialog.dismiss() })
-  await page.goto(base + '/staff/tasks')
-  await expect(page.getByRole('heading', {name:collection.title})).toBeVisible()
-  await expect(page.getByRole('heading', {name:wall.title})).toBeVisible()
-  await expect(page.getByRole('button', {name:'取消任务'})).toHaveCount(1)
-  await page.getByRole('button', {name:'取消任务'}).click()
-  expect(dialogs).toHaveLength(1)
-  expect(dialogs[0]).toContain('不再采集剩余网页，执行记录一并删除')
-  expect(dialogs[0]).toContain('已关联的 3 张工单保留在资料审核中')
-  expect(sent).toEqual([])
-  await expect(page.getByRole('heading', {name:collection.title})).toBeVisible()
-  page.removeAllListeners('dialog')
-  page.on('dialog', dialog => dialog.accept())
-  await page.getByRole('button', {name:'取消任务'}).click()
-  await expect(page.getByRole('heading', {name:collection.title})).toHaveCount(0)
-  expect(sent).toEqual([base + '/api/staff/tasks/7/cancel'])
-  // The other kinds of work are not touched.
-  await expect(page.getByRole('heading', {name:wall.title})).toBeVisible()
-})
-
-test('执行中的任务取消时说明正在处理的一页会先完成；没有工单时不提工单', async ({page}) => {
-  await serve(page, [running])
-  const dialogs = []
-  page.on('dialog', async dialog => { dialogs.push(dialog.message()); await dialog.dismiss() })
-  await page.goto(base + '/staff/tasks')
-  await page.getByRole('button', {name:'取消任务'}).click()
-  expect(dialogs).toHaveLength(1)
-  expect(dialogs[0]).toContain('正在处理的这一页会先完成。')
-  expect(dialogs[0]).not.toContain('工单')
+test('独立测试环境的管理员首次登录、任务调度和取消', async ({ page }) => {
+  test.skip(process.env.SSAP_ADMIN_TEST !== 'isolated', '仅可在新建的独立数据库执行')
+  const password = randomUUID()
+  await login(page, 'admin', process.env.SSAP_ADMIN_PASSWORD)
+  await expect(page).toHaveURL(base + '/password')
+  expect((await page.request.get(base + '/api/admin/tasks')).status()).toBe(401)
+  await page.getByLabel('当前密码').fill(process.env.SSAP_ADMIN_PASSWORD)
+  await page.getByLabel('新密码', { exact: true }).fill(password)
+  await page.getByLabel('确认新密码').fill(password)
+  await page.getByRole('button', { name: '修改并重新登录' }).click()
+  await expect(page).toHaveURL(base + '/login')
+  await login(page, 'admin', password)
+  await expect(page).toHaveURL(base + '/admin/')
+  await expect(page.getByRole('heading', { name: '账号身份分布' })).toBeVisible()
+  for (const [view, title] of Object.entries({
+    accounts: '新增账号',
+    ai: '保存配置',
+    materials: '搜索',
+  })) {
+    await page.goto(base + '/admin/?view=' + view)
+    await expect(page.getByRole('button', { name: title, exact: true })).toBeVisible()
+  }
+  const root = 'https://ie.cufe.edu.cn/'
+  const headers = { Origin: base }
+  const response = await page.request.post(base + '/api/admin/tasks', {
+    headers,
+    data: { root, depth: 1, page_limit: 1 },
+  })
+  expect(response.ok(), await response.text()).toBeTruthy()
+  const { id } = await response.json()
+  await page.goto(base + '/admin/?view=tasks')
+  const article = page.locator('article').filter({ hasText: root })
+  await expect(article).toBeVisible()
+  await article.locator('input[type=time]').fill('16:45')
+  await article.getByText('保存每日时间').click()
+  await expect(article.getByText(/每日 16:45/)).toBeVisible()
+  page.once('dialog', (d) => d.dismiss())
+  await article.getByText('取消任务').click()
+  await expect(article).toBeVisible()
+  page.once('dialog', (d) => d.accept())
+  await article.getByText('取消任务').click()
+  await expect(article).toHaveCount(0)
+  const queue = await (await page.request.get(base + '/api/admin/tasks')).json()
+  expect(queue.items.some((i) => i.kind === '信息采集' && i.id === id)).toBeFalsy()
 })

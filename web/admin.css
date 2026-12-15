@@ -1,0 +1,256 @@
+.management {
+  --ink: #142d49;
+  --accent: #205ba4;
+  --line: #dae4ef;
+  background: #f4f7fb;
+  color: var(--ink);
+  min-height: 100dvh;
+  line-height: 1.65;
+  font-size: 15px;
+}
+.management header {
+  display: flex;
+  align-items: center;
+  gap: 22px;
+  background: white;
+  padding: 14px 4vw;
+  border-bottom: 1px solid var(--line);
+  flex-wrap: wrap;
+}
+.management header > :first-child {
+  margin-right: auto;
+}
+.management .brand {
+  font-weight: 730;
+  letter-spacing: 0.04em;
+  color: var(--ink);
+  font-size: 20px;
+}
+.management .brand span {
+  font-size: 14px;
+  color: var(--accent);
+}
+.management .layout {
+  display: grid;
+  grid-template-columns: 188px minmax(0, 1fr);
+  max-width: 1480px;
+  margin: auto;
+  gap: 3vw;
+  padding: 32px 4vw;
+}
+.management .layout > nav {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.management .layout > nav small {
+  padding: 16px 16px 6px;
+  color: #63798f;
+  letter-spacing: 0.1em;
+}
+.management .layout > nav a {
+  padding: 10px 16px;
+  border-radius: 10px;
+  color: var(--ink);
+  text-decoration: none;
+}
+.management .layout > nav a[aria-current],
+.management .layout > nav a:hover {
+  background: #e0ebfa;
+  color: #164c94;
+  font-weight: 650;
+}
+.management main {
+  min-width: 0;
+}
+.management h1 {
+  font-size: 26px;
+  margin: 0 0 20px;
+  font-weight: 700;
+}
+.management h2 {
+  font-size: 18px;
+  margin: 0 0 14px;
+}
+.management .sheet {
+  margin: 16px 0;
+  border: 1px solid var(--line);
+  background: #fff;
+  border-radius: 16px;
+  padding: 22px;
+  box-shadow: 0 5px 20px #153b6405;
+}
+.management .metrics,
+.management .charts,
+.management .fields {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.management .metrics .sheet {
+  margin: 0;
+  color: #506680;
+}
+.management .metrics b {
+  display: block;
+  color: var(--ink);
+  font:
+    650 32px/1.5 Inter,
+    sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+.management .charts {
+  grid-template-columns: 1.6fr 1fr;
+}
+.management .bar {
+  display: grid;
+  grid-template-columns: 5em 1fr 3em;
+  align-items: center;
+  margin: 16px 0;
+  gap: 10px;
+}
+.management .bar i {
+  background: #407ac5;
+  height: 14px;
+  border-radius: 0 5px 5px 0;
+}
+.management .bar b {
+  text-align: right;
+}
+.management .ring {
+  margin: 20px auto;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  width: 155px;
+  aspect-ratio: 1;
+}
+.management .ring b {
+  display: grid;
+  place-items: center;
+  background: white;
+  width: 72%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  font-size: 24px;
+}
+.management .fields {
+  grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+  margin-bottom: 16px;
+}
+.management .line {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin: 16px 0;
+}
+.management :is(.line, .fields, .sheet, header) :is(button, input:not([type='checkbox']), select) {
+  border: 1px solid #ccd8e5;
+  border-radius: 9px;
+  padding: 8px 12px;
+  background: white;
+  color: var(--ink);
+  font: inherit;
+  max-width: 100%;
+}
+.management .sheet label {
+  display: block;
+  color: #465f7b;
+}
+.management .sheet label :is(input:not([type='checkbox']), select) {
+  display: block;
+  width: 100%;
+  margin: 5px 0 12px;
+}
+.management button,
+.management summary {
+  cursor: pointer;
+}
+.management button:hover {
+  border-color: var(--accent);
+}
+.management button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.management button.primary {
+  color: white;
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.management .scroll {
+  overflow: auto;
+}
+.management table {
+  width: 100%;
+  font-size: 14px;
+  border-collapse: collapse;
+}
+.management td,
+.management th {
+  text-align: left;
+  border-bottom: 1px solid var(--line);
+  padding: 12px 8px;
+  min-width: 76px;
+  overflow-wrap: anywhere;
+}
+.management th {
+  color: #55718c;
+  font-weight: 550;
+}
+.management td:last-child {
+  min-width: 204px;
+}
+.management td button {
+  padding: 5px 7px;
+  margin: 2px;
+  font-size: 13px;
+  color: var(--accent);
+}
+.management .feedback {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: #e1f3ec;
+  padding: 14px;
+  border-radius: 10px;
+}
+.management .failed {
+  background: #fff0ef;
+  color: #9c352c;
+}
+.personal {
+  padding: 30px max(5vw, calc((100vw - 600px) / 2));
+}
+.personal header {
+  background: transparent;
+  padding: 0 0 16px;
+  margin-bottom: 24px;
+}
+@media (max-width: 850px) {
+  .management .layout {
+    display: block;
+    padding-top: 10px;
+  }
+  .management .layout > nav {
+    flex-direction: row;
+    overflow: auto;
+    white-space: nowrap;
+    margin-bottom: 18px;
+  }
+  .management .layout > nav small {
+    display: none;
+  }
+  .management .metrics {
+    grid-template-columns: 1fr 1fr;
+  }
+  .management .charts {
+    display: block;
+  }
+  .management header {
+    gap: 10px;
+  }
+  .management .sheet {
+    padding: 15px;
+  }
+}
