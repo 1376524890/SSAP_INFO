@@ -1,11 +1,19 @@
 """The admin bootstrap creates one account and never blocks a start on an existing one."""
 import os
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 import campus_admin
-import identity
 from identity import connect
+
+LONG = "a-random-initial-password-"
+
+
+def bootstrap(db, login, password):
+    """Run the real ``initialize`` with its bootstrap login pointed at ``login``."""
+    with patch.object(campus_admin, "BOOTSTRAP_LOGIN", login), patch.dict(os.environ, {"SSAP_ADMIN_PASSWORD": password}):
+        campus_admin.initialize(db)
 
 
 @unittest.skipUnless(os.getenv("DATABASE_URL"), "需要 PostgreSQL 运行管理员初始化测试")
@@ -13,51 +21,33 @@ class AdminBootstrap(unittest.TestCase):
     def setUp(self):
         self.db = connect()
         self.login = "bootstrap-" + uuid4().hex[:10]
-        self.created = []
+        # The deployment may already have bootstrapped its own admin; that must not make the
+        # code under test return early. Demote it inside the transaction (rolled back in tearDown).
+        self.db.execute("UPDATE accounts SET role='teacher' WHERE role='admin'")
 
     def tearDown(self):
         self.db.rollback()
-        for login in self.created:
-            row = self.db.execute("SELECT id FROM accounts WHERE login=%s", (login,)).fetchone()
-            if row:
-                self.db.execute("DELETE FROM material_review_grants WHERE account_id=%s", (row[0],))
-                self.db.execute("DELETE FROM campus_access WHERE account_id=%s", (row[0],))
-                self.db.execute("DELETE FROM accounts WHERE id=%s", (row[0],))
-        self.db.commit()
         self.db.close()
-
-    def bootstrap(self, password, login="admin"):
-        # Point the bootstrap at a throwaway login by patching the one literal it looks up.
-        import re
-        source = open(campus_admin.__file__, encoding="utf-8").read()
-        source = source.replace("WHERE login='admin'", f"WHERE login='{login}'").replace(
-            "VALUES('admin','admin'", f"VALUES('{login}','admin'")
-        scope = {"__file__": campus_admin.__file__, "__name__": "campus_admin_bootstrap_test"}
-        exec(compile(source, campus_admin.__file__, "exec"), scope)
-        with unittest.mock.patch.dict(os.environ, {"SSAP_ADMIN_PASSWORD": password}):
-            scope["initialize"](self.db)
-        self.created.append(login)
 
     def test_short_password_is_refused_only_when_creating(self):
         with self.assertRaises(ValueError):
-            self.bootstrap("too-short", login=self.login)
+            bootstrap(self.db, self.login, "too-short")
         self.assertIsNone(self.db.execute("SELECT 1 FROM accounts WHERE login=%s", (self.login,)).fetchone())
-        self.bootstrap("a-random-initial-password-" + uuid4().hex, login=self.login)
+        bootstrap(self.db, self.login, LONG + uuid4().hex)
         row = self.db.execute("SELECT role, must_change FROM accounts WHERE login=%s", (self.login,)).fetchone()
         self.assertEqual(row, ("admin", True))
-        # Once the account exists, the start must not depend on the password in the environment.
-        self.bootstrap("too-short", login=self.login)
-        self.assertEqual(self.db.execute("SELECT count(*) FROM accounts WHERE login=%s", (self.login,)).fetchone()[0], 1)
+        # Once an admin exists the start no longer depends on the password in the environment.
+        bootstrap(self.db, self.login, "too-short")
+        bootstrap(self.db, self.login + "-other", "too-short")
+        self.assertEqual(self.db.execute("SELECT count(*) FROM accounts WHERE login IN (%s,%s)",
+                                         (self.login, self.login + "-other")).fetchone()[0], 1)
 
     def test_renamed_account_does_not_block_the_start(self):
-        long_password = "a-random-initial-password-" + uuid4().hex
-        self.bootstrap(long_password, login=self.login)
+        bootstrap(self.db, self.login, LONG + uuid4().hex)
+        # The console cannot change a login; the operator does it in the database.
         self.db.execute("UPDATE accounts SET login=%s WHERE login=%s", (self.login + "-renamed", self.login))
-        self.created.append(self.login + "-renamed")
-        # No account carries the bootstrap login any more: nothing to create, nothing to enforce.
-        self.bootstrap("short", login=self.login)
-        self.assertEqual(self.db.execute("SELECT count(*) FROM accounts WHERE login=%s OR login=%s",
+        bootstrap(self.db, self.login, "short")
+        self.assertEqual(self.db.execute("SELECT count(*) FROM accounts WHERE login IN (%s,%s)",
                                          (self.login, self.login + "-renamed")).fetchone()[0], 1)
-
-
-import unittest.mock  # noqa: E402
+        row = self.db.execute("SELECT login, role FROM accounts WHERE login=%s", (self.login + "-renamed",)).fetchone()
+        self.assertEqual(row, (self.login + "-renamed", "admin"))

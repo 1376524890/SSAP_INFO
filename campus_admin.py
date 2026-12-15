@@ -26,25 +26,29 @@ import identity
 router = APIRouter(prefix="/api")
 
 
+# The account the first start creates. The console can change its password but not its login,
+# so an operator who wants another name renames it in the database (done once on cyber1080).
+BOOTSTRAP_LOGIN = "admin"
+
+
 def initialize(db):
     password = os.getenv("SSAP_ADMIN_PASSWORD")
     if not password:
         return
-    row = db.execute("SELECT id,role FROM accounts WHERE login='admin'").fetchone()
+    row = db.execute("SELECT id,role FROM accounts WHERE login=%s", (BOOTSTRAP_LOGIN,)).fetchone()
     if row:
         if row[1] != "admin":
-            raise ValueError("admin 登录名已被占用，请先核实原账号")
+            raise ValueError(f"{BOOTSTRAP_LOGIN} 登录名已被占用，请先核实原账号")
         return
-    # An operator may rename the bootstrap account (the console cannot change a login). Then
-    # there is nothing to bootstrap, and SSAP_ADMIN_PASSWORD is no longer consulted.
+    # An admin that was renamed leaves nothing to bootstrap, and SSAP_ADMIN_PASSWORD is not consulted.
     if db.execute("SELECT 1 FROM accounts WHERE role='admin'").fetchone():
         return
     if len(password) < 16:
         raise ValueError("SSAP_ADMIN_PASSWORD 至少需要 16 个字符")
     uid = db.execute(
         """INSERT INTO accounts(login,role,salt,digest,must_change,name)
-        VALUES('admin','admin',%s,%s,true,'系统管理员') RETURNING id""",
-        identity.credential(password),
+        VALUES(%s,'admin',%s,%s,true,'系统管理员') RETURNING id""",
+        (BOOTSTRAP_LOGIN, *identity.credential(password)),
     ).fetchone()[0]
     db.execute(
         "INSERT INTO campus_access VALUES(%s,%s,'管理人员',true)",
