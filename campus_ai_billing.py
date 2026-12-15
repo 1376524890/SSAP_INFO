@@ -1,0 +1,208 @@
+"""Read-only metadata adapters. Credentials are sent only to fixed, first-party API roots."""
+import re
+from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
+from urllib.parse import urlsplit
+
+import httpx
+from bs4 import BeautifulSoup
+
+DEEP_PRICE = "https://api-docs.deepseek.com/zh-cn/quick_start/pricing/"
+ROUTER_DOC = "https://openrouter.ai/docs/api/api-reference/models/get-models"
+FX_URL = "https://api.frankfurter.dev/v1/latest"
+PROVIDERS = {
+    "DeepSeek": ("https://api.deepseek.com", "deepseek-flash"),
+    "通义千问": ("https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus"),
+    "智谱": ("https://open.bigmodel.cn/api/paas/v4", "glm-4-plus"),
+    "OpenRouter": ("https://openrouter.ai/api/v1", ""),
+}
+URLS = {value[0]: name for name, value in PROVIDERS.items()}
+URLS["https://api.deepseek.com/v1"] = "DeepSeek"
+URLS["https://dashscope.aliyuncs.com/compatible-mode/v1"] = "通义千问"
+
+
+def provider_for(address):
+    v = urlsplit(address.strip())
+    if v.query or v.fragment or v.username or v.password or "?" in address or "#" in address:
+        raise ValueError("请输入不含参数的官方 API 地址")
+    provider = URLS.get(f"{v.scheme}://{v.netloc.lower()}{v.path.rstrip('/')}")
+    if not provider:
+        raise ValueError("该地址尚未适配；支持 DeepSeek、通义千问、智谱和 OpenRouter 的官方 OpenAI 兼容地址")
+    return provider
+
+
+def number(value):
+    if isinstance(value, bool) or value is None:
+        raise ValueError("missing number")
+    try:
+        parsed = Decimal(str(value))
+    except InvalidOperation as e:
+        raise ValueError("invalid number") from e
+    if not parsed.is_finite() or abs(parsed) > 10**12:
+        raise ValueError("out of range")
+    return parsed
+
+
+def money(value):
+    return format(value.normalize(), "f")
+
+
+def deepseek_rates(html):
+    soup = BeautifulSoup(html, "html.parser")
+    for tag in soup.find_all("sup"):
+        tag.decompose()
+    for table in soup.find_all("table"):
+        grid = {}
+        for i, row in enumerate(table.find_all("tr")):
+            col = 0
+            for cell in row.find_all(["td", "th"], recursive=False):
+                while (i, col) in grid:
+                    col += 1
+                w, h = (int(cell.get(a, "1")) for a in ("colspan", "rowspan"))
+                if not 1 <= w <= 20 or not 1 <= h <= 100:
+                    raise ValueError("unexpected rowspan")
+                val = "".join(cell.stripped_strings)
+                for dy in range(h):
+                    for dx in range(w):
+                        grid[i+dy, col+dx] = val
+                col += w
+        ids = {j: m for (i, j), m in grid.items() if i == 0 and re.fullmatch(r"deepseek-[a-z0-9.-]+", m)}
+        if grid.get((0, 0)) != "模型" or not ids:
+            continue
+        result = {m: {} for m in ids.values()}
+        for i in sorted({i for i, _ in grid}):
+            if grid.get((i, 0)) != "价格":
+                continue
+            category = grid.get((i, 1), "")
+            field = ("cached" if "缓存命中" in category else "input" if "缓存未命中" in category
+                     else "output" if "输出" in category else None)
+            if not field or "百万" not in category:
+                continue
+            tier = {"高峰时段": "peak", "空闲时段": "offpeak"}.get(grid.get((i, 2)), "standard")
+            for j, model in ids.items():
+                raw = grid.get((i, j), "")
+                if re.fullmatch(r"[0-9]+(?:\.[0-9]+)?元", raw):
+                    result[model].setdefault(tier, {})[field] = money(number(raw[:-1]))
+        return {model: {tier: fields for tier, fields in rows.items() if {"input", "output"} <= fields.keys()}
+                for model, rows in result.items()}
+    raise ValueError("price table missing")
+
+
+def get(url, key=None, **kwargs):
+    headers = {"Authorization": "Bearer " + key} if key else {}
+    response = httpx.get(url, headers=headers, timeout=6, follow_redirects=False, **kwargs)
+    response.raise_for_status()
+    return response
+
+
+def status(fn):
+    try:
+        return "ok", fn()
+    except httpx.HTTPStatusError as e:
+        return f"http_{e.response.status_code}", None
+    except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError, IndexError):
+        return "unavailable", None
+
+
+def usd_to_cny():
+    data = get(FX_URL, params={"base": "USD", "symbols": "CNY"}).json()
+    rate = number(data["rates"]["CNY"])
+    stamp = datetime.strptime(data["date"], "%Y-%m-%d").date()
+    age = (datetime.now(timezone.utc).date() - stamp).days
+    if not 0 <= age <= 10 or not 0 < rate < 100:
+        raise ValueError("stale exchange rate")
+    return rate, stamp.isoformat()
+
+
+def snapshot(provider, key):
+    url = PROVIDERS[provider][0]
+    # OpenRouter catalog is public; validate the key through /key separately.
+    models_state, rows = status(lambda: get(url + "/models", None if provider == "OpenRouter" else key).json()["data"])
+    if not isinstance(rows, list):
+        if models_state == "ok":
+            models_state = "unavailable"
+        rows = []
+    rows = {r["id"]: r for r in rows if isinstance(r, dict) and isinstance(r.get("id"), str)
+            and re.fullmatch(r"[a-zA-Z0-9._:/-]{1,120}", r["id"])}
+    model_ids = sorted(rows)[:1000]
+    result = dict(provider=provider, models=model_ids, models_state=models_state, price_state="unsupported",
+                  balance_state="unsupported", price_source=None, prices={}, balances=[],
+                  fetched_at=datetime.now(timezone.utc).isoformat(), fx=None)
+    fx = None
+    def convert(value, currency):
+        nonlocal fx
+        amount = number(value)
+        if currency == "CNY":
+            return money(amount)
+        if currency != "USD":
+            raise ValueError("unsupported currency")
+        if fx is None:
+            fx = usd_to_cny()
+            result["fx"] = {"date": fx[1], "source": "Frankfurter", "rate": money(fx[0])}
+        return money(amount * fx[0])
+
+    if provider == "DeepSeek":
+        def rates():
+            prices = deepseek_rates(get(DEEP_PRICE).text)
+            if not any(prices.values()):
+                raise ValueError("no rates")
+            return prices
+
+        def balance():
+            values = get(url + "/user/balance", key).json()["balance_infos"]
+            out = []
+            for v in values:
+                for field, label in (("total_balance", "总余额"), ("topped_up_balance", "充值余额"), ("granted_balance", "赠金余额")):
+                    if v.get(field) is not None:
+                        out.append(dict(label=label + ("（折算）" if v["currency"] == "USD" else ""),
+                                        cny=convert(v[field], v["currency"])))
+            if not out:
+                raise ValueError("no balance")
+            return out
+        result["price_source"] = DEEP_PRICE
+    elif provider == "OpenRouter":
+        def rates():
+            prices = {}
+            for model in model_ids:
+                p = rows[model].get("pricing")
+                if not isinstance(p, dict):
+                    continue
+                fields = {}
+                for field, source in (("input", "prompt"), ("output", "completion"), ("cached", "input_cache_read")):
+                    try:
+                        rate = number(p.get(source))
+                    except ValueError:
+                        continue
+                    if rate >= 0:
+                        fields[field] = convert(rate * 1_000_000, "USD")
+                if {"input", "output"} <= fields.keys():
+                    prices[model] = {"standard": fields}
+            if not prices:
+                raise ValueError("no rates")
+            return prices
+
+        def balance():
+            current = get(url + "/key", key).json()["data"]
+            out = []
+            # Account balance is distinct from this key's self-imposed spending limit.
+            def credits():
+                data = get(url + "/credits", key).json()["data"]
+                return convert(number(data["total_credits"]) - number(data["total_usage"]), "USD")
+            account_state, remaining = status(credits)
+            result["account_balance_state"] = account_state
+            if remaining is not None:
+                out.append({"label": "账户余额（折算）", "cny": remaining})
+            if current.get("limit") is not None:
+                out.append({"label": "当前 Key 剩余额度（折算）", "cny": convert(current["limit_remaining"], "USD")})
+            else:
+                result["key_unlimited"] = True
+            return out
+        result["price_source"] = ROUTER_DOC
+    else:
+        return result
+    result["price_state"], priced = status(rates)
+    result["prices"] = priced or {}
+    result["balance_state"], balances = status(balance)
+    result["balances"] = balances or []
+    result["fetched_at"] = datetime.now(timezone.utc).isoformat()
+    return result

@@ -20,6 +20,8 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field
 
+import campus_ai_billing
+from campus_ai_billing import PROVIDERS
 import campus_analysis
 import campus_material_review
 import campus_operations
@@ -707,11 +709,7 @@ def remove(vid: int, ctx=admin_context):
     return {"removed": True}
 
 
-PROVIDERS = {
-    "DeepSeek": ("https://api.deepseek.com", "deepseek-chat"),
-    "通义千问": ("https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus"),
-    "智谱": ("https://open.bigmodel.cn/api/paas/v4", "glm-4-plus"),
-}
+
 
 
 def cipher():
@@ -755,7 +753,9 @@ def configure(item: Model, ctx=admin_context):
 def record_usage(db, provider, model, usage, rates=None):
     prompt, completion = usage.get("prompt_tokens"), usage.get("completion_tokens")
     cost, currency = usage.get("total_price"), usage.get("currency")
-    if rates and prompt is not None and completion is not None:
+    if provider == "OpenRouter" and usage.get("cost") is not None:
+        cost, currency = usage["cost"], "USD"
+    if cost is None and rates and any(rates) and prompt is not None and completion is not None:
         cost, currency = (rates[0] * prompt + rates[1] * completion) / 1_000_000, "CNY"
     db.execute(
         """INSERT INTO ai_usage(provider,model,prompt,completion,cost,currency)
@@ -815,7 +815,45 @@ def usage_report(
               AND (%(model)s='' OR model=%(model)s)
             GROUP BY provider,model,currency ORDER BY calls DESC, provider,model
         """, params).fetchall()
-        return {"model_options": model_options, "daily": daily, "providers": providers}
+    rate_info = None
+    if any(str(r["currency"]).upper() == "USD" and r["cost"] is not None for r in providers):
+        db.commit()  # No writes; avoid retaining the session lock during exchange-rate lookup.
+        _, rate_info = campus_ai_billing.status(campus_ai_billing.usd_to_cny)
+    for r in providers:
+        currency = str(r.pop("currency")).upper()
+        cost = r.pop("cost")
+        r["cost_cny"] = None
+        r["converted"] = False
+        if cost is not None and currency in ("CNY", "RMB"):
+            r["cost_cny"] = cost
+        elif cost is not None and currency == "USD" and rate_info:
+            r["cost_cny"] = cost * rate_info[0]
+            r["converted"] = True
+        r["cost_unconverted"] = cost is not None and r["cost_cny"] is None
+    return {"model_options": model_options, "daily": daily, "providers": providers,
+            "fx_date": rate_info[1] if rate_info else None}
+
+
+class ModelDiscovery(BaseModel):
+    api_url: str = Field(max_length=320)
+    secret: str = Field(default="", max_length=1024, pattern=r"^[!-~]*$")
+
+
+@router.post("/admin/ai/discover")
+def discover(item: ModelDiscovery, ctx=admin_context):
+    try:
+        provider = campus_ai_billing.provider_for(item.api_url)
+    except ValueError as exc:
+        raise HTTPException(422, "请输入已适配的服务商官方 API 地址") from exc
+    key = item.secret
+    if not key:
+        row = ctx[0].execute("SELECT secret FROM admin_ai WHERE provider=%s", (provider,)).fetchone()
+        if not row:
+            raise HTTPException(422, "首次配置请填写 API Key")
+        key = cipher().decrypt(bytes(row[0])).decode()
+    audit(ctx, "ai-discover", provider)
+    ctx[0].commit()  # Release the session lock before contacting service providers.
+    return campus_ai_billing.snapshot(provider, key)
 
 
 @router.post("/admin/ai/{provider}/inspect")
@@ -891,7 +929,7 @@ def query(
     audit(ctx, "ai-" + action, provider)
     try:
         if action == "balance":
-            response = httpx.get(url + "/user/balance", headers=headers, timeout=10)
+            response = httpx.get(url + "/user/balance", headers=headers, timeout=10, follow_redirects=False)
         else:
             question = (
                 "请仅回复 OK"
@@ -903,6 +941,7 @@ def query(
                 url + "/chat/completions",
                 headers=headers,
                 timeout=45,
+                follow_redirects=False,
                 json={
                     "model": row[0],
                     "messages": [{"role": "user", "content": question}],

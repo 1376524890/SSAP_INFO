@@ -1,23 +1,80 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { api } from './api'
 import Icon from './Icon.vue'
 
 type Setting = { provider: string; model: string; connected: boolean | null; checked_at: string | null;
   input_rate: number; output_rate: number }
 type Aggregate = { provider: string; model: string; calls: number; prompt: number | null; completion: number | null;
-  cost: number | null; currency: string | null }
-type Usage = { model_options: string[]; daily: {day:string;calls:number;tokens:number;incomplete:number}[]; providers: Aggregate[] }
+  cost_cny: number | null; converted: boolean; cost_unconverted: boolean }
+type Usage = { model_options: string[]; daily: {day:string;calls:number;tokens:number;incomplete:number}[]; providers: Aggregate[]; fx_date?: string }
 type Diagnostic = { provider:string; model:string; kind:'models'|'test'; ok:boolean;
   message:string; duration_ms:number; models?:string[] }
 const panel = ref<'settings' | 'usage'>('settings')
 const settings = ref<{ settings: Setting[]; presets: Record<string,[string,string]> }>()
-const provider = ref('DeepSeek'), model = ref(''), secret = ref(''), input = ref(0), output = ref(0)
+const address = ref(''), provider = ref('DeepSeek'), model = ref(''), secret = ref(''), input = ref(0), output = ref(0)
 const activity = ref<Usage>(), days = ref('7'), usageModel = ref('')
 const busy = ref(false), usageBusy = ref(false), usageError = ref(''), message = ref(''), error = ref(false)
 const models = ref<string[]>([]), diagnostic = ref<Diagnostic>()
 const current = computed(() => settings.value?.settings.find(s => s.provider === provider.value))
-const endpoint = computed(() => settings.value?.presets[provider.value]?.[0] || '')
+type Quote = { input:string; output:string; cached?:string }
+type Snapshot = { provider:string; models:string[]; models_state:string; price_state:string; balance_state:string;
+  account_balance_state?:string; prices:Record<string,Record<string,Quote>>; balances:{label:string;cny:string}[];
+  price_source?:string; fx?:{date:string;rate:string;source:string}; key_unlimited?:boolean; fetched_at:string }
+const snapshot = ref<Snapshot>(), fetching = ref(false), syncError = ref('')
+const quotes = computed(() => snapshot.value?.prices[model.value] || {})
+const labels:Record<string,string> = {peak:'高峰',offpeak:'空闲',standard:'标准'}
+const fmt = new Intl.NumberFormat('zh-CN',{style:'currency',currency:'CNY',maximumFractionDigits:8})
+function yuan(x: number | string) { return fmt.format(Number(x)) }
+const refreshedAt = computed(() => snapshot.value?.fetched_at
+  ? new Date(snapshot.value.fetched_at).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}) : '')
+function domain() { 
+  const clean = address.value.replace(/\/+$/, '')
+  if (clean === 'https://api.deepseek.com/v1') return 'DeepSeek'
+  return Object.entries(settings.value?.presets || {}).find(([,entry]) => entry[0] === clean)?.[0] || ''
+}
+let refreshTimer: number | undefined, poll: number | undefined, syncSeq = 0
+function discoverLater() {
+  window.clearTimeout(refreshTimer)
+  if (domain() && (secret.value || current.value)) refreshTimer = window.setTimeout(() => void refresh(), 500)
+}
+function changeAddress() {
+  ++syncSeq
+  fetching.value = false
+  provider.value = domain()
+  model.value = current.value?.model || settings.value?.presets[provider.value]?.[1] || ''
+  input.value = Number(current.value?.input_rate || 0)
+  output.value = Number(current.value?.output_rate || 0)
+  diagnostic.value = undefined
+  snapshot.value = undefined
+  models.value = []
+  syncError.value = ''
+  discoverLater()
+}
+async function refresh(quiet = false) {
+  if (busy.value || fetching.value || !domain() || (!secret.value && !current.value)) return
+  const seq = ++syncSeq
+  fetching.value = true
+  if (!quiet) syncError.value = ''
+  try {
+    const data = await api<Snapshot>('/api/admin/ai/discover', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({api_url:address.value,secret:secret.value})
+    })
+    if (seq !== syncSeq) return
+    snapshot.value = data
+    models.value = data.models
+    if (!current.value && (!model.value || !data.models.includes(model.value)) && data.models_state === 'ok') {
+      model.value = data.models.includes('openrouter/auto') ? 'openrouter/auto'
+        : data.models.length === 1 ? data.models[0] : data.models.includes(settings.value?.presets[provider.value]?.[1] || '')
+        ? settings.value!.presets[provider.value][1] : ''
+    }
+  } catch (e) {
+    if (seq === syncSeq) syncError.value = (e as Error).message
+  } finally {
+    if (seq === syncSeq) fetching.value = false
+  }
+}
 const usageCount = computed(() => (activity.value?.daily || []).reduce((a,b) => a + b.calls, 0))
 const usageTokens = computed(() => (activity.value?.daily || []).reduce((a,b) => a + Number(b.tokens), 0))
 const usageIncomplete = computed(() => (activity.value?.daily || []).reduce((a,b) => a + b.incomplete, 0))
@@ -25,12 +82,9 @@ const max = computed(() => Math.max(1,...(activity.value?.daily || []).map(row =
 const numbers = new Intl.NumberFormat('zh-CN')
 let usageSeq = 0
 function choose() {
-  model.value = current.value?.model || settings.value?.presets[provider.value]?.[1] || ''
-  input.value = Number(current.value?.input_rate || 0)
-  output.value = Number(current.value?.output_rate || 0)
+  address.value = settings.value?.presets[provider.value]?.[0] || ''
   secret.value = ''
-  models.value = []
-  diagnostic.value = undefined
+  changeAddress()
 }
 async function loadSettings(reset = false) {
   settings.value = await api('/api/admin/ai')
@@ -60,7 +114,7 @@ async function action(name: 'save' | 'models' | 'test' | 'balance' | 'report', w
   error.value = false
   message.value = ''
   const values = { provider: which, model: model.value, secret: secret.value,
-    input_rate: input.value, output_rate: output.value }
+    input_rate: Number(input.value || 0), output_rate: Number(output.value || 0) }
   const headers = { 'Content-Type':'application/json' }
   try {
     if (name === 'save') {
@@ -69,6 +123,7 @@ async function action(name: 'save' | 'models' | 'test' | 'balance' | 'report', w
         secret.value = ''
         message.value = '模型配置已保存'
         await loadSettings()
+        discoverLater()
       }
     } else if (name === 'test' || name === 'models') {
       diagnostic.value = undefined
@@ -92,7 +147,18 @@ onMounted(async () => {
   busy.value = true
   try { await loadSettings(true) } catch (e) { error.value = true; message.value = (e as Error).message }
   finally { busy.value = false }
+  poll = window.setInterval(() => {
+    if (panel.value === 'settings' && !document.hidden && !secret.value && current.value) void refresh(true)
+  }, 60_000)
 })
+watch(address, changeAddress)
+watch(secret, (value, old) => {
+  if (value) { ++syncSeq; fetching.value = false; snapshot.value = undefined; syncError.value = ''; diagnostic.value = undefined; models.value = [] }
+  if (value || old) discoverLater()
+})
+watch(panel, value => { if (value === 'settings') void refresh(true) })
+onUnmounted(() => { ++syncSeq; window.clearInterval(poll); window.clearTimeout(refreshTimer) })
+
 </script>
 <template>
   <section class="admin-ai" aria-label="AI 管理工作区">
@@ -106,46 +172,79 @@ onMounted(async () => {
     <p v-if="message" class="feedback" :class="{failed:error}" :role="error ? 'alert' : 'status'">{{ message }}</p>
     <p v-if="!settings && busy" role="status">读取配置中…</p>
     <template v-if="panel==='settings' && settings">
-      <div class="ai-layout">
+      <div class="ai-layout ai-provider-layout">
         <form class="sheet ai-settings-card" @submit.prevent="action('save')">
-          <div class="chart-heading"><div><h2>模型与连接</h2><p>OpenAI 兼容服务商</p></div>
+          <div class="chart-heading"><div><p class="material-eyebrow">连接设置</p><h2>接入模型服务</h2></div>
             <span class="ai-badge" :class="{ configured: current }">{{ current ? '已配置' : '未配置' }}</span>
           </div>
-          <div class="fields ai-fields">
-            <label>服务商<select v-model="provider" :disabled="busy" @change="choose">
-              <option v-for="(_,key) in settings.presets" :key="key">{{ key }}</option>
-            </select></label>
-            <label>API 地址<input :value="endpoint" readonly /></label>
-            <label>模型名称<input v-model.trim="model" list="ssap-provider-models" maxlength="120" required :disabled="busy" />
-              <datalist id="ssap-provider-models"><option v-for="id in models" :key="id" :value="id" /></datalist>
+          <div class="fields ai-fields ai-credentials">
+            <label>API 地址<input v-model.trim="address" list="ssap-provider-addresses" type="url" required
+                maxlength="320" :disabled="busy" />
+              <datalist id="ssap-provider-addresses"><option v-for="(p,key) in settings.presets" :key="key" :value="p[0]">{{ key }}</option></datalist>
             </label>
             <label>API Key<input type="password" autocomplete="new-password" v-model.trim="secret"
-              :placeholder="current ? '留空使用已保存密钥' : '填写服务商密钥'" :disabled="busy" /></label>
-            <label>输入单价（元 / 百万 Token）<input type="number" min="0" step="any" v-model.number="input" required :disabled="busy" /></label>
-            <label>输出单价（元 / 百万 Token）<input type="number" min="0" step="any" v-model.number="output" required :disabled="busy" /></label>
+                :placeholder="current ? '留空使用已保存密钥' : '填写服务商密钥'" :disabled="busy" /></label>
           </div>
-          <p class="hint">读取模型列表和测试使用当前表单。连通性测试会产生实际调用，不会自动保存配置。</p>
+          <p v-if="address && !provider" class="hint">请选择已适配的官方 API 地址：DeepSeek、通义千问、智谱或 OpenRouter。</p>
+          <p v-else class="hint">{{ provider }} · 填好后自动读取模型和计费信息，不发起生成请求。</p>
+          <div class="ai-model-block">
+            <label>使用的模型<input v-model.trim="model" list="ssap-provider-models" maxlength="120"
+                placeholder="从列表选择，或填入模型 ID" required :disabled="busy" />
+              <datalist id="ssap-provider-models"><option v-for="id in models" :key="id" :value="id" /></datalist>
+            </label>
+            <p class="hint" role="status">{{ fetching ? '正在同步…' : snapshot?.models_state === 'ok' ? models.length + ' 个模型可选' : '服务商未返回模型时，可手填模型 ID' }}</p>
+          </div>
+          <details class="ai-manual">
+            <summary>高级设置 · 手动估算单价</summary>
+            <div class="fields ai-credentials">
+              <label>输入（元 / 百万 Token）<input type="number" min="0" max="1000000" step="any" v-model.number="input" :disabled="busy" /></label>
+              <label>输出（元 / 百万 Token）<input type="number" min="0" max="1000000" step="any" v-model.number="output" :disabled="busy" /></label>
+            </div>
+            <p class="hint">只用于缺少服务商费用时的本地估算。留空或两项为 0 时，费用记为未知。</p>
+          </details>
           <div class="line ai-actions">
-            <button type="button" :disabled="busy || !model || (!current && !secret)" @click="action('models')">读取模型列表</button>
-            <button type="button" :disabled="busy || !model || (!current && !secret)" @click="action('test')">运行连通性测试</button>
-            <button class="primary" :disabled="busy">保存配置</button>
+            <button type="button" :disabled="busy || !provider || !model || (!current && !secret)" @click="action('test')">运行连通性测试</button>
+            <button class="primary" :disabled="busy || !provider || !model || (!current && !secret)">保存配置</button>
           </div>
           <div v-if="diagnostic" class="ai-diagnostic" :class="{ failed: !diagnostic.ok }" role="status">
-            <strong>{{ diagnostic.kind === 'test' ? '生成测试' : '模型发现' }} · {{ diagnostic.ok ? '通过' : '未通过' }}</strong>
+            <strong>生成测试 · {{ diagnostic.ok ? '通过' : '未通过' }}</strong>
             <p>{{ diagnostic.provider }} · {{ diagnostic.model }} · {{ diagnostic.duration_ms }} ms</p>
-            <p>{{ diagnostic.message }}<span v-if="models.length && diagnostic.kind === 'models'">（{{ models.length }} 个）</span></p>
+            <p>{{ diagnostic.message }}</p>
           </div>
         </form>
         <aside class="sheet ai-service-card">
-          <h2>已配置服务</h2>
-          <p v-if="!settings.settings.length" class="hint">保存模型后，可在这里查看连接记录和执行管理操作。</p>
-          <div v-for="s in settings.settings" :key="s.provider" class="ai-service">
-            <strong>{{ s.provider }}</strong><span class="ai-badge">{{ s.connected === null ? '连接未记录' : s.connected ? '已连通' : '连接失败' }}</span>
-            <p>{{ s.model }}</p>
-            <div class="line"><button v-if="s.provider === 'DeepSeek'" :disabled="busy" @click="action('balance',s.provider)">查询余额</button>
-              <button :disabled="busy" @click="action('report',s.provider)">分析看板</button></div>
+          <div class="chart-heading"><div><p class="material-eyebrow">计费概览 · CNY</p><h2>单价与余量</h2></div>
+            <button type="button" :disabled="busy || fetching || !provider || (!secret && !current)" @click="refresh()">{{ fetching ? '同步中…' : '立即刷新' }}</button>
           </div>
-          <p class="hint">余额仅支持 DeepSeek，由服务商实际返回；它与平台 Token 统计不同。</p>
+          <p v-if="syncError" class="feedback failed" role="alert">{{ syncError }}</p>
+          <p v-if="!snapshot" class="hint">连接后自动查询。余量按服务商实际返回显示。</p>
+          <template v-else>
+            <dl v-if="snapshot.balances.length" class="ai-balance">
+              <div v-for="row in snapshot.balances" :key="row.label"><dt>{{ row.label }}</dt><dd>{{ yuan(row.cny) }}</dd></div>
+            </dl>
+            <p v-if="snapshot.balance_state === 'unsupported'" class="hint">未接入此服务商的余额接口，请以服务商控制台为准。</p>
+            <p v-else-if="snapshot.balance_state !== 'ok'" class="hint">余额未能获取（{{ snapshot.balance_state }}），未按 0 元处理。</p>
+            <p v-if="snapshot.account_balance_state && snapshot.account_balance_state !== 'ok'" class="hint">当前 Key 无法读取账户余额，请以服务商控制台为准。</p>
+            <p v-if="snapshot.key_unlimited" class="hint">当前 Key 未设置额度上限。</p>
+            <div class="ai-price">
+              <h3>模型单价 <small>元 / 百万 Token</small></h3><p class="hint" v-if="model">{{ model }}</p>
+              <table v-if="Object.keys(quotes).length"><thead><tr><th>时段</th><th>输入</th><th>缓存命中</th><th>输出</th></tr></thead>
+                <tbody><tr v-for="(row,tier) in quotes" :key="tier"><th>{{ labels[tier] || tier }}</th>
+                  <td>{{ yuan(row.input) }}</td><td>{{ row.cached === undefined ? '—' : yuan(row.cached) }}</td><td>{{ yuan(row.output) }}</td></tr></tbody>
+              </table>
+              <p v-else class="hint">{{ !model ? '选择模型后显示单价' : snapshot.price_state === 'unsupported' ? '未接入此服务商的公开价目表' : '未取得所选模型的官方单价' }}</p>
+            </div>
+            <p v-if="snapshot.fx" class="hint">美元金额按 {{ snapshot.fx.date }} 的参考汇率折算（{{ snapshot.fx.source }}）。</p>
+            <p class="hint">获取于 {{ refreshedAt }}（北京时间） <a v-if="snapshot.price_source" :href="snapshot.price_source" target="_blank" rel="noopener noreferrer">官方价格来源 ↗</a></p>
+          </template>
+          <details v-if="settings.settings.length" class="ai-manual">
+            <summary>已配置服务 · {{ settings.settings.length }}</summary>
+            <div v-for="s in settings.settings" :key="s.provider" class="ai-service">
+              <strong>{{ s.provider }}</strong><span class="ai-badge">{{ s.connected === null ? '连接未记录' : s.connected ? '已连通' : '连接失败' }}</span>
+              <p>{{ s.model }}</p><div class="line"><button type="button" :disabled="busy" @click="provider=s.provider; choose()">查看计费</button>
+                <button type="button" :disabled="busy" @click="action('report',s.provider)">分析看板</button></div>
+            </div>
+          </details>
         </aside>
       </div>
     </template>
@@ -170,11 +269,11 @@ onMounted(async () => {
             </div>
           </div>
         </section>
-        <section class="sheet scroll"><h2>按模型统计</h2><table><thead><tr><th>服务 / 模型</th><th>记录数</th><th>输入 Token</th><th>输出 Token</th><th>已知费用</th></tr></thead>
-          <tbody><tr v-for="u in activity.providers" :key="u.provider+u.model+u.currency">
+        <section class="sheet scroll"><h2>按模型统计</h2><p v-if="activity.fx_date" class="hint">美元历史费用按 {{ activity.fx_date }} 参考汇率折算，非原结算额。</p><table><thead><tr><th>服务 / 模型</th><th>记录数</th><th>输入 Token</th><th>输出 Token</th><th>已知费用</th></tr></thead>
+          <tbody><tr v-for="(u,i) in activity.providers" :key="u.provider+u.model+i">
             <td>{{ u.provider }} · {{ ({ student:'学生问答', teacher:'教师问答' } as Record<string,string>)[u.model] || u.model }}</td>
             <td>{{ u.calls }}</td><td>{{ u.prompt ?? '未上报' }}</td><td>{{ u.completion ?? '未上报' }}</td>
-            <td>{{ u.cost ?? '未知' }} {{ u.currency }}</td>
+            <td>{{ u.cost_cny == null ? (u.cost_unconverted ? '未能折算' : '未知') : yuan(u.cost_cny) + (u.converted ? '（折算）' : '') }}</td>
           </tr></tbody></table><p v-if="!activity.providers.length" class="hint">暂无模型统计</p>
         </section>
       </template>
