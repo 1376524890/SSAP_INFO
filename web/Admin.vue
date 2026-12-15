@@ -2,12 +2,16 @@
 import { computed, defineAsyncComponent, nextTick, onMounted, ref } from 'vue'
 import { api, type Profile } from './api'
 import Icon from './Icon.vue'
+import FilePicker from './FilePicker.vue'
 import './admin.css'
+const AdminAi = defineAsyncComponent(() => import('./AdminAi.vue'))
 const TaskQueue = defineAsyncComponent(() => import('./TaskQueue.vue'))
 const MaterialSubmit = defineAsyncComponent(() => import('./MaterialSubmit.vue'))
 const MaterialReview = defineAsyncComponent(() => import('./MaterialReview.vue'))
 const AnalysisOptions = defineAsyncComponent(() => import('./AnalysisOptions.vue'))
-defineProps<{ profile: Profile }>()
+const props = defineProps<{ profile: Profile }>()
+const personal = ref<{ name: string; info?: { email?: string; phone?: string } }>()
+const nickname = computed(() => personal.value?.name?.trim() || props.profile.login)
 defineEmits<{ logout: [] }>()
 const pages: Record<string, string> = {
   dashboard: '数据看板',
@@ -133,8 +137,34 @@ interface Material {
   audience_roles: string[]
   table_id?: number
   effective_on: string
-  expires_on: string
+  expires_on: string | null
+  admin_tags: string[]
 }
+interface MaterialDetail extends Material {
+  body: string; original_url: string; source_name: string; publisher: string; keywords: string[]
+  editable: boolean; versions: Pick<Material, 'id' | 'version' | 'state' | 'effective_on' | 'expires_on'>[]
+}
+const materialColumns = { title: '资料 / 版本', uploader: '上传人', scope: '可见范围',
+  state: '状态', effective_on: '有效期' } as const
+type MaterialSort = keyof typeof materialColumns
+const materialFilters = ref({ category: '', tag: '', state: '', scope: '', validity: '' })
+const materialOptions = ref({ categories: [] as string[], tags: [] as string[] })
+const materialSort = ref<MaterialSort>()
+const materialDirection = ref<'asc' | 'desc'>('desc')
+const materialDialog = ref<HTMLDialogElement>()
+const materialError = ref('')
+const materialLoading = ref(false)
+const materialMode = ref(false)
+function sortMaterials(column: MaterialSort) {
+  if (busy.value) return
+  materialDirection.value = materialSort.value === column && materialDirection.value === 'asc' ? 'desc' : 'asc'
+  materialSort.value = column
+  search()
+}
+const sourceLink = computed(() => {
+  const url = selected.value?.original_url || ''
+  return /^https?:\/\//i.test(url) || url.startsWith('/api/materials/originals/') ? url : ''
+})
 const people = ref<Person[]>([]),
   materials = ref<Material[]>([])
 const accountFilters = ref({ role: '', department: '', status: '' })
@@ -211,8 +241,9 @@ function chooseImport(e: Event) {
 const form = ref(blank()),
   editing = ref<number>(),
   editor = ref(false)
-const selected = ref<Material>(),
-  access = ref({ department: '', position: '', roles: [] as string[] })
+const selected = ref<MaterialDetail>(), access = ref({
+  department: '', position: '', roles: [] as string[], effective_on: '', expires_on: '', tags: '',
+})
 const fields: Record<string, string> = {
   grade: '年级',
   major: '专业',
@@ -226,44 +257,21 @@ const q = ref(view === 'materials' ? new URLSearchParams(location.search).get('q
   busy = ref(false),
   message = ref(''),
   failed = ref(false)
-const provider = ref('DeepSeek'),
-  secret = ref(''),
-  model = ref(''),
-  inputRate = ref(0),
-  outputRate = ref(0)
-interface AiData {
-  presets: Record<string, [string, string]>
-  settings: {
-    provider: string
-    model: string
-    connected: boolean | null
-    checked_at: string
-    input_rate: number
-    output_rate: number
-  }[]
-  usage: {
-    provider: string
-    model: string
-    calls: number
-    prompt: number
-    completion: number
-    cost: number
-    currency: string
-  }[]
-}
-const ai = ref<AiData>()
-function choose() {
-  const old = ai.value?.settings.find((s) => s.provider === provider.value)
-  model.value = old?.model || ai.value?.presets[provider.value][1] || ''
-  secret.value = ''
-  inputRate.value = Number(old?.input_rate || 0)
-  outputRate.value = Number(old?.output_rate || 0)
-}
 const base = '/api/admin/'
 async function load() {
   const path = base + view + '?q=' + encodeURIComponent(q.value) + '&offset=' + offset.value
   if (view === 'dashboard') stats.value = await api(path)
-  if (view === 'materials') materials.value = await api(path)
+  if (view === 'materials') {
+    const params = new URLSearchParams({ q: q.value, offset: String(offset.value), ...materialFilters.value,
+      direction: materialDirection.value })
+    if (materialSort.value) params.set('sort', materialSort.value)
+    const [rows, options] = await Promise.all([
+      api<Material[]>(base + 'materials?' + params),
+      api<typeof materialOptions.value>(base + 'material-filters'),
+    ])
+    materials.value = rows
+    materialOptions.value = options
+  }
   if (view === 'accounts') {
     const params = new URLSearchParams({ q: q.value, offset: String(offset.value), ...accountFilters.value,
       sort: accountSort.value, direction: accountDirection.value })
@@ -273,10 +281,6 @@ async function load() {
     ])
     people.value = rows
     accountDepartments.value = departments
-  }
-  if (view === 'ai') {
-    ai.value = await api(path)
-    choose()
   }
 }
 async function run(action: () => Promise<void>) {
@@ -323,10 +327,6 @@ function resetPrivileges() {
   form.value.review = null
   form.value.position = ''
 }
-function versions(row: Material) {
-  q.value = row.document
-  search()
-}
 function save() {
   if (form.value.role === 'admin' && !confirm('该账号将获得全校管理权限，确认创建？')) return
   void run(async () => {
@@ -356,50 +356,88 @@ function account(row: Person, action: string) {
     await load()
   })
 }
-function maintain(row: Material) {
-  selected.value = row
-  access.value = { department: row.department, position: row.position, roles: [...row.audience_roles] }
+async function openMaterial(id: number, editing = false) {
+  if (materialLoading.value || busy.value) return
+  materialLoading.value = true
+  materialError.value = ''
+  materialMode.value = false
+  await nextTick()
+  if (!materialDialog.value?.open) materialDialog.value?.showModal()
+  try {
+    const row = await api<MaterialDetail>(base + 'materials/' + id)
+    selected.value = row
+    access.value = {
+      department: row.department, position: row.position, roles: [...row.audience_roles],
+      effective_on: row.effective_on, expires_on: row.expires_on || '', tags: row.admin_tags.join('、'),
+    }
+    materialMode.value = editing && row.editable
+  } catch (e) {
+    materialError.value = (e as Error).message
+  } finally {
+    materialLoading.value = false
+  }
 }
-function material(row: Material, remove = false) {
-  if (remove && !confirm('确认撤回 ' + row.title + ' · ' + row.version + '？审核记录保留。')) return
-  void run(async () => {
-    await send('materials/' + row.id, access.value, remove ? 'DELETE' : 'PUT')
+async function saveMaterial() {
+  const row = selected.value
+  if (!row?.editable || materialLoading.value || busy.value) return
+  materialLoading.value = true
+  materialError.value = ''
+  try {
+    const { tags, expires_on, ...values } = access.value
+    await send('materials/' + row.id + '/settings', {
+      ...values, expires_on: expires_on || null, admin_tags: tags.split(/[,，、\n]+/),
+    }, 'PUT')
+    materialDialog.value?.close()
     selected.value = undefined
-    message.value = remove ? '已撤回' : '权限已更新'
-    await load()
-  })
+    void run(async () => {
+      await load()
+      message.value = '资料设置已保存'
+    })
+  } catch (e) {
+    materialError.value = (e as Error).message
+  } finally {
+    materialLoading.value = false
+  }
 }
-function modelAction(action: string, which = provider.value) {
+function withdrawMaterial(row: Material) {
+  if (!confirm('确认撤回 ' + row.title + ' · ' + row.version + '？审核记录保留。')) return
   void run(async () => {
-    const result =
-      action === 'save'
-        ? await send(
-            'ai',
-            {
-              provider: which,
-              secret: secret.value,
-              model: model.value,
-              input_rate: inputRate.value,
-              output_rate: outputRate.value,
-            },
-            'PUT',
-          )
-        : await send('ai/' + which + '/' + action)
-    message.value = result.message || '配置已保存'
+    await send('materials/' + row.id, {}, 'DELETE')
+    message.value = '已撤回'
     await load()
   })
 }
 onMounted(() => {
   void run(load)
+  void api<typeof personal.value>('/api/profile').then(info => { personal.value = info }).catch(() => {})
   if (view === 'dashboard') void loadChanges()
 })
 </script>
 <template>
   <div class="management console">
-    <header>
-      <a class="brand" href="/admin/">智慧学工　<span>管理端</span></a
-      ><a href="/profile">{{ profile.login }} · 个人信息</a
-      ><button @click="$emit('logout')">退出登录</button>
+    <header class="admin-topbar">
+      <a class="brand" href="/admin/">智慧学工 <span>管理端</span></a>
+      <button type="button" class="profile-trigger" popovertarget="admin-profile-popover"
+        :aria-label="nickname + '，打开账号菜单'">
+        <span class="profile-avatar">{{ nickname.slice(0,1).toUpperCase() }}</span>
+        <span class="profile-trigger-name">{{ nickname }}</span>
+        <span class="profile-caret" aria-hidden="true">▾</span>
+      </button>
+      <div class="admin-profile-popover" id="admin-profile-popover" popover="auto" aria-label="管理员账号信息">
+        <div class="profile-identity">
+          <span class="profile-avatar">{{ nickname.slice(0,1).toUpperCase() }}</span>
+          <div><strong>{{ nickname }}</strong><small>{{ roles[profile.role] }}</small></div>
+        </div>
+        <dl>
+          <dt>账号</dt><dd>{{ profile.login }}</dd>
+          <dt>所属学院</dt><dd>{{ profile.department || '未设置' }}</dd>
+          <dt>岗位</dt><dd>{{ profile.position || '未设置' }}</dd>
+          <template v-if="personal?.info?.email"><dt>邮箱</dt><dd>{{ personal.info.email }}</dd></template>
+          <template v-if="personal?.info?.phone"><dt>电话</dt><dd>{{ personal.info.phone }}</dd></template>
+        </dl>
+        <a href="/profile"><Icon name="people" />个人中心</a>
+        <button type="button" class="state-danger" @click="$emit('logout')">退出登录</button>
+      </div>
     </header>
     <div class="layout" :class="{ 'nav-collapsed': sidebarCollapsed }">
       <nav id="management-navigation" aria-label="管理端">
@@ -412,9 +450,9 @@ onMounted(() => {
           </button>
         </div>
         <template v-for="(title, key) in pages" :key="key">
-          <small v-if="key === 'dashboard'">数据管理</small
-          ><small v-if="key === 'tasks'">系统管理</small>
-          <a :href="'?view=' + key" :aria-current="view === key ? 'page' : undefined" :title="title" :aria-label="title">
+          <small v-if="key === 'dashboard'" class="nav-data-label">数据管理</small
+          ><small v-if="key === 'tasks'" class="nav-system-label">系统管理</small>
+          <a :href="'?view=' + key" :class="['tasks','ai','accounts'].includes(key) ? 'nav-system' : 'nav-data'" :aria-current="view === key ? 'page' : undefined" :title="title" :aria-label="title">
             <Icon :name="pageIcons[key]" /><span>{{ title }}</span>
           </a>
         </template>
@@ -500,9 +538,26 @@ onMounted(() => {
         </template>
         <MaterialReview v-if="view === 'review'" />
         <TaskQueue v-if="view === 'tasks'" />
-        <form v-if="view === 'materials'" class="line" @submit.prevent="search()">
-          <input type="search" v-model="q" placeholder="搜索标题、版本、上传人" />
-          <button :disabled="busy">搜索</button><a href="?view=upload">上传版本</a>
+        <form v-if="view === 'materials'" class="line account-toolbar material-toolbar" aria-label="搜索和筛选资料" @submit.prevent="search()">
+          <input type="search" v-model="q" maxlength="120" aria-label="搜索资料" placeholder="标题、版本、标签或上传人" />
+          <select v-model="materialFilters.category" aria-label="按类别筛选" :disabled="busy" @change="search()">
+            <option value="">全部类别</option><option v-for="c in materialOptions.categories" :key="c">{{ c }}</option>
+          </select>
+          <select v-model="materialFilters.tag" aria-label="按标签筛选" :disabled="busy" @change="search()">
+            <option value="">全部标签</option><option v-for="tag in materialOptions.tags" :key="tag">{{ tag }}</option>
+          </select>
+          <select v-model="materialFilters.state" aria-label="按资料状态筛选" :disabled="busy" @change="search()">
+            <option value="">全部状态</option><option v-for="(label,key) in state" :key="key" :value="key">{{ label }}</option>
+          </select>
+          <select v-model="materialFilters.scope" aria-label="按可见范围筛选" :disabled="busy" @change="search()">
+            <option value="">全部范围</option><option value="campus">全校</option>
+            <option value="department">院系</option><option value="position">岗位</option>
+          </select>
+          <select v-model="materialFilters.validity" aria-label="按有效期筛选" :disabled="busy" @change="search()">
+            <option value="">全部有效期</option><option value="current">日期范围内</option>
+            <option value="future">未生效</option><option value="expired">已过期</option>
+          </select>
+          <button :disabled="busy">搜索</button><a class="upload-version-link" href="?view=upload">上传版本</a>
         </form>
         <template v-if="view === 'accounts'">
           <form class="line account-toolbar" aria-label="搜索和筛选账号" @submit.prevent="search()">
@@ -538,7 +593,8 @@ onMounted(() => {
               <button type="button" aria-label="关闭导入预览" :disabled="importBusy" @click="importDialog?.close()">关闭</button>
             </div>
             <div class="fields import-fields">
-              <label>选择 Excel 文件<input type="file" accept=".xlsx" :disabled="importBusy" @change="chooseImport" /></label>
+              <label>Excel 文件<FilePicker label="选择 Excel 文件" accept=".xlsx"
+                :name="importFile?.name" :disabled="importBusy" @change="chooseImport" /></label>
               <label>默认学院（表中未填写时使用）<input v-model.trim="importDepartment" maxlength="100"
                 :disabled="importBusy" @input="importPreview = undefined" /></label>
             </div>
@@ -626,7 +682,7 @@ onMounted(() => {
                     <button v-if="row.role !== 'admin'" @click="edit(row)">编辑</button>
                     <template v-if="row.login !== profile.login"
                       ><button @click="account(row, 'reset')">重置密码</button
-                      ><button @click="account(row, row.active ? 'disable' : 'enable')">
+                      ><button :class="row.active ? 'state-danger' : 'state-enable'" @click="account(row, row.active ? 'disable' : 'enable')">
                         {{ row.active ? '停用' : '启用' }}
                       </button></template
                     >
@@ -638,56 +694,85 @@ onMounted(() => {
           </div>
         </template>
         <template v-if="view === 'materials'">
-          <form class="sheet" v-if="selected" @submit.prevent="material(selected)">
-            <h2>{{ selected.title }} · {{ selected.version }}</h2>
-            <div class="fields">
-              <label>学院（留空表示全校）<input v-model.trim="access.department" /></label
-              ><label>岗位<input v-model.trim="access.position" /></label>
-              <label><input type="checkbox" v-model="access.roles" value="student" />学生</label
-              ><label><input type="checkbox" v-model="access.roles" value="teacher" />教师</label>
-            </div>
-            <button class="primary" :disabled="busy || !access.roles.length">保存权限</button>
-            <button type="button" @click="selected = undefined">取消</button>
-          </form>
-          <div class="sheet scroll">
+          <div class="sheet scroll material-list">
             <table>
-              <thead>
-                <tr>
-                  <th>资料 / 版本</th>
-                  <th>上传人</th>
-                  <th>可见范围</th>
-                  <th>状态</th>
-                  <th>管理</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="row in materials" :key="row.id">
-                  <td>
-                    {{ row.title }}<br /><small
-                      >{{ row.category }} · {{ row.version }} · {{ row.effective_on }} 至
-                      {{ row.expires_on || '长期' }}</small
-                    >
-                  </td>
-                  <td>{{ roles[row.role] || '未记录' }} {{ row.login }}</td>
-                  <td>
-                    {{ row.department || '全校' }} {{ row.position }}
-                    {{ row.audience_roles.map((r) => roles[r]).join('、') }}
-                  </td>
-                  <td>{{ state[row.state] }}</td>
-                  <td>
-                    <button
-                      @click="versions(row)"
-                    >
-                      版本</button
-                    ><button v-if="row.state === 'published' && !row.table_id" @click="maintain(row)">
-                      权限</button
-                    ><button v-if="row.state !== 'withdrawn'" @click="material(row, true)">撤回</button>
-                  </td>
-                </tr>
-              </tbody>
+              <thead><tr>
+                <th v-for="(label,column) in materialColumns" :key="column" scope="col"
+                  :aria-sort="materialSort === column ? (materialDirection === 'asc' ? 'ascending' : 'descending') : 'none'">
+                  <button type="button" class="account-sort" @click="sortMaterials(column)">
+                    {{ label }} <span aria-hidden="true">{{ materialSort === column ? (materialDirection === 'asc' ? '↑' : '↓') : '↕' }}</span>
+                  </button>
+                </th><th scope="col">管理</th>
+              </tr></thead>
+              <tbody><tr v-for="row in materials" :key="row.id">
+                <td><button type="button" class="material-title" @click="openMaterial(row.id)">{{ row.title }}</button>
+                  <small>{{ row.category }} · {{ row.version }}</small>
+                  <div class="material-tags" v-if="row.admin_tags.length">
+                    <span v-for="tag in row.admin_tags" :key="tag">{{ tag }}</span>
+                  </div>
+                </td>
+                <td>{{ roles[row.role] || '未记录' }} {{ row.login }}</td>
+                <td>{{ row.department || '全校' }} {{ row.position }}
+                  <small>{{ row.audience_roles.map(r => roles[r] || r).join('、') }}</small></td>
+                <td>{{ state[row.state] }}</td>
+                <td>{{ row.effective_on === '0001-01-01' ? '长期有效' : row.effective_on }}<small v-if="row.expires_on">至 {{ row.expires_on }}</small></td>
+                <td><button type="button" @click="openMaterial(row.id, true)">{{ row.state === 'published' && !row.table_id && row.category !== '校园热点' ? '编辑' : '详情' }}</button>
+                  <button v-if="row.state !== 'withdrawn'" type="button" class="state-danger" @click="withdrawMaterial(row)">撤回</button>
+                </td>
+              </tr></tbody>
             </table>
             <p v-if="!materials.length">暂无匹配资料</p>
           </div>
+          <dialog class="sheet material-dialog" ref="materialDialog" aria-labelledby="material-dialog-title"
+            @cancel="materialLoading && $event.preventDefault()">
+            <div class="chart-heading">
+              <div><span class="material-eyebrow">数据维护 / 资料详情</span><h2 id="material-dialog-title">{{ selected?.title || '资料详情' }}</h2></div>
+              <button type="button" :disabled="materialLoading" @click="materialDialog?.close()">关闭</button>
+            </div>
+            <p v-if="materialLoading" role="status">正在处理资料…</p>
+            <p v-if="materialError" class="feedback failed" role="alert">{{ materialError }}</p>
+            <template v-if="selected && !materialLoading">
+              <dl class="material-detail-meta">
+                <div><dt>来源 / 发布单位</dt><dd>{{ selected.source_name }} · {{ selected.publisher }}</dd></div>
+                <div><dt>资料编号</dt><dd>{{ selected.document }}</dd></div>
+                <div><dt>当前查看</dt><dd>{{ selected.version }} · {{ state[selected.state] }}</dd></div>
+                <div><dt>分类 / 原文</dt><dd>{{ selected.category }} <a v-if="sourceLink" :href="sourceLink" target="_blank" rel="noopener">查看原文 ↗</a></dd></div>
+              </dl>
+              <form v-if="materialMode && selected.editable" @submit.prevent="saveMaterial" class="material-edit">
+                <h3>版本设置</h3>
+                <div class="fields">
+                  <label>生效日期<input type="date" v-model="access.effective_on" required /></label>
+                  <label>失效日期（留空长期有效）<input type="date" v-model="access.expires_on" :min="access.effective_on" /></label>
+                  <label>可见学院（留空全校）<input maxlength="100" v-model.trim="access.department" /></label>
+                  <label>岗位<input v-model.trim="access.position" maxlength="100" /></label>
+                  <label>管理标签（顿号或逗号分隔）<input v-model.trim="access.tags" placeholder="例：迎新、办理入口" /></label>
+                  <fieldset class="material-audience"><legend>可见身份</legend>
+                    <label><input type="checkbox" v-model="access.roles" value="student" />学生</label>
+                    <label><input type="checkbox" v-model="access.roles" value="teacher" />教师</label>
+                  </fieldset>
+                </div>
+                <div class="line material-save"><button class="primary" :disabled="!access.roles.length">保存设置</button>
+                  <button type="button" @click="openMaterial(selected.id)">取消编辑</button>
+                </div>
+              </form>
+              <section v-else class="material-settings-summary">
+                <h3>有效期与权限</h3>
+                <p>{{ selected.effective_on }} 至 {{ selected.expires_on || '长期' }} · {{ selected.department || '全校' }}
+                  {{ selected.position }} · {{ selected.audience_roles.map(r => roles[r] || r).join('、') }}</p>
+                <p>管理标签：{{ selected.admin_tags.join('、') || '暂无' }}</p>
+                <button v-if="selected.editable" type="button" @click="materialMode = true">编辑设置</button>
+                <p v-else>此版本仅供查看，业务数据和历史记录保留原流程。</p>
+              </section>
+              <details class="material-extra"><summary>查看正文</summary><pre>{{ selected.body }}</pre></details>
+              <details class="material-extra" open><summary>版本记录（{{ selected.versions.length }}）</summary>
+                <ul class="material-history"><li v-for="v in selected.versions" :key="v.id">
+                  <button type="button" :aria-current="v.id === selected.id ? 'true' : undefined" @click="openMaterial(v.id)">
+                    {{ v.version }} · {{ state[v.state] }} <small>{{ v.effective_on }} 至 {{ v.expires_on || '长期' }}</small>
+                  </button>
+                </li></ul>
+              </details>
+            </template>
+          </dialog>
         </template>
         <div class="line" v-if="view === 'accounts' || view === 'materials'">
           <button :disabled="!offset || busy" @click="search(offset - 50)">上一页</button>第
@@ -698,88 +783,7 @@ onMounted(() => {
             下一页
           </button>
         </div>
-        <template v-if="view === 'ai' && ai">
-          <form class="sheet" @submit.prevent="modelAction('save')">
-            <h2>管理端模型</h2>
-            <p>用于连接测试和看板分析。问答继续使用 Dify 已发布的工作流。</p>
-            <div class="fields">
-              <label
-                >服务商<select v-model="provider" @change="choose">
-                  <option v-for="(_, k) in ai.presets" :key="k">{{ k }}</option>
-                </select></label
-              >
-              <label>API 地址<input readonly :value="ai.presets[provider][0]" /></label>
-              <label>模型名称<input v-model.trim="model" required /></label>
-              <label
-                >API Key<input
-                  type="password"
-                  autocomplete="new-password"
-                  v-model.trim="secret"
-                  placeholder="留空保留已保存的密钥"
-              /></label>
-              <label
-                >输入单价（元 / 百万 Token）<input
-                  type="number"
-                  min="0"
-                  step="any"
-                  v-model.number="inputRate"
-                  required
-              /></label>
-              <label
-                >输出单价（元 / 百万 Token）<input
-                  type="number"
-                  min="0"
-                  step="any"
-                  v-model.number="outputRate"
-                  required
-              /></label>
-            </div>
-            <button class="primary" :disabled="busy">保存配置</button>
-          </form>
-          <section class="sheet">
-            <h2>服务连接</h2>
-            <p>测试连接会调用模型。分析看板仅发送汇总数字和分类名称。</p>
-            <div class="line" v-for="s in ai.settings" :key="s.provider">
-              {{ s.provider }} · {{ s.model }} ·
-              {{ s.connected === null ? '未测试' : s.connected ? '连接成功' : '连接失败' }}
-              {{ s.checked_at ? new Date(s.checked_at).toLocaleString() : '' }}
-              <button :disabled="busy" @click="modelAction('check', s.provider)">测试连接</button>
-              <button
-                v-if="s.provider === 'DeepSeek'"
-                :disabled="busy"
-                @click="modelAction('balance', s.provider)"
-              >
-                查询余额
-              </button>
-              <button :disabled="busy" @click="modelAction('report', s.provider)">分析看板</button>
-            </div>
-          </section>
-          <section class="sheet scroll">
-            <h2>累计用量与费用</h2>
-            <p>管理端按调用时录入的单价计算。Dify 问答按返回的用量和费用统计。</p>
-            <table>
-              <thead>
-                <tr>
-                  <th>服务 / 模型</th>
-                  <th>调用次数</th>
-                  <th>输入 Token</th>
-                  <th>输出 Token</th>
-                  <th>费用</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="u in ai.usage" :key="u.provider + u.model + u.currency">
-                  <td>{{ u.provider }} · {{ roles[u.model] || u.model }}</td>
-                  <td>{{ u.calls }}</td>
-                  <td>{{ u.prompt ?? '未知' }}</td>
-                  <td>{{ u.completion ?? '未知' }}</td>
-                  <td>{{ u.cost ?? '未知' }} {{ u.currency }}</td>
-                </tr>
-              </tbody>
-            </table>
-            <p v-if="!ai.usage.length">暂无调用记录</p>
-          </section>
-        </template>
+        <AdminAi v-if="view === 'ai'" />
       </main>
     </div>
   </div>

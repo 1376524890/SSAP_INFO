@@ -68,6 +68,7 @@ WHERE state = 'published';
 -- Retrieval-enrichment text written by the information Agent and approved by a human
 -- reviewer. Empty on legacy rows; it participates in Hybrid Search, the body stays the
 -- source of truth. Add idempotently so an existing database migrates on next start.
+ALTER TABLE campus_versions ADD COLUMN IF NOT EXISTS admin_tags text[] NOT NULL DEFAULT '{}';
 ALTER TABLE campus_versions ADD COLUMN IF NOT EXISTS search_summary text NOT NULL DEFAULT '';
 ALTER TABLE campus_versions ADD COLUMN IF NOT EXISTS aliases text[] NOT NULL DEFAULT '{}';
 ALTER TABLE campus_versions ADD COLUMN IF NOT EXISTS entities jsonb NOT NULL DEFAULT '[]'::jsonb;

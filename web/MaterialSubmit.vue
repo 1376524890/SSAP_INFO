@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import FilePicker from './FilePicker.vue'
+import UploadConfirm from './UploadConfirm.vue'
 import Icon from './Icon.vue'
 import { api, ApiError } from './api'
 
@@ -126,6 +128,26 @@ async function registerSource() {
   }
 }
 
+const materialConfirm = ref<InstanceType<typeof UploadConfirm>>()
+const confirmationRows = computed(() => {
+  const rows = [{label:'提交方式',value:directory.value ? '目录采集' : modes.find(m => m.id===mode.value)?.title || ''},
+    {label:'资料来源',value:sources.value.find(s => s.source_id===sourceId.value)?.name || '自动整理来源'}]
+  if (mode.value === 'file' && file.value) rows.push({label:'资料文件',value:file.value.name + '（' + size(file.value.size) + '）'})
+  else if (mode.value === 'text') rows.push({label:'正文',value:pasted.value.trim().slice(0,140) + (pasted.value.trim().length>140 ? '…' : '')})
+  else if (mode.value === 'url') rows.push({label:'网址',value:url.value.trim()})
+  if (directory.value) rows.push({label:'采集范围',value:'深度 '+depth.value+' · 最多 '+limit.value+' 页 · '+(daily.value ? '每日采集':'单次采集')})
+  else {
+    rows.push({label:'版本',value:version.value.trim()})
+    if (document.value.trim()) rows.push({label:'资料编号',value:document.value.trim()})
+  }
+  return rows
+})
+function prepareSubmit() {
+  if (!ready.value) return
+  if (management) materialConfirm.value?.show()
+  else void submit()
+}
+
 async function submit() {
   if (!ready.value) return
   busy.value = true
@@ -173,7 +195,7 @@ onBeforeUnmount(() => controller.abort())
     <p class="submit-lede">提交资料后，平台会整理资料来源、类别、发布单位和适用范围，并生成审核工单。你可以在审核页面检查和修改整理结果。</p>
     <p v-if="!intakeConfigured" class="submit-note" role="status">资料整理服务暂不可用，请联系管理员。</p>
 
-    <form class="submit-form" @submit.prevent="submit">
+    <form class="submit-form" @submit.prevent="prepareSubmit">
       <fieldset class="submit-modes">
         <legend>提交方式</legend>
         <div class="submit-mode-tabs">
@@ -183,7 +205,7 @@ onBeforeUnmount(() => controller.abort())
         <p class="submit-hint">{{ modes.find(item => item.id === mode)?.hint }}</p>
 
         <label v-if="mode === 'file'" class="submit-file">资料文件
-          <input type="file" :accept="accept" required :disabled="busy" @change="pick">
+          <FilePicker label="选择资料文件" :name="file?.name" :accept="accept" :disabled="busy" @change="pick" />
         </label>
         <label v-else-if="mode === 'text'">资料正文
           <textarea v-model="pasted" rows="12" required :disabled="busy"
@@ -266,6 +288,9 @@ onBeforeUnmount(() => controller.abort())
     <p v-if="error" class="review-message" role="alert">{{ error }}
       <a v-if="interruptedTicket" :href="reviewUrl + encodeURIComponent(interruptedTicket)">打开审核工单</a>
     </p>
+    <UploadConfirm v-if="management" ref="materialConfirm"
+      :title="directory ? '确认创建采集任务' : '确认提交资料'"
+      :submit-label="directory ? '确认创建' : '确认提交'" :rows="confirmationRows" @confirm="submit" />
     <dialog ref="failure" class="submit-failure" aria-labelledby="submit-failure-title">
       <h2 id="submit-failure-title">操作未成功</h2>
       <p>{{ error }}</p>

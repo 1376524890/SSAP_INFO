@@ -604,7 +604,7 @@ def import_data_version(request: Request,
                         mapping: str = Form(max_length=4000), sheet: str = Form(default="", max_length=100),
                         proposal_id: UUID | None = Form(default=None),
                         file: UploadFile | None = File(None), attachment_id: UUID | None = Form(None),
-                        user=Depends(staff_member)):
+                        preview: bool = False, user=Depends(staff_member)):
     material_review.check_origin(request)
     if not month and kind != "scholarships":
         raise HTTPException(422, "请选择表格的统计月份")
@@ -624,6 +624,8 @@ def import_data_version(request: Request,
         locked_session(db, request, user)
         if campus_store.profile(db, user, insights=True)["department"] != scope["department"]:
             raise HTTPException(409, "学院权限已变化，请重新上传")
+        if preview:
+            return {"filename": filename, "sheet": title, "count": len(rows), "sample": campus_analysis.preview_rows(kind, rows)}
         try:
             receipt = campus_analysis.publish(db, scope, kind, month, filename, content, title, fields, rows, proposal_id)
             if attachment_id:

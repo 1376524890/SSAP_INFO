@@ -1,11 +1,13 @@
 """Administration, self service and first-login password changes."""
 
 import hmac
+import json
 import os
 import secrets
 from datetime import date
 from decimal import Decimal
 from io import BytesIO
+from time import monotonic
 from typing import Literal
 from zipfile import BadZipFile, ZipFile
 
@@ -21,6 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field
 import campus_analysis
 import campus_material_review
 import campus_operations
+from campus_store import today
 import identity
 
 router = APIRouter(prefix="/api")
@@ -473,7 +476,7 @@ def material_changes(
             JOIN campus_versions v ON
                 (a.action IN ('material-submit','import-files','publish-request','publish')
                  AND a.target=v.document||':'||v.version)
-                OR (a.action IN ('material-access','admin-withdraw')
+                OR (a.action IN ('material-access','material-settings','admin-withdraw')
                     AND split_part(a.target,' ',1)=v.id::text)
             UNION ALL
             SELECT 'table:' || d.id, d.uploaded_at, 'table-upload', d.catalog_id
@@ -485,20 +488,44 @@ def material_changes(
           AND (%(start)s::date IS NULL OR e.happened_at >= (%(start)s::date::timestamp AT TIME ZONE 'Asia/Shanghai'))
           AND (%(end)s::date IS NULL OR e.happened_at < ((%(end)s::date+1)::timestamp AT TIME ZONE 'Asia/Shanghai'))
           AND (%(q)s='' OR strpos(lower(concat_ws(' ',v.title,v.document,v.version,v.body,
-                 v.search_summary,array_to_string(v.keywords,' '))),lower(%(q)s))>0)
+                 v.search_summary,array_to_string(v.keywords || v.admin_tags,' '))),lower(%(q)s))>0)
         ORDER BY e.happened_at DESC, e.event_id DESC LIMIT 21 OFFSET %(offset)s
     """, {"q": q.strip(), "category": category, "start": start, "end": end, "offset": offset}).fetchall()
     categories = [row[0] for row in db.execute("SELECT DISTINCT category FROM campus_versions ORDER BY 1")]
     return {"items": rows[:20], "categories": categories, "has_more": len(rows) > 20}
 
 
+MATERIAL_ORDER = {
+    "title": "v.title", "uploader": "a.login", "scope": "v.department",
+    "state": "v.state", "effective_on": "v.effective_on",
+}
+
+
+@router.get("/admin/material-filters")
+def material_filters(ctx=admin_context):
+    db = ctx[0]
+    return {
+        "categories": [r[0] for r in db.execute("SELECT DISTINCT category FROM campus_versions ORDER BY 1")],
+        "tags": [r[0] for r in db.execute("SELECT DISTINCT unnest(admin_tags) AS tag FROM campus_versions ORDER BY 1")],
+    }
+
+
 @router.get("/admin/materials")
-def inventory(q: str = "", offset: int = 0, ctx=admin_context):
-    return (
-        ctx[0]
-        .cursor(row_factory=dict_row)
-        .execute(
-            """SELECT v.id,v.document,v.version,v.title,v.category,
+def inventory(
+    q: str = Query("", max_length=120), offset: int = Query(0, ge=0),
+    category: str = Query("", max_length=40), tag: str = Query("", max_length=40),
+    state: Literal["", "pending", "published", "superseded", "withdrawn"] = "",
+    scope: Literal["", "campus", "department", "position"] = "",
+    validity: Literal["", "current", "future", "expired"] = "",
+    sort: Literal["title", "uploader", "scope", "state", "effective_on"] | None = None,
+    direction: Literal["asc","desc"] = "desc",
+    ctx=admin_context,
+):
+    order = MATERIAL_ORDER[sort] if sort else "v.id"
+    order_dir = "ASC" if direction == "asc" else "DESC"
+    day = today()
+    return ctx[0].cursor(row_factory=dict_row).execute(
+        f"""SELECT v.id,v.document,v.version,v.title,v.category,v.admin_tags,
         v.state,v.department,v.position,v.audience_roles,v.effective_on,v.expires_on,
         a.login,a.role,s.department AS source_department,d.id AS table_id
         FROM campus_versions v JOIN campus_documents doc ON doc.key=v.document JOIN campus_sources s ON s.key=doc.source
@@ -507,12 +534,42 @@ def inventory(q: str = "", offset: int = 0, ctx=admin_context):
             (SELECT m.uploaded_by FROM material_originals m WHERE m.key=split_part(v.original_url,'/originals/',2)),
             (SELECT c.id FROM campus_audit log JOIN accounts c ON c.id::text=log.operator
              WHERE log.action='material-submit' AND log.target=v.document||':'||v.version ORDER BY log.id LIMIT 1))
-        WHERE concat_ws(' ',v.document,v.title,v.version,v.category,a.login) ILIKE %s
-        ORDER BY v.id DESC LIMIT 50 OFFSET %s""",
-            ("%" + q + "%", max(0, offset)),
-        )
-        .fetchall()
-    )
+        WHERE strpos(lower(concat_ws(' ',v.document,v.title,v.version,v.category,a.login,
+            array_to_string(v.keywords || v.admin_tags,' '))),lower(%(q)s))>0
+          AND (%(category)s='' OR v.category=%(category)s)
+          AND (%(tag)s='' OR %(tag)s=ANY(v.admin_tags))
+          AND (%(state)s='' OR v.state=%(state)s)
+          AND (%(scope)s='' OR %(scope)s=CASE WHEN v.position<>'' THEN 'position'
+                WHEN v.department<>'' THEN 'department' ELSE 'campus' END)
+          AND (%(validity)s='' OR %(validity)s=CASE WHEN v.effective_on>%(day)s THEN 'future'
+                WHEN v.expires_on<%(day)s THEN 'expired' ELSE 'current' END)
+        ORDER BY {order} {order_dir} NULLS LAST, v.id DESC LIMIT 50 OFFSET %(offset)s""",
+        dict(q=q.strip(), offset=offset, category=category, tag=tag, state=state,
+             scope=scope, validity=validity, day=day),
+    ).fetchall()
+
+
+@router.get("/admin/materials/{vid}")
+def material_detail(vid: int, ctx=admin_context):
+    db = ctx[0]
+    with db.cursor(row_factory=dict_row) as cur:
+        row = cur.execute("""
+            SELECT v.id,v.document,v.version,v.title,v.category,v.admin_tags,v.keywords,
+              v.state,v.department,v.position,v.audience_roles,v.effective_on,v.expires_on,
+              v.body,v.original_url,v.publisher,s.name AS source_name,
+              v.state='published' AND s.active AND v.wall_observation_id IS NULL
+              AND NOT EXISTS (SELECT 1 FROM campus_data_versions WHERE catalog_id=v.id)
+              AND NOT EXISTS (SELECT 1 FROM campus_wall_observations WHERE catalog_id=v.id) AS editable
+            FROM campus_versions v JOIN campus_documents d ON d.key=v.document
+            JOIN campus_sources s ON s.key=d.source WHERE v.id=%s
+        """, (vid,)).fetchone()
+        if not row:
+            raise HTTPException(404, "未找到资料版本")
+        row["versions"] = cur.execute("""
+            SELECT id,title,version,state,effective_on,expires_on FROM campus_versions
+            WHERE document=%s ORDER BY id DESC
+        """, (row["document"],)).fetchall()
+    return row
 
 
 class Visibility(BaseModel):
@@ -558,6 +615,71 @@ def visibility(vid: int, item: Visibility, ctx=admin_context):
         (vid,),
     )
     audit(ctx, "material-access", f"{vid} {item.model_dump_json()}")
+    return {"saved": True}
+
+
+class MaterialSettings(Visibility):
+    effective_on: date
+    expires_on: date | None = None
+    admin_tags: list[str] = Field(default_factory=list, max_length=20)
+
+
+@router.put("/admin/materials/{vid}/settings")
+def edit_material_settings(vid: int, item: MaterialSettings, ctx=admin_context):
+    db = ctx[0]
+    item.department = item.department.strip()
+    item.position = item.position.strip()
+    tags = list(dict.fromkeys(tag.strip() for tag in item.admin_tags if tag.strip()))
+    if any(len(tag)>40 for tag in tags):
+        raise HTTPException(422, "每个标签最多 40 个字")
+    if len(set(item.roles)) != len(item.roles):
+        raise HTTPException(422, "身份不能重复")
+    if item.expires_on and item.expires_on < item.effective_on:
+        raise HTTPException(422, "失效日期不能早于生效日期")
+    if item.position and ("student" in item.roles or not item.department):
+        raise HTTPException(422, "岗位资料请指定学院并仅授权教师")
+    doc = db.execute("""
+        SELECT d.key FROM campus_documents d JOIN campus_versions v ON v.document=d.key
+        WHERE v.id=%s FOR UPDATE OF d
+    """, (vid,)).fetchone()
+    if not doc:
+        raise HTTPException(404, "未找到资料版本")
+    with db.cursor(row_factory=dict_row) as cur:
+        old = cur.execute("""
+            SELECT v.department,v.position,v.audience_roles,v.effective_on,v.expires_on,v.admin_tags,v.category,
+                   s.department AS source_department
+            FROM campus_versions v JOIN campus_documents d ON d.key=v.document
+            JOIN campus_sources s ON s.key=d.source
+            WHERE v.id=%s AND v.state='published' AND s.active AND v.wall_observation_id IS NULL
+              AND NOT EXISTS (SELECT 1 FROM campus_data_versions WHERE catalog_id=v.id)
+              AND NOT EXISTS (SELECT 1 FROM campus_wall_observations WHERE catalog_id=v.id)
+            FOR UPDATE OF v FOR SHARE OF s
+        """, (vid,)).fetchone()
+    if not old:
+        raise HTTPException(409, "只可编辑普通已发布资料；历史版本和专用数据保留原规则")
+    if old["source_department"] and old["source_department"] != item.department:
+        raise HTTPException(422, "可见学院必须与已登记来源一致")
+    if old["category"] in ("工作资料","学生信息","校园热点") and item.roles != ["teacher"]:
+        raise HTTPException(422, "该类别只能授权教师")
+    after = dict(department=item.department, position=item.position, audience_roles=item.roles,
+                 effective_on=item.effective_on, expires_on=item.expires_on, admin_tags=tags)
+    if all(old[k] == value for k, value in after.items()):
+        return {"saved": True}
+    label = "在校师生" if len(item.roles) == 2 else "教师" if item.roles == ["teacher"] else "学生"
+    db.execute("""
+        UPDATE campus_versions SET department=%(department)s, position=%(position)s,
+          audience_roles=%(audience_roles)s, audience=%(label)s,
+          effective_on=%(effective_on)s, expires_on=%(expires_on)s, admin_tags=%(admin_tags)s
+        WHERE id=%(id)s
+    """, {**after, "id": vid, "label": label})
+    # Management tags are for the admin list, not prompt text or search expansion.
+    if any(old[k] != after[k] for k in after if k != "admin_tags"):
+        db.execute("""
+            UPDATE campus_dify_index SET ready=false,validity_tagged=false,next_attempt=now()
+            WHERE version_id=%s
+        """, (vid,))
+    audit(ctx, "material-settings", f"{vid} " + json.dumps(
+        {"before": {k:old[k] for k in after}, "after": after}, ensure_ascii=False, default=str))
     return {"saved": True}
 
 
@@ -660,6 +782,93 @@ def models(ctx=admin_context):
         sum(prompt) AS prompt,sum(completion) AS completion,sum(cost) AS cost FROM ai_usage
         GROUP BY provider,model,currency ORDER BY provider,model""").fetchall(),
     }
+
+
+@router.get("/admin/ai/usage")
+def usage_report(
+    days: int = Query(7, ge=7, le=90), model: str = Query("", max_length=120), ctx=admin_context,
+):
+    db = ctx[0]
+    with db.cursor(row_factory=dict_row) as cur:
+        params = {"days": days, "model": model}
+        model_options = [r["model"] for r in cur.execute("SELECT DISTINCT model FROM ai_usage ORDER BY model")]
+        daily = cur.execute("""
+            WITH local_day AS (SELECT (now() AT TIME ZONE 'Asia/Shanghai')::date AS day),
+            dates AS (SELECT day - n AS day FROM local_day, generate_series(0, %(days)s-1) AS n),
+            groups AS (
+                SELECT (recorded_at AT TIME ZONE 'Asia/Shanghai')::date AS day,
+                       count(*) AS calls, coalesce(sum(prompt),0)+coalesce(sum(completion),0) AS tokens,
+                       count(*) FILTER (WHERE prompt IS NULL OR completion IS NULL) AS incomplete
+                FROM ai_usage,local_day
+                WHERE recorded_at>=((local_day.day-(%(days)s-1))::timestamp AT TIME ZONE 'Asia/Shanghai')
+                  AND (%(model)s='' OR model=%(model)s)
+                GROUP BY 1
+            )
+            SELECT d.day,coalesce(g.calls,0) AS calls,coalesce(g.tokens,0) AS tokens,
+                coalesce(g.incomplete,0) AS incomplete FROM dates d LEFT JOIN groups g USING(day) ORDER BY 1
+        """, params).fetchall()
+        providers = cur.execute("""
+            SELECT provider,model,currency,count(*) AS calls,sum(prompt) AS prompt,
+                   sum(completion) AS completion,sum(cost) AS cost
+            FROM ai_usage WHERE recorded_at>=(((now() AT TIME ZONE 'Asia/Shanghai')::date-(%(days)s-1))
+                    ::timestamp AT TIME ZONE 'Asia/Shanghai')
+              AND (%(model)s='' OR model=%(model)s)
+            GROUP BY provider,model,currency ORDER BY calls DESC, provider,model
+        """, params).fetchall()
+        return {"model_options": model_options, "daily": daily, "providers": providers}
+
+
+@router.post("/admin/ai/{provider}/inspect")
+def inspect_provider(provider: str, item: Model, kind: Literal["models", "test"], ctx=admin_context):
+    if provider not in PROVIDERS or item.provider != provider:
+        raise HTTPException(422, "请选择预设服务商")
+    db = ctx[0]
+    key = item.secret
+    if not key:
+        row = db.execute("SELECT secret FROM admin_ai WHERE provider=%s", (provider,)).fetchone()
+        if not row:
+            raise HTTPException(422, "请填写 API Key 或使用已保存的密钥")
+        key = cipher().decrypt(bytes(row[0])).decode()
+    started = monotonic()
+    url = PROVIDERS[provider][0]
+    headers = {"Authorization": "Bearer " + key}
+    result = {"provider": provider, "model": item.model, "kind": kind, "ok": False}
+    audit(ctx, "ai-inspect-" + kind, provider)
+    try:
+        if kind == "models":
+            response = httpx.get(url + "/models", headers=headers, timeout=10, follow_redirects=False)
+        else:
+            response = httpx.post(url + "/chat/completions", headers=headers, timeout=25, follow_redirects=False,
+                                  json={"model": item.model,
+                                        "messages": [{"role":"user", "content":"请仅回复 OK"}],
+                                        "max_tokens": 16})
+        response.raise_for_status()
+        data = response.json()
+        if kind == "models":
+            rows = data.get("data", [])
+            if not isinstance(rows, list):
+                raise ValueError("invalid model list")
+            result["models"] = sorted({r["id"] for r in rows if isinstance(r, dict)
+                                       and isinstance(r.get("id"),str) and 0 < len(r["id"]) <= 120})[:300]
+        else:
+            usage = data.get("usage")
+            record_usage(db, provider, item.model, usage if isinstance(usage,dict) else {},
+                         (item.input_rate, item.output_rate))
+            response_text = data["choices"][0]["message"].get("content")
+            if not isinstance(response_text,str) or not response_text.strip():
+                raise ValueError("empty completion")
+        result["ok"] = True
+        result["message"] = ("模型列表已读取" if result.get("models") else "服务商未返回模型，可手动填写") if kind == "models" else "已收到模型回复，配置未保存"
+    except httpx.HTTPStatusError as exc:
+        result["message"] = f"服务商返回 HTTP {exc.response.status_code}；请核对密钥、模型和账户状态"
+    except httpx.TimeoutException:
+        result["message"] = "服务商响应超时"
+    except httpx.HTTPError:
+        result["message"] = "未能连接服务商"
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+        result["message"] = "服务商返回的格式不符合预期"
+    result["duration_ms"] = round((monotonic() - started) * 1000)
+    return result
 
 
 @router.post("/admin/ai/{provider}/{action}")

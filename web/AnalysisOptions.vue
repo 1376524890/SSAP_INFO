@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import {computed, ref, watch} from 'vue'
 import {api, type AnalysisQuery} from './api'
+import FilePicker from './FilePicker.vue'
+import UploadConfirm from './UploadConfirm.vue'
 
-defineProps<{uploadOnly?: boolean}>()
+const props = defineProps<{uploadOnly?: boolean}>()
 const query = defineModel<AnalysisQuery | undefined>()
 const emit = defineEmits<{imported: []}>()
 const metric = ref('attendance_rate')
@@ -99,11 +101,18 @@ async function recognize() {
   finally { recognizing.value = false }
 }
 
-async function upload() {
-  if (!selected.value || (kind.value !== 'scholarships' && !month.value) || uploading.value || recognizing.value) return
-  uploading.value = true
-  uploadStatus.value = ''
-  error.value = ''
+const confirmTable = ref<InstanceType<typeof UploadConfirm>>()
+const tablePreview = ref<{filename:string; sheet:string; count:number; sample: Record<string,unknown>[]}>()
+const sampleCols = computed(() => [...new Set(tablePreview.value?.sample.flatMap(row => Object.keys(row)) || [])])
+const tableReviewRows = computed(() => [
+  {label:'文件', value:tablePreview.value?.filename || file.value?.name || attachment.value?.filename || ''},
+  {label:'工作表', value:tablePreview.value?.sheet || sheet.value || '首张工作表'},
+  {label:'类型 / 月份', value:kinds[kind.value] + ' · ' + (month.value || '未标注')},
+  {label:'有效记录', value:String(tablePreview.value?.count || 0) + ' 条'},
+  {label:'字段映射', value:fields.value.filter(f => mapping.value[f]?.trim())
+    .map(f => fieldLabels[f] + ' ← ' + mapping.value[f]).join('；')},
+])
+function uploadForm() {
   const form = new FormData()
   if (attachment.value) form.set('attachment_id', attachment.value.id)
   else if (file.value) form.set('file', file.value)
@@ -114,9 +123,22 @@ async function upload() {
     .map(field => [field, (mapping.value[field] || '').trim()])
     .filter(([, value]) => value))))
   if (proposalId.value) form.set('proposal_id', proposalId.value)
+  return form
+}
+async function upload(preview = false) {
+  if (!selected.value || (kind.value !== 'scholarships' && !month.value) || uploading.value || recognizing.value) return
+  uploading.value = true
+  uploadStatus.value = ''
+  error.value = ''
   try {
+    if (preview) {
+      tablePreview.value = await api<NonNullable<typeof tablePreview.value>>('/api/staff/data/versions?preview=true',
+        {method:'POST',body:uploadForm()})
+      confirmTable.value?.show()
+      return
+    }
     const receipt = await api<{version: number; rows: number; duplicate: boolean}>('/api/staff/data/versions',
-      {method: 'POST', body: form})
+      {method: 'POST', body: uploadForm()})
     uploadStatus.value = (receipt.duplicate ? '已存在' : '已登记') + '版本 ' + receipt.version + '，有效记录 ' + receipt.rows + ' 条'
     if (attachment.value) emit("imported")
   } catch (failure) { error.value = (failure as Error).message }
@@ -174,7 +196,7 @@ defineExpose({valid: computed(() => !enabled.value || valid.value), useAttachmen
       <p v-if="attachment">已选对话表格 {{ attachment.filename }}</p>
       <p>按类型和月份提交完整表格。新版本用于之后的计算，已经保存的结果保留原版本。</p>
       <fieldset :disabled="recognizing || uploading" class="analysis-fields">
-        <label>XLSX/CSV <input type="file" accept=".xlsx,.csv" @change="choose"></label>
+        <label>XLSX/CSV <FilePicker label="选择数据表格" accept=".xlsx,.csv" :name="file?.name" @change="choose" /></label>
         <label>工作表名 <input v-model="sheet" placeholder="有多个工作表时填写" maxlength="100"></label>
         <button type="button" class="button secondary" :disabled="!file" @click="recognize">
           {{ recognizing ? '正在识别' : '让信息 Agent 识别字段' }}
@@ -189,9 +211,18 @@ defineExpose({valid: computed(() => !enabled.value || valid.value), useAttachmen
       </fieldset>
       <p v-if="recognition" role="status">{{ recognition }}</p>
       <button type="button" class="button secondary"
-        :disabled="!selected || (kind !== 'scholarships' && !month) || uploading || recognizing" @click="upload">
-        {{ uploading ? '正在校验并导入' : '确认映射并导入' }}
+        :disabled="!selected || (kind !== 'scholarships' && !month) || uploading || recognizing" @click="upload(!!props.uploadOnly)">
+        {{ uploading ? '正在校验…' : uploadOnly ? '检查并预览' : '确认映射并导入' }}
       </button>
+      <UploadConfirm v-if="uploadOnly" ref="confirmTable" title="确认导入数据表格"
+        submit-label="确认导入" :rows="tableReviewRows" @confirm="upload()">
+        <div v-if="tablePreview?.sample?.length" class="table-confirm-sample">
+          <p>前 {{ tablePreview.sample.length }} 条有效记录预览（只显示已映射字段）</p>
+          <div class="scroll"><table><thead><tr><th v-for="key in sampleCols" :key="key">{{ fieldLabels[key] || key }}</th></tr></thead>
+            <tbody><tr v-for="(row,i) in tablePreview.sample" :key="i"><td v-for="key in sampleCols" :key="key">{{ row[key] ?? '—' }}</td></tr></tbody>
+          </table></div>
+        </div>
+      </UploadConfirm>
       <p v-if="uploadStatus" role="status">{{ uploadStatus }}</p><p v-if="error" role="alert">{{ error }}</p>
     </details>
   </details>
