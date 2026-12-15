@@ -94,6 +94,8 @@ applications:
   topic-analysis: {name: 智慧学工-专题研判工具, file: topic-analysis.app.yaml, mode: workflow, agent: insights, service_api: false}
   student-qa: {name: 智慧学工-学生统一问答, file: student-qa.app.yaml, mode: advanced-chat, agent: student, service_api: true, chat_role: student}
   staff-assistant: {name: 智慧学工-教师工作助手, file: staff-assistant.app.yaml, mode: advanced-chat, agent: staff, service_api: true, chat_role: teacher}
+  batch-review: {name: 智慧学工-混合资料归纳, file: batch-review.app.yaml, mode: workflow, agent: info, service_api: true}
+  conversation-title: {name: 智慧学工-对话命名, file: conversation-title.app.yaml, mode: workflow, service_api: true}
   wall-information: {name: 智慧学工-校园墙信息整理, file: wall-information.app.yaml, mode: workflow, service_api: true}
   wall-analysis: {name: 智慧学工-校园墙态势研判, file: wall-analysis.app.yaml, mode: workflow, agent: insights, service_api: true}
   table-schema: {name: 智慧学工-表格字段识别, file: table-schema.app.yaml, mode: workflow, agent: info, service_api: true}

@@ -74,7 +74,11 @@ def ticket_payload(intake, decision, result, run_id, *, failure=""):
         expires = None
         incomplete = True
     if category not in CATEGORIES.values() or category == "活动" and not (activity and location):
-        category = "工作资料"
+        # The Agent could not place the page. Default by who it is for, not to the teacher-only shelf:
+        # a student's notice filed as 工作资料 is invisible to students, and the queue would show the
+        # label as if it were a judgement. The flag tells the reviewer the category is a placeholder.
+        category = "学工数据" if audience in ("student", "all") and not intake.get("position") else "工作资料"
+        flags.append(f"类别未能识别，暂按适用对象归入{category}，请核对类别")
     if category in ("工作资料", "学生信息") or intake.get("position") or audience not in ("student", "teacher", "all"):
         audience = "teacher"
     confidence = result.get("relation_confidence")

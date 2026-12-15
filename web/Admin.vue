@@ -8,7 +8,6 @@ const AdminAi = defineAsyncComponent(() => import('./AdminAi.vue'))
 const TaskQueue = defineAsyncComponent(() => import('./TaskQueue.vue'))
 const MaterialSubmit = defineAsyncComponent(() => import('./MaterialSubmit.vue'))
 const MaterialReview = defineAsyncComponent(() => import('./MaterialReview.vue'))
-const AnalysisOptions = defineAsyncComponent(() => import('./AnalysisOptions.vue'))
 const AdminCharts = defineAsyncComponent(() => import('./AdminCharts.vue'))
 const props = defineProps<{ profile: Profile }>()
 const personal = ref<{ name: string; info?: { email?: string; phone?: string } }>()
@@ -510,7 +509,6 @@ onMounted(() => {
             {{ profile.department }}
           </p>
           <MaterialSubmit />
-          <section class="sheet upload-table"><AnalysisOptions upload-only /></section>
         </template>
         <MaterialReview v-if="view === 'review'" />
         <TaskQueue v-if="view === 'tasks'" />

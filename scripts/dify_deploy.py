@@ -796,7 +796,7 @@ class Deployment:
         self.api_key("ingest-workflow", f"/apps/{ingest_app}/api-keys", {}, revision=ingest_app)
         schema_app = self.application("table-schema", binding=self.agents["info"])
         self.api_key("table-schema", f"/apps/{schema_app}/api-keys", {}, revision=schema_app)
-        for application, agent in (("wall-information", None), ("wall-analysis", "insights")):
+        for application, agent in (("batch-review", "info"), ("conversation-title", None), ("wall-information", None), ("wall-analysis", "insights")):
             app_id = self.application(application, binding=self.agents[agent] if agent else None)
             self.api_key(application, f"/apps/{app_id}/api-keys", {}, revision=app_id)
         self.application("student-qa", binding=self.agents["student"], env=env)
@@ -831,6 +831,8 @@ class Deployment:
             # The workspace's own workflow key, so 工作资料库 can hand an uploaded document to the
             # information Agent without anyone opening the Studio or running a local command.
             "DIFY_INGEST_WORKFLOW_KEY": self.keys["ingest-workflow"]["token"],
+            "DIFY_BATCH_REVIEW_KEY": self.keys["batch-review"]["token"],
+            "DIFY_CONVERSATION_TITLE_KEY": self.keys["conversation-title"]["token"],
             "DIFY_WALL_INFO_KEY": self.keys["wall-information"]["token"],
             "DIFY_WALL_ANALYSIS_KEY": self.keys["wall-analysis"]["token"],
             "DIFY_TABLE_SCHEMA_KEY": self.keys["table-schema"]["token"],

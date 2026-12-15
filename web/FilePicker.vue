@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import Icon from './Icon.vue'
-defineProps<{ name?: string; accept?: string; label: string; disabled?: boolean }>()
+defineProps<{ multiple?: boolean; name?: string; accept?: string; label: string; disabled?: boolean }>()
 defineEmits<{ change: [event: Event] }>()
 </script>
 <template>
   <span class="ssap-file-picker">
-    <input type="file" :aria-label="label" :accept="accept" :disabled="disabled" @change="$emit('change',$event)" />
-    <span class="file-picker-action"><Icon name="upload" />{{ name ? '更换文件' : '选择文件' }}</span>
+    <input type="file" :multiple="multiple" :aria-label="label" :accept="accept" :disabled="disabled" @change="$emit('change',$event)" />
+    <span class="file-picker-action"><Icon name="upload" />{{ multiple ? '添加文件' : name ? '更换文件' : '选择文件' }}</span>
     <span class="file-picker-name" :title="name">{{ name || '未选择文件' }}</span>
   </span>
 </template>

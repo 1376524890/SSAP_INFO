@@ -1,12 +1,40 @@
 <script setup lang="ts">
-import {nextTick, onMounted, ref} from 'vue'
+import {nextTick, onBeforeUnmount, onMounted, ref} from 'vue'
 import {api, dateTime, type Answer} from './api'
 
 const props = defineProps<{ busy: boolean; panelId: string }>()
 type Turn = {question: string; answer: Answer}
 const emit = defineEmits<{reset: []; restore: [turns: Turn[]]; failure: [message: string]}>()
 const desktopOpen = ref(true)
-const conversations = ref<{id: string; updated_at: string}[]>([])
+type Conversation = {id: string; updated_at: string; title: string | null; needs_title: boolean}
+const conversations = ref<Conversation[]>([])
+const titleError = ref('')
+let naming = false
+let disposed = false
+let revision = 0
+onBeforeUnmount(() => { disposed = true })
+
+async function nameHistory() {
+  if (naming || disposed) return
+  naming = true
+  titleError.value = ''
+  try {
+    while (!disposed) {
+      const item = conversations.value.find(row => row.needs_title && row.id === conversation.value)
+        ?? conversations.value.find(row => row.needs_title)
+      if (!item) break
+      item.needs_title = false
+      const result = await api<{title: string | null}>('/api/conversations/' + item.id + '/title', {method: 'POST'})
+      const current = conversations.value.find(row => row.id === item.id)
+      if (current && current.updated_at === item.updated_at) {
+        current.title = result.title
+        current.needs_title = false
+      }
+    }
+  } catch (failure) {
+    titleError.value = (failure as Error).message
+  } finally { naming = false }
+}
 const conversation = defineModel<string>({required: true})
 const historyBusy = ref(false)
 const listBusy = ref(false)
@@ -41,12 +69,17 @@ function historyKeys(event: KeyboardEvent) {
 }
 
 async function refreshHistory() {
-  if (listBusy.value) return
+  const request = ++revision
   listBusy.value = true
   listError.value = ''
-  try { conversations.value = await api<typeof conversations.value>('/api/conversations') }
-  catch (failure) { listError.value = (failure as Error).message }
-  finally { listBusy.value = false }
+  try {
+    const rows = await api<Conversation[]>('/api/conversations')
+    if (request !== revision || disposed) return
+    conversations.value = rows
+    void nameHistory()
+  }
+  catch (failure) { if (request === revision) listError.value = (failure as Error).message }
+  finally { if (request === revision) listBusy.value = false }
 }
 onMounted(() => {
   void refreshHistory()
@@ -107,13 +140,14 @@ defineExpose({refreshHistory, historyBusy})
       <p v-else-if="listError" role="alert">{{ listError }} <button type="button" class="link-button" @click="refreshHistory">重试</button></p>
       <p v-else-if="!conversations.length">还没有历史对话。</p>
       <ul v-else aria-label="最近对话">
-        <li v-for="(item, index) in conversations" :key="item.id">
+        <li v-for="item in conversations" :key="item.id">
           <button type="button" :data-conversation-id="item.id" :aria-current="conversation === item.id ? 'true' : undefined"
             :disabled="busy || historyBusy" @click="openConversation(item.id)">
-            <strong>对话 {{ index + 1 }}</strong><span>{{ dateTime(item.updated_at) }}</span>
+            <strong :title="item.title || undefined">{{ item.title || '未命名对话' }}</strong><span>{{ dateTime(item.updated_at) }}</span>
           </button>
         </li>
       </ul>
+      <p v-if="titleError" role="status">{{ titleError }} <button class="link-button" type="button" @click="refreshHistory">重新加载</button></p>
       <button v-if="conversation" type="button" class="link-button remove-conversation" :disabled="busy || historyBusy" @click="deleteConversation">删除当前对话</button>
     </aside>
 
@@ -143,6 +177,7 @@ defineExpose({refreshHistory, historyBusy})
 .history-panel p { margin: 0; padding: 4px 5px; }
 .history-panel ul { flex: 0 1 auto; min-height: 0; max-height: min(72dvh, 810px); margin: 0; padding: 0 2px 0 0; list-style: none; overflow: auto; scrollbar-width: thin; overscroll-behavior: contain; }
 .history-panel li button { width: 100%; padding: 6px 8px; display: grid; gap: 1px; text-align: left; border: 0; border-radius: 12px; color: var(--navy); background: transparent; font-size: .82rem; }
+.history-panel li strong { min-width: 0; overflow-wrap: anywhere; line-height: 1.45; }
 .history-panel li button:hover, .history-panel li button[aria-current] { background: var(--tint); }
 .remove-conversation { font-size: .8rem; align-self: flex-start; color: #854f4e; }
 .mobile-history, .close-history, .history-scrim, .desktop-history { display: none; }
