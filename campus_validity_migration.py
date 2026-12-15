@@ -1,4 +1,5 @@
 """Prepare and verify published Dify indexes while the existing workflow still serves requests."""
+import os
 import sys
 from time import monotonic, sleep
 
@@ -143,6 +144,15 @@ def main():
             initialize_identity(db)
             initialize(db)
             migrate_requests(db, knowledge)
+        # Verifying every published version costs three real retrievals each, half an hour on a
+        # workspace of a few hundred versions. The operator asked for a plain start; set
+        # SSAP_VALIDITY_CHECK=1 to run the full check (after replacing a library, say).
+        if os.getenv("SSAP_VALIDITY_CHECK", "") != "1":
+            print(f"存量索引检查已跳过（SSAP_VALIDITY_CHECK=1 可开启）；当前有效版本 "
+                  f"{len(current_versions(db, knowledge, today()))} 个，索引循环会逐个核对可检索性", flush=True)
+            print(READY, flush=True)
+            sys.stdin.read()
+            return
         try:
             versions = len(current_versions(db, knowledge, today()))
             deadline = monotonic() + CHECK_SECONDS + SECONDS_PER_VERSION * versions

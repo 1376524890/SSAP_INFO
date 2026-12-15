@@ -80,5 +80,8 @@ services:
     environment:
       <<: *index-environment
       DEMO_ACCOUNTS_ENABLED: "false"
+      # The start skips the per-version retrieval check (about half an hour on a few hundred
+      # versions); set SSAP_VALIDITY_CHECK=1 in .env to run it, e.g. after replacing a library.
+      SSAP_VALIDITY_CHECK: ${SSAP_VALIDITY_CHECK:-}
 volumes:
   feedback:
