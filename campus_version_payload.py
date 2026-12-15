@@ -26,9 +26,21 @@ def parse_date(value):
 # published, so it takes this date rather than the day the crawler happened to read it.
 LONG_EFFECTIVE = "0001-01-01"
 
+# The school's own operations: what it buys, builds and hires, and how it reports on itself. None
+# of it bears on a student's development, so it is work information for teachers whatever the
+# information Agent called it. The Agent had no shelf for it and said so (2026-12-15, the main
+# site's pages: 「采购结果公示不属于学工数据/通用知识/学生信息口径…请教师核对是否应另设类别」),
+# and filed most of it as 学工数据, which students search.
+OPERATIONS = re.compile(
+    r"采购|招标|中标|成交公告|成交结果|比选|磋商|询价|废标|流标|单一来源|单一性|自采|项目结果公示"
+    r"|遴选结果|遴选公告|人才招聘拟录用|拟录用人选|编制外用工|事业编制外|人才引进计划"
+    r"|信息公开工作.{0,6}报告|职工子女")
+WORK_INFORMATION = "采购、招标、人事等学校行政运转信息，与学生发展无关，归入工作资料"
+
 
 def ticket_payload(intake, decision, result, run_id, *, failure=""):
-    """Keep verified fields on an incomplete run. Approval requires teacher confirmation."""
+    """Keep verified fields on an incomplete run. Approval requires teacher confirmation, or — for
+    a collected page the information Agent judged worth filing — the platform's own."""
     metadata = decision["metadata"]
     title = str(result.get("title") or metadata["title"] or intake["document"]).strip()[:180]
     category = metadata["category"] or result.get("category")
@@ -56,6 +68,14 @@ def ticket_payload(intake, decision, result, run_id, *, failure=""):
     # or could not be placed (related). Every page is filed; the ticket says which, and the queue
     # shows the suggestion.
     relevance = result.get("relevance") if result.get("relevance") in ("core", "related", "off_topic") else ""
+    work_information = bool(OPERATIONS.search(title))
+    if work_information:
+        category, audience = "工作资料", "teacher"
+        # Worth filing for teachers. Only the Agent's own answer may be corrected: when its run
+        # was interrupted the page stays unjudged, for a person to decide.
+        if not failure:
+            relevance = "core"
+        flags.append(WORK_INFORMATION)
     incomplete = bool(failure or inadequate_enrichment or not result.get("extraction_ok") or audience not in ("student", "teacher", "all")
                       or category not in CATEGORIES.values() or category == "活动" and not (activity and location))
     if category == "活动" and not (activity and location):

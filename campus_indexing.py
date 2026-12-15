@@ -115,6 +115,24 @@ def version_retrievable(knowledge, job, document_id, *, day, scope=None, legacy=
     return any(matched_segments(records, {str(document_id): (job["version_id"], marker)}))
 
 
+def retire(db, knowledge, version_id):
+    """Take a version out of its libraries: remove its documents, then forget its index rows.
+
+    ``synchronize`` does the same over a few rounds once a version is no longer wanted. A rollback
+    to a knowledge checkpoint removes the version row itself, so it calls this while it holds the
+    index lock and the indexing loop is not running.
+    """
+    for marker, dataset, document_id in db.execute(
+            "SELECT marker, dataset_id, document_id FROM campus_dify_index WHERE version_id=%s",
+            (version_id,)).fetchall():
+        matches = set(knowledge.find_documents(f"ssap-{marker}", dataset=dataset))
+        if document_id:
+            matches.add(document_id)
+        for match in matches:
+            knowledge.remove_document(match, dataset=dataset)
+    db.execute("DELETE FROM campus_dify_index WHERE version_id=%s", (version_id,))
+
+
 def synchronize(db, knowledge, job):
     marker = job["marker"]
     name = f"ssap-{marker}"

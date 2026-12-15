@@ -2,8 +2,10 @@
 
 The platform stays authoritative for who may submit, what the original text is and which version this
 is; the information Agent decides what the material is — its source, category, department and scope —
-and the teacher can correct any of that in the review ticket. Nothing here publishes material: the
-workflow opens a review ticket and a teacher decides it, so a teacher never needs the Studio.
+and the teacher can correct any of that in the review ticket. The workflow opens a review ticket and
+a teacher decides it, so a teacher never needs the Studio. The one exception is a page the directory
+collector read: when the Agent judges it worth filing, the platform approves the ticket itself
+(campus_material_review.approve_automatically) and the teacher never sees it in the queue.
 """
 import asyncio
 import json
@@ -21,6 +23,7 @@ from fastapi import HTTPException
 import httpx
 
 import campus_crawler
+import campus_dify
 import campus_material_review as review
 from campus_version_governance import comparison, ticket_decision
 from campus_version_payload import ticket_payload
@@ -418,8 +421,12 @@ def read_url(url):
 
 
 def submit(db, account_id, *, source_id, version, document, origin, upload=None, text=None, url=None,
-           version_explicit=False):
-    """Store the submitted original, then open a review ticket through the real workflow."""
+           version_explicit=False, collected=False):
+    """Store the submitted original, then open a review ticket through the real workflow.
+
+    ``collected`` marks a page the directory collector read from a public site. Only such a page is
+    approved without a reviewer; what a teacher hands in still gets one.
+    """
     if not configured():
         raise review.intake_error(503, "service_unreachable", "未配置资料整理服务", "请联系管理员")
     if upload is not None:
@@ -515,7 +522,16 @@ def submit(db, account_id, *, source_id, version, document, origin, upload=None,
                                   "ticket_id": ticket_id})
     db.execute("INSERT INTO campus_audit(action, target, operator) VALUES ('material-submit', %s, %s)",
                (f"{document}:{version}", str(account_id)))
+    # A failure in the approval must not lose the ticket or stop the collection: the savepoint
+    # undoes its half, and the ticket waits in the queue like one nobody suggested approving.
+    try:
+        with db.transaction():
+            approved = review.approve_automatically(
+                db, ticket_id, account_id, campus_dify.configuration(), collected=collected) is True
+    except Exception:  # noqa: BLE001 - logged with its trace; the ticket stays pending
+        logger.exception("工单 %s 自动通过时出错，保留待审核", ticket_id)
+        approved = False
     return {"ticket_id": ticket_id, "created": created, "run_id": run_id, "document": document,
-            "version": version, "original_key": key, "characters": len(body),
-            "code": "accepted" if ticket[0] else "extraction_incomplete",
-            "suggestion": "" if ticket[0] else "请打开工单核对并手动补充资料。"}
+            "version": version, "original_key": key, "characters": len(body), "approved": approved,
+            "code": "auto_approved" if approved else "accepted" if ticket[0] else "extraction_incomplete",
+            "suggestion": "" if approved or ticket[0] else "请打开工单核对并手动补充资料。"}

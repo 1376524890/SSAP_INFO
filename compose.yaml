@@ -63,6 +63,9 @@ services:
       DIFY_INGEST_WORKFLOW_KEY: ${DIFY_INGEST_WORKFLOW_KEY:-}
       SSAP_MATERIAL_DUPLICATE_SIMILARITY: ${SSAP_MATERIAL_DUPLICATE_SIMILARITY:-0.98}
       SSAP_MATERIAL_RELATED_SIMILARITY: ${SSAP_MATERIAL_RELATED_SIMILARITY:-0.70}
+      # core (the default): a page the directory collector read is approved without a reviewer when
+      # the information Agent judges it worth filing; off leaves every ticket to the review queue.
+      SSAP_REVIEW_AUTO_APPROVE: ${SSAP_REVIEW_AUTO_APPROVE:-core}
       SSAP_PLATFORM_URL: ${SSAP_PLATFORM_URL:-}
       SSAP_HOST_GATEWAY: ${SSAP_HOST_GATEWAY:-}
     ports:

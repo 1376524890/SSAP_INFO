@@ -10,7 +10,7 @@ interface Task {
 }
 interface Page {
   id:number; title:string; url:string; stage:string; issued?:string; ticket?:number; checked?:string
-  status?:string; state?:string; indexed?:boolean; index_error?:boolean; extraction_ok?:boolean
+  status?:string; state?:string; indexed?:boolean; index_error?:boolean; extraction_ok?:boolean; auto_approved?:boolean
   effective_on?:string; expires_on?:string
 }
 interface Queue {items:Task[]; pages:Page[]; history:{started:string;state:string;total:number}[]; today:string}
@@ -81,7 +81,7 @@ function publication(page:Page) {
   const state = page.expires_on && page.expires_on < day ? '已过期'
     : page.effective_on && page.effective_on > day ? '待生效'
     : page.state === 'pending' ? '待发布' : labels[page.state!]
-  return '审核通过 · '+state+' · '+(page.index_error?'索引异常':page.indexed?'索引就绪':'索引未就绪')
+  return (page.auto_approved ? '自动通过，未经人工审核' : '审核通过') + ' · '+state+' · '+(page.index_error?'索引异常':page.indexed?'索引就绪':'索引未就绪')
 }
 onMounted(() => {
   void refresh()

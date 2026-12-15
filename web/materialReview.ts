@@ -12,6 +12,8 @@ export interface ReviewRow {
   submitted_at: string
   status: ReviewStatus
   relevance: Relevance
+  // The platform approved it on the Agent's suggestion; nobody reviewed it.
+  auto_approved?: boolean
 }
 
 export type MaterialRelation = 'new_material' | 'new_version' | 'duplicate' | 'supersede_pending'

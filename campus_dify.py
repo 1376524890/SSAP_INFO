@@ -109,6 +109,10 @@ class Knowledge:
                 return matches
             page += 1
 
+    def size(self, *, dataset=None):
+        """How many documents a library holds."""
+        return self.request("GET", "/documents?page=1&limit=1", dataset=dataset)["total"]
+
     def add_document(self, name, title, body, *, dataset=None, search_summary="", keywords=()):
         """Create one indexed document.
 

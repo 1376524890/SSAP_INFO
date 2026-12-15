@@ -10,6 +10,7 @@ from psycopg.rows import dict_row
 from pydantic import BaseModel, Field
 
 import campus_crawler as crawler
+import campus_checkpoints
 import campus_intake
 import campus_store
 import campus_analysis
@@ -55,6 +56,9 @@ def create(db, account, item, origin):
     if not row:
         raise HTTPException(409, '此目录已登记，请在任务队列中查看或重新采集')
     db.execute('INSERT INTO web_pages(job,url,depth) VALUES (%s,%s,0)', (row[0], root))
+    # Pages this collection files are approved without a reviewer when the Agent suggests it, so
+    # record what the libraries held before it started (campus_checkpoints.restore).
+    campus_checkpoints.create(db, account, f'采集任务 {row[0]} 登记前的知识库', root)
     return {'id': row[0]}
 
 
@@ -119,7 +123,7 @@ def submit_page(db, job, page, url, title, text, issued):
     else:
         try:
             result = campus_intake.submit(db, job['account_id'], source_id=source, version=version,
-                version_explicit=True, document=document, origin=job['origin'], text=body)
+                version_explicit=True, document=document, origin=job['origin'], text=body, collected=True)
             ticket = result['ticket_id']
         except HTTPException as exc:
             if exc.status_code != 504 or not isinstance(exc.detail, dict) or not exc.detail.get('ticket_id'):
@@ -253,7 +257,7 @@ def queue(db, profile, selected=None):
             history = cur.execute('''SELECT started,state,jsonb_array_length(pages) AS total
                 FROM web_collection_history WHERE job=%s ORDER BY started DESC LIMIT 10''', (selected,)).fetchall()
             details = cur.execute("""SELECT p.id,p.url,p.title,p.issued,p.stage,p.checked,
-                    t.id AS ticket,t.status,t.extraction_ok,v.state,v.effective_on,v.expires_on,
+                    t.id AS ticket,t.status,t.extraction_ok,t.auto_approved,v.state,v.effective_on,v.expires_on,
                     (SELECT bool_or(i.ready) FROM campus_dify_index i WHERE i.version_id=v.id) AS indexed,
                     (SELECT bool_or(i.last_error IS NOT NULL AND NOT i.ready)
                      FROM campus_dify_index i WHERE i.version_id=v.id) AS index_error

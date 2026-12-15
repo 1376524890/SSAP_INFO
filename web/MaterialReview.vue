@@ -223,6 +223,7 @@ onBeforeUnmount(() => { queueRequest?.abort(); detailRequest?.abort(); writeRequ
           <option value="approved">已同意</option><option value="needs_edit">已退回</option><option value="rejected">已拒绝</option>
         </select>
       </label>
+      <p v-if="filter === 'pending'" class="review-hint">目录采集的网页经信息整理判定为值得收录的会自动通过，不进入待审核；这里留下的是需要人来判断的工单。</p>
       <p v-if="queueError" class="review-message" role="alert">{{ queueError }}</p>
       <p v-else-if="loading && !rows.length" class="review-message" role="status">正在载入工单…</p>
       <p v-else-if="!rows.length" class="review-message" role="status">当前筛选下没有工单。</p>
@@ -232,7 +233,7 @@ onBeforeUnmount(() => { queueRequest?.abort(); detailRequest?.abort(); writeRequ
             <strong>{{ row.title }}</strong>
             <span v-if="row.status === 'pending' && row.relevance" class="review-relevance" :class="row.relevance">{{ relevanceNames[row.relevance] }}</span>
             <span>{{ row.category }} · {{ row.source_name }}</span>
-            <span>{{ formatDate(row.submitted_at) }} · {{ label[row.status] }}</span>
+            <span>{{ formatDate(row.submitted_at) }} · {{ label[row.status] }}{{ row.auto_approved ? '（自动通过，未经人工审核）' : '' }}</span>
           </button>
         </li>
       </ul>
@@ -373,6 +374,7 @@ onBeforeUnmount(() => { queueRequest?.abort(); detailRequest?.abort(); writeRequ
 .review-header .eyebrow { margin:0; font-size:.72rem; color:var(--muted); }
 .review-header .button,.review-grid > section > .button { min-height:34px; padding:4px 10px; flex:none; }
 .review-filter { display:grid; gap:4px; color:var(--muted); font-size:.8rem; }
+.review-hint { margin:8px 0 0; color:var(--muted); font-size:.76rem; line-height:1.5; }
 .review-filter select { width:100%; }
 .review-list { padding:0; list-style:none; display:grid; gap:5px; margin:10px 0; }
 .review-list button { width:100%; text-align:left; display:grid; gap:4px; padding:10px; color:var(--blue); background:var(--surface); border:1px solid transparent; border-radius:7px; overflow-wrap:anywhere; }

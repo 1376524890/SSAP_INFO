@@ -53,6 +53,9 @@ class DirectoryQueue(unittest.TestCase):
                 db.execute('INSERT INTO material_review_grants(account_id,department) VALUES (%s,%s)',
                            (account, department))
                 job = campus_tasks.create(db, account, item, origin)['id']
+                # The libraries as they were before this collection are kept as a point to return to.
+                self.assertEqual(db.execute('SELECT count(*) FROM knowledge_checkpoints WHERE note=%s',
+                                            (item.root,)).fetchone()[0], 1)
                 with self.assertRaises(HTTPException) as duplicate:
                     campus_tasks.create(db, account, item, origin)
                 self.assertEqual(duplicate.exception.status_code, 409)

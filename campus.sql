@@ -277,6 +277,9 @@ BEGIN
     END IF;
 END $$;
 ALTER TABLE material_review_tickets ADD COLUMN IF NOT EXISTS extraction_ok boolean NOT NULL DEFAULT true;
+-- Set when the platform approved the ticket itself on the information Agent's judgement that the
+-- page is worth filing, and nobody reviewed it. A knowledge checkpoint undoes such approvals.
+ALTER TABLE material_review_tickets ADD COLUMN IF NOT EXISTS auto_approved boolean NOT NULL DEFAULT false;
 ALTER TABLE campus_versions ADD COLUMN IF NOT EXISTS superseded_on date;
 ALTER TABLE campus_versions ADD COLUMN IF NOT EXISTS superseded_by bigint REFERENCES campus_versions(id);
 ALTER TABLE campus_dify_index ADD COLUMN IF NOT EXISTS validity_tagged boolean NOT NULL DEFAULT false;
@@ -312,6 +315,21 @@ CREATE TABLE IF NOT EXISTS material_originals (
 );
 
 ALTER TABLE material_originals ADD COLUMN IF NOT EXISTS submitted_url text;
+
+-- A recorded state of the libraries to return to. One is written before the platform approves
+-- tickets by itself in bulk, and whenever a directory collection is registered. versions lists
+-- every version the libraries held with its state, counts the same per source and category.
+-- Restoring it undoes the automatic approvals it did not contain and leaves every other change
+-- alone (campus_checkpoints.restore).
+CREATE TABLE IF NOT EXISTS knowledge_checkpoints (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    name text NOT NULL,
+    note text NOT NULL DEFAULT '',
+    created_by bigint REFERENCES accounts(id),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    versions jsonb NOT NULL,
+    counts jsonb NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS campus_wall_batches (
     department text NOT NULL,
