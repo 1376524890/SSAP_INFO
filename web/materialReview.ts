@@ -1,5 +1,8 @@
 export type ReviewStatus = 'pending' | 'approved' | 'needs_edit' | 'rejected'
 export type ReviewDecision = Exclude<ReviewStatus, 'pending'>
+// The information Agent's judgement of the page's place in the source: core is what the source
+// publishes for its readers, related describes the source itself, off_topic does not belong.
+export type Relevance = 'core' | 'related' | 'off_topic' | ''
 
 export interface ReviewRow {
   id: string
@@ -8,6 +11,7 @@ export interface ReviewRow {
   source_name: string
   submitted_at: string
   status: ReviewStatus
+  relevance: Relevance
 }
 
 export type MaterialRelation = 'new_material' | 'new_version' | 'duplicate' | 'supersede_pending'

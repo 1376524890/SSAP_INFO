@@ -148,8 +148,11 @@ def comparison(intake, lookup):
         start = re.search(r"自([^\n，。]{5,24}?)(?:起施行|起生效|起执行)", body)
         if start:
             metadata["effective_on"] = parse_date(start[1])
-        elif "自发布之日起" in body:
-            metadata["effective_on"] = parse_date(values(fields, "发文日期"))
+    # A notice or news item is in effect from the day it is published, so the publishing date
+    # is the effective one unless the text names another. The directory crawler writes the
+    # page's own date under 发文日期; the day the page was read is not a date of the material.
+    if not metadata["effective_on"]:
+        metadata["effective_on"] = parse_date(values(fields, "发文日期"))
     if not metadata["expires_on"]:
         until = re.search(r"有效期(?:截至|至)([^\n，。]{5,24})", body)
         if until:

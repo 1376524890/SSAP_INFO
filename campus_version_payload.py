@@ -20,6 +20,12 @@ def parse_date(value):
     return ""
 
 
+# The publishing date and the collection date are different facts. A page that carries no date
+# (department introductions, staff pages, evergreen notices) is in effect for as long as it is
+# published, so it takes this date rather than the day the crawler happened to read it.
+LONG_EFFECTIVE = "0001-01-01"
+
+
 def ticket_payload(intake, decision, result, run_id, *, failure=""):
     """Keep verified fields on an incomplete run. Approval requires teacher confirmation."""
     metadata = decision["metadata"]
@@ -44,14 +50,26 @@ def ticket_payload(intake, decision, result, run_id, *, failure=""):
     effective = metadata["effective_on"] or parse_date(intake.get("effective_on")) or parse_date(result.get("effective_on"))
     expires = metadata["expires_on"] or parse_date(intake.get("expires_on")) or parse_date(result.get("expires_on"))
     activity = intake.get("activity_at") or result.get("activity_at")
-    incomplete = bool(failure or inadequate_enrichment or not result.get("extraction_ok") or not effective or audience not in ("student", "teacher", "all")
+    # Only pages whose place is unclear go to a reviewer by hand. The Agent reads the page and
+    # says whether it is what the source publishes for its readers (core), describes the source
+    # itself (related) or does not belong (off_topic). A page that is not core is filed, but the
+    # ticket says so, and the queue shows it as a suggestion to decline.
+    relevance = result.get("relevance") if result.get("relevance") in ("core", "related", "off_topic") else ""
+    incomplete = bool(failure or inadequate_enrichment or not result.get("extraction_ok") or audience not in ("student", "teacher", "all")
                       or category not in CATEGORIES.values() or category == "活动" and not (activity and location))
     if category == "活动" and not (activity and location):
         flags.append("活动缺少开始时间或地点")
     if incomplete:
         flags.append(failure or "信息 Agent 整理不完整，请核对并补充资料字段")
+    if relevance == "off_topic":
+        flags.append("与来源面向师生的核心内容无关，建议不予收录")
+    elif relevance == "related":
+        flags.append("属于来源的介绍性内容，是否收录需教师判断")
+    elif not relevance and not incomplete:
+        flags.append("未能判断是否属于来源的核心内容，请教师核对")
     if not effective:
-        flags.append("生效日期待教师确认")
+        flags.append("正文未标明发布或生效日期，按长期有效收录")
+        effective = LONG_EFFECTIVE
     if expires and effective and expires < effective:
         flags.append("失效日期早于生效日期，请核对")
         expires = None
@@ -71,7 +89,7 @@ def ticket_payload(intake, decision, result, run_id, *, failure=""):
     data = {key: intake[key] for key in ("source_id", "document", "version", "source_url", "document_text",
                                          "position", "is_synthetic") if key in intake}
     data.update(run_id=run_id, title=title, category=category, audience=audience,
-                effective_on=effective or decision["today"], expires_on=expires or None,
+                effective_on=effective, expires_on=expires or None,
                 activity_at=activity if category == "活动" else None,
                 activity_end_at=intake.get("activity_end_at") if category == "活动" and activity else None,
                 location=location[:300] if location else None,
@@ -85,5 +103,5 @@ def ticket_payload(intake, decision, result, run_id, *, failure=""):
                 relation=relation, compared_with=None if relation == "new_material" else decision["compared_with"],
                 comparison_base_id=decision["compared_with"], effective_conflict=decision["effective_conflict"],
                 relation_confidence=confidence, relation_reason=str(result.get("relation_reason") or "")[:1000],
-                changes=decision["changes"])
+                relevance=relevance, changes=decision["changes"])
     return data

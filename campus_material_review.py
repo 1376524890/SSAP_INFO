@@ -72,6 +72,7 @@ class Submission(BaseModel):
     comparison_base_id: str | None = None
     effective_conflict: dict | None = None
     changes: list[dict[str, str]] | None = None
+    relevance: Literal["core", "related", "off_topic", ""] = ""
 
 
 class Decision(BaseModel):
@@ -283,10 +284,11 @@ def submit(db, item, scopes):
     ticket_id = db.execute("""
         INSERT INTO material_review_tickets
             (source_id, document, version, material, payload_hash, run_id, summary, quality_flags, version_note,
-             is_synthetic, version_evidence, extraction_ok)
-        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id
+             is_synthetic, version_evidence, extraction_ok, relevance)
+        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id
     """, (item.source_id, item.document, item.version, Jsonb(values), digest, item.run_id,
-          item.summary, flags, note, item.is_synthetic, Jsonb(evidence), item.extraction_ok)).fetchone()[0]
+          item.summary, flags, note, item.is_synthetic, Jsonb(evidence), item.extraction_ok,
+          item.relevance)).fetchone()[0]
     operations.audit(db, "material-review-submit", str(ticket_id), "information-workflow")
     return {"ticket_id": str(ticket_id), "created": True}
 
@@ -325,8 +327,13 @@ def grants(db, account_id):
 
 ROW_FIELDS = """
     t.id::text AS id, t.material->>'title' AS title, t.material->>'category' AS category,
-    s.name AS source_name, t.submitted_at, t.status
+    s.name AS source_name, t.submitted_at, t.status, t.relevance, t.extraction_ok
 """
+# Core pages first: the Agent judges them the source's own material for its readers, so they
+# are the ones the reviewer can approve with a glance. Pages of unclear place follow, then ones
+# the Agent calls unrelated. Every sort key runs downward, so one row comparison pages through.
+RANK = "CASE relevance WHEN 'core' THEN 2 WHEN 'related' THEN 0 ELSE 1 END"
+RANKED = RANK.replace("relevance", "t.relevance")
 VISIBLE = """
     EXISTS (SELECT 1 FROM material_review_grants g WHERE g.account_id=%(account)s
        AND (g.department='' OR (g.department=t.material->>'department'
@@ -345,9 +352,9 @@ def list_tickets(db, account_id, status, limit, cursor):
         rows = query.execute(f"""
             SELECT {ROW_FIELDS} FROM material_review_tickets t JOIN campus_sources s ON s.key=t.source_id
              WHERE {VISIBLE} AND (%(status)s='all' OR t.status=%(status)s)
-               AND (%(cursor)s::bigint IS NULL OR (t.submitted_at,t.id) <
-                    (SELECT submitted_at,id FROM material_review_tickets WHERE id=%(cursor)s))
-             ORDER BY t.submitted_at DESC,t.id DESC LIMIT %(size)s
+               AND (%(cursor)s::bigint IS NULL OR ({RANKED}, t.submitted_at, t.id) <
+                    (SELECT ({RANK}), submitted_at, id FROM material_review_tickets WHERE id=%(cursor)s))
+             ORDER BY {RANKED} DESC, t.submitted_at DESC, t.id DESC LIMIT %(size)s
         """, {"account": account_id, "status": status, "cursor": cursor, "size": limit + 1}).fetchall()
     return {"items": rows[:limit], "next_cursor": rows[limit - 1]["id"] if len(rows) > limit else None}
 
@@ -473,7 +480,9 @@ def decide(db, account_id, ticket_id, item, knowledge):
                 if corrected["relation"] == "duplicate":
                     raise HTTPException(409, "正文与目标资料已有版本重复")
                 correction["changes"] = corrected["changes"]
-        if not row["extraction_ok"] and not (item.confirm_incomplete and item.effective_on and item.category and item.audience):
+        # An incomplete extraction still needs the teacher to name the category and audience. The
+        # effective date no longer counts as missing: a page without one is filed as long-lived.
+        if not row["extraction_ok"] and not (item.confirm_incomplete and item.category and item.audience):
             raise HTTPException(422, "请核对并确认资料类别、适用对象和生效日期")
         values["document"] = document
         for key in ("effective_on", "category", "activity_at", "location", "title", "search_summary", "keywords"):

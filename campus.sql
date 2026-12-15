@@ -262,6 +262,17 @@ ALTER TABLE material_review_tickets ADD COLUMN IF NOT EXISTS version_evidence js
 ALTER TABLE material_review_tickets ADD COLUMN IF NOT EXISTS reviewer_relation jsonb;
 ALTER TABLE material_review_tickets ADD COLUMN IF NOT EXISTS runtime_metrics jsonb NOT NULL DEFAULT '{}'::jsonb;
 ALTER TABLE material_review_tickets ADD COLUMN IF NOT EXISTS publication_mode text NOT NULL DEFAULT 'immediate';
+-- Whether the page is what the source publishes for its readers (core), describes itself
+-- (related) or does not belong (off_topic); '' when the Agent was not asked or could not tell.
+ALTER TABLE material_review_tickets ADD COLUMN IF NOT EXISTS relevance text NOT NULL DEFAULT '';
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'material_review_tickets'::regclass
+                   AND conname = 'material_review_tickets_relevance_check') THEN
+        ALTER TABLE material_review_tickets ADD CONSTRAINT material_review_tickets_relevance_check
+            CHECK (relevance IN ('', 'core', 'related', 'off_topic'));
+    END IF;
+END $$;
 ALTER TABLE material_review_tickets ADD COLUMN IF NOT EXISTS extraction_ok boolean NOT NULL DEFAULT true;
 ALTER TABLE campus_versions ADD COLUMN IF NOT EXISTS superseded_on date;
 ALTER TABLE campus_versions ADD COLUMN IF NOT EXISTS superseded_by bigint REFERENCES campus_versions(id);
