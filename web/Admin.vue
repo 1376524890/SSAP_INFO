@@ -27,6 +27,7 @@ const view = Object.hasOwn(pages, requested) ? requested : 'dashboard'
 const roles: Record<string, string> = { student: '学生', teacher: '教师', admin: '行政管理' }
 const state: Record<string, string> = {
   pending: '待发布',
+  archived: '过期知识库',
   published: '已发布',
   withdrawn: '已撤回',
   superseded: '历史版本',
@@ -143,11 +144,12 @@ interface Material {
   table_id?: number
   effective_on: string
   expires_on: string | null
+  event_time?: string | null
   admin_tags: string[]
 }
 interface MaterialDetail extends Material {
   body: string; original_url: string; source_name: string; publisher: string; keywords: string[]
-  editable: boolean; versions: Pick<Material, 'id' | 'version' | 'state' | 'effective_on' | 'expires_on'>[]
+  editable: boolean; versions: Pick<Material, 'id' | 'version' | 'state' | 'effective_on' | 'expires_on' | 'event_time'>[]
 }
 const materialColumns = { title: '资料 / 版本', uploader: '上传人', scope: '可见范围',
   state: '状态', effective_on: '有效期' } as const
@@ -703,8 +705,8 @@ onMounted(() => {
                 <td>{{ row.department || '全校' }} {{ row.position }}
                   <small>{{ row.audience_roles.map(r => roles[r] || r).join('、') }}</small></td>
                 <td>{{ state[row.state] }}</td>
-                <td>{{ row.effective_on === '0001-01-01' ? '长期有效' : row.effective_on }}<small v-if="row.expires_on">至 {{ row.expires_on }}</small></td>
-                <td><button type="button" @click="openMaterial(row.id, true)">{{ row.state === 'published' && !row.table_id && row.category !== '校园热点' ? '编辑' : '详情' }}</button>
+                <td>{{ row.effective_on === '0001-01-01' ? '长期有效' : row.effective_on }}<small v-if="row.expires_on">至 {{ row.expires_on }} {{ row.event_time }}</small><small v-else-if="row.state === 'archived'">发布时间较早，仅供参考</small></td>
+                <td><button type="button" @click="openMaterial(row.id, true)">{{ ['published', 'archived'].includes(row.state) && !row.table_id && row.category !== '校园热点' ? '编辑' : '详情' }}</button>
                   <button v-if="row.state !== 'withdrawn'" type="button" class="state-danger" @click="withdrawMaterial(row)">撤回</button>
                 </td>
               </tr></tbody>
@@ -745,7 +747,7 @@ onMounted(() => {
               </form>
               <section v-else class="material-settings-summary">
                 <h3>有效期与权限</h3>
-                <p>{{ selected.effective_on }} 至 {{ selected.expires_on || '长期' }} · {{ selected.department || '全校' }}
+                <p>{{ selected.effective_on }} 至 {{ selected.expires_on || (selected.state === 'archived' ? '发布时间较早，仅供参考' : '长期') }} {{ selected.event_time }} · {{ selected.department || '全校' }}
                   {{ selected.position }} · {{ selected.audience_roles.map(r => roles[r] || r).join('、') }}</p>
                 <p>管理标签：{{ selected.admin_tags.join('、') || '暂无' }}</p>
                 <button v-if="selected.editable" type="button" @click="materialMode = true">编辑设置</button>
@@ -755,7 +757,7 @@ onMounted(() => {
               <details class="material-extra" open><summary>版本记录（{{ selected.versions.length }}）</summary>
                 <ul class="material-history"><li v-for="v in selected.versions" :key="v.id">
                   <button type="button" :aria-current="v.id === selected.id ? 'true' : undefined" @click="openMaterial(v.id)">
-                    {{ v.version }} · {{ state[v.state] }} <small>{{ v.effective_on }} 至 {{ v.expires_on || '长期' }}</small>
+                    {{ v.version }} · {{ state[v.state] }} <small>{{ v.effective_on }} 至 {{ v.expires_on || (v.state === 'archived' ? '发布时间较早，仅供参考' : '长期') }} {{ v.event_time }}</small>
                   </button>
                 </li></ul>
               </details>

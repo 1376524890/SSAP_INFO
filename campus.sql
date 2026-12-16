@@ -655,3 +655,20 @@ AND v.effective_on<=CURRENT_DATE AND (v.expires_on IS NULL OR v.expires_on>=CURR
 ALTER TABLE web_revisions ADD COLUMN IF NOT EXISTS normalized_hash text;
 CREATE INDEX IF NOT EXISTS web_revision_normalized ON web_revisions(normalized_hash);
 CREATE INDEX IF NOT EXISTS web_pages_ticket_issued ON web_pages(ticket,issued) WHERE ticket IS NOT NULL;
+
+ALTER TABLE campus_versions ADD COLUMN IF NOT EXISTS event_cutoff timestamptz;
+ALTER TABLE campus_versions ADD COLUMN IF NOT EXISTS freshness_due date;
+CREATE INDEX IF NOT EXISTS campus_event_due ON campus_versions(event_cutoff)
+    WHERE state IN ('published','pending') AND event_cutoff IS NOT NULL;
+ALTER TABLE campus_versions ADD COLUMN IF NOT EXISTS deadline_reviewed boolean NOT NULL DEFAULT false;
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='campus_versions'::regclass
+               AND conname='campus_versions_state_check' AND strpos(pg_get_constraintdef(oid),'archived')=0) THEN
+        ALTER TABLE campus_versions DROP CONSTRAINT campus_versions_state_check;
+        ALTER TABLE campus_versions ADD CONSTRAINT campus_versions_state_check
+            CHECK (state IN ('pending','published','archived','superseded','withdrawn'));
+    END IF;
+END $$;
+CREATE INDEX IF NOT EXISTS campus_freshness_due ON campus_versions(freshness_due)
+    WHERE state IN ('published','archived','pending');

@@ -13,6 +13,7 @@ datasets:
   general: {name: 通用知识, categories: [通用知识]}
   records: {name: 学生信息, categories: [学生信息]}
   campus: {name: 校园热点, categories: [校园热点]}
+  archive: {name: 过期知识库, categories: [过期资料]}
   faculty: {name: 教师工作, categories: [工作资料]}
 # Document metadata the retrieval tools filter on. The platform writes these on every
 # indexed version (campus_indexing.synchronize); the deployer makes sure the fields exist.

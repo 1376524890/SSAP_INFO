@@ -70,7 +70,12 @@ def ticket_payload(intake, decision, result, run_id, *, failure=""):
     location = intake.get("location") or metadata["location"] or result.get("location")
     effective = metadata["effective_on"] or parse_date(intake.get("effective_on")) or parse_date(result.get("effective_on"))
     expires = metadata["expires_on"] or parse_date(intake.get("expires_on")) or parse_date(result.get("expires_on"))
-    activity = intake.get("activity_at") or result.get("activity_at")
+    first, last = event_window(intake["document_text"])
+    activity = intake.get("activity_at") or (first if "T" in first else "") or result.get("activity_at")
+    activity_end = intake.get("activity_end_at") or (last if "T" in last and last != first else None)
+    usefulness = result.get("usefulness")
+    if usefulness not in ("temporary", "durable", "uncertain"):
+        usefulness = "uncertain"
     # Only pages whose value is unclear go to a reviewer by hand. The Agent reads the page and
     # says whether it is worth a student's or a teacher's query (core), does not belong (off_topic)
     # or could not be placed (related). Every page is filed; the ticket says which, and the queue
@@ -118,10 +123,10 @@ def ticket_payload(intake, decision, result, run_id, *, failure=""):
         relation = "new_material"
     data = {key: intake[key] for key in ("source_id", "document", "version", "source_url", "document_text",
                                          "position", "is_synthetic") if key in intake}
-    data.update(run_id=run_id, title=title, category=category, audience=audience,
+    data.update(run_id=run_id, usefulness=usefulness, title=title, category=category, audience=audience,
                 effective_on=effective, expires_on=expires or None,
                 activity_at=activity if category == "活动" else None,
-                activity_end_at=intake.get("activity_end_at") if category == "活动" and activity else None,
+                activity_end_at=activity_end if category == "活动" and activity else None,
                 location=location[:300] if location else None,
                 summary=summary[:400], search_summary=search_summary[:400],
                 keywords=keywords[:20] or [title[:80] if len(title) >= 2 else "待补充"],
@@ -135,3 +140,58 @@ def ticket_payload(intake, decision, result, run_id, *, failure=""):
                 relation_confidence=confidence, relation_reason=str(result.get("relation_reason") or "")[:1000],
                 relevance=relevance, changes=decision["changes"])
     return data
+
+
+def document_deadline(body):
+    """Only use full dates attached to a deadline or submission instruction."""
+    stamp = r"(\d{4}(?:年|[-./])\d{1,2}(?:月|[-./])\d{1,2}日?)"
+    clock = r"(?:\s*(?:上午|下午|晚上)?\d{1,2}(?:[:：]\d{2}|时(?:\d{1,2}分)?))?"
+    dates = set()
+    for line in body.splitlines():
+        line = re.sub(r"[ \t　]", "", line)
+        for pattern in (
+            r"(?:有效期至|有效期截至|截止(?:日期|时间)?(?:为|至)?|截至日期|延期至|延长至)[：:]?" + stamp,
+            stamp + clock + r"(?:截止|到期|失效)",
+            r"(?:请于|请在|须于|应于|于|在)?" + stamp + clock +
+            r"(?:之)?前[，,]?(?:将|完成|提交|报名|申请|申报|投递|发送|报送|上传|缴费|递交|交至|办理)",
+            r"(?:报名|申请|申报|投递|有效)(?:时间|日期|期限|期)?[：:]?(?:自)?"
+            r"(?:即日|即日起|\d{4}年\d{1,2}月\d{1,2}日)?(?:至|到|—)" + stamp,
+        ):
+            for match in re.finditer(pattern, line):
+                if value := parse_date(match[1]):
+                    dates.add(value)
+    return next(iter(dates)) if len(dates) == 1 else ""
+
+
+def event_window(body):
+    """Return documented local start and last participation time, without inventing a duration."""
+    windows = []
+    for raw in body.splitlines():
+        line = re.sub(r"[ \t　]", "", raw)
+        label = re.search(r"(?:讲座|讲坛|论坛|报告会?|宣讲会?|会议|活动|培训|比赛|考试|开讲|举办|开幕|演出|答辩)时间[：:为]", line)
+        if not label:
+            continue
+        line = line[label.end():]
+        dates = re.findall(r"\d{4}(?:年|[-./])\d{1,2}(?:月|[-./])\d{1,2}日?", line)
+        if not dates or not all(parse_date(d) for d in dates):
+            continue
+        days = [parse_date(d) for d in dates]
+        # Do not attribute a later day's end to the first day of an abbreviated range.
+        if len(days) == 1 and re.search(r"(?:至|到|[-—~～])(?:\d{1,2}月)?\d{1,2}日", line[len(dates[0]):]):
+            continue
+        clocks = []
+        for period, h, m in re.findall(r"(上午|下午|晚上|中午)?(\d{1,2})(?:[:：](\d{2})|点整|时整)", line):
+            hour = int(h)
+            if period in ("下午", "晚上", "中午") and hour < 12:
+                hour += 12
+            if hour < 24 and int(m or 0) < 60:
+                clocks.append(f"T{hour:02d}:{m or '00'}:00+08:00")
+        if len(days) > 1 and len(clocks) != len(days):
+            clocks = []
+        start = days[0] + (clocks[0] if clocks else "")
+        end = days[-1] + (clocks[-1] if clocks else "")
+        if end >= start:
+            windows.append((start, end))
+    if not windows:
+        return "", ""
+    return min(w[0] for w in windows), max(w[1] for w in windows)

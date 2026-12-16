@@ -41,6 +41,7 @@ class RunMetrics(BaseModel):
 
 
 class Submission(BaseModel):
+    usefulness: Literal["temporary", "durable", "uncertain"] = "uncertain"
     model_config = ConfigDict(extra="forbid")
 
     source_id: str = Field(min_length=1, max_length=64)
@@ -129,7 +130,7 @@ def matching_documents(db, source_id, document, position, body, threshold):
             SELECT v.id::text AS version_id, v.document, v.version, v.title, v.state,
                    v.effective_on::text, v.expires_on::text, v.body, v.location, v.position
             FROM campus_versions v JOIN campus_documents d ON d.key=v.document
-            WHERE d.source=%s AND v.document<>%s AND v.position=%s AND v.state='published'
+            WHERE d.source=%s AND v.document<>%s AND v.position=%s AND v.state IN ('published','archived')
             UNION ALL
             SELECT 'ticket:' || id, document, version, material->>'title', status,
                    material->>'effective_on', material->>'expires_on', material->>'body',
@@ -275,6 +276,7 @@ def submit(db, item, scopes):
         evidence["relation_reason"] = item.relation_reason
     elif item.relation:
         evidence["flags"].append("整理期间版本谱系发生变化，已重新计算，请核对比对结果")
+    evidence["usefulness"] = item.usefulness
     evidence["comparison_base_id"] = evidence["compared_with"]
     if evidence["relation"] == "new_material":
         evidence["compared_with"] = None
@@ -379,7 +381,7 @@ def detail(db, account_id, ticket_id, knowledge, *, lock=False):
     dataset = None
     with db.cursor(row_factory=dict_row) as query:
         row = query.execute(f"""
-            SELECT {ROW_FIELDS}, t.revision, t.material, t.version_note, t.quality_flags,
+            SELECT {ROW_FIELDS}, t.revision, t.material, v.expires_on AS indexed_end, t.version_note, t.quality_flags,
                    t.reviewer_note, t.summary, s.active, v.state,
                    t.version_id, t.document, t.version, t.index_requested, t.version_evidence, t.reviewer_relation,
                    t.runtime_metrics, t.publication_mode, t.extraction_ok,
@@ -398,6 +400,9 @@ def detail(db, account_id, ticket_id, knowledge, *, lock=False):
     if lock:
         return row
     material = row.pop("material")
+    indexed_end = row.pop("indexed_end")
+    if row["version_id"]:
+        material["expires_on"] = indexed_end.isoformat() if indexed_end else None
     state = row.pop("state")
     active = row.pop("active")
     version_id = row.pop("version_id")
@@ -408,6 +413,8 @@ def detail(db, account_id, ticket_id, knowledge, *, lock=False):
     in_effect = material["effective_on"] <= day and (not material["expires_on"] or material["expires_on"] >= day)
     if row["status"] == "approved" and active and row["publication_mode"] == "scheduled" and material["effective_on"] > day:
         publication = "scheduled"
+    if state == "archived":
+        publication = "archived"
     if row["status"] == "approved" and active and in_effect and state in ("pending", "published"):
         category = review_index_category(row["category"])
         if knowledge and knowledge.manages(category):
@@ -543,7 +550,7 @@ def decide(db, account_id, ticket_id, item, knowledge, *, automatic=False, revie
         except ValidationError:
             raise HTTPException(422, "修正后的资料字段或访问范围无效") from None
         day = today()
-        if material.expires_on and material.expires_on < max(day, material.effective_on):
+        if material.expires_on and material.expires_on < material.effective_on:
             raise HTTPException(422, "资料失效日期无效")
         if material.category == "活动" and not (material.activity_at and material.location):
             raise HTTPException(422, "活动必须提供开始时间和地点")
@@ -685,8 +692,7 @@ def suggestion(db, row, *, collected=True):
     ``(APPROVE, None)`` files it, ``(REJECT, reason)`` closes it, ``(REVIEW, reason)`` leaves it to
     a person. The queue shows this judgement and the automatic decision follows it, so a label
     never promises what the platform will not do. The information Agent says whether a page is
-    worth filing; the platform adds what it can establish itself — an expired notice can never be
-    approved, a page already filed under another column adds nothing. What needs a person's
+    worth filing. Historical material follows the same quality checks before archival. What needs a person's
     judgement is said plainly: a revision replaces a version people approved, the Agent could not
     tell, its run was interrupted, or the material is a teacher's own submission.
     """
@@ -703,9 +709,6 @@ def suggestion(db, row, *, collected=True):
         return REVIEW, "信息整理没有给出判定"
     if not collected:
         return REVIEW, "教师提交的资料，确认后入库"
-    expires = row["material"].get("expires_on")
-    if expires and expires < today().isoformat():
-        return REJECT, f"资料已过期（{expires} 失效）"
     if row["is_synthetic"]:
         return REVIEW, "测试资料"
     if len((row["summary"] or "").strip()) < 20:

@@ -521,7 +521,7 @@ def official_entry(version_id: int, user=Depends(signed_in)):
     with connect() as db:
         scope = campus_store.profile(db, user)
         matches = campus_store.materials(db, scope, version_id=version_id)
-        url = matches[0]["official_url"] if matches else None
+        url = matches[0]["official_url"] if matches and matches[0]["state"] == "published" else None
     if not url:
         raise HTTPException(404, "当前没有可用的官方办理入口")
     return RedirectResponse(url, status_code=303, headers={"Cache-Control": "no-store"})
@@ -840,6 +840,11 @@ def ask_via_dify(item, request, user, question):
         if user["role"] == "student" and sources:
             history = campus_store.replacement_history(db, scope, dependencies)
             result["answer"] = campus_store.answer_validity(result["answer"], question, sources, history)
+        notices = [campus_store.reference_notice(row) for row in sources if row["state"] == "archived"]
+        if notices:
+            remote_conv = ""
+            result["answer"] = "\n\n".join([*(f"**{notice}**" for notice in notices), result["answer"]])
+            result["status"] = "partial"
         # Result log per turn: inputs (role, route) + outcome (status, agent node, latency). No question text.
         logger.info("dify_turn role=%s route=%s status=%s mode=%s agent=%s reason=%s elapsed=%.3f ttft=%s versions=%d tools=%s",
                     user["role"], result.get("route", ""), result["status"], result["mode"],
@@ -946,6 +951,7 @@ MAX_EXCERPT = campus_store.MAX_EXCERPT
 
 
 class AuthorizeRequest(BaseModel):
+    archive: bool = False
     request_context_id: str = Field(min_length=16, max_length=64)
     tool_name: str = Field(min_length=1, max_length=120)
     candidate_version_ids: list[str] = Field(default_factory=list, max_length=MAX_CANDIDATES)
@@ -1043,7 +1049,14 @@ def dify_retrieval_authorize(item: AuthorizeRequest, request: Request):
         campus_audit.record_start(db, context_hash=context_hash, account_id=scope["account_id"],
                                   app=app, tool_name=item.tool_name, sys=item.sys)
         candidates = _candidate_ids(item.candidate_version_ids)
-        rows = campus_store.authorized_candidates(db, scope, candidates)
+        if item.archive:
+            run_id = str(item.sys.get("workflow_run_id") or "")
+            if not run_id or not db.execute("""
+                SELECT 1 FROM dify_tool_invocations WHERE request_context_hash=%s AND tool_name=%s
+                AND tool_workflow_run_id=%s AND status='succeeded' AND result_count=0
+            """, (context_hash,item.tool_name,run_id)).fetchone():
+                raise HTTPException(403, "常规检索尚未确认无匹配结果")
+        rows = campus_store.authorized_candidates(db, scope, candidates, archive=item.archive)
         history = campus_store.replacement_history(db, scope, {row["id"] for row in rows})
         campus_audit.record_completion(db, context_hash=context_hash, tool_name=item.tool_name,
                                        result_count=len(rows), version_ids=[row["id"] for row in rows], sys=item.sys)
@@ -1053,6 +1066,7 @@ def dify_retrieval_authorize(item: AuthorizeRequest, request: Request):
             "keywords": row["keywords"], "search_summary": row["search_summary"],
             "publisher": row["publisher"], "audience": row["audience"], "version": row["version"],
             "effective_on": row["effective_on"], "expires_on": row["expires_on"],
+            "reference_notice": campus_store.reference_notice(row),
             "superseded_versions": history.get(row["id"], []), "body": row["body"][:MAX_EXCERPT],
         } for row in rows], "rejected": sorted(set(candidates) - {row["id"] for row in rows})}
 
@@ -1182,6 +1196,8 @@ def material_catalog(request: Request, user=Depends(teacher)):
         knowledge = campus_dify.configuration()
         targets = {c: str(knowledge.dataset_for(c)) for c in campus_dify.INDEXABLE
                    if knowledge and knowledge.manages(c)}
+        if knowledge and "过期资料" in knowledge.datasets:
+            targets["过期资料"] = str(knowledge.dataset_for("过期资料"))
         rows = db.execute("""
             SELECT v.id,v.document,v.version,v.title,v.category,v.effective_on,v.expires_on,
                 s.name,s.owner,v.department,v.audience_roles,
@@ -1194,7 +1210,7 @@ def material_catalog(request: Request, user=Depends(teacher)):
             LEFT JOIN material_review_tickets t ON t.version_id=v.id
             LEFT JOIN campus_data_versions d ON d.catalog_id=v.id
             LEFT JOIN campus_dify_index i ON i.version_id=v.id
-                AND i.dataset_id=(%(targets)s::jsonb->>v.category)::uuid
+                AND i.dataset_id=(%(targets)s::jsonb->>(CASE WHEN v.state='archived' THEN '过期资料' ELSE v.category END))::uuid
             WHERE (v.department='' OR v.department=%(department)s)
               AND v.audience_roles && ARRAY['teacher','student']::text[] AND (v.position='' OR v.position=%(position)s)
               AND (%(insights)s OR (v.wall_observation_id IS NULL AND d.id IS NULL AND NOT EXISTS (

@@ -166,9 +166,8 @@ def submit_page(db, job, page, url, title, text, issued, *, content=None):
             JOIN material_review_tickets t ON t.id=r.ticket
             LEFT JOIN campus_versions v ON v.id=t.version_id
             WHERE (r.content_hash=%s OR r.normalized_hash=%s) AND t.source_id=%s
-              AND (t.status='pending' OR (t.status='approved' AND v.state IN ('pending','published')
-                  AND (v.expires_on IS NULL OR v.expires_on >= %s)))
-            ORDER BY r.ticket DESC LIMIT 1""", (fingerprint, normalized, source, campus_store.today())).fetchone()
+              AND (t.status='pending' OR (t.status='approved' AND v.state IN ('pending','published','archived')))
+            ORDER BY r.ticket DESC LIMIT 1""", (fingerprint, normalized, source)).fetchone()
         if mirror:
             return '内容重复', mirror[0]
     # The callback may have committed before the worker persisted web_revisions.
@@ -251,7 +250,7 @@ def process(db, job, page, url, depth, filename='', parent='', issued=None):
     if not db.execute(f'SELECT 1 FROM web_collections j WHERE id=%s AND {ACCESS}', (job['id'],)).fetchone():
         raise HTTPException(403, '采集权限已失效')
     historical = (not job['single_page'] and not filename
-                  and campus_freshness.historical(title, issued, campus_store.today()))
+                  and campus_freshness.historical(title, issued, campus_store.today(), text))
     if files:
         # Attachments may be standing rules even on an old notice.
         enqueue_files(db, job['id'], final, depth, files, issued)

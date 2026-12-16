@@ -549,7 +549,7 @@ def material_filters(ctx=admin_context):
 def inventory(
     q: str = Query("", max_length=120), offset: int = Query(0, ge=0),
     category: str = Query("", max_length=40), tag: str = Query("", max_length=40),
-    state: Literal["", "pending", "published", "superseded", "withdrawn"] = "",
+    state: Literal["", "pending", "published", "archived", "superseded", "withdrawn"] = "",
     scope: Literal["", "campus", "department", "position"] = "",
     validity: Literal["", "current", "future", "expired"] = "",
     sort: Literal["title", "uploader", "scope", "state", "effective_on"] | None = None,
@@ -562,7 +562,7 @@ def inventory(
     return ctx[0].cursor(row_factory=dict_row).execute(
         f"""SELECT v.id,v.document,v.version,v.title,v.category,v.admin_tags,
         v.state,v.department,v.position,v.audience_roles,v.effective_on,v.expires_on,
-        a.login,a.role,s.department AS source_department,d.id AS table_id
+        to_char(v.event_cutoff AT TIME ZONE 'Asia/Shanghai','HH24:MI') AS event_time, a.login,a.role,s.department AS source_department,d.id AS table_id
         FROM campus_versions v JOIN campus_documents doc ON doc.key=v.document JOIN campus_sources s ON s.key=doc.source
         LEFT JOIN campus_data_versions d ON d.catalog_id=v.id
         LEFT JOIN accounts a ON a.id=coalesce(d.uploaded_by,
@@ -577,7 +577,7 @@ def inventory(
           AND (%(scope)s='' OR %(scope)s=CASE WHEN v.position<>'' THEN 'position'
                 WHEN v.department<>'' THEN 'department' ELSE 'campus' END)
           AND (%(validity)s='' OR %(validity)s=CASE WHEN v.effective_on>%(day)s THEN 'future'
-                WHEN v.expires_on<%(day)s THEN 'expired' ELSE 'current' END)
+                WHEN v.state='archived' OR v.expires_on<%(day)s THEN 'expired' ELSE 'current' END)
         ORDER BY {order} {order_dir} NULLS LAST, v.id DESC LIMIT 50 OFFSET %(offset)s""",
         dict(q=q.strip(), offset=offset, category=category, tag=tag, state=state,
              scope=scope, validity=validity, day=day),
@@ -591,8 +591,9 @@ def material_detail(vid: int, ctx=admin_context):
         row = cur.execute("""
             SELECT v.id,v.document,v.version,v.title,v.category,v.admin_tags,v.keywords,
               v.state,v.department,v.position,v.audience_roles,v.effective_on,v.expires_on,
+              to_char(v.event_cutoff AT TIME ZONE 'Asia/Shanghai','HH24:MI') AS event_time,
               v.body,v.original_url,v.publisher,s.name AS source_name,
-              v.state='published' AND s.active AND v.wall_observation_id IS NULL
+              v.state IN ('published','archived') AND s.active AND v.wall_observation_id IS NULL
               AND NOT EXISTS (SELECT 1 FROM campus_data_versions WHERE catalog_id=v.id)
               AND NOT EXISTS (SELECT 1 FROM campus_wall_observations WHERE catalog_id=v.id) AS editable
             FROM campus_versions v JOIN campus_documents d ON d.key=v.document
@@ -601,7 +602,8 @@ def material_detail(vid: int, ctx=admin_context):
         if not row:
             raise HTTPException(404, "未找到资料版本")
         row["versions"] = cur.execute("""
-            SELECT id,title,version,state,effective_on,expires_on FROM campus_versions
+            SELECT id,title,version,state,effective_on,expires_on,
+                   to_char(event_cutoff AT TIME ZONE 'Asia/Shanghai','HH24:MI') AS event_time FROM campus_versions
             WHERE document=%s ORDER BY id DESC
         """, (row["document"],)).fetchall()
     return row
@@ -686,13 +688,13 @@ def edit_material_settings(vid: int, item: MaterialSettings, ctx=admin_context):
                    s.department AS source_department
             FROM campus_versions v JOIN campus_documents d ON d.key=v.document
             JOIN campus_sources s ON s.key=d.source
-            WHERE v.id=%s AND v.state='published' AND s.active AND v.wall_observation_id IS NULL
+            WHERE v.id=%s AND v.state IN ('published','archived') AND s.active AND v.wall_observation_id IS NULL
               AND NOT EXISTS (SELECT 1 FROM campus_data_versions WHERE catalog_id=v.id)
               AND NOT EXISTS (SELECT 1 FROM campus_wall_observations WHERE catalog_id=v.id)
             FOR UPDATE OF v FOR SHARE OF s
         """, (vid,)).fetchone()
     if not old:
-        raise HTTPException(409, "只可编辑普通已发布资料；历史版本和专用数据保留原规则")
+        raise HTTPException(409, "只可编辑已发布或已归档的普通资料")
     # A material filed under a college's source may be opened to the whole school or stay with that
     # college; the source's college does not hand it to another one.
     if item.department and old["source_department"] and old["source_department"] != item.department:
@@ -707,7 +709,8 @@ def edit_material_settings(vid: int, item: MaterialSettings, ctx=admin_context):
     db.execute("""
         UPDATE campus_versions SET department=%(department)s, position=%(position)s,
           audience_roles=%(audience_roles)s, audience=%(label)s,
-          effective_on=%(effective_on)s, expires_on=%(expires_on)s, admin_tags=%(admin_tags)s
+          effective_on=%(effective_on)s, expires_on=%(expires_on)s, freshness_due=NULL,
+          deadline_reviewed=deadline_reviewed OR expires_on IS DISTINCT FROM %(expires_on)s, admin_tags=%(admin_tags)s
         WHERE id=%(id)s
     """, {**after, "id": vid, "label": label})
     # Management tags are for the admin list, not prompt text or search expansion.

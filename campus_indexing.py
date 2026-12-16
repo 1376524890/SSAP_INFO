@@ -1,6 +1,7 @@
 """Publish and retire indexed versions without making Dify a source of authorization."""
 import asyncio
 import logging
+import campus_freshness
 from datetime import datetime, time
 
 from psycopg import OperationalError
@@ -18,6 +19,8 @@ logger = logging.getLogger(__name__)
 
 
 def wanted(job):
+    if job["state"] == "archived":
+        return job["active"] and job["category"] in INDEXABLE
     return (job["active"] and (job["valid"] or job.get("scheduled", False)) and review_index_category(job["category"]) in INDEXABLE
             and (job["state"] == "published" or (
                 job["state"] in ("pending", "superseded") and job["requested_by"] is not None
@@ -55,6 +58,18 @@ def next_job(db, knowledge):
     """Register every published, currently valid version in its category's dataset, then take one due job."""
     categories = [category for category in INDEXABLE if knowledge.manages(category)]
     datasets = sorted({knowledge.dataset_for(category) for category in categories})
+    with db.transaction():
+        campus_freshness.refresh(db, today())
+    if "过期资料" in knowledge.datasets:
+        archive = knowledge.dataset_for("过期资料")
+        datasets.append(archive)
+        db.execute("""
+            INSERT INTO campus_dify_index(dataset_id, version_id)
+            SELECT %s,v.id FROM campus_versions v JOIN campus_documents d ON d.key=v.document
+            JOIN campus_sources s ON s.key=d.source
+            WHERE s.active AND v.state='archived' AND v.category=ANY(%s)
+            ON CONFLICT DO NOTHING
+        """, (archive, categories))
     queue_approved_review(db, knowledge, categories)
     for category in categories:
         dataset = knowledge.dataset_for(category)
@@ -84,8 +99,8 @@ def next_job(db, knowledge):
                       WHERE w.catalog_id=i.version_id AND w.index_timed_out_at IS NOT NULL
                   )
               )
-            ORDER BY (i.ready AND i.requested_by IS NULL AND s.active AND v.state = 'published'
-                      AND (v.expires_on IS NULL OR v.expires_on >= %(day)s)),
+            ORDER BY (i.ready AND i.requested_by IS NULL AND s.active AND v.state IN ('published','archived')
+                      AND (v.state='archived' OR v.expires_on IS NULL OR v.expires_on >= %(day)s)),
                      i.next_attempt, i.version_id LIMIT 1
         """, {"day": today(), "datasets": [str(d) for d in datasets]}).fetchone()
 
@@ -101,7 +116,7 @@ def update_index(db, job, document_id, ready, delay, error=None):
 def version_metadata(job):
     role = "teacher" if job["audience_roles"] == ["teacher"] else "student"
     return {
-        "role": role, "publish_status": "published", "department": job["department"] or "public",
+        "role": role, "publish_status": "archived" if job["state"] == "archived" else "published", "department": job["department"] or "public",
         "position": job["position"] or "public", "category": job["category"],
         "effective_on": job["effective_on"].isoformat(), "expires_on": job["expires_on"].isoformat() if job["expires_on"] else "",
         EFFECTIVE_DAY: job["effective_on"].toordinal(),
@@ -140,7 +155,9 @@ def synchronize(db, knowledge, job):
     # A version filed under another category belongs to another library. Its row here is left over
     # from the move and is dropped like a withdrawn one; the indexer registers the version in the
     # new library on its next round.
-    wrong_library = knowledge.manages(job["category"]) and job["dataset_id"] != knowledge.dataset_for(job["category"])
+    target = "过期资料" if job["state"] == "archived" else job["category"]
+    wrong_library = (target == "过期资料" and target not in knowledge.datasets
+                     or job["dataset_id"] != knowledge.dataset_for(target))
     if wrong_library or not wanted(job):
         matches = set(knowledge.find_documents(name, dataset=job["dataset_id"]))
         if document_id:
@@ -198,7 +215,8 @@ def synchronize(db, knowledge, job):
         update_index(db, job, document_id, False, 60)
         knowledge.set_marker(document_id, marker, dataset=dataset, version_id=job["version_id"],
                              metadata=metadata, existing=current_metadata)
-        if not version_retrievable(knowledge, job, document_id, day=max(today(), job["effective_on"])):
+        if not version_retrievable(knowledge, job, document_id, day=max(today(), job["effective_on"]),
+                                   legacy=job["state"] == "archived"):
             raise KnowledgeError("Dify 已生成索引，但未通过带权限条件的混合检索验证")
 
     with db.transaction(), db.cursor(row_factory=dict_row) as cursor:
@@ -216,7 +234,7 @@ def synchronize(db, knowledge, job):
             LEFT JOIN material_review_tickets t ON t.version_id=v.id
             WHERE i.dataset_id=%(dataset)s AND i.version_id=%(version_id)s
         """, dict(day=today(), dataset=job["dataset_id"], version_id=job["version_id"])).fetchone()
-        if not wanted(dict(current, active=active)):
+        if current["state"] != job["state"] or not wanted(dict(current, active=active)):
             update_index(db, job, document_id, False, 0)
             return
         db.execute("UPDATE campus_dify_index SET validity_tagged=true WHERE dataset_id=%s AND version_id=%s",

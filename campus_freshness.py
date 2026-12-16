@@ -1,19 +1,106 @@
 """Apply age only to dated, short-lived web announcements, never to unknown dates."""
-from datetime import date
+from calendar import monthrange
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 import re
 import unicodedata
 
-from campus_version_payload import parse_date
+from campus_version_payload import parse_date, document_deadline, event_window
 
-DURABLE = re.compile(r"办法|细则|规定|条例|规则|章程|制度|政策|指南|指引|规程|规范|标准|手册|流程|常见问题|修订|废止|失效|长期有效|现行有效")
-TRANSIENT = re.compile(r"讲座|宣讲会|招聘会|公示|活动预告|招标|中标|采购公告|比赛报名|报名通知|考试安排|放假通知|新闻|顺利举行|圆满结束|成功举办")
+DURABLE = re.compile(r"学校简介|学院简介|学校概况|学院概况|学院列表|学院设置|机构设置|历史沿革|院系列表|办法|细则|规定|条例|规则|章程|制度|政策|指南|指引|规程|规范|标准|手册|流程|常见问题|修订|废止|失效|长期有效|现行有效")
+TRANSIENT = re.compile(r"讲坛|论坛|报告会|招聘|招募|征集|选拔|遴选|录取名单|开放日|宣讲|评选|开幕|闭幕|举办|召开|开展|通知|公告|申报|招生简章|报名|竞赛|讲座|宣讲会|招聘会|公示|活动预告|招标|中标|采购公告|比赛报名|报名通知|考试安排|放假通知|新闻|顺利举行|圆满结束|成功举办")
 
 
-def historical(title, issued, today):
-    if not issued or DURABLE.search(title) or not TRANSIENT.search(title):
-        return False
+def anniversary(day, years):
+    # The day after the anniversary, including leap-day publications.
+    if day.year + years >= 9999:
+        return date.max
+    year = day.year + years
+    return date(year, day.month, min(day.day, monthrange(year, day.month)[1])) + timedelta(days=1)
+
+
+CAMPUS_TIME = ZoneInfo("Asia/Shanghai")
+
+
+def lifecycle(title, category, issued, expires, today, *, usefulness="uncertain", cutoff=None, now=None):
+    transient = not DURABLE.search(title) and (
+        TRANSIENT.search(title) or category in ("新闻", "活动"))
+    if usefulness == "durable":
+        transient = False
+    elif usefulness == "temporary" and not DURABLE.search(title):
+        transient = True
+    dated = issued and issued.year > 1
+    purge = anniversary(issued, 10) if dated and (transient or expires) else date.max
+    archive = date.max
+    if expires:
+        archive = expires + timedelta(days=1) if expires < date.max else date.max
+        # Never discard an explicitly valid document.
+        purge = max(archive, purge)
+    elif dated and transient:
+        archive = anniversary(issued, 5)
+    if today >= purge:
+        return "withdrawn", date.max
+    if today >= archive or (cutoff and now and now >= cutoff):
+        return "archived", purge
+    return "published", archive
+
+
+def historical(title, issued, today, body=""):
     day = date.fromisoformat(issued) if isinstance(issued, str) else issued
-    return day.year > 1 and (today.year - day.year - ((today.month, today.day) < (day.month, day.day))) >= 10
+    deadline = document_deadline(body)
+    return lifecycle(title, "", day, date.fromisoformat(deadline) if deadline else None, today)[0] == "withdrawn"
+
+
+def refresh(db, day):
+    """Run inside a transaction. Keep review originals and version audit records."""
+    now = datetime.now(CAMPUS_TIME)
+    rows = db.execute("""
+        SELECT v.id,v.title,v.category,v.body,v.effective_on,v.expires_on,v.state,v.deadline_reviewed,
+               v.activity_at, v.activity_end_at,
+               (SELECT t.version_evidence->>'usefulness' FROM material_review_tickets t WHERE t.version_id=v.id),
+               (SELECT max(p.issued) FROM material_review_tickets t JOIN web_pages p ON p.ticket=t.id
+                WHERE t.version_id=v.id AND p.attachment_name='')
+        FROM campus_versions v
+        WHERE (v.freshness_due IS NULL OR v.freshness_due<=%s
+               OR (v.state IN ('published','pending') AND v.event_cutoff<=%s))
+          AND (v.state IN ('published','archived') OR (v.state='pending' AND EXISTS
+             (SELECT 1 FROM material_review_tickets t WHERE t.version_id=v.id AND t.status='approved')))
+          AND v.wall_observation_id IS NULL
+          AND NOT EXISTS (SELECT 1 FROM campus_data_versions d WHERE d.catalog_id=v.id)
+          AND NOT EXISTS (SELECT 1 FROM campus_wall_observations w WHERE w.catalog_id=v.id)
+        ORDER BY v.id FOR UPDATE OF v SKIP LOCKED
+    """, (day, now)).fetchall()
+    for row in rows:
+        vid, title, category, body, start, end, state, reviewed, begins, finishes, usefulness, issued = row
+        header = re.search(r"(?m)^(?:发文日期|发布时间|发布日期)[：:]([^\n]+)", body)
+        stamp = parse_date(header[1]) if header else ""
+        issued = issued or (date.fromisoformat(stamp) if stamp else start)
+        if not end and not reviewed:
+            deadline = document_deadline(body)
+            if deadline and date.fromisoformat(deadline) >= start:
+                end = date.fromisoformat(deadline)
+        cutoff = None
+        if not reviewed:
+            _, last = event_window(body)
+            event = finishes or (datetime.fromisoformat(last) if "T" in last else begins)
+            event_day = event.astimezone(CAMPUS_TIME).date() if event else date.fromisoformat(last) if last else None
+            if event_day and event_day >= start and (not end or event_day == end):
+                end, cutoff = event_day, event
+        target, due = lifecycle(title, category, issued, end, day, usefulness=usefulness,
+                                cutoff=cutoff, now=now)
+        if state == "archived" and target == "published":
+            # A correction must never republish a version over a newer release.
+            if db.execute("SELECT 1 FROM campus_versions WHERE document=(SELECT document FROM campus_versions WHERE id=%s) AND state='published'", (vid,)).fetchone():
+                target = "superseded"
+        if target == "published" and state == "pending":
+            target = "pending"
+        db.execute("""UPDATE campus_versions SET state=%s,expires_on=%s,freshness_due=%s,event_cutoff=%s
+                      WHERE id=%s""", (target, end, due, cutoff, vid))
+        if target != state:
+            db.execute("""UPDATE campus_dify_index SET requested_by=NULL,next_attempt=now()
+                          WHERE version_id=%s""", (vid,))
+            db.execute("""INSERT INTO campus_audit(action,target,operator) VALUES (%s,%s,'freshness')""",
+                       ({"archived": "expire", "withdrawn": "retention-remove"}.get(target, target), str(vid)))
 
 
 def canonical(text):

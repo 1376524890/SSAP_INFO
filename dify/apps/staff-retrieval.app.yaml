@@ -323,7 +323,7 @@ workflow:
       selected: false
       data:
         type: knowledge-retrieval
-        title: 检索新闻政策知识库
+        title: 检索常规知识库（新闻政策）
         desc: ''
         selected: false
         query_variable_selector:
@@ -331,10 +331,15 @@ workflow:
         - query
         dataset_ids:
         - dataset:news
+        - dataset:faculty
+        - dataset:affairs
+        - dataset:general
+        - dataset:records
+        - dataset:campus
         retrieval_mode: multiple
         multiple_retrieval_config:
           top_k: 8
-          score_threshold: null
+          score_threshold: 0.35
           reranking_enable: true
           reranking_mode: reranking_model
           reranking_model: &id001
@@ -386,10 +391,15 @@ workflow:
         - query
         dataset_ids:
         - dataset:news
+        - dataset:faculty
+        - dataset:affairs
+        - dataset:general
+        - dataset:records
+        - dataset:campus
         retrieval_mode: multiple
         multiple_retrieval_config:
           top_k: 8
-          score_threshold: null
+          score_threshold: 0.35
           reranking_enable: true
           reranking_mode: reranking_model
           reranking_model: *id001
@@ -454,18 +464,23 @@ workflow:
       selected: false
       data:
         type: knowledge-retrieval
-        title: 检索教师工作知识库
+        title: 检索常规知识库（教师工作）
         desc: ''
         selected: false
         query_variable_selector:
         - start
         - query
         dataset_ids:
+        - dataset:news
         - dataset:faculty
+        - dataset:affairs
+        - dataset:general
+        - dataset:records
+        - dataset:campus
         retrieval_mode: multiple
         multiple_retrieval_config:
           top_k: 8
-          score_threshold: null
+          score_threshold: 0.35
           reranking_enable: true
           reranking_mode: reranking_model
           reranking_model: *id001
@@ -499,11 +514,16 @@ workflow:
         - start
         - query
         dataset_ids:
+        - dataset:news
         - dataset:faculty
+        - dataset:affairs
+        - dataset:general
+        - dataset:records
+        - dataset:campus
         retrieval_mode: multiple
         multiple_retrieval_config:
           top_k: 8
-          score_threshold: null
+          score_threshold: 0.35
           reranking_enable: true
           reranking_mode: reranking_model
           reranking_model: *id001
@@ -568,18 +588,23 @@ workflow:
       selected: false
       data:
         type: knowledge-retrieval
-        title: 检索学工数据知识库
+        title: 检索常规知识库（学工数据）
         desc: ''
         selected: false
         query_variable_selector:
         - start
         - query
         dataset_ids:
+        - dataset:news
+        - dataset:faculty
         - dataset:affairs
+        - dataset:general
+        - dataset:records
+        - dataset:campus
         retrieval_mode: multiple
         multiple_retrieval_config:
           top_k: 8
-          score_threshold: null
+          score_threshold: 0.35
           reranking_enable: true
           reranking_mode: reranking_model
           reranking_model: *id001
@@ -613,11 +638,16 @@ workflow:
         - start
         - query
         dataset_ids:
+        - dataset:news
+        - dataset:faculty
         - dataset:affairs
+        - dataset:general
+        - dataset:records
+        - dataset:campus
         retrieval_mode: multiple
         multiple_retrieval_config:
           top_k: 8
-          score_threshold: null
+          score_threshold: 0.35
           reranking_enable: true
           reranking_mode: reranking_model
           reranking_model: *id001
@@ -682,18 +712,23 @@ workflow:
       selected: false
       data:
         type: knowledge-retrieval
-        title: 检索通用知识知识库
+        title: 检索常规知识库（通用知识）
         desc: ''
         selected: false
         query_variable_selector:
         - start
         - query
         dataset_ids:
+        - dataset:news
+        - dataset:faculty
+        - dataset:affairs
         - dataset:general
+        - dataset:records
+        - dataset:campus
         retrieval_mode: multiple
         multiple_retrieval_config:
           top_k: 8
-          score_threshold: null
+          score_threshold: 0.35
           reranking_enable: true
           reranking_mode: reranking_model
           reranking_model: *id001
@@ -727,11 +762,16 @@ workflow:
         - start
         - query
         dataset_ids:
+        - dataset:news
+        - dataset:faculty
+        - dataset:affairs
         - dataset:general
+        - dataset:records
+        - dataset:campus
         retrieval_mode: multiple
         multiple_retrieval_config:
           top_k: 8
-          score_threshold: null
+          score_threshold: 0.35
           reranking_enable: true
           reranking_mode: reranking_model
           reranking_model: *id001
@@ -796,18 +836,23 @@ workflow:
       selected: false
       data:
         type: knowledge-retrieval
-        title: 检索学生信息知识库
+        title: 检索常规知识库（学生信息）
         desc: ''
         selected: false
         query_variable_selector:
         - start
         - query
         dataset_ids:
+        - dataset:news
+        - dataset:faculty
+        - dataset:affairs
+        - dataset:general
         - dataset:records
+        - dataset:campus
         retrieval_mode: multiple
         multiple_retrieval_config:
           top_k: 8
-          score_threshold: null
+          score_threshold: 0.35
           reranking_enable: true
           reranking_mode: reranking_model
           reranking_model: *id001
@@ -841,11 +886,16 @@ workflow:
         - start
         - query
         dataset_ids:
+        - dataset:news
+        - dataset:faculty
+        - dataset:affairs
+        - dataset:general
         - dataset:records
+        - dataset:campus
         retrieval_mode: multiple
         multiple_retrieval_config:
           top_k: 8
-          score_threshold: null
+          score_threshold: 0.35
           reranking_enable: true
           reranking_mode: reranking_model
           reranking_model: *id001
@@ -910,18 +960,23 @@ workflow:
       selected: false
       data:
         type: knowledge-retrieval
-        title: 检索校园热点知识库
+        title: 检索常规知识库（校园热点）
         desc: ''
         selected: false
         query_variable_selector:
         - start
         - query
         dataset_ids:
+        - dataset:news
+        - dataset:faculty
+        - dataset:affairs
+        - dataset:general
+        - dataset:records
         - dataset:campus
         retrieval_mode: multiple
         multiple_retrieval_config:
           top_k: 8
-          score_threshold: null
+          score_threshold: 0.35
           reranking_enable: true
           reranking_mode: reranking_model
           reranking_model: *id001
@@ -955,11 +1010,16 @@ workflow:
         - start
         - query
         dataset_ids:
+        - dataset:news
+        - dataset:faculty
+        - dataset:affairs
+        - dataset:general
+        - dataset:records
         - dataset:campus
         retrieval_mode: multiple
         multiple_retrieval_config:
           top_k: 8
-          score_threshold: null
+          score_threshold: 0.35
           reranking_enable: true
           reranking_mode: reranking_model
           reranking_model: *id001
@@ -1099,10 +1159,10 @@ workflow:
       width: 244
       height: 100
       position:
-        x: 1740
+        x: 2040
         y: 300
       positionAbsolute:
-        x: 1740
+        x: 2040
         y: 300
       sourcePosition: right
       targetPosition: left
@@ -1113,8 +1173,7 @@ workflow:
         desc: ''
         selected: false
         code_language: python3
-        code: "import json\n\ndef main(results: list) -> dict:\n    \"\"\"Collect the candidate platform version ids the retrieval actually found.\n\n    Dify 1.20.0 KR result shape: {content, title, metadata: {doc_metadata, score, document_name}}.\n    ``ssap_version_id`` is the platform ``campus_versions.id`` written by campus_indexing.\n    Documents without it (legacy synthetic corpus) are not candidates: they have no\n    platform row and could never pass authorization. Content is not forwarded here;\n    the platform returns the authorized body from PostgreSQL, never from Dify.\n    \"\"\"\n    seen, items = set(), []\n    for r in results or []:\n        if not isinstance(r, dict):\n            continue\n        top = r.get(\"metadata\") if isinstance(r.get(\"metadata\"), dict) else {}\n        meta = top.get(\"doc_metadata\") or r.get(\"doc_metadata\") or {}\n        meta = meta if isinstance(meta, dict) else {}\n        version = str(meta.get(\"ssap_version_id\") or meta.get(\"\
-          version_id\") or \"\").strip()\n        if version.isdigit() and 0 < int(version) <= 2**63 - 1 and version not in seen:\n            seen.add(version)\n            items.append({\"version_id\": version,\n                          \"title\": str(top.get(\"document_name\") or r.get(\"document_name\") or r.get(\"title\") or \"\")[:200],\n                          \"score\": top.get(\"score\") if top.get(\"score\") is not None else r.get(\"score\")})\n    return {\"candidates\": json.dumps(items, ensure_ascii=False), \"count\": len(items)}\n"
+        code: "import json\n\ndef main(results: list) -> dict:\n    \"\"\"Collect the candidate platform version ids the retrieval actually found.\n\n    Dify 1.20.0 KR result shape: {content, title, metadata: {doc_metadata, score, document_name}}.\n    ``ssap_version_id`` is the platform ``campus_versions.id`` written by campus_indexing.\n    Documents without it (legacy synthetic corpus) are not candidates: they have no\n    platform row and could never pass authorization. Content is not forwarded here;\n    the platform returns the authorized body from PostgreSQL, never from Dify.\n    \"\"\"\n    seen, items = set(), []\n    for r in results or []:\n        if not isinstance(r, dict):\n            continue\n        top = r.get(\"metadata\") if isinstance(r.get(\"metadata\"), dict) else {}\n        meta = top.get(\"doc_metadata\") or r.get(\"doc_metadata\") or {}\n        meta = meta if isinstance(meta, dict) else {}\n        version = str(meta.get(\"ssap_version_id\") or meta.get(\"version_id\") or \"\").strip()\n        if version.isdigit() and 0 < int(version) <= 2**63 - 1 and version not in seen:\n            seen.add(version)\n            items.append({\"version_id\": version,\n                          \"title\": str(top.get(\"document_name\") or r.get(\"document_name\") or r.get(\"title\") or \"\")[:200],\n                          \"score\": top.get(\"score\") if top.get(\"score\") is not None else r.get(\"score\")})\n    return {\"candidates\": json.dumps(items, ensure_ascii=False), \"count\": len(items)}\n"
         variables:
         - variable: results
           value_selector:
@@ -1130,10 +1189,10 @@ workflow:
       width: 244
       height: 100
       position:
-        x: 1980
+        x: 2280
         y: 300
       positionAbsolute:
-        x: 1980
+        x: 2280
         y: 300
       sourcePosition: right
       targetPosition: left
@@ -1144,7 +1203,7 @@ workflow:
         desc: ''
         selected: false
         code_language: python3
-        code: "import json\n\nTOOL_NAME = \"ssap_staff_material_retrieval\"\n\ndef main(candidates: str, request_context_id: str, run_id: str = \"\", app_id: str = \"\", workflow_id: str = \"\") -> dict:\n    try:\n        items = json.loads(candidates or \"[]\")\n    except Exception:\n        items = []\n    ids = [str(item.get(\"version_id\")) for item in items if isinstance(item, dict) and item.get(\"version_id\")]\n    # Dify Code nodes must return a dict; the HTTP node reads ``body``.\n    return {\"body\": json.dumps({\"request_context_id\": request_context_id or \"\", \"tool_name\": TOOL_NAME,\n                                \"candidate_version_ids\": ids, \"sys\": {\"workflow_run_id\": run_id or \"\",\n                                \"app_id\": app_id or \"\", \"workflow_id\": workflow_id or \"\"}}, ensure_ascii=False)}\n"
+        code: "import json\n\nTOOL_NAME = \"ssap_staff_material_retrieval\"\n\ndef main(candidates: str, request_context_id: str, run_id: str = \"\", app_id: str = \"\", workflow_id: str = \"\") -> dict:\n    try:\n        items = json.loads(candidates or \"[]\")\n    except Exception:\n        items = []\n    ids = [str(item.get(\"version_id\")) for item in items if isinstance(item, dict) and item.get(\"version_id\")]\n    # Dify Code nodes must return a dict; the HTTP node reads ``body``.\n    return {\"body\": json.dumps({\"request_context_id\": request_context_id or \"\", \"tool_name\": TOOL_NAME,\n                                \"archive\": False, \"candidate_version_ids\": ids, \"sys\": {\"workflow_run_id\": run_id or \"\",\n                                \"app_id\": app_id or \"\", \"workflow_id\": workflow_id or \"\"}}, ensure_ascii=False)}\n"
         variables:
         - variable: candidates
           value_selector:
@@ -1174,10 +1233,10 @@ workflow:
       width: 244
       height: 140
       position:
-        x: 2220
+        x: 2520
         y: 300
       positionAbsolute:
-        x: 2220
+        x: 2520
         y: 300
       sourcePosition: right
       targetPosition: left
@@ -1219,10 +1278,10 @@ workflow:
       width: 244
       height: 120
       position:
-        x: 2500
+        x: 2800
         y: 300
       positionAbsolute:
-        x: 2500
+        x: 2800
         y: 300
       sourcePosition: right
       targetPosition: left
@@ -1233,8 +1292,7 @@ workflow:
         desc: ''
         selected: false
         code_language: python3
-        code: "import json\n\nTOOL_NAME = \"ssap_staff_material_retrieval\"\n\ndef main(body: str, status_code: int) -> dict:\n    try:\n        data = json.loads(body) if body and body.strip().startswith(\"{\") else {}\n    except Exception:\n        data = {}\n    code = int(status_code or 0)\n    out = {\"items\": [], \"count\": 0, \"tool_name\": TOOL_NAME, \"access\": \"granted\" if code == 200 else \"denied\",\n           \"rejected\": [], \"note\": \"\"}\n    if code != 200 or not isinstance(data, dict):\n        out[\"access\"] = \"error\"\n        out[\"note\"] = \"platform_authorize_failed: 平台未完成候选资料授权\"\n        return {\"items\": json.dumps(out, ensure_ascii=False), \"count\": 0}\n    authorized = data.get(\"authorized\") or []\n    # Keep the platform's real category; never overwrite it with the Agent's category guess.\n    out[\"items\"] = [{\"version_id\": str(a.get(\"version_id\")), \"title\": str(a.get(\"title\") or \"\")[:200],\n                     \"category\": str(a.get(\"\
-          category\") or \"\"), \"department\": str(a.get(\"department\") or \"\"),\n                     \"publisher\": str(a.get(\"publisher\") or \"\"), \"audience\": str(a.get(\"audience\") or \"\"),\n                     \"version\": str(a.get(\"version\") or \"\"), \"effective_on\": str(a.get(\"effective_on\") or \"\"),\n                     \"expires_on\": str(a.get(\"expires_on\") or \"\"), \"superseded_versions\": a.get(\"superseded_versions\") or [],\n                     \"search_summary\": str(a.get(\"search_summary\") or \"\")[:400],\n                     \"content\": str(a.get(\"body\") or \"\")[:1500]} for a in authorized if isinstance(a, dict)]\n    out[\"count\"] = len(out[\"items\"])\n    out[\"rejected\"] = [str(x) for x in (data.get(\"rejected\") or [])]\n    return {\"items\": json.dumps(out, ensure_ascii=False), \"count\": out[\"count\"]}\n"
+        code: "import json\n\nTOOL_NAME = \"ssap_staff_material_retrieval\"\n\ndef main(body: str, status_code: int) -> dict:\n    try:\n        data = json.loads(body) if body and body.strip().startswith(\"{\") else {}\n    except Exception:\n        data = {}\n    code = int(status_code or 0)\n    out = {\"items\": [], \"count\": 0, \"tool_name\": TOOL_NAME, \"access\": \"granted\" if code == 200 else \"denied\",\n           \"rejected\": [], \"note\": \"\"}\n    if code != 200 or not isinstance(data, dict):\n        out[\"access\"] = \"error\"\n        out[\"note\"] = \"platform_authorize_failed: 平台未完成候选资料授权\"\n        return {\"items\": json.dumps(out, ensure_ascii=False), \"count\": 0}\n    authorized = data.get(\"authorized\") or []\n    # Keep the platform's real category; never overwrite it with the Agent's category guess.\n    out[\"items\"] = [{\"version_id\": str(a.get(\"version_id\")), \"title\": str(a.get(\"title\") or \"\")[:200],\n                     \"category\": str(a.get(\"category\") or \"\"), \"department\": str(a.get(\"department\") or \"\"),\n                     \"publisher\": str(a.get(\"publisher\") or \"\"), \"audience\": str(a.get(\"audience\") or \"\"),\n                     \"version\": str(a.get(\"version\") or \"\"), \"effective_on\": str(a.get(\"effective_on\") or \"\"),\n                     \"reference_notice\": str(a.get(\"reference_notice\") or \"\"),\n                     \"expires_on\": str(a.get(\"expires_on\") or \"\"), \"superseded_versions\": a.get(\"superseded_versions\") or [],\n                     \"search_summary\": str(a.get(\"search_summary\") or \"\")[:400],\n                     \"content\": str(a.get(\"body\") or \"\")[:1500]} for a in authorized if isinstance(a, dict)]\n    out[\"count\"] = len(out[\"items\"])\n    out[\"rejected\"] = [str(x) for x in (data.get(\"rejected\") or [])]\n    return {\"items\": json.dumps(out, ensure_ascii=False), \"count\": out[\"count\"]}\n"
         variables:
         - variable: body
           value_selector:
@@ -1254,10 +1312,10 @@ workflow:
       width: 244
       height: 120
       position:
-        x: 2800
+        x: 3100
         y: 300
       positionAbsolute:
-        x: 2800
+        x: 3100
         y: 300
       sourcePosition: right
       targetPosition: left
@@ -1276,6 +1334,280 @@ workflow:
         - variable: count
           value_selector:
           - normalise
+          - count
+          value_type: number
+        - variable: context_valid
+          value_selector:
+          - scope
+          - context_valid
+          value_type: boolean
+    - id: fallback
+      type: custom
+      width: 244
+      height: 90
+      position:
+        x: 3070
+        y: 550
+      positionAbsolute:
+        x: 3070
+        y: 550
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: if-else
+        title: 常规资料授权成功且无匹配
+        desc: ''
+        selected: false
+        logical_operator: and
+        cases:
+        - case_id: archive
+          logical_operator: and
+          conditions:
+          - id: no_match
+            varType: number
+            variable_selector:
+            - normalise
+            - count
+            comparison_operator: '='
+            value: '0'
+          - id: success
+            varType: number
+            variable_selector:
+            - authorize
+            - status_code
+            comparison_operator: '='
+            value: '200'
+          - id: valid_role
+            varType: string
+            variable_selector:
+            - scope
+            - role
+            comparison_operator: is
+            value: teacher
+        isInIteration: false
+        isInLoop: false
+    - id: archive
+      type: custom
+      width: 244
+      height: 92
+      position:
+        x: 3360
+        y: 650
+      positionAbsolute:
+        x: 3360
+        y: 650
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: knowledge-retrieval
+        title: 检索过期知识库
+        desc: ''
+        selected: false
+        query_variable_selector:
+        - start
+        - query
+        dataset_ids:
+        - dataset:archive
+        retrieval_mode: multiple
+        multiple_retrieval_config:
+          top_k: 8
+          score_threshold: 0.35
+          reranking_enable: true
+          reranking_mode: reranking_model
+          reranking_model: *id001
+          weights: null
+        metadata_filtering_mode: manual
+        metadata_model_config: null
+        metadata_filtering_conditions:
+          logical_operator: and
+          conditions:
+          - name: publish_status
+            comparison_operator: is
+            value: archived
+        vision:
+          enabled: false
+    - id: old_candidates
+      type: custom
+      width: 244
+      height: 100
+      position:
+        x: 3660
+        y: 650
+      positionAbsolute:
+        x: 3660
+        y: 650
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: code
+        title: 提取候选版本
+        desc: ''
+        selected: false
+        code_language: python3
+        code: "import json\n\ndef main(results: list) -> dict:\n    \"\"\"Collect the candidate platform version ids the retrieval actually found.\n\n    Dify 1.20.0 KR result shape: {content, title, metadata: {doc_metadata, score, document_name}}.\n    ``ssap_version_id`` is the platform ``campus_versions.id`` written by campus_indexing.\n    Documents without it (legacy synthetic corpus) are not candidates: they have no\n    platform row and could never pass authorization. Content is not forwarded here;\n    the platform returns the authorized body from PostgreSQL, never from Dify.\n    \"\"\"\n    seen, items = set(), []\n    for r in results or []:\n        if not isinstance(r, dict):\n            continue\n        top = r.get(\"metadata\") if isinstance(r.get(\"metadata\"), dict) else {}\n        meta = top.get(\"doc_metadata\") or r.get(\"doc_metadata\") or {}\n        meta = meta if isinstance(meta, dict) else {}\n        version = str(meta.get(\"ssap_version_id\") or meta.get(\"version_id\") or \"\").strip()\n        if version.isdigit() and 0 < int(version) <= 2**63 - 1 and version not in seen:\n            seen.add(version)\n            items.append({\"version_id\": version,\n                          \"title\": str(top.get(\"document_name\") or r.get(\"document_name\") or r.get(\"title\") or \"\")[:200],\n                          \"score\": top.get(\"score\") if top.get(\"score\") is not None else r.get(\"score\")})\n    return {\"candidates\": json.dumps(items, ensure_ascii=False), \"count\": len(items)}\n"
+        variables:
+        - variable: results
+          value_selector:
+          - archive
+          - result
+        outputs:
+          candidates:
+            type: string
+          count:
+            type: number
+    - id: old_authorize_body
+      type: custom
+      width: 244
+      height: 100
+      position:
+        x: 3900
+        y: 650
+      positionAbsolute:
+        x: 3900
+        y: 650
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: code
+        title: 组装授权请求
+        desc: ''
+        selected: false
+        code_language: python3
+        code: "import json\n\nTOOL_NAME = \"ssap_staff_material_retrieval\"\n\ndef main(candidates: str, request_context_id: str, run_id: str = \"\", app_id: str = \"\", workflow_id: str = \"\") -> dict:\n    try:\n        items = json.loads(candidates or \"[]\")\n    except Exception:\n        items = []\n    ids = [str(item.get(\"version_id\")) for item in items if isinstance(item, dict) and item.get(\"version_id\")]\n    # Dify Code nodes must return a dict; the HTTP node reads ``body``.\n    return {\"body\": json.dumps({\"request_context_id\": request_context_id or \"\", \"tool_name\": TOOL_NAME,\n                                \"archive\": True, \"candidate_version_ids\": ids, \"sys\": {\"workflow_run_id\": run_id or \"\",\n                                \"app_id\": app_id or \"\", \"workflow_id\": workflow_id or \"\"}}, ensure_ascii=False)}\n"
+        variables:
+        - variable: candidates
+          value_selector:
+          - old_candidates
+          - candidates
+        - variable: request_context_id
+          value_selector:
+          - start
+          - request_context_id
+        - variable: run_id
+          value_selector:
+          - sys
+          - workflow_run_id
+        - variable: app_id
+          value_selector:
+          - sys
+          - app_id
+        - variable: workflow_id
+          value_selector:
+          - sys
+          - workflow_id
+        outputs:
+          body:
+            type: string
+    - id: old_authorize
+      type: custom
+      width: 244
+      height: 140
+      position:
+        x: 4140
+        y: 650
+      positionAbsolute:
+        x: 4140
+        y: 650
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: http-request
+        title: 平台候选授权
+        desc: ''
+        selected: false
+        method: post
+        url: '{{#env.SSAP_API_BASE_URL#}}/api/dify/retrieval/authorize'
+        authorization:
+          type: api-key
+          config:
+            type: bearer
+            api_key: '{{#env.SSAP_DIFY_TOKEN#}}'
+        headers: 'Content-Type: application/json'
+        params: ''
+        body:
+          type: json
+          data:
+          - key: ''
+            type: text
+            value: '{{#old_authorize_body.body#}}'
+        timeout:
+          max_connect_timeout: 5
+          max_read_timeout: 15
+          max_write_timeout: 5
+        retry_config:
+          max_retries: 1
+          retry_enabled: true
+          retry_interval: 500
+          exponential_backoff:
+            enabled: false
+            max_interval: 1000
+            multiplier: 2
+    - id: old_normalise
+      type: custom
+      width: 244
+      height: 120
+      position:
+        x: 4420
+        y: 650
+      positionAbsolute:
+        x: 4420
+        y: 650
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: code
+        title: 规范化资料
+        desc: ''
+        selected: false
+        code_language: python3
+        code: "import json\n\nTOOL_NAME = \"ssap_staff_material_retrieval\"\n\ndef main(body: str, status_code: int) -> dict:\n    try:\n        data = json.loads(body) if body and body.strip().startswith(\"{\") else {}\n    except Exception:\n        data = {}\n    code = int(status_code or 0)\n    out = {\"items\": [], \"count\": 0, \"tool_name\": TOOL_NAME, \"access\": \"granted\" if code == 200 else \"denied\",\n           \"rejected\": [], \"note\": \"\"}\n    if code != 200 or not isinstance(data, dict):\n        out[\"access\"] = \"error\"\n        out[\"note\"] = \"platform_authorize_failed: 平台未完成候选资料授权\"\n        return {\"items\": json.dumps(out, ensure_ascii=False), \"count\": 0}\n    authorized = data.get(\"authorized\") or []\n    # Keep the platform's real category; never overwrite it with the Agent's category guess.\n    out[\"items\"] = [{\"version_id\": str(a.get(\"version_id\")), \"title\": str(a.get(\"title\") or \"\")[:200],\n                     \"category\": str(a.get(\"category\") or \"\"), \"department\": str(a.get(\"department\") or \"\"),\n                     \"publisher\": str(a.get(\"publisher\") or \"\"), \"audience\": str(a.get(\"audience\") or \"\"),\n                     \"version\": str(a.get(\"version\") or \"\"), \"effective_on\": str(a.get(\"effective_on\") or \"\"),\n                     \"reference_notice\": str(a.get(\"reference_notice\") or \"\"),\n                     \"expires_on\": str(a.get(\"expires_on\") or \"\"), \"superseded_versions\": a.get(\"superseded_versions\") or [],\n                     \"search_summary\": str(a.get(\"search_summary\") or \"\")[:400],\n                     \"content\": str(a.get(\"body\") or \"\")[:1500]} for a in authorized if isinstance(a, dict)]\n    out[\"count\"] = len(out[\"items\"])\n    out[\"rejected\"] = [str(x) for x in (data.get(\"rejected\") or [])]\n    return {\"items\": json.dumps(out, ensure_ascii=False), \"count\": out[\"count\"]}\n"
+        variables:
+        - variable: body
+          value_selector:
+          - old_authorize
+          - body
+        - variable: status_code
+          value_selector:
+          - old_authorize
+          - status_code
+        outputs:
+          items:
+            type: string
+          count:
+            type: number
+    - id: old_end
+      type: custom
+      width: 244
+      height: 120
+      position:
+        x: 4720
+        y: 650
+      positionAbsolute:
+        x: 4720
+        y: 650
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: end
+        title: 输出资料
+        desc: ''
+        selected: false
+        outputs:
+        - variable: items
+          value_selector:
+          - old_normalise
+          - items
+          value_type: string
+        - variable: count
+          value_selector:
+          - old_normalise
           - count
           value_type: number
         - variable: context_valid
@@ -1764,10 +2096,94 @@ workflow:
         isInLoop: false
         sourceType: http-request
         targetType: code
-    - id: normalise-source-end
+    - id: normalise-source-fallback
       source: normalise
       sourceHandle: source
+      target: fallback
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: code
+        targetType: if-else
+    - id: fallback-false-end
+      source: fallback
+      sourceHandle: 'false'
       target: end
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: if-else
+        targetType: end
+    - id: fallback-archive-archive
+      source: fallback
+      sourceHandle: archive
+      target: archive
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: if-else
+        targetType: knowledge-retrieval
+    - id: archive-source-old_candidates
+      source: archive
+      sourceHandle: source
+      target: old_candidates
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: knowledge-retrieval
+        targetType: code
+    - id: old_candidates-source-old_authorize_body
+      source: old_candidates
+      sourceHandle: source
+      target: old_authorize_body
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: code
+        targetType: code
+    - id: old_authorize_body-source-old_authorize
+      source: old_authorize_body
+      sourceHandle: source
+      target: old_authorize
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: code
+        targetType: http-request
+    - id: old_authorize-source-old_normalise
+      source: old_authorize
+      sourceHandle: source
+      target: old_normalise
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: http-request
+        targetType: code
+    - id: old_normalise-source-old_end
+      source: old_normalise
+      sourceHandle: source
+      target: old_end
       targetHandle: target
       type: custom
       zIndex: 0

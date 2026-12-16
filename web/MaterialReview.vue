@@ -9,7 +9,7 @@ const label: Record<ReviewStatus, string> = {pending: '待审核', approved: '�
 // The platform files a page that names no publishing or effective date under this date: in
 // effect for as long as it is published. See campus_version_payload.LONG_EFFECTIVE.
 const LONG_EFFECTIVE = '0001-01-01'
-const publication = {not_published: '未发布', indexing: '正在更新搜索内容', published: '已发布，可搜索', index_failed: '搜索内容更新失败', scheduled: '已安排定时生效'}
+const publication = {archived: '已归入过期知识库，仅供参考', not_published: '未发布', indexing: '正在更新搜索内容', published: '已发布，可搜索', index_failed: '搜索内容更新失败', scheduled: '已安排定时生效'}
 const relationNames: Record<MaterialRelation, string> = {
   new_material: '首次收录', new_version: '新版本', duplicate: '重复投递', supersede_pending: '新版本，待生效或已有待审版本',
 }
