@@ -93,6 +93,25 @@ def apply_batch(db, operation, rows, proposal):
     return archived, removed, requeued
 
 
+def plan_batch(operation, batch):
+    request = {"operation": operation, "items": [
+        dict(state=state, due=due, indexed=indexed) for _, state, due, indexed in batch]}
+    proposal, run_id = campus_intake.run_workflow(
+        request, api_key=os.environ["DIFY_MAINTENANCE_KEY"], schema_only=True)
+    expected = campus_maintenance_plan.main(json.dumps(request))
+    if json.dumps(proposal, sort_keys=True) != json.dumps(json.loads(expected["proposal"]), sort_keys=True):
+        raise ValueError("维护计划与本地权限检查不一致")
+    return proposal, run_id
+
+
+def verify_workflow():
+    """Exercise the deployed workflow against a read-only batch of actual due items."""
+    with connect() as db:
+        rows = candidates(db, "both")[:BATCH]
+    _, run_id = plan_batch("both", rows)
+    print(run_id)
+
+
 def execute_job(db, job, operation):
     if not configured():
         raise RuntimeError("缺少维护工作流配置")
@@ -100,13 +119,7 @@ def execute_job(db, job, operation):
     db.execute("UPDATE knowledge_runs SET completed=0,total=%s WHERE id=%s", (len(rows), job))
     for start in range(0, max(1, len(rows)), BATCH):
         batch = rows[start:start+BATCH]
-        request = {"operation": operation, "items": [
-            dict(state=state, due=due, indexed=indexed) for _, state, due, indexed in batch]}
-        proposal, run_id = campus_intake.run_workflow(
-            request, api_key=os.environ["DIFY_MAINTENANCE_KEY"], schema_only=True)
-        expected = campus_maintenance_plan.main(json.dumps(request))
-        if json.dumps(proposal, sort_keys=True) != json.dumps(json.loads(expected["proposal"]), sort_keys=True):
-            raise ValueError("维护计划与本地权限检查不一致")
+        proposal, run_id = plan_batch(operation, batch)
         with db.transaction():
             counts = apply_batch(db, operation, batch, proposal)
             db.execute("""UPDATE knowledge_runs SET completed=completed+%s, archived=archived+%s,

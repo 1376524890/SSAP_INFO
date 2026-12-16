@@ -1048,6 +1048,9 @@ def main():
                 note("stage", "构建平台并等待数据库和应用就绪")
                 compose(command, "up", "--build", "--wait", env=env)
             note("platform", "数据库和应用已就绪")
+            compose(command, "exec", "-T", "app", "python", "-c",
+                    "from campus_maintenance import verify_workflow; verify_workflow()", env=env)
+            note("knowledge-maintenance", "知识库维护工作流已通过只读核验")
             home = variables.get("CAMPUSWALL_HOME") or str(Path.home() / "apps/wechat/campuswall")
             note("collector", collector_status(home))
             platform_test_url = config.get("platform_test_url", "http://localhost:8080")
