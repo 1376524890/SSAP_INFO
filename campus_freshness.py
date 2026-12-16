@@ -51,7 +51,7 @@ def historical(title, issued, today, body=""):
     return lifecycle(title, "", day, date.fromisoformat(deadline) if deadline else None, today)[0] == "withdrawn"
 
 
-def refresh(db, day):
+def refresh(db, day, *, version_id=None):
     """Run inside a transaction. Keep review originals and version audit records."""
     now = datetime.now(CAMPUS_TIME)
     # Stream the first migration in small blocks even for large collections.
@@ -64,7 +64,8 @@ def refresh(db, day):
                (SELECT max(p.issued) FROM material_review_tickets t JOIN web_pages p ON p.ticket=t.id
                 WHERE t.version_id=v.id AND p.attachment_name='')
         FROM campus_versions v
-        WHERE (v.freshness_due IS NULL OR v.freshness_due<=%s OR (v.state='archived' AND v.archive_terms IS NULL)
+        WHERE (%s::bigint IS NULL OR v.id=%s)
+          AND (v.freshness_due IS NULL OR v.freshness_due<=%s OR (v.state='archived' AND v.archive_terms IS NULL)
                OR (v.state IN ('published','pending') AND v.event_cutoff<=%s))
           AND (v.state IN ('published','archived') OR (v.state='pending' AND EXISTS
              (SELECT 1 FROM material_review_tickets t WHERE t.version_id=v.id AND t.status='approved')))
@@ -72,7 +73,7 @@ def refresh(db, day):
           AND NOT EXISTS (SELECT 1 FROM campus_data_versions d WHERE d.catalog_id=v.id)
           AND NOT EXISTS (SELECT 1 FROM campus_wall_observations w WHERE w.catalog_id=v.id)
         ORDER BY v.id FOR UPDATE OF v SKIP LOCKED
-        """, (day, now))
+        """, (version_id, version_id, day, now))
         _apply(db, rows, day, now)
 
 

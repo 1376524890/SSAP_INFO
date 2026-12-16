@@ -13,6 +13,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, HttpUrl, Valid
 
 from campus_dify import review_index_category
 import campus_operations as operations
+import campus_freshness
 from campus_version_governance import comparison, normalize, similarity
 from campus_version_payload import WORK_INFORMATION, work_information
 from campus_store import today
@@ -597,6 +598,8 @@ def decide(db, account_id, ticket_id, item, knowledge, *, automatic=False, revie
     """, (item.decision, note or None, account_id, version_id, publication_mode,
           Jsonb(correction) if correction else None, Jsonb(row["material"]), row["document"],
           automatic and item.decision == "approved", ticket_id))
+    if version_id and not workbook:
+        campus_freshness.refresh(db, today(), version_id=version_id)
     operations.audit(db, "material-review-" + item.decision, str(ticket_id), str(account_id))
     result = detail(db, account_id, ticket_id, knowledge)
     if workbook:

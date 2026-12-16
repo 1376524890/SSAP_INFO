@@ -220,9 +220,6 @@ class AutomaticDecisions(OneSource):
     def test_what_can_never_be_filed_is_rejected_and_the_rest_left_with_its_reason(self):
         rejected = {}
         rejected["信息整理判定与学生和教师的工作都无关"] = self.ticket(self.source + "-unrelated", "与学校无关的页面", "off_topic")
-        # An expired notice can never be approved, so it is not left for a person to find that out.
-        rejected["资料已过期（2025-01-10 失效）"] = self.ticket(self.source + "-old", "关于2025年寒假宿舍调整的通知",
-                                                       issued="2025-01-05", expires="2025-01-10")
         # A look-alike is the same article under another column, already filed.
         self.published(self.source + "-first", "关于举办校园歌手大赛的通知", "乙" * 300)
         rejected["已入库的资料里有标题相同的一份"] = self.ticket(self.source + "-again", "关于举办校园歌手大赛的通知",
@@ -279,9 +276,17 @@ class AutomaticDecisions(OneSource):
         for ticket_id in (expired, unrelated, worth):
             self.link(ticket_id)
         self.assertEqual(suggestions(), {
-            expired: {"action": "reject", "reason": "资料已过期（2025-01-10 失效）"},
+            expired: {"action": "approve", "reason": None},
             unrelated: {"action": "reject", "reason": "信息整理判定与学生和教师的工作都无关"},
             worth: {"action": "approve", "reason": None}})
+
+        self.assertEqual(self.settle(expired), ("approved", None))
+        version_id = self.stored(expired)[2]
+        self.assertEqual(self.db.execute("""
+            SELECT v.state, v.archive_terms IS NOT NULL,
+                   EXISTS(SELECT 1 FROM campus_dify_index i WHERE i.version_id=v.id)
+            FROM campus_versions v WHERE v.id=%s
+        """, (version_id,)).fetchone(), ("archived", True, False))
 
     def test_the_switch_and_a_trial_leave_the_ticket_alone(self):
         ticket_id = self.ticket(self.source + "-notice", "关于2026年春季学期选课安排的通知")

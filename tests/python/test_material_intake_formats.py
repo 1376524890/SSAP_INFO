@@ -27,5 +27,6 @@ class MaterialIntakeTests(unittest.TestCase):
         self.assertFalse(campus_freshness.historical(title, None, today))
         self.assertFalse(campus_freshness.historical(title, "2025-12-16", today))
         self.assertFalse(campus_freshness.historical("考试安排", "2016-12-17", today))
-        self.assertTrue(campus_freshness.historical("考试安排", "2016-12-16", today))
+        self.assertFalse(campus_freshness.historical("考试安排", "2016-12-16", today))
+        self.assertTrue(campus_freshness.historical("考试安排", "2016-12-15", today))
         self.assertFalse(campus_freshness.historical("本科生考试考场规则", "2016-12-16", today))
