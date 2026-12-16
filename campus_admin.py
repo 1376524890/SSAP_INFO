@@ -466,6 +466,7 @@ def material_changes(
     end: date | None = None,
     offset: int = Query(0, ge=0, le=100000),
     ctx=admin_context,
+    latest_only: bool = False,
 ):
     if start and end and start > end:
         raise HTTPException(422, "开始日期不能晚于结束日期")
@@ -485,16 +486,18 @@ def material_changes(
             FROM campus_data_versions d WHERE d.catalog_id IS NOT NULL
         )
         SELECT event_id,happened_at,action,title,document,version,category FROM (
-        SELECT DISTINCT ON (v.id) e.event_id, e.happened_at, e.action, v.title, v.document, v.version, v.category
+        SELECT e.event_id, e.happened_at, e.action, v.title, v.document, v.version, v.category,
+               row_number() OVER (PARTITION BY v.id ORDER BY e.happened_at DESC,
+                   split_part(e.event_id,':',2)::bigint DESC) AS sequence_number
         FROM events e JOIN campus_versions v ON v.id=e.version_id
         WHERE (%(category)s='' OR v.category=%(category)s)
           AND (%(start)s::date IS NULL OR e.happened_at >= (%(start)s::date::timestamp AT TIME ZONE 'Asia/Shanghai'))
           AND (%(end)s::date IS NULL OR e.happened_at < ((%(end)s::date+1)::timestamp AT TIME ZONE 'Asia/Shanghai'))
           AND (%(q)s='' OR strpos(lower(concat_ws(' ',v.title,v.document,v.version,v.body,
                  v.search_summary,array_to_string(v.keywords || v.admin_tags,' '))),lower(%(q)s))>0)
-        ORDER BY v.id,e.happened_at DESC,e.event_id DESC
-        ) latest ORDER BY happened_at DESC,event_id DESC LIMIT 21 OFFSET %(offset)s
-    """, {"q": q.strip(), "category": category, "start": start, "end": end, "offset": offset}).fetchall()
+        ) latest WHERE NOT %(latest_only)s OR sequence_number=1
+        ORDER BY happened_at DESC,event_id DESC LIMIT 21 OFFSET %(offset)s
+    """, {"q": q.strip(), "category": category, "start": start, "end": end, "offset": offset, "latest_only": latest_only}).fetchall()
     categories = [row[0] for row in db.execute("SELECT DISTINCT category FROM campus_versions ORDER BY 1")]
     return {"items": rows[:20], "categories": categories, "has_more": len(rows) > 20}
 
