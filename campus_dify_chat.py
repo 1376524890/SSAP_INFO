@@ -81,12 +81,12 @@ class DifyChat:
         except (HTTPError, URLError, TimeoutError, OSError):
             logging.getLogger(__name__).warning("Dify 临时对话删除未确认，平台将隔离该对话")
 
-    def ask(self, role, question, alias, dify_conversation_id="", request_context_id=""):
+    def ask(self, role, question, alias, dify_conversation_id="", request_context_id="", profile=""):
         """One streaming Dify turn. Returns a dict with the merged events and timings."""
         request = Request(
             self.url + "/chat-messages",
             data=json.dumps({
-                "inputs": {"request_context_id": request_context_id} if request_context_id else {},
+                "inputs": {"request_context_id": request_context_id, "profile": profile} if request_context_id else {},
                 "query": question,
                 "response_mode": "streaming",
                 "conversation_id": dify_conversation_id or "",
@@ -344,6 +344,7 @@ def chat(db, request, user, item, dify_conversation_id="", *, ephemeral=False):
     from identity import connect
     from campus_history import provider_user  # psycopg-dependent; keep module importable without it
     import campus_audit
+    import campus_profiles
 
     chat_client = request.app.state.dify_chat
     app = "student_chat" if user["role"] == "student" else "teacher_chat"
@@ -357,7 +358,8 @@ def chat(db, request, user, item, dify_conversation_id="", *, ephemeral=False):
     context_hash = campus_context.hash_of(context_id)
     campus_progress.report("正在连接问答服务")
     with campus_progress.listening(context_hash):
-        stream = chat_client.ask(user["role"], item.text, alias, dify_conversation_id, context_id)
+        stream = chat_client.ask(user["role"], item.text, alias, dify_conversation_id, context_id,
+                                 campus_profiles.context(db, user, item.text))
     campus_progress.report("正在核验回答和引用来源")
     parsed = parse_stream(stream)
     if parsed["agent_status"] is not None:

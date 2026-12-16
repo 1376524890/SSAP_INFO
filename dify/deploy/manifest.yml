@@ -90,6 +90,7 @@ applications:
   knowledge-maintenance: {name: 智慧学工-知识库归档与清理, file: knowledge-maintenance.app.yaml, mode: workflow, agent: null, service_api: true}
   student-retrieval: {name: 智慧学工-学生资料检索工具, file: student-retrieval.app.yaml, mode: workflow, agent: null, service_api: false}
   staff-retrieval: {name: 智慧学工-教师资料检索工具, file: staff-retrieval.app.yaml, mode: workflow, agent: null, service_api: false}
+  profile-query: {name: 智慧学工-个人档案查询, file: profile-query.app.yaml, mode: workflow, agent: null, service_api: true}
   authorized-data: {name: 智慧学工-授权查数工具, file: authorized-data.app.yaml, mode: workflow, agent: null, service_api: false}
   staff-insights: {name: 智慧学工-匿名统计查询工具, file: staff-insights.app.yaml, mode: workflow, agent: null, service_api: false}
   topic-analysis: {name: 智慧学工-专题研判工具, file: topic-analysis.app.yaml, mode: workflow, agent: insights, service_api: false}
