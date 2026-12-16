@@ -309,7 +309,7 @@ onBeforeUnmount(() => { queueRequest?.abort(); detailRequest?.abort(); writeRequ
             <h4>{{ sheet.name }} · {{ sheet.purpose }} · {{ sheet.count }} 条记录</h4>
             <p>第 {{ sheet.header }} 行表头 · {{ sheet.headers.map((h,i) => h || '第'+(i+1)+'列').join('、') }}</p>
             <p v-for="link in sheet.links" :key="link.field">通过「{{ link.field }}」匹配《{{ link.target }}》，每条记录均有唯一对应项。</p>
-            <p v-if="sheet.statistics">同步更新{{ sheet.month || '期间未标注的' }}统计 · {{ Object.values(sheet.mapping).join('、') }}</p>
+            <p v-if="sheet.statistics">同步更新{{ sheet.month || '期间未标注的' }}统计 · {{ Object.entries(sheet.fields).map(([field, column]) => field + '对应「' + column + '」').join('、') }}</p>
             <p v-if="sheet.note">{{ sheet.note }}</p>
             <p v-if="sheet.warning" class="review-message">{{ sheet.warning }}</p>
           </article>

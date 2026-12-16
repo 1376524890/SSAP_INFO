@@ -539,7 +539,7 @@ def decide(db, account_id, ticket_id, item, knowledge, *, automatic=False, revie
         if values["category"] != "活动":
             values["activity_at"] = values["activity_end_at"] = None
         try:
-            material = operations.Material.model_validate(dict(values, department=reader_college(db, account_id, values)))
+            material = operations.Material.model_validate(dict(values, department=values["department"] if workbook else reader_college(db, account_id, values)))
         except ValidationError:
             raise HTTPException(422, "修正后的资料字段或访问范围无效") from None
         day = today()

@@ -3,6 +3,7 @@ from collections import Counter
 from hashlib import sha256
 import json
 import os
+import re
 
 from fastapi import HTTPException
 from psycopg.types.json import Jsonb
@@ -21,7 +22,11 @@ def classify(sheets, types):
     if not key or not os.getenv("DIFY_CHAT_BASE_URL"):
         raise HTTPException(503, "表格识别工作流尚未部署")
     batches = []
-    for sheet in workbook.schema(sheets, analysis.PRIVATE_HEADER):
+    try:
+        schemas = workbook.schema(sheets, analysis.PRIVATE_HEADER)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    for sheet in schemas:
         if not batches or len(batches[-1]["sheets"]) >= 8 or len(json.dumps(
                 batches[-1], ensure_ascii=False)) + len(json.dumps(sheet, ensure_ascii=False)) > 11990:
             batches.append(dict(mode="workbook", types=types, sheets=[]))
@@ -49,8 +54,13 @@ def describe(sheets, proposals, department):
         if p.kind not in {*analysis.FIELDS, "general"} or (p.kind == "general" and p.mapping):
             raise HTTPException(502, "表格分类结果与工作流约定不符")
         month = sheet["months"][0] if len(sheet["months"]) == 1 else ""
+        if p.kind == "roster" and any(re.search(r"座位|考场|场次|成绩|获奖|论文|签到|报名", h)
+                                      for h in sheet["headers"]):
+            raise HTTPException(502, "业务明细与名册分类冲突，已停止写入")
         if p.kind != "general":
             try:
+                filtered = workbook.schema([sheet], analysis.PRIVATE_HEADER)[0]["headers"]
+                analysis.mapped_fields(filtered, p.kind, p.mapping)
                 analysis.mapped_fields(sheet["headers"], p.kind, p.mapping)
             except ValueError as exc:
                 raise HTTPException(502, f"《{sheet['name']}》{exc}") from None
@@ -69,6 +79,7 @@ def describe(sheets, proposals, department):
         descriptors.append(dict(name=sheet["name"], header=sheet["header"], headers=headers,
                                 count=len(sheet["records"]), purpose=p.purpose, note=p.note,
                                 kind=p.kind, mapping=p.mapping, month=month, links=links,
+                                fields={analysis.FIELD_LABELS[k]: v for k, v in p.mapping.items()},
                                 statistics=bool(supported), warning=warning))
     counts = Counter((d["kind"], d["month"]) for d in descriptors if d["statistics"])
     for d in descriptors:
@@ -137,7 +148,9 @@ def file_ticket(db, scope, source_id, filename, content, document, version, shee
         raise HTTPException(422, "表格目录过长，请分批上传")
     title = descriptors[0]["purpose"] + " · " + document[-8:]
     material = operations.Material(document=document, source=key, version=version, title=title,
-        category="学生信息", keywords=["表格目录"], publisher=source[2] or source[0], audience="本学院教师",
+        category="学生信息" if any(
+            analysis.PRIVATE_HEADER.search(h) or "学号" in h for d in descriptors for h in d["headers"]
+        ) else "工作资料", keywords=["表格目录"], publisher=source[2] or source[0], audience="本学院教师",
         audience_roles=["teacher"], department=college, body=body, effective_on=campus_store.today(),
         search_summary=summary[:400]).model_dump(mode="json")
     ticket = db.execute("""

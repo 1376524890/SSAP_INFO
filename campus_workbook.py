@@ -87,19 +87,17 @@ def extract(filename, content):
         if not lines:
             skipped.append(name)
             continue
-        # Prefer a full, distinct text header over a merged caption or sparse preamble.
-        def score(pair):
-            i, (_, row) = pair
-            words = {label(v) for v in row if isinstance(v, str) and label(v)}
-            filled = sum(bool(label(v)) for v in row)
-            return len(words) - (filled - len(words)) - i * .25
-        first = max(enumerate(lines[:12]), key=score)[0]
+        # Stop at the first multi-column heading. Looking for the densest row can
+        # accidentally send a student's first data row when headings span columns.
+        first = next((i for i, (_, row) in enumerate(lines[:12])
+                      if sum(bool(label(v)) for v in row) >= 2), 0)
         header, values = lines[first]
         records = [row for _, row in lines[first+1:]]
         width = max(len(row) for _, row in lines[first:])
         headers = list(map(label, values)) + [""] * (width-len(values))
-        months = sorted(set(re.findall(r"(?<!\d)(20\d\d-(?:0[1-9]|1[0-2]))(?!\d)",
-                                       " ".join([filename, name, *(label(v) for _, r in lines[:first] for v in r)]))))
+        context = " ".join([filename, name, *(label(v) for _, r in lines[:first] for v in r)])
+        dates = re.findall(r"(?<!\d)(20\d\d)[年./-](0?[1-9]|1[0-2])(?!\d)", context)
+        months = sorted({f"{year}-{int(month):02d}" for year, month in dates})
         sheets.append(dict(name=name, header=header, headers=headers, records=records,
                            numbers=[n for n, _ in lines[first+1:]], months=months,
                            preamble=lines[:first]))
@@ -111,8 +109,10 @@ def extract(filename, content):
 def schema(sheets, private):
     result = []
     for index, sheet in enumerate(sheets):
-        names = [v if v and len(v) <= 64 and not private.search(v) and not re.search(r"\d{7,}|@", v)
-                 else "" for v in sheet["headers"]]
+        names = [v if v and len(v) <= 64 and not private.search(v)
+                 and not re.search(r"\d{7,}|@|^[=+\-]|[\r\n]", v) else "" for v in sheet["headers"]]
+        if any(re.fullmatch(r"\d{7,}", v) or "@" in v for v in sheet["headers"]):
+            raise ValueError(f"《{sheet['name']}》首行疑似个人数据，请核对源文件表头")
         result.append(dict(index=index, headers=names, months=sheet["months"], count=len(sheet["records"])))
     return result
 
