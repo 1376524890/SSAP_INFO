@@ -23,7 +23,14 @@ const url = ref('')
 const rootUrl = ref('')
 const management = location.pathname === '/admin/'
 const reviewUrl = management ? '/admin/?view=review&ticket=' : '/staff/materials?view=review&ticket='
-const directory = ref(false)
+const directory = ref(new URL(location.href).searchParams.get('mode') === 'directory')
+function setMode(value: boolean) {
+  directory.value = value
+  const target = new URL(location.href)
+  if (value) target.searchParams.set('mode', 'directory')
+  else target.searchParams.delete('mode')
+  history.replaceState(history.state, '', target)
+}
 const tasksUrl = management ? '/admin/?view=tasks&selected=' : '/staff/materials?view=submit&selected='
 const mixed = computed(() => !directory.value)
 const files = ref<File[]>([])
@@ -277,8 +284,8 @@ onBeforeUnmount(() => controller.abort())
       <fieldset class="submit-modes">
         <legend>提交方式</legend>
         <div class="submit-mode-tabs">
-          <button type="button" :disabled="busy" :aria-pressed="!directory" @click="directory=false">混合录入</button>
-          <button type="button" :disabled="busy" :aria-pressed="directory" @click="directory=true">目录采集</button>
+          <button type="button" :disabled="busy" :aria-pressed="!directory" @click="setMode(false)">混合录入</button>
+          <button type="button" :disabled="busy" :aria-pressed="directory" @click="setMode(true)">目录采集</button>
         </div>
         <template v-if="mixed">
           <p class="submit-hint">支持 ZIP、RAR、7Z、Word、PDF 等资料。压缩包自动展开，按文件逐项审核。每份资料单独查重并核对版本。网页中的同站文档附件将单独采集。<span v-if="canImportTables">提交后自动整理 Excel 和 CSV 的全部可见工作表，在审核工单中确认入库。</span></p>

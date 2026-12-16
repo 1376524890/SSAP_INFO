@@ -284,7 +284,15 @@
 @media (max-width:1100px) {
   .management .changes-filter { grid-template-columns: repeat(auto-fit,minmax(130px,1fr)); }
 }
-.management .changes-viewport { max-height: 340px; overflow: auto; padding: 0 4px; overscroll-behavior: contain; scrollbar-width: thin; }
+.management .changes-viewport { min-width: 0; }
+.management .changes-card > .chart-heading { flex-wrap: wrap; }
+.management .changes-card > .chart-heading > div { flex: 1 1 230px; }
+@media (min-width: 851px) {
+  .management .metrics { gap: 12px; }
+  .management .metrics .sheet { padding: 10px 16px; }
+  .management .metrics b { font-size: 28px; line-height: 1.2; }
+  .management .charts .chart, .management .changes-card { padding: 14px 17px; }
+}
 .management .change-list { padding: 0; margin: 0; list-style: none; }
 .management .change-list li { padding: 11px 2px; display: grid; grid-template-columns: minmax(0,1fr) 7em 6em auto; align-items: center; gap: 8px; border-bottom: 1px solid var(--line); }
 .management .change-description { min-width: 0; overflow-wrap: anywhere; }

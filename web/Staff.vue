@@ -73,7 +73,7 @@ const reviewPage = computed(() => path.value === '/staff/materials' && params.va
 const uploadPage = computed(() => path.value === '/staff/materials' && params.value.get('view') === 'submit')
 const libraryPage = computed(() => path.value === '/staff/materials' && !catalogPage.value && !reviewPage.value && !uploadPage.value)
 // Pages that fill the viewport and scroll inside their own panes instead of the document.
-const desktopWorkspace = computed(() => askPage.value || libraryPage.value)
+const desktopWorkspace = computed(() => askPage.value || libraryPage.value || reviewPage.value)
 const insights = ref<Insights>()
 const boardLoading = ref(false)
 const library = ref<Material[]>()
@@ -125,6 +125,22 @@ watch(selectedDocument, async () => {
   reader.value?.scrollTo({top: 0})
 })
 const selected = computed(() => matches.value.find(item => item.document === selectedDocument.value) ?? matches.value[0])
+const pageSize = 40
+const visibleLimit = ref(pageSize)
+watch([filter, category], () => {
+  visibleLimit.value = pageSize
+  materialRows.value?.closest('.document-index')?.scrollTo({top: 0})
+  materialRows.value?.scrollTo({top: 0})
+})
+const visibleMaterials = computed(() => matches.value.slice(0, visibleLimit.value))
+async function showMoreMaterials(event: MouseEvent) {
+  const start = visibleLimit.value
+  visibleLimit.value += pageSize
+  await nextTick()
+  // Keep keyboard users at the newly loaded results, not at the end of the enlarged list.
+  if (event.detail === 0 || visibleLimit.value >= matches.value.length)
+    materialRows.value?.children[start]?.querySelector('button')?.focus()
+}
 function clearMaterialFilters() {
   filter.value = ''
   category.value = ''
@@ -317,14 +333,20 @@ watch(current, () => {
               <p>正在加载工作资料…</p>
               <div class="material-skeleton" aria-hidden="true"><i v-for="index in 4" :key="index"></i></div>
             </div>
-            <ul v-else-if="matches.length" ref="materialRows" class="document-list">
-              <li v-for="item in matches" :key="item.document">
+            <template v-else-if="matches.length">
+            <ul ref="materialRows" class="document-list">
+              <li v-for="item in visibleMaterials" :key="item.document">
                 <button type="button" :aria-pressed="selected?.document === item.document" @click="selectMaterial(item.document)">
                   <strong>{{ item.title }}</strong>
-                  <span>{{ item.category }} · {{ item.publisher }} · {{ item.version }}</span>
+                  <span>{{ item.category }} · {{ item.publisher }}</span>
                 </button>
               </li>
             </ul>
+            <div v-if="matches.length > pageSize" class="library-page-controls">
+              <span role="status">显示 {{ visibleMaterials.length }} / {{ matches.length }} 份</span>
+              <button v-if="visibleLimit < matches.length" type="button" class="button secondary" @click="showMoreMaterials">加载更多资料</button>
+            </div>
+            </template>
             <div v-else-if="library" class="material-state" role="status">
               <strong>{{ library.length ? '没有匹配的资料' : '当前暂无已发布资料' }}</strong>
               <p>{{ library.length ? '可更换关键词或选择校园墙明细。' : '审核通过的资料会显示在这里。' }}</p>

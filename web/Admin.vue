@@ -71,7 +71,6 @@ const changeFilter = ref({ category: '', q: '', start: '', end: '' })
 const appliedFilter = ref({ ...changeFilter.value })
 const changeData = ref<MaterialChanges>({ items: [], categories: [], has_more: false })
 const changeBusy = ref(false), changeError = ref('')
-const changeViewport = ref<HTMLElement>()
 const changeTime = new Intl.DateTimeFormat('zh-CN', {
   timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
   year: 'numeric', hourCycle: 'h23',
@@ -94,7 +93,6 @@ async function loadChanges(append = false) {
       if (!versions.has(key)) versions.set(key, entry)
     }
     changeData.value = { ...data, items: [...versions.values()] }
-    if (!append && changeViewport.value) changeViewport.value.scrollTop = 0
   } catch (error) {
     changeError.value = (error as Error).message
   } finally {
@@ -496,7 +494,7 @@ onMounted(() => {
               <button type="button" :disabled="changeBusy" @click="applyChanges(true)">重置</button>
             </form>
             <p v-if="changeError" class="feedback failed" role="alert">{{ changeError }}</p>
-            <div class="changes-viewport" ref="changeViewport" tabindex="0" aria-label="滚动查看最新资料变动">
+            <div class="changes-viewport">
               <ul v-if="changeData.items.length" class="change-list">
                 <li v-for="row in changeData.items" :key="row.event_id">
                   <div class="change-description">

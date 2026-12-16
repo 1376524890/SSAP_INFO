@@ -176,6 +176,21 @@ function clearDetail(id = '') {
   detailError.value = decisionError.value = ''
   refreshRequired.value = false
 }
+function jumpToReviewPane(target?: HTMLElement | null) {
+  if (!target || !window.matchMedia('(max-width: 760px)').matches) return
+  target.focus({preventScroll: true})
+  target.scrollIntoView({block: 'start'})
+}
+async function openFromQueue(id: string) {
+  const opening = open(id)
+  await nextTick()
+  jumpToReviewPane(detailPane.value)
+  await opening
+}
+function returnToQueue() {
+  jumpToReviewPane(list.value?.querySelector<HTMLElement>('[aria-pressed="true"]'))
+}
+
 async function open(id: string) {
   clearDetail(id)
   result.value = ''
@@ -293,7 +308,7 @@ onBeforeUnmount(() => { queueRequest?.abort(); detailRequest?.abort(); writeRequ
       <p v-else-if="!rows.length" class="review-message" role="status">当前筛选下没有工单。</p>
       <ul v-if="rows.length" class="review-list" ref="list">
         <li v-for="row in rows" :key="row.id">
-          <button type="button" :disabled="busy" :aria-pressed="selectedId === row.id" @click="open(row.id)">
+          <button type="button" :disabled="busy" :aria-pressed="selectedId === row.id" @click="openFromQueue(row.id)">
             <strong>{{ row.title }}</strong>
             <span v-if="row.status === 'pending' && row.suggestion" class="review-relevance" :class="row.suggestion.action">{{ suggestionNames[row.suggestion.action] }}<template v-if="row.suggestion.reason"> · {{ row.suggestion.reason }}</template></span>
             <span>{{ row.category }} · {{ row.source_name }}</span>
@@ -307,7 +322,8 @@ onBeforeUnmount(() => { queueRequest?.abort(); detailRequest?.abort(); writeRequ
         <button class="button secondary" type="button" :disabled="busy || loading || !cursor" @click="cursor && navigate([...starts, cursor])">下一页</button>
       </nav>
     </section>
-    <article class="card review-detail" ref="detailPane" aria-label="工单详情">
+    <article class="card review-detail" ref="detailPane" aria-label="工单详情" tabindex="-1">
+      <button v-if="selectedId" class="button secondary review-back" type="button" @click="returnToQueue">返回工单列表</button>
       <p v-if="result && ticket?.id !== lastReviewed" class="review-success" role="status">{{ result }}</p>
       <p v-if="result && ticket?.id === lastReviewed" class="review-success" role="status">审核决定已登记</p>
       <p v-if="loadingDetail" class="review-message" role="status">正在载入工单详情…</p>
@@ -451,7 +467,7 @@ onBeforeUnmount(() => { queueRequest?.abort(); detailRequest?.abort(); writeRequ
 </template>
 
 <style scoped>
-.review-grid { display:grid; grid-template-columns:minmax(225px, .78fr) minmax(0, 2fr); gap:14px; align-items:stretch; min-height:360px; flex:1; }
+.review-grid { display:grid; grid-template-columns:clamp(255px, 25vw, 360px) minmax(0, 1fr); gap:14px; align-items:stretch; min-height:360px; flex:1; }
 .review-queue,.review-detail { min-width:0; min-height:0; overflow-wrap:anywhere; border:1px solid var(--border); border-radius:12px; padding:clamp(13px,1.8vw,23px); background:#fff; }
 .review-header { display:flex; justify-content:space-between; align-items:flex-start; gap:10px; margin-bottom:13px; }
 .review-header h2 { margin:2px 0; font-size:1.12rem; }
@@ -486,7 +502,12 @@ onBeforeUnmount(() => { queueRequest?.abort(); detailRequest?.abort(); writeRequ
 .review-success { background:#eaf7f1; color:#1e5b47; }
 .review-empty { min-height:230px; display:grid; place-content:center; justify-items:center; padding:10px; color:var(--muted); text-align:center; }
 .review-empty .ui-icon { width:30px; height:30px; }.review-empty h2 { margin:8px 0 4px; }.review-empty p { margin:0; }
- .review-grid { grid-template-rows:minmax(0,1fr); height:calc(100dvh - 150px); max-height:calc(100dvh - 128px); }
+.review-grid { grid-template-rows:minmax(0,1fr); height:calc(100dvh - 250px); flex:0 0 auto; }
+@media (min-width:851px) and (min-height:620px) {
+  :global(.staff-page-fill .review-grid) { height:auto; min-height:0; flex:1; margin-bottom:16px; }
+}
+:global(.management .review-grid) { height:calc(100dvh - 145px); }
+.review-back { display:none; }
 .review-queue { display:flex; flex-direction:column; overflow:auto; }
 .review-list { flex:1; min-height:90px; overflow:auto; overscroll-behavior:contain; align-content:start; }
 .review-pages { display:flex; align-items:center; justify-content:space-between; gap:4px; font-size:.8rem; }
@@ -495,7 +516,9 @@ onBeforeUnmount(() => { queueRequest?.abort(); detailRequest?.abort(); writeRequ
 @media (max-width:760px) {
   .review-grid { height:auto; max-height:none; grid-template-rows:auto auto; }
   .review-queue { max-height:43dvh; }
-  .review-detail { max-height:72dvh; overscroll-behavior:auto; }
+  .review-detail { max-height:none; overflow:visible; scroll-margin-top:115px; }
+  .review-back { display:inline-flex; margin-bottom:10px; }
+  :global(.management .review-grid) { height:auto; }
   .review-hint { display:none; }
 }
 @media (max-width:760px) { .review-grid { grid-template-columns:minmax(0,1fr); } }
