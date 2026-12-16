@@ -157,7 +157,16 @@
 /* The material list is a scroll area of its own next to the reader. Wheeling it to its end must not
    hand the scroll to the page (which scrolls the list out of view); it stays with the viewport. */
 .document-list { overscroll-behavior: contain; scrollbar-width: thin; }
-@media (min-width: 851px) {
+@media (min-width: 851px) and (min-height: 620px) {
+  /* Fixed viewport: the list and the reader are two independent scroll areas, so wheeling one
+     never moves the other. The page itself does not scroll on this screen. */
+  .staff-page-fill .document-workspace { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .staff-page-fill .document-grid { flex: 1; min-height: 0; align-items: stretch; }
+  .staff-page-fill .document-index, .staff-page-fill .document-reader { min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+  .staff-page-fill .document-index .document-list { max-height: none; overflow: visible; }
+}
+@media (min-width: 851px) and (max-height: 619px) {
+  /* Short window: no fixed viewport, the page scrolls and the list follows it. */
   .document-index { position: sticky; top: 16px; }
   .document-index .document-list { max-height: calc(100dvh - 200px); }
 }

@@ -190,6 +190,55 @@ test('工作资料库：手机选中即到正文、可回列表，子页状态�
   await expect(tabs.locator('[aria-current="page"]')).toHaveText('待审核')
 })
 
+test('工作资料库：桌面端列表与正文各自滚动，切换资料后正文从顶部开始', async ({page}) => {
+  const paragraphs = Array.from({length: 60}, (_, i) => `第 ${i + 1} 段。用于验证滚动的占位正文。`).join('\n\n')
+  const rows = [
+    ...['甲', '乙'].map((name, i) => ({document: 'long-' + i, title: '长文' + name, publisher: '教务处', category: '政策',
+      version: 'v1', audience: '全体教师', source: '部门通知', effective_on: '2026-12-01', keywords: [],
+      original_url: 'https://example.org/long-' + i, body: paragraphs})),
+    ...Array.from({length: 40}, (_, i) => ({document: 'row-' + i, title: '资料 ' + i, publisher: '部门 ' + i, category: '工作资料',
+      version: 'v1', audience: '全体教师', source: '部门通知', effective_on: '2026-12-01', keywords: [],
+      original_url: 'https://example.org/row-' + i, body: '短正文 ' + i})),
+  ]
+  await mockLibrary(page, route => route.fulfill({json: rows}))
+  await page.setViewportSize({width: 1440, height: 900})
+  await page.goto(libraryUrl)
+  await expect(page.getByRole('heading', {name: '长文甲'})).toBeVisible()
+  const scroll = () => page.evaluate(() => {
+    const read = selector => {const el = document.querySelector(selector); return el ? el.scrollTop : null}
+    return {page: document.documentElement.scrollHeight, inner: window.innerHeight,
+      list: read('.document-index'), reader: read('.document-reader')}
+  })
+  const start = await scroll()
+  expect(start.page).toBeLessThanOrEqual(start.inner + 1)
+  // Wheel over the reader: only the reader moves.
+  await page.mouse.move(900, 450)
+  await page.mouse.wheel(0, 600)
+  await expect.poll(async () => (await scroll()).reader).toBeGreaterThan(0)
+  expect((await scroll()).list).toBe(0)
+  // Wheel over the list: only the list moves, the reader keeps where it was.
+  const readerBefore = (await scroll()).reader
+  await page.mouse.move(200, 450)
+  await page.mouse.wheel(0, 400)
+  await expect.poll(async () => (await scroll()).list).toBeGreaterThan(0)
+  expect((await scroll()).reader).toBe(readerBefore)
+  // Pick a row that is visible where the list was left (locator.click() would scroll it into view first).
+  const row = await page.evaluate(() => {
+    const pane = document.querySelector('.document-index').getBoundingClientRect()
+    for (const button of document.querySelectorAll('.document-list button')) {
+      const box = button.getBoundingClientRect()
+      if (box.top >= pane.top && box.bottom <= pane.bottom - 4 && button.contains(document.elementFromPoint(box.left + 30, box.top + 6)))
+        return {x: box.left + 30, y: box.top + 6}
+    }
+    return null
+  })
+  expect(row).not.toBeNull()
+  const listBefore = (await scroll()).list
+  await page.mouse.click(row.x, row.y)
+  await expect.poll(async () => (await scroll()).reader).toBe(0)
+  expect((await scroll()).list).toBe(listBefore)
+})
+
 const reportsUrl = (process.env.SSAP_UI_PREVIEW_URL || base) + '/staff/reports'
 const reportTopic = (topic, count, work) => ({topic,count,work,change:null,unanswered:null,sources:[]})
 const reportGrid = {threshold:5, definitions:[['学生问答','共性议题','按来源去重']], reports:[

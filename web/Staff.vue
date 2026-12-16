@@ -71,7 +71,9 @@ const askPage = computed(() => path.value === '/staff/ask')
 const catalogPage = computed(() => path.value === '/staff/materials' && params.value.get('view') === 'catalog')
 const reviewPage = computed(() => path.value === '/staff/materials' && params.value.get('view') === 'review')
 const uploadPage = computed(() => path.value === '/staff/materials' && params.value.get('view') === 'submit')
-const desktopWorkspace = askPage
+const libraryPage = computed(() => path.value === '/staff/materials' && !catalogPage.value && !reviewPage.value && !uploadPage.value)
+// Pages that fill the viewport and scroll inside their own panes instead of the document.
+const desktopWorkspace = computed(() => askPage.value || libraryPage.value)
 const insights = ref<Insights>()
 const boardLoading = ref(false)
 const library = ref<Material[]>()
@@ -114,16 +116,14 @@ const matches = computed(() => (library.value ?? []).filter(item => (category.va
   : (!category.value || category.value === item.category) && (item.wall_observation_id == null || !!filter.value.trim()))
   && [item.title, item.publisher, ...item.keywords, ...(item.wall_observation_id ? [item.body] : [])].some(value => value.toLowerCase().includes(filter.value.trim().toLowerCase()))))
 const reader = ref<HTMLElement>()
-// The page scrolls, not the reader. When the teacher reads part of one document and picks another
-// from the sticky list, bring the top of the new one into view; otherwise the viewport stays halfway
-// down and the new document looks opened at a random page. On a phone selectMaterial() does this
-// together with moving focus to the heading.
+// On a desktop the list and the reader are two scroll areas side by side. Picking another document
+// from the list must open it at its top, not wherever the previous one was left; the list keeps its
+// own scroll position. On a phone the page scrolls and selectMaterial() moves focus to the heading.
 watch(selectedDocument, async () => {
   if (window.matchMedia('(max-width: 850px)').matches) return
   await nextTick()
-  const top = reader.value?.getBoundingClientRect().top ?? 0
-  if (top < 0 || top > window.innerHeight / 2) reader.value?.scrollIntoView({block: 'start'})
-}, {flush: 'post'})
+  reader.value?.scrollTo({top: 0})
+})
 const selected = computed(() => matches.value.find(item => item.document === selectedDocument.value) ?? matches.value[0])
 function clearMaterialFilters() {
   filter.value = ''
@@ -228,7 +228,7 @@ watch(current, () => {
   boardLoading.value = false
   period.value = 0
   board.value = params.value.get('board') === 'week' ? 'week' : 'today'
-  if (path.value === '/staff/materials' && !reviewPage.value && !uploadPage.value && !catalogPage.value) void loadLibrary()
+  if (libraryPage.value) void loadLibrary()
   if (path.value === '/staff/topic') void loadDashboard()
   if (reportsPage.value) void loadDashboard()
 }, {immediate: true})
