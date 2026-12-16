@@ -55,10 +55,13 @@ body .student-shell.student-conversation { background:radial-gradient(ellipse at
 .student-shell .ask-layout .history-panel:not(.drawer-open) { background:#ffffff85; border-color:white; }
 .student-shell .ask-layout .new-conversation { border-color:#fff; box-shadow:0 4px 15px #17366508; }
 body .student-shell .ask-mobile .ask-welcome .chat-caption { background:transparent; color:#34496b; }
-.student-shell .ask-mobile .ask-welcome .chat-caption::before { content:""; display:block; width:clamp(90px,16vh,165px); aspect-ratio:1; margin:0 auto 12px; background:url('./folio.webp') center/cover; filter:drop-shadow(2px 8px 10px #367ade29); }
-body .student-shell .ask-mobile .ask-welcome h2 { font-size:clamp(2rem,3.5vw,3.4rem); font-weight:500; }
+.student-shell .ask-mobile .ask-welcome .chat-caption::before { content:""; display:block; width:clamp(72px,12dvh,120px); aspect-ratio:1; margin:0 auto 12px; background:url('./folio.webp') center/cover; filter:drop-shadow(2px 8px 10px #367ade29); }
+body .student-shell .ask-mobile .ask-welcome h2 { font-size:clamp(1.75rem,3vw,2.8rem); font-weight:500; }
 body .student-shell .ask-mobile .ask-welcome .chip { padding:10px 14px; border-radius:22px; color:#203656; background:#ffffffa8; border:1px solid #fff; }
 body .student-shell .ask-mobile .ask-welcome .chip:hover { background:white; box-shadow:0 4px 15px #17447514; }
+@media (min-width: 851px) {
+ .student-shell .ask-layout.with-history { grid-template-columns:clamp(185px,15vw,220px) minmax(0,1fr); }
+}
 .student-shell .ask-mobile .ask-form { background:#ffffff7a; border:1px solid white; box-shadow:0 16px 42px #1436651c; }
 @media(max-width:760px) {
  .student-shell .ask-mobile .ask-welcome .chat-caption::before {width:74px;}

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onDeactivated, onActivated, ref} from 'vue'
-import {api, type AnalysisQuery, type Answer, type Profile} from './api'
+import {askWithProgress, type AnalysisQuery, type Answer, type Profile} from './api'
 import {isAtLatest, showLatest} from './conversation-scroll'
 import Icon from './Icon.vue'
 import ChatFiles from './ChatFiles.vue'
@@ -8,6 +8,8 @@ import ConversationHistory from './ConversationHistory.vue'
 import AnalysisOptions from './AnalysisOptions.vue'
 import AnalysisResult from './AnalysisResult.vue'
 import AnswerText from './AnswerText.vue'
+import AnswerProgress from './AnswerProgress.vue'
+const stage = ref('正在提交问题')
 
 defineProps<{profile: Profile}>()
 type Turn = {question: string; answer?: Answer}
@@ -34,7 +36,15 @@ function closeScope(restore = false) {
 function dismissScope(event: PointerEvent) {
   if (event.target instanceof Node && !scopeMenu.value?.contains(event.target)) closeScope()
 }
-onActivated(() => document.addEventListener('pointerdown', dismissScope))
+onActivated(() => {
+  document.addEventListener('pointerdown', dismissScope)
+  // A deliberately reopened material link should attach it again, even on a cached page.
+  const url = new URL(location.href)
+  if (documentKey && !useDocument.value && url.searchParams.get('document') === documentKey) {
+    useDocument.value = true
+    if (!draft.value) draft.value = url.searchParams.get('q') ?? ''
+  }
+})
 onDeactivated(() => document.removeEventListener('pointerdown', dismissScope))
 const turns = ref<Turn[]>([])
 const conversation = ref('')
@@ -51,15 +61,25 @@ const pending = ref('')
 const submitError = ref('')
 function suggest(question: string) { draft.value = question; input.value?.focus() }
 
+function removeDocument() {
+  useDocument.value = false
+  const url = new URL(location.href)
+  if (url.pathname !== '/staff/ask' || !documentKey || url.searchParams.get('document') !== documentKey) return
+  url.searchParams.delete('document')
+  url.searchParams.delete('q') // Remove the route's prefill; the current editable draft stays in memory.
+  history.replaceState(history.state, '', url)
+}
+
 function resetConversation() {
   turns.value = []
   files.value?.clear()
   draft.value = ''
-  useDocument.value = false
+  removeDocument()
   submitError.value = ''
 }
 
 function restoreConversation(saved: {question: string; answer: Answer}[]) {
+  removeDocument()
   turns.value = saved
   void showLatest(() => timeline.value, '.teacher-turn:last-child')
 }
@@ -68,12 +88,13 @@ async function send() {
   const question = draft.value.trim()
   if (questionLength.value < 2 || tooLong.value || analysisPanel.value?.valid === false || historyPanel.value?.historyBusy || pending.value || files.value?.blocked) return
   closeScope()
+  stage.value = '正在提交问题'
   pending.value = question
   draft.value = ''
   submitError.value = ''
   await showLatest(() => timeline.value, '.teacher-turn:last-child')
   try {
-    const answer = await api<Answer>('/api/questions', {
+    const answer = await askWithProgress(message => { stage.value = message }, {
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({text: question, document: useDocument.value ? documentKey : '',
         save_history: true, conversation_id: conversation.value || undefined, analysis: analysis.value,
@@ -148,7 +169,7 @@ function answerTitle(answer: Answer) { return (answer.status && outcomeTitles[an
           </div>
           <p v-if="turn.answer?.attachment_names?.length">会话材料 {{ turn.answer.attachment_names.join('、') }}</p>
         </article>
-        <article v-if="pending" class="teacher-turn"><p class="teacher-question">{{ pending }}</p><p class="waiting" role="status">正在查找可用依据…</p></article>
+        <article v-if="pending" class="teacher-turn"><p class="teacher-question">{{ pending }}</p><AnswerProgress :stage="stage" /></article>
       </div>
     </div>
 
@@ -157,7 +178,7 @@ function answerTitle(answer: Answer) { return (answer.status && outcomeTitles[an
         <AnalysisOptions v-if="mappingOpen && profile.insights" @imported="mappingOpen = false; analysis = undefined; files?.refresh()" ref="analysisPanel" v-model="analysis" />
         <p v-if="tooLong" class="composer-error" role="alert">已输入 {{ questionLength }} 个字符，最多 4000 个。请精简后发送，原文已保留。</p>
         <p v-if="submitError" class="composer-error" role="alert">{{ submitError }} 可保留问题后重试。</p>
-        <div v-if="useDocument" class="document-context">已带入工作资料 <button type="button" :disabled="Boolean(pending)" @click="useDocument = false">移除</button></div>
+        <div v-if="useDocument" class="document-context">已带入工作资料 <button type="button" :disabled="Boolean(pending)" @click="removeDocument">移除</button></div>
         <ChatFiles ref="files" v-model="conversation" teacher :disabled="Boolean(pending)"
           @table="mapAttachment" />
       </div>

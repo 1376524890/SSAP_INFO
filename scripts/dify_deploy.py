@@ -796,7 +796,7 @@ class Deployment:
         self.api_key("ingest-workflow", f"/apps/{ingest_app}/api-keys", {}, revision=ingest_app)
         schema_app = self.application("table-schema", binding=self.agents["info"])
         self.api_key("table-schema", f"/apps/{schema_app}/api-keys", {}, revision=schema_app)
-        for application, agent in (("batch-review", "info"), ("conversation-title", None), ("wall-information", None), ("wall-analysis", "insights")):
+        for application, agent in (("knowledge-maintenance", None), ("batch-review", "info"), ("conversation-title", None), ("wall-information", None), ("wall-analysis", "insights")):
             app_id = self.application(application, binding=self.agents[agent] if agent else None)
             self.api_key(application, f"/apps/{app_id}/api-keys", {}, revision=app_id)
         self.application("student-qa", binding=self.agents["student"], env=env)
@@ -832,6 +832,7 @@ class Deployment:
             # information Agent without anyone opening the Studio or running a local command.
             "DIFY_INGEST_WORKFLOW_KEY": self.keys["ingest-workflow"]["token"],
             "DIFY_BATCH_REVIEW_KEY": self.keys["batch-review"]["token"],
+            "DIFY_MAINTENANCE_KEY": self.keys["knowledge-maintenance"]["token"],
             "DIFY_CONVERSATION_TITLE_KEY": self.keys["conversation-title"]["token"],
             "DIFY_WALL_INFO_KEY": self.keys["wall-information"]["token"],
             "DIFY_WALL_ANALYSIS_KEY": self.keys["wall-analysis"]["token"],
@@ -1047,6 +1048,9 @@ def main():
                 note("stage", "构建平台并等待数据库和应用就绪")
                 compose(command, "up", "--build", "--wait", env=env)
             note("platform", "数据库和应用已就绪")
+            compose(command, "exec", "-T", "app", "python", "-c",
+                    "from campus_maintenance import verify_workflow; verify_workflow()", env=env)
+            note("knowledge-maintenance", "知识库维护工作流已通过只读核验")
             home = variables.get("CAMPUSWALL_HOME") or str(Path.home() / "apps/wechat/campuswall")
             note("collector", collector_status(home))
             platform_test_url = config.get("platform_test_url", "http://localhost:8080")

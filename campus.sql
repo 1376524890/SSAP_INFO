@@ -622,3 +622,90 @@ BEGIN
         WHERE daily AND state IN ('done','partial','failed') AND next_run>now();
     END IF;
 END $$;
+
+-- One review per file. Raw cells never enter material, batch prompts or the search index.
+CREATE TABLE IF NOT EXISTS campus_workbooks (
+    ticket_id bigint PRIMARY KEY REFERENCES material_review_tickets(id) ON DELETE CASCADE,
+    department text NOT NULL CHECK (department <> ''),
+    uploaded_by bigint NOT NULL REFERENCES accounts(id),
+    filename text NOT NULL,
+    fingerprint text NOT NULL,
+    original bytea NOT NULL,
+    skipped text[] NOT NULL,
+    run_refs text[] NOT NULL
+);
+CREATE INDEX IF NOT EXISTS workbook_digest ON campus_workbooks(department,fingerprint);
+CREATE TABLE IF NOT EXISTS campus_workbook_sheets (
+    ticket_id bigint NOT NULL REFERENCES campus_workbooks(ticket_id) ON DELETE CASCADE,
+    ordinal integer NOT NULL,
+    descriptor jsonb NOT NULL,
+    contents jsonb NOT NULL,
+    data_version_id bigint REFERENCES campus_data_versions(id),
+    PRIMARY KEY(ticket_id,ordinal)
+);
+CREATE OR REPLACE VIEW campus_current_sheets AS
+SELECT w.department,t.document,t.version,s.* FROM campus_workbooks w
+JOIN material_review_tickets t ON t.id=w.ticket_id
+JOIN campus_workbook_sheets s ON s.ticket_id=t.id
+JOIN campus_versions v ON v.id=t.version_id
+JOIN campus_sources src ON src.key=t.source_id
+WHERE t.status='approved' AND v.state='published' AND src.active
+AND v.effective_on<=CURRENT_DATE AND (v.expires_on IS NULL OR v.expires_on>=CURRENT_DATE);
+
+ALTER TABLE web_revisions ADD COLUMN IF NOT EXISTS normalized_hash text;
+CREATE INDEX IF NOT EXISTS web_revision_normalized ON web_revisions(normalized_hash);
+CREATE INDEX IF NOT EXISTS web_pages_ticket_issued ON web_pages(ticket,issued) WHERE ticket IS NOT NULL;
+
+ALTER TABLE campus_versions ADD COLUMN IF NOT EXISTS event_cutoff timestamptz;
+ALTER TABLE campus_versions ADD COLUMN IF NOT EXISTS freshness_due date;
+CREATE INDEX IF NOT EXISTS campus_event_due ON campus_versions(event_cutoff)
+    WHERE state IN ('published','pending') AND event_cutoff IS NOT NULL;
+ALTER TABLE campus_versions ADD COLUMN IF NOT EXISTS deadline_reviewed boolean NOT NULL DEFAULT false;
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='campus_versions'::regclass
+               AND conname='campus_versions_state_check' AND strpos(pg_get_constraintdef(oid),'archived')=0) THEN
+        ALTER TABLE campus_versions DROP CONSTRAINT campus_versions_state_check;
+        ALTER TABLE campus_versions ADD CONSTRAINT campus_versions_state_check
+            CHECK (state IN ('pending','published','archived','superseded','withdrawn'));
+    END IF;
+END $$;
+CREATE INDEX IF NOT EXISTS campus_freshness_due ON campus_versions(freshness_due)
+    WHERE state IN ('published','archived','pending');
+
+-- Compact historical directory. Only archived rows contribute index entries.
+ALTER TABLE campus_versions ADD COLUMN IF NOT EXISTS archive_terms text[];
+CREATE INDEX IF NOT EXISTS campus_archive_terms ON campus_versions USING gin(archive_terms)
+    WHERE state='archived';
+CREATE OR REPLACE VIEW campus_archive AS
+    SELECT id, archive_terms FROM campus_versions WHERE state='archived';
+CREATE INDEX IF NOT EXISTS campus_current_by_category ON campus_versions(category,effective_on,id)
+    WHERE state='published';
+
+CREATE TABLE IF NOT EXISTS knowledge_schedule (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton),
+    frequency text NOT NULL CHECK(frequency IN ('off','daily','weekly')),
+    weekday smallint NOT NULL CHECK(weekday BETWEEN 1 AND 7),
+    at_time time NOT NULL,
+    next_run timestamptz
+);
+INSERT INTO knowledge_schedule(frequency,weekday,at_time,next_run)
+VALUES ('daily',1,'03:00',ssap_next_daily('03:00')) ON CONFLICT DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS knowledge_runs (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    operation text NOT NULL CHECK(operation IN ('archive','cleanup','both')),
+    trigger_kind text NOT NULL CHECK(trigger_kind IN ('manual','scheduled')),
+    state text NOT NULL DEFAULT 'queued' CHECK(state IN ('queued','running','done','failed')),
+    started timestamptz NOT NULL DEFAULT now(),
+    finished timestamptz,
+    total integer NOT NULL DEFAULT 0,
+    completed integer NOT NULL DEFAULT 0,
+    archived integer NOT NULL DEFAULT 0,
+    removed integer NOT NULL DEFAULT 0,
+    requeued integer NOT NULL DEFAULT 0,
+    run_id text NOT NULL DEFAULT '',
+    message text NOT NULL DEFAULT ''
+);
+CREATE UNIQUE INDEX IF NOT EXISTS one_active_knowledge_run ON knowledge_runs ((true))
+    WHERE state IN ('queued','running');

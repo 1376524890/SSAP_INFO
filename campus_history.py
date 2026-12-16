@@ -129,12 +129,19 @@ def _checked_threads(db, user, ids, profile, *, titles=False):
     current = access_scope(profile)
     versions = {i for _, _, _, items, _, _, _ in rows for i in items}
     allowed = campus_store.allowed_ids(db, profile, versions, lock=not titles)
+    archived = {vid for vid, in db.execute(
+        "SELECT id FROM campus_versions WHERE id=ANY(%s) AND state='archived'", (list(allowed),)
+    ).fetchall()} if allowed else set()
     groups = {}
     for key, question, answer, deps, department, prior, data_visible in rows:
         visible = (data_visible and set(deps) <= allowed
                    and (prior == current or (prior is None and user["role"] == "student"))
                    and (not department or (profile["insights"] and profile["department"] == department)))
-        groups.setdefault(key, []).append((question, answer, visible, prior is not None))
+        historical = bool(archived.intersection(deps))
+        if historical and visible and answer and "仅供参考" not in answer["answer"]:
+            answer = dict(answer, status="partial", sources=[],
+                          answer="**原回答涉及已过期或发布时间较早的资料，仅供参考，请重新查询最新要求。**\n\n" + answer["answer"])
+        groups.setdefault(key, []).append((question, answer, visible, prior is not None and not historical))
     return groups
 
 

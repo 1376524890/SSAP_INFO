@@ -12,6 +12,8 @@ from urllib.parse import quote, unquote
 import campus_dify
 import campus_audit
 import campus_analysis
+import campus_workbook
+import campus_workbook_intake as workbooks
 import campus_attachments
 import campus_chat_files
 import campus_context
@@ -28,9 +30,11 @@ import campus_wall
 import campus_wall_pipeline
 from fastapi import (Depends, FastAPI, File, Form, HTTPException, Path, Query, Request,
                      Response, UploadFile)
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 import identity
 import campus_admin
+import campus_maintenance
+import campus_progress
 from fastapi.staticfiles import StaticFiles
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field, HttpUrl, model_validator
@@ -67,6 +71,7 @@ async def lifespan(app):
         if knowledge is not None:
             tasks.create_task(campus_indexing.run(knowledge, stopped))
         tasks.create_task(campus_tasks.run(stopped))
+        tasks.create_task(campus_maintenance.run(stopped))
         if wall_keys:
             tasks.create_task(campus_wall_pipeline.run(wall_keys, stopped))
         try:
@@ -518,7 +523,7 @@ def official_entry(version_id: int, user=Depends(signed_in)):
     with connect() as db:
         scope = campus_store.profile(db, user)
         matches = campus_store.materials(db, scope, version_id=version_id)
-        url = matches[0]["official_url"] if matches else None
+        url = matches[0]["official_url"] if matches and matches[0]["state"] == "published" else None
     if not url:
         raise HTTPException(404, "当前没有可用的官方办理入口")
     return RedirectResponse(url, status_code=303, headers={"Cache-Control": "no-store"})
@@ -563,6 +568,14 @@ def table_input(db, user, scope, file, attachment_id):
     return read_table_upload(file)
 
 
+def table_types():
+    return {
+        kind: {"name": campus_analysis.KIND_LABELS[kind],
+               "required": {field: campus_analysis.FIELD_LABELS[field] for field in required},
+               "optional": {field: campus_analysis.FIELD_LABELS[field] for field in campus_analysis.OPTIONAL_FIELDS.get(kind, ())}}
+        for kind, required in campus_analysis.FIELDS.items()}
+
+
 @app.post("/api/staff/data/recognize")
 def recognize_data_version(request: Request, sheet: str = Form(default="", max_length=100),
                            file: UploadFile | None = File(None), attachment_id: UUID | None = Form(None),
@@ -581,11 +594,7 @@ def recognize_data_version(request: Request, sheet: str = Form(default="", max_l
     key = os.getenv("DIFY_TABLE_SCHEMA_KEY")
     if not key or not os.getenv("DIFY_CHAT_BASE_URL"):
         raise HTTPException(503, "信息 Agent 的表格识别工作流尚未部署")
-    schema = {"headers": headers, "types": {
-        kind: {"name": campus_analysis.KIND_LABELS[kind],
-               "required": {field: campus_analysis.FIELD_LABELS[field] for field in required},
-               "optional": {field: campus_analysis.FIELD_LABELS[field] for field in campus_analysis.OPTIONAL_FIELDS.get(kind, ())}}
-        for kind, required in campus_analysis.FIELDS.items()}}
+    schema = {"headers": headers, "types": table_types()}
     try:
         proposal, run_ref = campus_intake.run_workflow(schema, api_key=key, schema_only=True)
     except campus_intake.IntakeTimedOut:
@@ -758,6 +767,7 @@ def ask_via_dify(item, request, user, question):
                 attachment_dependencies = [row["id"] for row in session_files]
                 attachments = [StudentAttachment.model_validate(row) for row in session_files]
         if attachments:
+            campus_progress.report("正在读取本轮附件")
             excerpts = [{"name": attachment.name, "method": attachment.kind,
                          "excerpt": campus_attachments.excerpt(attachment.text, question)} for attachment in attachments]
             provider_item = item.model_copy(update={"text": "【本轮附件摘录】" + json.dumps(
@@ -832,6 +842,11 @@ def ask_via_dify(item, request, user, question):
         if user["role"] == "student" and sources:
             history = campus_store.replacement_history(db, scope, dependencies)
             result["answer"] = campus_store.answer_validity(result["answer"], question, sources, history)
+        notices = [campus_store.reference_notice(row) for row in sources if row["state"] == "archived"]
+        if notices:
+            remote_conv = ""
+            result["answer"] = "\n\n".join([*(f"**{notice}**" for notice in notices), result["answer"]])
+            result["status"] = "partial"
         # Result log per turn: inputs (role, route) + outcome (status, agent node, latency). No question text.
         logger.info("dify_turn role=%s route=%s status=%s mode=%s agent=%s reason=%s elapsed=%.3f ttft=%s versions=%d tools=%s",
                     user["role"], result.get("route", ""), result["status"], result["mode"],
@@ -938,6 +953,8 @@ MAX_EXCERPT = campus_store.MAX_EXCERPT
 
 
 class AuthorizeRequest(BaseModel):
+    archive: bool = False
+    query: str = Field(default="", max_length=600)
     request_context_id: str = Field(min_length=16, max_length=64)
     tool_name: str = Field(min_length=1, max_length=120)
     candidate_version_ids: list[str] = Field(default_factory=list, max_length=MAX_CANDIDATES)
@@ -1018,8 +1035,8 @@ def dify_retrieval_authorize(item: AuthorizeRequest, request: Request):
     source active, audience, department, position), records the invocation as
     started → succeeded, and returns only the authorized bodies.
 
-    A version that exists in the database but was not returned by this tool call
-    never reaches this endpoint, so it cannot become a citation for this turn.
+    A second call from the same empty regular retrieval may search the historical
+    directory. This call ignores supplied version ids and enforces the same permissions.
     """
     scopes = _dify_scopes(request)
     context_hash = campus_context.hash_of(item.request_context_id)
@@ -1035,7 +1052,15 @@ def dify_retrieval_authorize(item: AuthorizeRequest, request: Request):
         campus_audit.record_start(db, context_hash=context_hash, account_id=scope["account_id"],
                                   app=app, tool_name=item.tool_name, sys=item.sys)
         candidates = _candidate_ids(item.candidate_version_ids)
-        rows = campus_store.authorized_candidates(db, scope, candidates)
+        if item.archive:
+            run_id = str(item.sys.get("workflow_run_id") or "")
+            if not run_id or not db.execute("""
+                SELECT 1 FROM dify_tool_invocations WHERE request_context_hash=%s AND tool_name=%s
+                AND tool_workflow_run_id=%s AND status='succeeded' AND result_count=0
+            """, (context_hash,item.tool_name,run_id)).fetchone():
+                raise HTTPException(403, "常规检索尚未确认无匹配结果")
+            candidates = campus_store.archive_candidates(db, scope, item.query)
+        rows = campus_store.authorized_candidates(db, scope, candidates, archive=item.archive)
         history = campus_store.replacement_history(db, scope, {row["id"] for row in rows})
         campus_audit.record_completion(db, context_hash=context_hash, tool_name=item.tool_name,
                                        result_count=len(rows), version_ids=[row["id"] for row in rows], sys=item.sys)
@@ -1045,6 +1070,7 @@ def dify_retrieval_authorize(item: AuthorizeRequest, request: Request):
             "keywords": row["keywords"], "search_summary": row["search_summary"],
             "publisher": row["publisher"], "audience": row["audience"], "version": row["version"],
             "effective_on": row["effective_on"], "expires_on": row["expires_on"],
+            "reference_notice": campus_store.reference_notice(row),
             "superseded_versions": history.get(row["id"], []), "body": row["body"][:MAX_EXCERPT],
         } for row in rows], "rejected": sorted(set(candidates) - {row["id"] for row in rows})}
 
@@ -1178,7 +1204,7 @@ def material_catalog(request: Request, user=Depends(teacher)):
             SELECT v.id,v.document,v.version,v.title,v.category,v.effective_on,v.expires_on,
                 s.name,s.owner,v.department,v.audience_roles,
                 CASE WHEN v.state='published' AND v.expires_on<%(today)s THEN 'expired' ELSE v.state END,
-                CASE WHEN i.ready THEN 'ready' WHEN coalesce(i.last_error,'')<>''
+                CASE WHEN v.state='archived' THEN 'directory' WHEN i.ready THEN 'ready' WHEN coalesce(i.last_error,'')<>''
                      THEN 'retrying' ELSE 'pending' END,
                 t.id,d.id,d.period,d.source,t.run_id
             FROM campus_versions v JOIN campus_documents doc ON doc.key=v.document
@@ -1214,7 +1240,29 @@ def staff_material_review_detail(request: Request, ticket_id: int = Path(ge=1, l
                                  user=Depends(staff_member)):
     with connect() as db:
         locked_session(db, request, user)
-        return material_review.detail(db, user["account_id"], ticket_id, request.app.state.knowledge)
+        detail = material_review.detail(db, user["account_id"], ticket_id, request.app.state.knowledge)
+        if detail["version_evidence"].get("workbook"):
+            detail["workbook"] = workbooks.inspect(db, user, ticket_id)
+        return detail
+
+
+@app.get("/api/staff/material-reviews/{ticket_id}/workbook")
+def review_workbook(request: Request, ticket_id: int = Path(ge=1, le=material_review.MAX_ID),
+                    user=Depends(staff_member)):
+    with connect() as db:
+        locked_session(db, request, user)
+        scope = campus_store.profile(db, user, insights=True)
+        row = db.execute("""
+            SELECT w.filename,w.original FROM campus_workbooks w JOIN material_review_tickets t ON t.id=w.ticket_id
+            WHERE t.id=%(ticket)s AND w.department=%(department)s AND """ + material_review.VISIBLE,
+            dict(ticket=ticket_id, account=user["account_id"], department=scope["department"])).fetchone()
+        if not row:
+            raise HTTPException(404, "表格不存在或不在当前审核范围")
+        db.execute("INSERT INTO campus_audit(action,target,operator) VALUES ('workbook-download',%s,%s)",
+                   (str(ticket_id), str(user["account_id"])))
+        return Response(bytes(row[1]), media_type="application/octet-stream", headers={
+            "Content-Disposition": "attachment; filename*=UTF-8''" + quote(row[0], safe=""),
+            "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
 
 
 @app.post("/api/staff/material-reviews/{ticket_id}/decision")
@@ -1223,7 +1271,8 @@ def staff_material_review_decision(item: material_review.Decision, request: Requ
     material_review.check_origin(request)
     with connect() as db:
         locked_session(db, request, user)
-        return material_review.decide(db, user["account_id"], ticket_id, item, request.app.state.knowledge)
+        return material_review.decide(db, user["account_id"], ticket_id, item, request.app.state.knowledge,
+                                      reviewer=user)
 
 
 @app.get("/api/staff/material-sources")
@@ -1415,6 +1464,23 @@ def review_batch(item: BatchReview, request: Request, user=Depends(staff_member)
     return dict(result, run_id=run_id)
 
 
+@app.post("/api/staff/materials/unpack")
+def unpack_materials(request: Request, file: UploadFile = File(), limit: int = Form(40, ge=1, le=40),
+                     user=Depends(staff_member)):
+    import campus_archives
+    material_review.check_origin(request)
+    with connect() as db:
+        locked_session(db, request, user)
+        material_review.grants(db, user["account_id"])
+    filename, content = read_table_upload(file)
+    try:
+        files, ignored = campus_archives.unpack(filename, content, limit)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    chunks, media = campus_archives.multipart(files, ignored)
+    return StreamingResponse(chunks, media_type=media, headers={"Cache-Control": "private, no-store"})
+
+
 @app.post("/api/staff/materials/submit")
 def staff_material_submit(request: Request,
                           version: str = Form(min_length=1, max_length=60),
@@ -1432,7 +1498,34 @@ def staff_material_submit(request: Request,
     """
     material_review.check_origin(request)
     if file and (file.filename or "").lower().endswith((".xlsx", ".csv")):
-        raise HTTPException(422, "请在资料上传页面导入业务表格")
+        if text.strip() or url.strip():
+            raise HTTPException(422, "每项资料只能包含一个来源")
+        filename, content = read_table_upload(file)
+        with connect() as db:
+            locked_session(db, request, user)
+            scope = campus_store.profile(db, user, insights=True)
+            college = scope["department"]
+            source_id, _ = workbooks.source_for(db, scope, source_id)
+            base_name = re.sub(r"\s*[（(]\d+[）)](?=\.(?:csv|xlsx)$)", "", filename, flags=re.I)
+            identity_key = "\n".join((college, source_id, base_name))
+            document = document or "workbook-" + sha256(identity_key.encode()).hexdigest()[:32]
+            repeat = workbooks.duplicate(db, college, source_id, sha256(content).hexdigest(), document)
+            if repeat:
+                return repeat
+        try:
+            sheets, skipped = campus_workbook.parse(filename, content)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+        proposals, runs = workbooks.classify(sheets, table_types())
+        descriptors = workbooks.describe(sheets, proposals, college)
+        with connect() as db:
+            locked_session(db, request, user)
+            scope = campus_store.profile(db, user, insights=True)
+            if scope["department"] != college:
+                raise HTTPException(409, "学院权限已变化，请重新提交")
+            return workbooks.file_ticket(db, scope, source_id, filename, content, document,
+                                         version if version_explicit == "true" else "",
+                                         sheets, skipped, descriptors, runs)
     with connect() as db:
         locked_session(db, request, user)
         material_review.grants(db, user["account_id"])
@@ -1608,6 +1701,13 @@ def list_insight_reports(user=Depends(teacher)):
 
 @app.post("/api/questions")
 def ask(item: Question, request: Request, user=Depends(signed_in)):
+    if "application/x-ndjson" in request.headers.get("accept", ""):
+        return campus_progress.stream(answer_question, item, request, user)
+    return answer_question(item, request, user)
+
+
+def answer_question(item, request, user):
+    campus_progress.report("正在检查提问与访问权限")
     question = item.text.strip()
     if len(question) < 2:
         raise HTTPException(422, "请输入至少两个字符")
@@ -1702,6 +1802,7 @@ def ask_about_data(item, request, user, question):
         continuation = (campus_history.dify_conversation(db, user, item.conversation_id, scope)
                         if item.conversation_id else "")
         settings = item.analysis
+        campus_progress.report("正在计算授权范围内的表格数据")
         result = campus_tasks.calculate(db, scope, settings.metric, sorted(set(settings.months)) or [""],
                                            settings.category.strip(), settings.review_status, settings.major.strip())
         coverage, total = result["coverage"], len(result["periods"])

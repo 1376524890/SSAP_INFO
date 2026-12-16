@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import ScheduleDialog from './ScheduleDialog.vue'
 import FilePicker from './FilePicker.vue'
 import UploadConfirm from './UploadConfirm.vue'
-import AnalysisOptions from './AnalysisOptions.vue'
 import { api, ApiError } from './api'
 
 const props = withDefaults(defineProps<{canImportTables?:boolean}>(), {canImportTables:true})
@@ -24,22 +24,27 @@ const url = ref('')
 const rootUrl = ref('')
 const management = location.pathname === '/admin/'
 const reviewUrl = management ? '/admin/?view=review&ticket=' : '/staff/materials?view=review&ticket='
-const directory = ref(false)
+const directory = ref(new URL(location.href).searchParams.get('mode') === 'directory')
+function setMode(value: boolean) {
+  directory.value = value
+  const target = new URL(location.href)
+  if (value) target.searchParams.set('mode', 'directory')
+  else target.searchParams.delete('mode')
+  history.replaceState(history.state, '', target)
+}
 const tasksUrl = management ? '/admin/?view=tasks&selected=' : '/staff/materials?view=submit&selected='
 const mixed = computed(() => !directory.value)
 const files = ref<File[]>([])
 const links = computed(() => [...new Set(url.value.split(/\r?\n/).map(line => line.trim()).filter(Boolean))])
 const table = (file: File) => /\.(csv|xlsx)$/i.test(file.name)
-type Entry = {label:string; file?:File; text?:string; url?:string; status:string; collection?:number; ticket?:string; proposal?:string; failed?:boolean}
+type Entry = {label:string; file?:File; text?:string; url?:string; status:string; collection?:number; ticket?:string; failed?:boolean}
 const results = ref<Entry[]>([])
-const tables = ref<File[]>([])
-const panels = new Map<number, InstanceType<typeof AnalysisOptions>>()
 const batch = ref<{summary:string; review:string}>()
 const batchError = ref('')
 const summarizing = ref(false)
 async function summarize() {
-  const entries = results.value.flatMap((item,i) => item.ticket || item.proposal ?
-    [{number:i+1, ticket:item.ticket, table:item.proposal}] : [])
+  const entries = results.value.flatMap((item,i) => item.ticket && results.value.findIndex(entry => entry.ticket === item.ticket) === i ?
+    [{number:i+1, ticket:item.ticket}] : [])
   if (entries.length < 2 || summarizing.value) return
   summarizing.value = true
   batchError.value = ''
@@ -51,18 +56,51 @@ async function summarize() {
     batchError.value = (failure as Error).message
   } finally { summarizing.value = false }
 }
-function addFiles(event: Event) {
+const unpacking = ref(false)
+const ignored = ref<string[]>([])
+async function addFiles(event: Event) {
   const input = event.target as HTMLInputElement
-  files.value.push(...Array.from(input.files || []))
+  const selected = Array.from(input.files || [])
   input.value = ''
+  unpacking.value = true
+  ignored.value = []
+  error.value = ''
+  try {
+    for (const file of selected) {
+      const remaining = 40 - entries.value.length
+      if (remaining <= 0) throw new Error('本批已达到 40 项。')
+      if (!/\.(zip|rar|7z)$/i.test(file.name)) {
+        files.value.push(file)
+        continue
+      }
+      const body = new FormData()
+      body.set('file', file)
+      body.set('limit', String(remaining))
+      const response = await fetch('/api/staff/materials/unpack', {method:'POST', body, signal:controller.signal})
+      if (!response.ok) throw new Error(file.name + ' · ' + (await response.json()).detail)
+      const archive = await response.formData()
+      for (const member of archive.getAll('files')) {
+        if (typeof member !== 'string') files.value.push(member)
+      }
+      ignored.value.push(...archive.getAll('ignored').map(String))
+    }
+  } catch (reason) {
+    if (!controller.signal.aborted) report((reason as Error).message)
+  } finally { unpacking.value = false }
 }
 const entries = computed<Entry[]>(() => [
   ...files.value.map(file => ({label:file.name, file, status:'等待处理'})),
   ...(pasted.value.trim() ? [{label:'粘贴正文', text:pasted.value.trim(), status:'等待处理'}] : []),
   ...links.value.map(url => ({label:url, url, status:'等待处理'})),
 ])
-const materialCount = computed(() => entries.value.filter(item => !item.file || !table(item.file)).length)
+const materialCount = computed(() => entries.value.length)
 const daily = ref(false)
+const dailyTime = ref('08:00')
+const clock = ref<InstanceType<typeof ScheduleDialog>>()
+async function setClock(plan:{frequency:string;clock:string}) {
+  daily.value = plan.frequency === 'daily'
+  dailyTime.value = plan.clock
+}
 const depth = ref(10)
 const limit = ref(5000)
 const busy = ref(false)
@@ -74,9 +112,9 @@ const sourceFormOpen = ref(false)
 const draft = ref<SourceDraft>({key: '', name: '', owner: '', homepage: '', department: ''})
 const controller = new AbortController()
 
-const ready = computed(() => Boolean((directory.value || version.value.trim()) && !busy.value && (
+const ready = computed(() => Boolean((directory.value || version.value.trim()) && !busy.value && !unpacking.value && (
   directory.value ? rootUrl.value.trim() : entries.value.length)))
-const accept = '.md,.txt,.pdf,.docx,.json,.pptx,.png,.jpg,.jpeg,.webp'
+const accept = '.zip,.rar,.7z,.md,.txt,.pdf,.doc,.dot,.dotx,.rtf,.docx,.json,.pptx,.png,.jpg,.jpeg,.webp'
 const size = (value: number) => value > 1024 * 1024 ? (value / 1024 / 1024).toFixed(1) + ' MiB' : Math.round(value / 1024) + ' KiB'
 const slug = (value: string) => value.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64)
 const KEY = /^[a-z0-9][a-z0-9_\-]{0,63}$/
@@ -167,7 +205,7 @@ const confirmationRows = computed(() => {
   const rows = [{label:'提交方式',value:'目录采集'},
     {label:'资料来源',value:sources.value.find(s => s.source_id===sourceId.value)?.name || '自动整理来源'}]
   rows.push({label:'根目录网址',value:rootUrl.value.trim()}, {label:'采集范围',
-    value:'深度 '+(depth.value || '不限')+' · '+(limit.value ? '最多 '+limit.value+' 页' : '页数不限')+' · '+(daily.value ? '每日采集':'单次采集')})
+    value:'深度 '+(depth.value || '不限')+' · '+(limit.value ? '最多 '+limit.value+' 页' : '页数不限')+' · '+(daily.value ? '每日 '+dailyTime.value+' 采集':'单次采集')})
   return rows
 })
 function prepareSubmit() {
@@ -179,7 +217,7 @@ function prepareSubmit() {
 }
 
 async function submitEntry(item: Entry) {
-  item.status = '正在整理…'
+  item.status = item.file && table(item.file) ? '正在识别工作表和字段…' : '正在整理…'
   item.failed = false
   const body = new FormData()
   body.set('source_id', sourceId.value)
@@ -207,15 +245,7 @@ async function submitMixed() {
   batch.value = undefined
   batchError.value = ''
   results.value = entries.value.map(item => ({...item}))
-  for (const item of results.value) {
-    if (item.file && table(item.file)) {
-      const index = tables.value.push(item.file) - 1
-      item.status = '正在识别表头…'
-      await nextTick()
-      item.proposal = await panels.get(index)!.recognize()
-      item.status = item.proposal ? '表头已识别，请在下方核对月份和字段' : '请在下方检查表格识别结果'
-    } else await submitEntry(item)
-  }
+  for (const item of results.value) await submitEntry(item)
   await summarize()
   files.value = results.value.flatMap(item => item.failed && item.file ? [item.file] : [])
   url.value = results.value.filter(item => item.failed && item.url).map(item => item.url).join('\n')
@@ -234,7 +264,7 @@ async function submit() {
       const task = await api<{id:number}>(management ? '/api/admin/tasks' : '/api/staff/tasks', {
         method: 'POST', headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({root:rootUrl.value.trim(), source_id:sourceId.value, depth:depth.value,
-          page_limit:limit.value, daily:daily.value})
+          page_limit:limit.value, daily:daily.value, daily_time:dailyTime.value})
       })
       window.location.assign(tasksUrl + task.id)
     }
@@ -257,19 +287,22 @@ onBeforeUnmount(() => controller.abort())
     <p v-else class="submit-lede">同一目录可以创建多个独立任务。新任务使用本次参数，原任务和每日计划保持不变。相同资料复用已有工单，内容变化时提交新版本审核。</p>
     <p v-if="!intakeConfigured" class="submit-note" role="status">资料整理服务暂不可用，请联系管理员。</p>
 
+    <ScheduleDialog ref="clock" :save="setClock" />
     <form class="submit-form" @submit.prevent="prepareSubmit">
       <fieldset class="submit-modes">
         <legend>提交方式</legend>
         <div class="submit-mode-tabs">
-          <button type="button" :disabled="busy" :aria-pressed="!directory" @click="directory=false">混合录入</button>
-          <button type="button" :disabled="busy" :aria-pressed="directory" @click="directory=true">目录采集</button>
+          <button type="button" :disabled="busy" :aria-pressed="!directory" @click="setMode(false)">混合录入</button>
+          <button type="button" :disabled="busy" :aria-pressed="directory" @click="setMode(true)">目录采集</button>
         </div>
         <template v-if="mixed">
-          <p class="submit-hint">可同时添加多份附件、正文和多个网址。每份资料单独查重并核对版本。网页中的同站文档附件将单独采集。<span v-if="canImportTables">Excel 和 CSV 自动识别表头，核对后导入。</span></p>
+          <p class="submit-hint">支持 ZIP、RAR、7Z、Word、PDF 等资料。压缩包自动展开，按文件逐项审核。每份资料单独查重并核对版本。网页中的同站文档附件将单独采集。<span v-if="canImportTables">提交后自动整理 Excel 和 CSV 的全部可见工作表，在审核工单中确认入库。</span></p>
           <label>文档附件与表格
             <FilePicker multiple label="选择资料文件" :name="files.length ? '已选 ' + files.length + ' 个文件' : ''"
-              :accept="canImportTables ? accept + ',.xlsx,.csv' : accept" :disabled="busy" @change="addFiles" />
+              :accept="canImportTables ? accept + ',.xlsx,.csv' : accept" :disabled="busy || unpacking" @change="addFiles" />
           </label>
+          <p v-if="unpacking" role="status">正在展开压缩包并检查文件…</p>
+          <p v-if="ignored.length" class="review-message">已跳过空文件或暂不支持的格式 · {{ ignored.join('、') }}</p>
           <div v-for="(entry,i) in files" :key="i" class="batch-item">
             <span>{{ table(entry) ? '表格' : '附件' }} · {{ entry.name }} · {{ size(entry.size) }}</span>
             <button type="button" class="link-button" :disabled="busy" @click="files.splice(i,1)">移除</button>
@@ -280,9 +313,13 @@ onBeforeUnmount(() => controller.abort())
         <template v-else>
           <label>根目录网址<input v-model="rootUrl" type="url" required :disabled="busy" placeholder="https://…/"></label>
           <p class="submit-hint">目录地址以 / 结尾。单篇文章请使用混合录入。深度和网页数分别填 0 表示不限，全部填 0 将持续采集至目录内没有新网址。根目录计入页数，同站文档附件不占页数。</p>
-          <label>链接深度<input v-model.number="depth" type="number" min="0" max="2147483647" required></label>
-          <label>每次最多采集网页数<input v-model.number="limit" type="number" min="0" max="2147483647" required></label>
-          <label>执行频率<select v-model="daily"><option :value="false">仅本次</option><option :value="true">每日 08:00（北京时间）</option></select></label>
+          <div class="collection-fields">
+            <label>链接深度<input v-model.number="depth" type="number" min="0" max="2147483647" required></label>
+            <label>每次最多采集网页数<input v-model.number="limit" type="number" min="0" max="2147483647" required></label>
+            <label>执行计划<input type="button" class="button" aria-haspopup="dialog"
+              :value="'定时任务配置 · '+(daily ? '每日 '+dailyTime : '仅本次')"
+              @click="clock?.open({frequency:daily?'daily':'off',weekday:1,clock:dailyTime})" /></label>
+          </div>
         </template>
       </fieldset>
 
@@ -348,7 +385,7 @@ onBeforeUnmount(() => controller.abort())
         <a v-if="item.collection" :href="tasksUrl + item.collection">查看附件进度</a>
         <a v-if="item.ticket" :href="reviewUrl + encodeURIComponent(item.ticket)">审核工单 {{ item.ticket }}</a>
       </div>
-      <p v-if="summarizing">正在归纳已取得工单和表头识别结果的资料…</p>
+      <p v-if="summarizing">正在归纳已生成工单的资料…</p>
       <div v-if="batch" class="batch-summary">
         <h3>本批归纳</h3>
         <p>{{ batch.summary }}</p>
@@ -357,10 +394,6 @@ onBeforeUnmount(() => controller.abort())
       </div>
       <p v-if="batchError" class="review-message">{{ batchError }} <button type="button" class="link-button" @click="summarize">重新归纳</button></p>
       <p v-if="!busy && results.some(item => item.failed)" class="submit-hint">未成功的资料已保留在表单中，可修改后重新提交。</p>
-    </section>
-    <section v-for="(entry,i) in tables" :key="i" class="sheet upload-table">
-      <AnalysisOptions upload-only :batch-file="entry"
-        :ref="panel => { if (panel) panels.set(i, panel as InstanceType<typeof AnalysisOptions>); else panels.delete(i) }" />
     </section>
     <p v-if="error" class="review-message" role="alert">{{ error }}
       <a v-if="interruptedTicket" :href="reviewUrl + encodeURIComponent(interruptedTicket)">打开审核工单</a>
@@ -393,6 +426,12 @@ onBeforeUnmount(() => controller.abort())
 .submit-form input[type="file"] { font: inherit; font-weight: 400; }
 .submit-form fieldset { display: grid; gap: 10px; margin: 0; padding: 0; border: 0; }
 .submit-form legend { margin-bottom: 2px; padding: 0; font-size: .85rem; color: var(--blue); font-weight: 600; }
+.collection-fields { display: grid; gap: 10px; }
+.collection-fields :is(label, input, select) { min-width: 0; }
+.collection-fields :is(input, select) { width: 100%; height: 42px; }
+@media (min-width: 940px) {
+  .collection-fields { grid-template-columns: 1fr 1fr 1.35fr; align-items: end; }
+}
 .submit-mode-tabs { display: flex; gap: 8px; flex-wrap: wrap; }
 .submit-mode-tabs button { min-height: 34px; padding: 5px 14px; border: 1px solid var(--border); border-radius: 7px;
   background: #fff; color: var(--blue); font: inherit; font-size: .85rem; cursor: pointer; }

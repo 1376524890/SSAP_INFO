@@ -8,7 +8,7 @@ const records = ref<RecordRow[]>([])
 const error = ref('')
 const busy = ref(false)
 const states: Record<string,string> = {
-  pending:'待生效', published:'已生效', superseded:'已替换', expired:'已过期', withdrawn:'已撤回',
+  pending:'待生效', published:'已生效', superseded:'已替换', expired:'已过期', archived:'过期知识库，仅供参考', directory:'按需查询', withdrawn:'已撤回',
   ready:'索引就绪', retrying:'索引重试中',
 }
 async function load() {
@@ -31,7 +31,7 @@ onMounted(load)
         <thead><tr><th>资料和版本</th><th>来源与期间</th><th>状态</th><th>关联</th></tr></thead>
         <tbody><tr v-for="row in records" :key="row.id">
           <td>{{ row.title }} · {{ row.document }} / {{ row.version }}</td>
-          <td>{{ row.source }} · {{ row.period || row.effective_on }}<span v-if="row.expires_on"> 至 {{ row.expires_on }}</span></td>
+          <td>{{ row.source }} · {{ row.period || row.effective_on }}<span v-if="row.expires_on"> 至 {{ row.expires_on }}</span><span v-else-if="row.state === 'archived'"> · 发布时间较早</span></td>
           <td>{{ states[row.state] || row.state }} · {{ row.index === 'pending' ? '等待索引' : states[row.index] }}</td>
           <td><a v-if="row.ticket_id" :href="'/staff/materials?view=review&ticket=' + row.ticket_id">审核工单</a>
             <a v-else-if="row.data_version && row.state !== 'withdrawn'" :href="'/api/staff/data/versions/' + row.data_version + '/reference'">数据版本</a>

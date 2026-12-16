@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import AnswerText from './AnswerText.vue'
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import Icon from './Icon.vue'
 import { dateTime } from './api'
 import { decideReview, getReview, listReviews, ReviewError, type ReviewDecision, type ReviewRow, type ReviewStatus, type ReviewTicket, type ReviewUpdate, type MaterialRelation } from './materialReview'
@@ -9,7 +9,7 @@ const label: Record<ReviewStatus, string> = {pending: '待审核', approved: '�
 // The platform files a page that names no publishing or effective date under this date: in
 // effect for as long as it is published. See campus_version_payload.LONG_EFFECTIVE.
 const LONG_EFFECTIVE = '0001-01-01'
-const publication = {not_published: '未发布', indexing: '正在更新搜索内容', published: '已发布，可搜索', index_failed: '搜索内容更新失败', scheduled: '已安排定时生效'}
+const publication = {archived: '已归入过期知识库，仅供参考', not_published: '未发布', indexing: '正在更新搜索内容', published: '已发布，可搜索', index_failed: '搜索内容更新失败', scheduled: '已安排定时生效'}
 const relationNames: Record<MaterialRelation, string> = {
   new_material: '首次收录', new_version: '新版本', duplicate: '重复投递', supersede_pending: '新版本，待生效或已有待审版本',
 }
@@ -34,6 +34,7 @@ const queueError = ref('')
 const detailError = ref('')
 const decisionError = ref('')
 const result = ref('')
+const lastReviewed = ref('')
 const action = ref<ReviewDecision>()
 const note = ref('')
 const relation = ref<ReviewUpdate['relation'] | ''>('')
@@ -72,24 +73,33 @@ function formatDate(value: string) {
   return Number.isFinite(Date.parse(value)) ? dateTime(value) : '时间未提供'
 }
 
-async function load(append = false, preserve = false) {
+const starts = ref<string[]>([''])
+const list = ref<HTMLElement>()
+const detailPane = ref<HTMLElement>()
+
+async function load(pages = starts.value, reset = false) {
   queueRequest?.abort()
   const controller = queueRequest = new AbortController()
   loading.value = true
   queueError.value = ''
-  if (!append && !preserve) {
-    rows.value = []
-    cursor.value = null
+  if (reset) {
     clearDetail()
     result.value = ''
+    rows.value = []
+    starts.value = ['']
+    cursor.value = null
   }
   try {
-    const page = await listReviews(filter.value, controller.signal, append ? cursor.value ?? undefined : undefined)
-    if (controller.signal.aborted) return
-    const items = new Map((append ? rows.value : []).map(item => [item.id, item]))
-    for (const item of page.items) items.set(item.id, item)
-    rows.value = [...items.values()]
+    let page = await listReviews(filter.value, controller.signal, pages[pages.length - 1] || undefined)
+    while (!page.items.length && pages.length > 1 && !controller.signal.aborted) {
+      pages = pages.slice(0, -1)
+      page = await listReviews(filter.value, controller.signal, pages[pages.length - 1] || undefined)
+    }
+    if (controller.signal.aborted) return false
+    starts.value = pages
+    rows.value = page.items
     cursor.value = page.next_cursor
+    return true
   } catch (error) {
     if (!controller.signal.aborted) {
       queueError.value = message(error)
@@ -98,13 +108,58 @@ async function load(append = false, preserve = false) {
         clearDetail()
       }
     }
+    return false
   } finally {
     if (!controller.signal.aborted) loading.value = false
   }
 }
+
+async function navigate(pages: string[]) {
+  if (!await load(pages)) return
+  if (list.value) list.value.scrollTop = 0
+  if (rows.value.length) await open(rows.value[0].id)
+  else clearDetail()
+}
+
+async function refresh() {
+  const id = selectedId.value
+  if (await load() && id && id === selectedId.value) {
+    // Keep unsaved review edits if only the queue was refreshed.
+    if (!ticket.value || refreshRequired.value || rows.value.find(row => row.id === id)?.status !== ticket.value.status) await open(id)
+  }
+}
+
+async function advance(updated: ReviewTicket) {
+  const position = rows.value.findIndex(row => row.id === updated.id)
+  const following = rows.value.slice(position + 1).find(row => row.status === 'pending')
+  lastReviewed.value = updated.id
+  const notice = '审核决定已登记 · ' + label[updated.status] +
+    (updated.status === 'approved' ? ' · ' + publication[updated.publication_status] : '')
+  result.value = notice
+  if (!await load()) return
+  if (filter.value === 'pending' || filter.value === 'all') {
+    let next = rows.value.find(row => row.id === following?.id && row.status === 'pending')
+    if (!next && filter.value === 'pending') next = rows.value[Math.max(position, 0)]
+    if (!next && filter.value === 'all') {
+      filter.value = 'pending'
+      if (!await load([''])) return
+      next = rows.value[0]
+    }
+    next ??= rows.value.find(row => row.status === 'pending')
+    if (next) {
+      await open(next.id)
+      result.value = notice
+    }
+  }
+}
+
 function clearDetail(id = '') {
   detailRequest?.abort()
   selectedId.value = id
+  const url = new URL(location.href)
+  if (id) url.searchParams.set('ticket', id)
+  else url.searchParams.delete('ticket')
+  window.history.replaceState(window.history.state, '', url)
   ticket.value = undefined
   loadingDetail.value = false
   action.value = undefined
@@ -121,11 +176,36 @@ function clearDetail(id = '') {
   detailError.value = decisionError.value = ''
   refreshRequired.value = false
 }
+function jumpToReviewPane(target?: HTMLElement | null) {
+  if (!target || !window.matchMedia('(max-width: 760px)').matches) return
+  target.focus({preventScroll: true})
+  target.scrollIntoView({block: 'start'})
+}
+async function openFromQueue(id: string) {
+  const opening = open(id)
+  await nextTick()
+  jumpToReviewPane(detailPane.value)
+  await opening
+}
+function returnToQueue() {
+  jumpToReviewPane(list.value?.querySelector<HTMLElement>('[aria-pressed="true"]'))
+}
+
 async function open(id: string) {
   clearDetail(id)
   result.value = ''
   const controller = detailRequest = new AbortController()
   loadingDetail.value = true
+  if (detailPane.value) detailPane.value.scrollTop = 0
+  await nextTick()
+  const selected = list.value?.querySelector<HTMLElement>('[aria-pressed="true"]')
+  if (selected && list.value) {
+    const box = selected.getBoundingClientRect()
+    const area = list.value.getBoundingClientRect()
+    if (box.top < area.top) list.value.scrollTop += box.top - area.top
+    else if (box.bottom > area.bottom) list.value.scrollTop += box.bottom - area.bottom
+  }
+  if (controller.signal.aborted) return
   try {
     const data = await getReview(id, controller.signal)
     if (!controller.signal.aborted) {
@@ -189,10 +269,9 @@ async function submit() {
       throw new Error('未收到有效提交结果，请刷新工单确认状态。')
     }
     ticket.value = updated
-    result.value = '审核决定已登记：' + label[updated.status] + '。'
     action.value = undefined
     note.value = ''
-    await load(false, true)
+    await advance(updated)
   } catch (error) {
     if (!controller.signal.aborted) {
       decisionError.value = message(error)
@@ -215,10 +294,10 @@ onBeforeUnmount(() => { queueRequest?.abort(); detailRequest?.abort(); writeRequ
   <div class="review-grid" aria-label="资料审核工作区">
     <section class="card review-queue" aria-labelledby="review-queue-title">
       <header class="review-header"><h2 id="review-queue-title">审核工单</h2>
-        <button class="button secondary" type="button" :disabled="loading || busy" @click="load()">刷新</button>
+        <button class="button secondary" type="button" :disabled="loading || busy" @click="refresh">刷新</button>
       </header>
       <label class="review-filter">工单状态
-        <select v-model="filter" :disabled="loading || busy" @change="load()">
+        <select v-model="filter" :disabled="loading || busy" @change="load([''], true)">
           <option value="pending">待审核</option><option value="all">全部状态</option>
           <option value="approved">已同意</option><option value="needs_edit">已退回</option><option value="rejected">已拒绝</option>
         </select>
@@ -227,9 +306,9 @@ onBeforeUnmount(() => { queueRequest?.abort(); detailRequest?.abort(); writeRequ
       <p v-if="queueError" class="review-message" role="alert">{{ queueError }}</p>
       <p v-else-if="loading && !rows.length" class="review-message" role="status">正在载入工单…</p>
       <p v-else-if="!rows.length" class="review-message" role="status">当前筛选下没有工单。</p>
-      <ul v-if="rows.length" class="review-list">
+      <ul v-if="rows.length" class="review-list" ref="list">
         <li v-for="row in rows" :key="row.id">
-          <button type="button" :disabled="busy" :aria-pressed="selectedId === row.id" @click="open(row.id)">
+          <button type="button" :disabled="busy" :aria-pressed="selectedId === row.id" @click="openFromQueue(row.id)">
             <strong>{{ row.title }}</strong>
             <span v-if="row.status === 'pending' && row.suggestion" class="review-relevance" :class="row.suggestion.action">{{ suggestionNames[row.suggestion.action] }}<template v-if="row.suggestion.reason"> · {{ row.suggestion.reason }}</template></span>
             <span>{{ row.category }} · {{ row.source_name }}</span>
@@ -237,10 +316,16 @@ onBeforeUnmount(() => { queueRequest?.abort(); detailRequest?.abort(); writeRequ
           </button>
         </li>
       </ul>
-      <button v-if="cursor" class="button secondary" type="button" :disabled="loading || busy" @click="load(true)">加载更多</button>
+      <nav class="review-pages" aria-label="工单翻页">
+        <button class="button secondary" type="button" :disabled="busy || loading || starts.length === 1" @click="navigate(starts.slice(0,-1))">上一页</button>
+        <span>第 {{ starts.length }} 页</span>
+        <button class="button secondary" type="button" :disabled="busy || loading || !cursor" @click="cursor && navigate([...starts, cursor])">下一页</button>
+      </nav>
     </section>
-    <article class="card review-detail" aria-label="工单详情">
-      <p v-if="result" class="review-success" role="status">{{ result }}</p>
+    <article class="card review-detail" ref="detailPane" aria-label="工单详情" tabindex="-1">
+      <button v-if="selectedId" class="button secondary review-back" type="button" @click="returnToQueue">返回工单列表</button>
+      <p v-if="result && ticket?.id !== lastReviewed" class="review-success" role="status">{{ result }}</p>
+      <p v-if="result && ticket?.id === lastReviewed" class="review-success" role="status">审核决定已登记</p>
       <p v-if="loadingDetail" class="review-message" role="status">正在载入工单详情…</p>
       <div v-else-if="detailError" class="review-message"><p role="alert">{{ detailError }}</p><button type="button" class="button secondary" @click="open(selectedId)">重新加载详情</button></div>
       <template v-else-if="ticket">
@@ -300,12 +385,27 @@ onBeforeUnmount(() => { queueRequest?.abort(); detailRequest?.abort(); writeRequ
             </li></ul>
           </details>
         </section>
-        <details class="review-source"><summary>展开资料正文</summary><p class="preserve">{{ ticket.document_text || '暂无提取正文，请核对原文。' }}</p></details>
+        <section v-if="ticket.workbook" class="review-evidence">
+          <h3>{{ ticket.workbook.filename }}</h3>
+          <a :href="'/api/staff/material-reviews/' + ticket.id + '/workbook'" download>下载原表核对</a>
+          <p v-if="currentVersion && ticket.can_decide">审核通过后，新目录完成索引时将替换版本 {{ currentVersion.version }}。</p>
+          <p>确认后按学院保存明细，检索目录仅包含表格用途和记录数。</p>
+          <article v-for="sheet in ticket.workbook.sheets" :key="sheet.name">
+            <h4>{{ sheet.name }} · {{ sheet.purpose }} · {{ sheet.count }} 条记录</h4>
+            <p>第 {{ sheet.header }} 行表头 · {{ sheet.headers.map((h,i) => h || '第'+(i+1)+'列').join('、') }}</p>
+            <p v-for="link in sheet.links" :key="link.field">通过「{{ link.field }}」匹配《{{ link.target }}》，每条记录均有唯一对应项。</p>
+            <p v-if="sheet.statistics">同步更新{{ sheet.month || '期间未标注的' }}统计 · {{ Object.entries(sheet.fields).map(([field, column]) => field + '对应「' + column + '」').join('、') }}</p>
+            <p v-if="sheet.note">{{ sheet.note }}</p>
+            <p v-if="sheet.warning" class="review-message">{{ sheet.warning }}</p>
+          </article>
+          <p v-if="ticket.workbook.skipped.length">空白工作表已跳过 · {{ ticket.workbook.skipped.join('、') }}</p>
+        </section>
+        <details v-else class="review-source"><summary>展开资料正文</summary><p class="preserve">{{ ticket.document_text || '暂无提取正文，请核对原文。' }}</p></details>
         <form v-if="ticket.can_decide && ticket.status === 'pending'" class="review-form" @submit.prevent="submit">
           <fieldset :disabled="busy || refreshRequired">
             <legend>审核决定</legend>
             <div class="review-decisions"><label v-for="choice in actions" :key="choice.id"><input v-model="action" type="radio" name="decision" :value="choice.id"> {{ choice.title }}</label></div>
-            <template v-if="action === 'approved'">
+            <template v-if="action === 'approved' && !ticket.workbook">
               <div class="review-fields">
                 <label>修正资料关系
                   <select v-model="relation"><option value="">沿用整理结果</option>
@@ -367,7 +467,7 @@ onBeforeUnmount(() => { queueRequest?.abort(); detailRequest?.abort(); writeRequ
 </template>
 
 <style scoped>
-.review-grid { display:grid; grid-template-columns:minmax(225px, .78fr) minmax(0, 2fr); gap:14px; align-items:stretch; min-height:360px; flex:1; }
+.review-grid { display:grid; grid-template-columns:clamp(255px, 25vw, 360px) minmax(0, 1fr); gap:14px; align-items:stretch; min-height:360px; flex:1; }
 .review-queue,.review-detail { min-width:0; min-height:0; overflow-wrap:anywhere; border:1px solid var(--border); border-radius:12px; padding:clamp(13px,1.8vw,23px); background:#fff; }
 .review-header { display:flex; justify-content:space-between; align-items:flex-start; gap:10px; margin-bottom:13px; }
 .review-header h2 { margin:2px 0; font-size:1.12rem; }
@@ -402,6 +502,24 @@ onBeforeUnmount(() => { queueRequest?.abort(); detailRequest?.abort(); writeRequ
 .review-success { background:#eaf7f1; color:#1e5b47; }
 .review-empty { min-height:230px; display:grid; place-content:center; justify-items:center; padding:10px; color:var(--muted); text-align:center; }
 .review-empty .ui-icon { width:30px; height:30px; }.review-empty h2 { margin:8px 0 4px; }.review-empty p { margin:0; }
-@media (min-width:851px) and (min-height:620px) { .review-queue,.review-detail { overflow:auto; overscroll-behavior:contain; } }
+.review-grid { grid-template-rows:minmax(0,1fr); height:calc(100dvh - 250px); flex:0 0 auto; }
+@media (min-width:851px) and (min-height:620px) {
+  :global(.staff-page-fill .review-grid) { height:auto; min-height:0; flex:1; margin-bottom:16px; }
+}
+:global(.management .review-grid) { height:calc(100dvh - 145px); }
+.review-back { display:none; }
+.review-queue { display:flex; flex-direction:column; overflow:auto; }
+.review-list { flex:1; min-height:90px; overflow:auto; overscroll-behavior:contain; align-content:start; }
+.review-pages { display:flex; align-items:center; justify-content:space-between; gap:4px; font-size:.8rem; }
+.review-pages button { padding:5px 8px; min-height:34px; }
+.review-detail { overflow:auto; overscroll-behavior:contain; scrollbar-gutter:stable; }
+@media (max-width:760px) {
+  .review-grid { height:auto; max-height:none; grid-template-rows:auto auto; }
+  .review-queue { max-height:43dvh; }
+  .review-detail { max-height:none; overflow:visible; scroll-margin-top:115px; }
+  .review-back { display:inline-flex; margin-bottom:10px; }
+  :global(.management .review-grid) { height:auto; }
+  .review-hint { display:none; }
+}
 @media (max-width:760px) { .review-grid { grid-template-columns:minmax(0,1fr); } }
 </style>

@@ -14,6 +14,7 @@ the Agent was given. Likewise a single callback is not a completion.
 """
 import json
 import secrets
+import campus_progress
 from datetime import datetime
 
 from campus_store import CAMPUS_TIME
@@ -62,6 +63,7 @@ def record_start(db, *, context_hash, account_id, app, tool_name, sys=None):
     """, (invocation_id, context_hash, account_id, app,
           str(sys.get("parent_workflow_run_id") or ""), str(sys.get("workflow_run_id") or ""),
           tool_name, str(sys.get("app_id") or ""), str(sys.get("workflow_id") or ""), STATUS_STARTED))
+    campus_progress.tool(context_hash, tool_name)
     return invocation_id
 
 

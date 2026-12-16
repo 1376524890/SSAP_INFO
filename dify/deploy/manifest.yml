@@ -87,6 +87,7 @@ agents:
     enable_api: false
     enable_site: false
 applications:
+  knowledge-maintenance: {name: 智慧学工-知识库归档与清理, file: knowledge-maintenance.app.yaml, mode: workflow, agent: null, service_api: true}
   student-retrieval: {name: 智慧学工-学生资料检索工具, file: student-retrieval.app.yaml, mode: workflow, agent: null, service_api: false}
   staff-retrieval: {name: 智慧学工-教师资料检索工具, file: staff-retrieval.app.yaml, mode: workflow, agent: null, service_api: false}
   authorized-data: {name: 智慧学工-授权查数工具, file: authorized-data.app.yaml, mode: workflow, agent: null, service_api: false}

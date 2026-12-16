@@ -5,6 +5,7 @@ import Icon from './Icon.vue'
 import FilePicker from './FilePicker.vue'
 import './admin.css'
 const AdminAi = defineAsyncComponent(() => import('./AdminAi.vue'))
+const KnowledgeMaintenance = defineAsyncComponent(() => import('./KnowledgeMaintenance.vue'))
 const TaskQueue = defineAsyncComponent(() => import('./TaskQueue.vue'))
 const MaterialSubmit = defineAsyncComponent(() => import('./MaterialSubmit.vue'))
 const MaterialReview = defineAsyncComponent(() => import('./MaterialReview.vue'))
@@ -27,6 +28,7 @@ const view = Object.hasOwn(pages, requested) ? requested : 'dashboard'
 const roles: Record<string, string> = { student: '学生', teacher: '教师', admin: '行政管理' }
 const state: Record<string, string> = {
   pending: '待发布',
+  archived: '过期知识库',
   published: '已发布',
   withdrawn: '已撤回',
   superseded: '历史版本',
@@ -34,7 +36,7 @@ const state: Record<string, string> = {
 const counts: Record<string, string> = {
   published: '已发布资料',
   pending: '待审核资料',
-  daily: '每日采集',
+  collected_today: '今日采集',
   users: '启用账号',
 }
 interface Group {
@@ -71,21 +73,28 @@ const changeFilter = ref({ category: '', q: '', start: '', end: '' })
 const appliedFilter = ref({ ...changeFilter.value })
 const changeData = ref<MaterialChanges>({ items: [], categories: [], has_more: false })
 const changeBusy = ref(false), changeError = ref('')
-const changeViewport = ref<HTMLElement>()
 const changeTime = new Intl.DateTimeFormat('zh-CN', {
   timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
   year: 'numeric', hourCycle: 'h23',
 })
+const fullHistory = ref(false)
+let changeOffset = 0
 async function loadChanges(append = false) {
   if (changeBusy.value) return
   changeBusy.value = true
   changeError.value = ''
-  const filters = new URLSearchParams({ offset: String(append ? changeData.value.items.length : 0) })
+  const filters = new URLSearchParams({ offset: String(append ? changeOffset : 0), latest_only: String(!fullHistory.value) })
   for (const [key, value] of Object.entries(appliedFilter.value)) if (value.trim()) filters.set(key, value.trim())
   try {
     const data = await api<MaterialChanges>('/api/admin/material-changes?' + filters)
-    changeData.value = { ...data, items: append ? [...changeData.value.items, ...data.items] : data.items }
-    if (!append && changeViewport.value) changeViewport.value.scrollTop = 0
+    changeOffset = (append ? changeOffset : 0) + data.items.length
+    const items = append ? [...changeData.value.items, ...data.items] : data.items
+    const versions = new Map<string, MaterialChange>()
+    for (const entry of items) {
+      const key = fullHistory.value ? entry.event_id : JSON.stringify([entry.document, entry.version])
+      if (!versions.has(key)) versions.set(key, entry)
+    }
+    changeData.value = { ...data, items: [...versions.values()] }
   } catch (error) {
     changeError.value = (error as Error).message
   } finally {
@@ -136,11 +145,12 @@ interface Material {
   table_id?: number
   effective_on: string
   expires_on: string | null
+  event_time?: string | null
   admin_tags: string[]
 }
 interface MaterialDetail extends Material {
   body: string; original_url: string; source_name: string; publisher: string; keywords: string[]
-  editable: boolean; versions: Pick<Material, 'id' | 'version' | 'state' | 'effective_on' | 'expires_on'>[]
+  editable: boolean; versions: Pick<Material, 'id' | 'version' | 'state' | 'effective_on' | 'expires_on' | 'event_time'>[]
 }
 const materialColumns = { title: '资料 / 版本', uploader: '上传人', scope: '可见范围',
   state: '状态', effective_on: '有效期' } as const
@@ -467,12 +477,17 @@ onMounted(() => {
             <div class="sheet" v-for="(label, k) in counts" :key="k">
               <span>{{ label }}</span
               ><b>{{ stats[k] }}</b>
+              <small v-if="k === 'collected_today'">北京时间 · 首次入库并可检索</small>
             </div>
           </div>
           <AdminCharts class="charts" :activity="stats.activity" :recalls="stats.recalls" />
           <section class="sheet changes-card" aria-labelledby="changes-title">
-            <div class="chart-heading"><div><h2 id="changes-title">最新资料变动</h2><p>按记录时间从新到旧排列 · 北京时间</p></div>
-              <a href="?view=materials">查看数据维护</a>
+            <div class="chart-heading"><div><h2 id="changes-title">最新资料变动</h2><p>{{ fullHistory ? '按时间显示全部操作' : '每个版本显示最近一次变动' }} · 北京时间</p></div>
+              <div class="changes-heading-actions">
+                <button type="button" :disabled="changeBusy" :aria-pressed="fullHistory"
+                  @click="fullHistory = !fullHistory; loadChanges()">{{ fullHistory ? '按版本合并' : '显示全部操作' }}</button>
+                <a href="?view=materials">查看数据维护</a>
+              </div>
             </div>
             <form class="changes-filter" aria-label="筛选最新资料变动" @submit.prevent="applyChanges()">
               <label>分类标签<select v-model="changeFilter.category">
@@ -481,11 +496,13 @@ onMounted(() => {
               <label>内容搜索<input type="search" maxlength="120" placeholder="搜索标题、正文或关键词" v-model="changeFilter.q" /></label>
               <label>开始日期<input type="date" v-model="changeFilter.start" :max="changeFilter.end || undefined" /></label>
               <label>结束日期<input type="date" v-model="changeFilter.end" :min="changeFilter.start || undefined" /></label>
-              <button class="primary" :disabled="changeBusy">筛选</button>
-              <button type="button" :disabled="changeBusy" @click="applyChanges(true)">重置</button>
+              <div class="changes-filter-actions">
+                <button class="primary" :disabled="changeBusy">筛选</button>
+                <button type="button" :disabled="changeBusy" @click="applyChanges(true)">重置</button>
+              </div>
             </form>
             <p v-if="changeError" class="feedback failed" role="alert">{{ changeError }}</p>
-            <div class="changes-viewport" ref="changeViewport" tabindex="0" aria-label="滚动查看最新资料变动">
+            <div class="changes-viewport">
               <ul v-if="changeData.items.length" class="change-list">
                 <li v-for="row in changeData.items" :key="row.event_id">
                   <div class="change-description">
@@ -511,6 +528,7 @@ onMounted(() => {
           <MaterialSubmit />
         </template>
         <MaterialReview v-if="view === 'review'" />
+        <KnowledgeMaintenance v-if="view === 'materials'" @refreshed="load" />
         <TaskQueue v-if="view === 'tasks'" />
         <form v-if="view === 'materials'" class="line account-toolbar material-toolbar" aria-label="搜索和筛选资料" @submit.prevent="search()">
           <input type="search" v-model="q" maxlength="120" aria-label="搜索资料" placeholder="标题、版本、标签或上传人" />
@@ -689,8 +707,8 @@ onMounted(() => {
                 <td>{{ row.department || '全校' }} {{ row.position }}
                   <small>{{ row.audience_roles.map(r => roles[r] || r).join('、') }}</small></td>
                 <td>{{ state[row.state] }}</td>
-                <td>{{ row.effective_on === '0001-01-01' ? '长期有效' : row.effective_on }}<small v-if="row.expires_on">至 {{ row.expires_on }}</small></td>
-                <td><button type="button" @click="openMaterial(row.id, true)">{{ row.state === 'published' && !row.table_id && row.category !== '校园热点' ? '编辑' : '详情' }}</button>
+                <td>{{ row.effective_on === '0001-01-01' ? '长期有效' : row.effective_on }}<small v-if="row.expires_on">至 {{ row.expires_on }} {{ row.event_time }}</small><small v-else-if="row.state === 'archived'">发布时间较早，仅供参考</small></td>
+                <td><button type="button" @click="openMaterial(row.id, true)">{{ ['published', 'archived'].includes(row.state) && !row.table_id && row.category !== '校园热点' ? '编辑' : '详情' }}</button>
                   <button v-if="row.state !== 'withdrawn'" type="button" class="state-danger" @click="withdrawMaterial(row)">撤回</button>
                 </td>
               </tr></tbody>
@@ -731,7 +749,7 @@ onMounted(() => {
               </form>
               <section v-else class="material-settings-summary">
                 <h3>有效期与权限</h3>
-                <p>{{ selected.effective_on }} 至 {{ selected.expires_on || '长期' }} · {{ selected.department || '全校' }}
+                <p>{{ selected.effective_on }} 至 {{ selected.expires_on || (selected.state === 'archived' ? '发布时间较早，仅供参考' : '长期') }} {{ selected.event_time }} · {{ selected.department || '全校' }}
                   {{ selected.position }} · {{ selected.audience_roles.map(r => roles[r] || r).join('、') }}</p>
                 <p>管理标签：{{ selected.admin_tags.join('、') || '暂无' }}</p>
                 <button v-if="selected.editable" type="button" @click="materialMode = true">编辑设置</button>
@@ -741,7 +759,7 @@ onMounted(() => {
               <details class="material-extra" open><summary>版本记录（{{ selected.versions.length }}）</summary>
                 <ul class="material-history"><li v-for="v in selected.versions" :key="v.id">
                   <button type="button" :aria-current="v.id === selected.id ? 'true' : undefined" @click="openMaterial(v.id)">
-                    {{ v.version }} · {{ state[v.state] }} <small>{{ v.effective_on }} 至 {{ v.expires_on || '长期' }}</small>
+                    {{ v.version }} · {{ state[v.state] }} <small>{{ v.effective_on }} 至 {{ v.expires_on || (v.state === 'archived' ? '发布时间较早，仅供参考' : '长期') }} {{ v.event_time }}</small>
                   </button>
                 </li></ul>
               </details>
