@@ -681,3 +681,31 @@ CREATE OR REPLACE VIEW campus_archive AS
     SELECT id, archive_terms FROM campus_versions WHERE state='archived';
 CREATE INDEX IF NOT EXISTS campus_current_by_category ON campus_versions(category,effective_on,id)
     WHERE state='published';
+
+CREATE TABLE IF NOT EXISTS knowledge_schedule (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton),
+    frequency text NOT NULL CHECK(frequency IN ('off','daily','weekly')),
+    weekday smallint NOT NULL CHECK(weekday BETWEEN 1 AND 7),
+    at_time time NOT NULL,
+    next_run timestamptz
+);
+INSERT INTO knowledge_schedule(frequency,weekday,at_time,next_run)
+VALUES ('daily',1,'03:00',ssap_next_daily('03:00')) ON CONFLICT DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS knowledge_runs (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    operation text NOT NULL CHECK(operation IN ('archive','cleanup','both')),
+    trigger_kind text NOT NULL CHECK(trigger_kind IN ('manual','scheduled')),
+    state text NOT NULL DEFAULT 'queued' CHECK(state IN ('queued','running','done','failed')),
+    started timestamptz NOT NULL DEFAULT now(),
+    finished timestamptz,
+    total integer NOT NULL DEFAULT 0,
+    completed integer NOT NULL DEFAULT 0,
+    archived integer NOT NULL DEFAULT 0,
+    removed integer NOT NULL DEFAULT 0,
+    requeued integer NOT NULL DEFAULT 0,
+    run_id text NOT NULL DEFAULT '',
+    message text NOT NULL DEFAULT ''
+);
+CREATE UNIQUE INDEX IF NOT EXISTS one_active_knowledge_run ON knowledge_runs ((true))
+    WHERE state IN ('queued','running');

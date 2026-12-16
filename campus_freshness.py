@@ -51,7 +51,7 @@ def historical(title, issued, today, body=""):
     return lifecycle(title, "", day, date.fromisoformat(deadline) if deadline else None, today)[0] == "withdrawn"
 
 
-def refresh(db, day, *, version_id=None):
+def refresh(db, day, *, version_id=None, force=False, archive_only=False):
     """Run inside a transaction. Keep review originals and version audit records."""
     now = datetime.now(CAMPUS_TIME)
     # Stream the first migration in small blocks even for large collections.
@@ -65,7 +65,7 @@ def refresh(db, day, *, version_id=None):
                 WHERE t.version_id=v.id AND p.attachment_name='')
         FROM campus_versions v
         WHERE (%s::bigint IS NULL OR v.id=%s)
-          AND (v.freshness_due IS NULL OR v.freshness_due<=%s OR (v.state='archived' AND v.archive_terms IS NULL)
+          AND (%s OR v.freshness_due IS NULL OR v.freshness_due<=%s OR (v.state='archived' AND v.archive_terms IS NULL)
                OR (v.state IN ('published','pending') AND v.event_cutoff<=%s))
           AND (v.state IN ('published','archived') OR (v.state='pending' AND EXISTS
              (SELECT 1 FROM material_review_tickets t WHERE t.version_id=v.id AND t.status='approved')))
@@ -73,11 +73,11 @@ def refresh(db, day, *, version_id=None):
           AND NOT EXISTS (SELECT 1 FROM campus_data_versions d WHERE d.catalog_id=v.id)
           AND NOT EXISTS (SELECT 1 FROM campus_wall_observations w WHERE w.catalog_id=v.id)
         ORDER BY v.id FOR UPDATE OF v SKIP LOCKED
-        """, (version_id, version_id, day, now))
-        _apply(db, rows, day, now)
+        """, (version_id, version_id, force, day, now))
+        _apply(db, rows, day, now, archive_only)
 
 
-def _apply(db, rows, day, now):
+def _apply(db, rows, day, now, archive_only):
     for row in rows:
         vid, title, category, body, start, end, state, reviewed, begins, finishes, keywords, summary, usefulness, issued = row
         header = re.search(r"(?m)^(?:发文日期|发布时间|发布日期)[：:]([^\n]+)", body)
@@ -96,6 +96,8 @@ def _apply(db, rows, day, now):
                 end, cutoff = event_day, event
         target, due = lifecycle(title, category, issued, end, day, usefulness=usefulness,
                                 cutoff=cutoff, now=now)
+        if archive_only and target == "withdrawn":
+            target, due = "archived", day
         if state == "archived" and target == "published":
             # A correction must never republish a version over a newer release.
             if db.execute("SELECT 1 FROM campus_versions WHERE document=(SELECT document FROM campus_versions WHERE id=%s) AND state='published'", (vid,)).fetchone():

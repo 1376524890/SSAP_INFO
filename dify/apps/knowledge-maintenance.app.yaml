@@ -1,0 +1,144 @@
+app:
+  name: 智慧学工-知识库归档与清理
+  description: 智慧学工-知识库归档与清理（Agent 调度联调）
+  mode: workflow
+  icon: 📚
+  icon_background: '#ECFDF5'
+  icon_type: emoji
+  use_icon_as_answer_icon: false
+dependencies:
+- type: marketplace
+  current_identifier: null
+  value:
+    marketplace_plugin_unique_identifier: langgenius/openai_api_compatible:0.0.87@f91aff12eb99ddf7a35c82403f25f086fd65391914c3f5d48ce6f702bc7274ef
+    version: null
+kind: app
+site:
+  chat_color_theme: null
+  chat_color_theme_inverted: false
+  copyright: null
+  custom_disclaimer: ''
+  default_language: zh-Hans
+  description: null
+  icon: 📚
+  icon_background: '#ECFDF5'
+  icon_type: emoji
+  input_placeholder: null
+  privacy_policy: null
+  show_workflow_steps: true
+  title: 智慧学工-知识库归档与清理
+  use_icon_as_answer_icon: false
+version: 0.7.0
+workflow:
+  conversation_variables: []
+  environment_variables: []
+  features: {}
+  graph:
+    nodes:
+    - id: start
+      type: custom
+      width: 244
+      height: 90
+      position:
+        x: 30
+        y: 200
+      positionAbsolute:
+        x: 30
+        y: 200
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: start
+        title: 读取维护范围和匿名状态
+        desc: ''
+        selected: false
+        variables:
+        - variable: schema
+          label: 资料状态批次
+          type: paragraph
+          required: true
+          max_length: 32000
+          options: []
+    - id: plan
+      type: custom
+      width: 244
+      height: 90
+      position:
+        x: 350
+        y: 200
+      positionAbsolute:
+        x: 350
+        y: 200
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: code
+        title: 区分到期资料、超期档案和残留索引
+        desc: ''
+        selected: false
+        code_language: python3
+        code: "\"\"\"Shared by the Dify Code node and the platform's plan verifier.\"\"\"\nimport json\n\n\ndef main(schema: str) -> dict:\n    request = json.loads(schema)\n    operation = request[\"operation\"]\n    if operation not in (\"archive\", \"cleanup\", \"both\"):\n        raise ValueError(\"未知维护范围\")\n    review, retire = [], []\n    for index, row in enumerate(request[\"items\"]):\n        state = row[\"state\"]\n        if state == \"published\" and operation != \"cleanup\" and row[\"due\"]:\n            review.append(index)\n        if state == \"archived\" and operation != \"archive\" and row[\"due\"]:\n            review.append(index)\n        if state in (\"archived\", \"withdrawn\") and row[\"indexed\"] and operation != \"archive\":\n            retire.append(index)\n    return {\"proposal\": json.dumps({\"review\": review, \"retire\": retire})}\n"
+        variables:
+        - variable: schema
+          value_selector:
+          - start
+          - schema
+        outputs:
+          proposal:
+            type: string
+    - id: end
+      type: custom
+      width: 244
+      height: 90
+      position:
+        x: 690
+        y: 200
+      positionAbsolute:
+        x: 690
+        y: 200
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: end
+        title: 返回待复核与清理清单
+        desc: ''
+        selected: false
+        outputs:
+        - variable: proposal
+          value_selector:
+          - plan
+          - proposal
+          value_type: string
+    edges:
+    - id: start-source-plan
+      source: start
+      sourceHandle: source
+      target: plan
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: start
+        targetType: code
+    - id: plan-source-end
+      source: plan
+      sourceHandle: source
+      target: end
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: code
+        targetType: end
+    viewport:
+      x: 0
+      y: 0
+      zoom: 0.8
+  rag_pipeline_variables: []

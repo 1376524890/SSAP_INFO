@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import ScheduleDialog from './ScheduleDialog.vue'
 import FilePicker from './FilePicker.vue'
 import UploadConfirm from './UploadConfirm.vue'
 import { api, ApiError } from './api'
@@ -94,6 +95,12 @@ const entries = computed<Entry[]>(() => [
 ])
 const materialCount = computed(() => entries.value.length)
 const daily = ref(false)
+const dailyTime = ref('08:00')
+const clock = ref<InstanceType<typeof ScheduleDialog>>()
+async function setClock(plan:{frequency:string;clock:string}) {
+  daily.value = plan.frequency === 'daily'
+  dailyTime.value = plan.clock
+}
 const depth = ref(10)
 const limit = ref(5000)
 const busy = ref(false)
@@ -198,7 +205,7 @@ const confirmationRows = computed(() => {
   const rows = [{label:'提交方式',value:'目录采集'},
     {label:'资料来源',value:sources.value.find(s => s.source_id===sourceId.value)?.name || '自动整理来源'}]
   rows.push({label:'根目录网址',value:rootUrl.value.trim()}, {label:'采集范围',
-    value:'深度 '+(depth.value || '不限')+' · '+(limit.value ? '最多 '+limit.value+' 页' : '页数不限')+' · '+(daily.value ? '每日采集':'单次采集')})
+    value:'深度 '+(depth.value || '不限')+' · '+(limit.value ? '最多 '+limit.value+' 页' : '页数不限')+' · '+(daily.value ? '每日 '+dailyTime.value+' 采集':'单次采集')})
   return rows
 })
 function prepareSubmit() {
@@ -257,7 +264,7 @@ async function submit() {
       const task = await api<{id:number}>(management ? '/api/admin/tasks' : '/api/staff/tasks', {
         method: 'POST', headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({root:rootUrl.value.trim(), source_id:sourceId.value, depth:depth.value,
-          page_limit:limit.value, daily:daily.value})
+          page_limit:limit.value, daily:daily.value, daily_time:dailyTime.value})
       })
       window.location.assign(tasksUrl + task.id)
     }
@@ -280,6 +287,7 @@ onBeforeUnmount(() => controller.abort())
     <p v-else class="submit-lede">同一目录可以创建多个独立任务。新任务使用本次参数，原任务和每日计划保持不变。相同资料复用已有工单，内容变化时提交新版本审核。</p>
     <p v-if="!intakeConfigured" class="submit-note" role="status">资料整理服务暂不可用，请联系管理员。</p>
 
+    <ScheduleDialog ref="clock" :save="setClock" />
     <form class="submit-form" @submit.prevent="prepareSubmit">
       <fieldset class="submit-modes">
         <legend>提交方式</legend>
@@ -308,7 +316,9 @@ onBeforeUnmount(() => controller.abort())
           <div class="collection-fields">
             <label>链接深度<input v-model.number="depth" type="number" min="0" max="2147483647" required></label>
             <label>每次最多采集网页数<input v-model.number="limit" type="number" min="0" max="2147483647" required></label>
-            <label>执行频率<select v-model="daily"><option :value="false">仅本次</option><option :value="true">每日 08:00（北京时间）</option></select></label>
+            <label>执行计划<input type="button" class="button" aria-haspopup="dialog"
+              :value="'定时任务配置 · '+(daily ? '每日 '+dailyTime : '仅本次')"
+              @click="clock?.open({frequency:daily?'daily':'off',weekday:1,clock:dailyTime})" /></label>
           </div>
         </template>
       </fieldset>

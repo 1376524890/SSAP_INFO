@@ -16,12 +16,13 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from build_graphs import (  # noqa: E402
-    FEATURES, STAFF_ENV_VARS, ingest_review_graph, insights_report_graph,
+    FEATURES, maintenance_graph, STAFF_ENV_VARS, ingest_review_graph, insights_report_graph,
     staff_graph, staff_insights_graph, staff_retrieval_graph, student_graph, student_retrieval_graph, topic_analysis_graph,
     batch_review_graph, conversation_title_graph, table_schema_graph, wall_information_graph, wall_analysis_graph, authorized_data_graph,
 )
 
 APPS = {
+    "knowledge-maintenance": ("知识库归档与清理", "workflow", "📚", "#ECFDF5", maintenance_graph, None),
     "student-retrieval": ("学生资料检索工具", "workflow", "🔎", "#ECFDF5", student_retrieval_graph, None),
     "staff-retrieval": ("教师资料检索工具", "workflow", "🔎", "#ECFDF5", staff_retrieval_graph, None),
     "authorized-data": ("授权查数工具", "workflow", "📊", "#ECFDF5", authorized_data_graph, None),
@@ -45,7 +46,7 @@ def render(key, bindings=None):
     meta = {"name": name, "mode": mode, "icon": icon, "icon_background": background,
             "description": name + "（Agent 调度联调）", "env_vars": STAFF_ENV_VARS if mode == "workflow" else []}
     entry = (bindings or {}).get(binding_key)
-    if key in ("batch-review", "conversation-title", "table-schema", "wall-information", "wall-analysis"):
+    if key in ("knowledge-maintenance", "batch-review", "conversation-title", "table-schema", "wall-information", "wall-analysis"):
         meta["env_vars"] = []
     if key == "ingest-review":
         meta["env_vars"] = [

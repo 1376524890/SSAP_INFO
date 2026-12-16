@@ -33,6 +33,7 @@ from fastapi import (Depends, FastAPI, File, Form, HTTPException, Path, Query, R
 from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 import identity
 import campus_admin
+import campus_maintenance
 import campus_progress
 from fastapi.staticfiles import StaticFiles
 from psycopg.types.json import Jsonb
@@ -70,6 +71,7 @@ async def lifespan(app):
         if knowledge is not None:
             tasks.create_task(campus_indexing.run(knowledge, stopped))
         tasks.create_task(campus_tasks.run(stopped))
+        tasks.create_task(campus_maintenance.run(stopped))
         if wall_keys:
             tasks.create_task(campus_wall_pipeline.run(wall_keys, stopped))
         try:

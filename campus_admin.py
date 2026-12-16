@@ -4,7 +4,7 @@ import hmac
 import json
 import os
 import secrets
-from datetime import date, datetime
+from datetime import date, datetime, time
 from decimal import Decimal
 from io import BytesIO
 from time import monotonic
@@ -25,6 +25,7 @@ from campus_ai_billing import BEIJING, PROVIDERS
 import campus_analysis
 import campus_material_review
 import campus_operations
+import campus_maintenance
 from campus_store import today
 import identity
 
@@ -400,7 +401,48 @@ def import_accounts(
     return {"count": len(records)}
 
 
+class MaintenanceRequest(BaseModel):
+    operation: Literal["archive", "cleanup", "both"]
+
+
+class MaintenanceSchedule(BaseModel):
+    frequency: Literal["off", "daily", "weekly"]
+    weekday: int = Field(ge=1, le=7)
+    clock: str = Field(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
+
+
+@router.get("/admin/maintenance")
+def maintenance_settings(ctx=admin_context):
+    with ctx[0].cursor(row_factory=dict_row) as cur:
+        settings = cur.execute("""SELECT frequency,weekday,to_char(at_time,'HH24:MI') AS clock,next_run,
+            (SELECT id FROM knowledge_runs WHERE state IN ('queued','running')) AS active
+            FROM knowledge_schedule""").fetchone()
+    return dict(settings, configured=campus_maintenance.configured())
+
+
+@router.put("/admin/maintenance/schedule")
+def configure_maintenance(item: MaintenanceSchedule, ctx=admin_context):
+    at = time.fromisoformat(item.clock)
+    upcoming = campus_maintenance.next_run(item.frequency, item.weekday, at, datetime.now(BEIJING))
+    ctx[0].execute("""UPDATE knowledge_schedule SET frequency=%s,weekday=%s,at_time=%s,next_run=%s""",
+                   (item.frequency, item.weekday, at, upcoming))
+    audit(ctx, "maintenance-schedule", item.model_dump_json())
+    return maintenance_settings(ctx)
+
+
+@router.post("/admin/maintenance", status_code=202)
+def start_maintenance(item: MaintenanceRequest, ctx=admin_context):
+    if not campus_maintenance.configured():
+        raise HTTPException(503, "知识库维护工作流尚未配置，请检查 Dify 部署")
+    job = campus_maintenance.enqueue(ctx[0], item.operation, "manual")
+    if not job:
+        raise HTTPException(409, "已有维护任务在执行，请在任务管理中查看")
+    audit(ctx, "maintenance-start", f"{job[0]} {item.operation}")
+    return {"id": job[0]}
+
+
 class Clock(BaseModel):
+    enabled: bool = True
     time: str = Field(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
 
 
@@ -409,10 +451,10 @@ def schedule(job: int, item: Clock, ctx=admin_context):
     row = (
         ctx[0]
         .execute(
-            """UPDATE web_collections SET daily=true,daily_time=%s::time,
+            """UPDATE web_collections SET daily=%s,daily_time=%s::time,
         next_run=CASE WHEN state IN ('done','partial','failed') THEN ssap_next_daily(%s::time)
         ELSE next_run END WHERE id=%s RETURNING next_run""",
-            (item.time, item.time, job),
+            (item.enabled, item.time, item.time, job),
         )
         .fetchone()
     )

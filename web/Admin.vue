@@ -5,6 +5,7 @@ import Icon from './Icon.vue'
 import FilePicker from './FilePicker.vue'
 import './admin.css'
 const AdminAi = defineAsyncComponent(() => import('./AdminAi.vue'))
+const KnowledgeMaintenance = defineAsyncComponent(() => import('./KnowledgeMaintenance.vue'))
 const TaskQueue = defineAsyncComponent(() => import('./TaskQueue.vue'))
 const MaterialSubmit = defineAsyncComponent(() => import('./MaterialSubmit.vue'))
 const MaterialReview = defineAsyncComponent(() => import('./MaterialReview.vue'))
@@ -527,6 +528,7 @@ onMounted(() => {
           <MaterialSubmit />
         </template>
         <MaterialReview v-if="view === 'review'" />
+        <KnowledgeMaintenance v-if="view === 'materials'" @refreshed="load" />
         <TaskQueue v-if="view === 'tasks'" />
         <form v-if="view === 'materials'" class="line account-toolbar material-toolbar" aria-label="搜索和筛选资料" @submit.prevent="search()">
           <input type="search" v-model="q" maxlength="120" aria-label="搜索资料" placeholder="标题、版本、标签或上传人" />

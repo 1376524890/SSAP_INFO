@@ -1974,3 +1974,19 @@ def batch_review_graph(agent_binding=None):
         edge("batch_review", "end", stype="agent", dtype="end"),
         edge("batch_review", "unavailable", handle="fail-branch", stype="agent", dtype="end"),
     ], "viewport": {"x": 0, "y": 0, "zoom": 0.5}}
+
+
+def maintenance_graph():
+    source = (Path(__file__).resolve().parents[2] / "campus_maintenance_plan.py").read_text(encoding="utf-8")
+    start = node("start", "start", 30, 200, title="读取维护范围和匿名状态", variables=[
+        {"variable": "schema", "label": "资料状态批次", "type": "paragraph",
+         "required": True, "max_length": 32000, "options": []}])
+    plan = node("plan", "code", 350, 200, title="区分到期资料、超期档案和残留索引",
+                code_language="python3", code=source,
+                variables=[{"variable": "schema", "value_selector": ["start", "schema"]}],
+                outputs={"proposal": {"type": "string"}})
+    end = node("end", "end", 690, 200, title="返回待复核与清理清单", outputs=[
+        {"variable": "proposal", "value_selector": ["plan", "proposal"], "value_type": "string"}])
+    return {"nodes": [start, plan, end], "edges": [
+        edge("start", "plan", stype="start", dtype="code"), edge("plan", "end", stype="code", dtype="end")],
+        "viewport": {"x": 0, "y": 0, "zoom": 0.8}}

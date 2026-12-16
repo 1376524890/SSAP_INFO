@@ -30,6 +30,7 @@ class Directory(BaseModel):
     depth: int = Field(default=10, ge=0, le=2147483647)
     page_limit: int = Field(default=5000, ge=0, le=2147483647)
     daily: bool = False
+    daily_time: str = Field(default="08:00", pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
 
 
 ACCESS = """
@@ -55,9 +56,9 @@ def create(db, account, item, origin, *, manual_review=False):
         AND s.kind NOT IN ('校园墙','匿名反馈','匿名问卷') AND g.account_id=%s""",
                       (source, account)).fetchone():
         raise HTTPException(403, '请登记或选择有权限的资料来源')
-    row = db.execute("""INSERT INTO web_collections(account_id,source_id,root,origin,depth,page_limit,daily,manual_review)
-        VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
-                     (account, source, root, origin, item.depth, item.page_limit, item.daily, manual_review)).fetchone()
+    row = db.execute("""INSERT INTO web_collections(account_id,source_id,root,origin,depth,page_limit,daily,manual_review,daily_time)
+        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s::time) RETURNING id""",
+                     (account, source, root, origin, item.depth, item.page_limit, item.daily, manual_review, item.daily_time)).fetchone()
     db.execute('INSERT INTO web_pages(job,url,depth) VALUES (%s,%s,0)', (row[0], root))
     # Pages this collection files are approved without a reviewer when the Agent suggests it, so
     # record what the libraries held before it started (campus_checkpoints.restore).
@@ -398,7 +399,15 @@ def queue(db, profile, selected=None):
                      AND (g.position='' OR g.position=t.material->>'position'))))
                 LEFT JOIN campus_versions v ON v.id=t.version_id WHERE p.job=%s ORDER BY p.id""",
                                   (account, selected)).fetchall()
-        if profile['insights'] and department and not profile.get('collections_only'):
+        if admin:
+            jobs.extend(cur.execute("""SELECT id,operation,trigger_kind,state,started,finished,total,completed,
+                archived,removed,requeued,run_id,message,
+                CASE operation WHEN 'archive' THEN '知识归档' WHEN 'cleanup' THEN '过期清理'
+                    ELSE '归档与清理' END AS kind,
+                CASE operation WHEN 'archive' THEN '归档到期与陈旧资料' WHEN 'cleanup' THEN '清理超期档案与残留索引'
+                    ELSE '知识库定期检查与维护' END AS title
+                FROM knowledge_runs ORDER BY started DESC LIMIT 100""").fetchall())
+        if admin or (profile['insights'] and department and not profile.get('collections_only')):
             jobs.extend(cur.execute("""SELECT a.id,'数据分析' AS kind,coalesce(r.result->>'label',a.metric) AS title,
                 a.started,CASE WHEN a.state='running' AND a.started<now()-interval '10 minutes'
                 THEN 'interrupted' ELSE a.state END AS state,a.result_id
