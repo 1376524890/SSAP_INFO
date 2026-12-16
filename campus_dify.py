@@ -217,9 +217,11 @@ def configuration():
     datasets = {}
     for entry in filter(None, (item.strip() for item in os.getenv("DIFY_DATASETS", "").split(","))):
         category, _, ident = entry.partition("=")
-        if category not in INDEXABLE or not ident or category in datasets:
+        if category not in (*INDEXABLE, "过期资料") or not ident or category in datasets:
             raise ValueError("知识库类别配置无效或重复：" + category)
         datasets[category] = UUID(ident)
+    if "过期资料" in datasets and list(datasets.values()).count(datasets["过期资料"]) != 1:
+        raise ValueError("过期知识库必须使用独立的数据集")
     if bool(provider) != bool(model):
         raise ValueError("Dify 重排模型须同时填写 " + "、".join(optional[:2]))
     threshold = None

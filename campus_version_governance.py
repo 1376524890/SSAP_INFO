@@ -6,7 +6,7 @@ import json
 import re
 import unicodedata
 
-from campus_version_payload import CATEGORIES, parse_date
+from campus_version_payload import CATEGORIES, parse_date, document_deadline, event_window
 
 FIELDS = {
     "适用对象": ("适用对象", "适用范围", "办理对象", "报名对象"),
@@ -157,6 +157,15 @@ def comparison(intake, lookup):
         until = re.search(r"有效期(?:截至|至)([^\n，。]{5,24})", body)
         if until:
             metadata["expires_on"] = parse_date(until[1])
+    if not metadata["expires_on"]:
+        metadata["expires_on"] = document_deadline(body)
+    first, last = event_window(body)
+    if last and not metadata["expires_on"]:
+        metadata["expires_on"] = last[:10]
+    if first and not metadata["location"]:
+        place = re.search(r"(?:讲座|报告|活动|会议|论坛|讲坛)地点[：:]([^\n]+)", body)
+        if place:
+            metadata["location"] = place[1].strip()[:300]
     if not metadata["category"] and "工作资料" in title:
         metadata["category"] = "工作资料"
     hits, readability = scan(body)
@@ -170,6 +179,8 @@ def comparison(intake, lookup):
     similar_threshold = lookup.get("related_similarity", 0.7)
     scores, duplicate, suspected = [], None, False
     automatic = re.fullmatch(r"(?:text|web|file)-[a-f0-9]{24}", intake["document"])
+    # A one-digit change in a long collected notice can change a deadline or amount.
+    collected = re.fullmatch(r"web-[a-f0-9]{48}", intake["document"])
     for row in versions + lookup.get("candidates", []):
         prior = normalize(row["body"])
         old_title, previous_fields, _ = parse_document(row["body"])
@@ -188,10 +199,10 @@ def comparison(intake, lookup):
                                           and normalize(values(fields, field)) == normalize(values(previous_fields, field))],
                        "changed_fields": [change["field"] for change in changes]})
         # Only auto-assigned keys may coalesce identical originals across documents.
-        if automatic and same_content and row["state"] in ("pending", "published"):
+        if automatic and same_content and row["state"] in ("pending", "published", "archived"):
             duplicate = duplicate or row
-        if same_document and not number_differs and row["state"] in ("published", "superseded", "pending", "scheduled") and (
-                same_content or score >= threshold and row["version"] != intake["version"] and not changes):
+        if same_document and not number_differs and row["state"] in ("published", "superseded", "pending", "scheduled", "archived") and (
+                same_content or not collected and score >= threshold and row["version"] != intake["version"] and not changes):
             duplicate = duplicate or row
         if (not same_document and score >= threshold) or (number_differs and score >= similar_threshold):
             suspected = True
@@ -245,6 +256,8 @@ def agent_evidence(evidence, intake):
                        for change in evidence["changes"]]
     safe["field_candidates"] = {field: values(fields, field)[:200] for field in fields}
     safe["section_samples"] = [line[:120] for _, line in paragraphs[1:7]]
+    safe["time_evidence"] = [line[:200] for _, line in paragraphs
+                              if re.search(r"截止|有效期|延期|时间|报名|长期|施行|废止|年.{1,6}月.{1,4}日", line)][:16]
     safe["source_url"] = intake["source_url"]
     return safe
 

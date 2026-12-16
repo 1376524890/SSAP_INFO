@@ -21,6 +21,7 @@ so per-invocation proof comes from the platform's own tool callbacks
 (``dify_tool_invocations``), never from the Agent log alone.
 """
 import json
+import campus_progress
 import logging
 import os
 import re
@@ -124,6 +125,7 @@ class DifyChat:
                     except (ValueError, RecursionError):
                         continue
                     kind = event.get("event")
+                    campus_progress.event(kind, event.get("data") if isinstance(event.get("data"), dict) else {})
                     if kind == "message" and isinstance(event.get("answer"), str):
                         if first_token_at is None and event["answer"]:
                             first_token_at = time.monotonic()
@@ -354,8 +356,11 @@ def chat(db, request, user, item, dify_conversation_id="", *, ephemeral=False):
         context_id = campus_context.issue(context_db, user=user, app=app, conversation_id=item.conversation_id or "",
                                           dify_conversation_id=dify_conversation_id, alias=alias)
     context_hash = campus_context.hash_of(context_id)
-    stream = chat_client.ask(user["role"], item.text, alias, dify_conversation_id, context_id,
-                             campus_profiles.context(db, user, item.text))
+    campus_progress.report("正在连接问答服务")
+    with campus_progress.listening(context_hash):
+        stream = chat_client.ask(user["role"], item.text, alias, dify_conversation_id, context_id,
+                                 campus_profiles.context(db, user, item.text))
+    campus_progress.report("正在核验回答和引用来源")
     parsed = parse_stream(stream)
     if parsed["agent_status"] is not None:
         with connect() as audit_db:

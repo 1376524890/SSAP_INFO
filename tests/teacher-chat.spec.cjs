@@ -39,7 +39,13 @@ test('教师附件上传鉴权、校验、续聊和移除', async ({page, reques
   await page.getByLabel('输入问题').fill('实习证明需要去哪里办？')
   const response = page.waitForResponse(res => res.url().endsWith('/api/questions') && res.request().method() === 'POST')
   await page.getByRole('button',{name:'发送',exact:true}).click()
-  const answer = await (await response).json()
+  const stream = await response
+  expect(stream.headers()['content-type']).toContain('application/x-ndjson')
+  const packets = (await stream.text()).trim().split('\n').map(line => JSON.parse(line))
+  expect(packets[0]).toEqual({stage:'正在检查提问与访问权限'})
+  expect(packets).toContainEqual({stage:'正在读取本轮附件'})
+  for (const packet of packets.slice(0,-1)) expect(Object.keys(packet)).toEqual(['stage'])
+  const answer = packets.at(-1).answer
   expect(answer.attachment_names).toEqual(['工作记录.txt'])
   const saved = base + '/api/conversations/' + answer.conversation_id
   const attachmentList = await (await page.request.get(saved + '/attachments')).json()
@@ -77,7 +83,7 @@ test('富文本渲染、提交状态及重试，并且 HTML 仅作为文本', as
   await expect(page.getByRole('alert')).toContainText('暂时连接失败')
   await expect(page.getByLabel('输入问题')).toHaveValue('如何开具实习证明？')
   await page.getByRole('button',{name:'发送',exact:true}).click()
-  await expect(page.getByRole('status')).toContainText('正在查找')
+  await expect(page.getByRole('status')).toHaveText('正在提交问题')
   await expect(page.getByRole('heading',{name:'办理要点'})).toBeVisible()
   await expect(page.getByRole('heading',{name:'部分已确认'})).toBeVisible()
   await expect(page.getByText('待核：适用年级')).toBeVisible()
@@ -188,6 +194,55 @@ test('工作资料库：手机选中即到正文、可回列表，子页状态�
   await expect(tabs.locator('[aria-current="page"]')).toHaveText('提交资料')
   await page.goto(libraryUrl + '?view=review')
   await expect(tabs.locator('[aria-current="page"]')).toHaveText('待审核')
+})
+
+test('工作资料库：桌面端列表与正文各自滚动，切换资料后正文从顶部开始', async ({page}) => {
+  const paragraphs = Array.from({length: 60}, (_, i) => `第 ${i + 1} 段。用于验证滚动的占位正文。`).join('\n\n')
+  const rows = [
+    ...['甲', '乙'].map((name, i) => ({document: 'long-' + i, title: '长文' + name, publisher: '教务处', category: '政策',
+      version: 'v1', audience: '全体教师', source: '部门通知', effective_on: '2026-12-01', keywords: [],
+      original_url: 'https://example.org/long-' + i, body: paragraphs})),
+    ...Array.from({length: 40}, (_, i) => ({document: 'row-' + i, title: '资料 ' + i, publisher: '部门 ' + i, category: '工作资料',
+      version: 'v1', audience: '全体教师', source: '部门通知', effective_on: '2026-12-01', keywords: [],
+      original_url: 'https://example.org/row-' + i, body: '短正文 ' + i})),
+  ]
+  await mockLibrary(page, route => route.fulfill({json: rows}))
+  await page.setViewportSize({width: 1440, height: 900})
+  await page.goto(libraryUrl)
+  await expect(page.getByRole('heading', {name: '长文甲'})).toBeVisible()
+  const scroll = () => page.evaluate(() => {
+    const read = selector => {const el = document.querySelector(selector); return el ? el.scrollTop : null}
+    return {page: document.documentElement.scrollHeight, inner: window.innerHeight,
+      list: read('.document-index'), reader: read('.document-reader')}
+  })
+  const start = await scroll()
+  expect(start.page).toBeLessThanOrEqual(start.inner + 1)
+  // Wheel over the reader: only the reader moves.
+  await page.mouse.move(900, 450)
+  await page.mouse.wheel(0, 600)
+  await expect.poll(async () => (await scroll()).reader).toBeGreaterThan(0)
+  expect((await scroll()).list).toBe(0)
+  // Wheel over the list: only the list moves, the reader keeps where it was.
+  const readerBefore = (await scroll()).reader
+  await page.mouse.move(200, 450)
+  await page.mouse.wheel(0, 400)
+  await expect.poll(async () => (await scroll()).list).toBeGreaterThan(0)
+  expect((await scroll()).reader).toBe(readerBefore)
+  // Pick a row that is visible where the list was left (locator.click() would scroll it into view first).
+  const row = await page.evaluate(() => {
+    const pane = document.querySelector('.document-index').getBoundingClientRect()
+    for (const button of document.querySelectorAll('.document-list button')) {
+      const box = button.getBoundingClientRect()
+      if (box.top >= pane.top && box.bottom <= pane.bottom - 4 && button.contains(document.elementFromPoint(box.left + 30, box.top + 6)))
+        return {x: box.left + 30, y: box.top + 6}
+    }
+    return null
+  })
+  expect(row).not.toBeNull()
+  const listBefore = (await scroll()).list
+  await page.mouse.click(row.x, row.y)
+  await expect.poll(async () => (await scroll()).reader).toBe(0)
+  expect((await scroll()).list).toBe(listBefore)
 })
 
 const reportsUrl = (process.env.SSAP_UI_PREVIEW_URL || base) + '/staff/reports'

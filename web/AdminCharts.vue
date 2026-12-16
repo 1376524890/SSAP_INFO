@@ -137,6 +137,10 @@ watch(() => [props.activity, props.recalls], draw, { flush: 'post' })
 .plot { width: 100%; }
 .activity-card .plot { height: 212px; }
 .recall-card .plot { height: 232px; margin-top: 8px; }
+@media (min-width: 851px) {
+  .activity-card .plot { height: clamp(150px, 23dvh, 200px); }
+  .recall-card .plot { height: clamp(155px, 24dvh, 210px); }
+}
 .plot-values { margin-top: 8px; font-size: .82rem; border-top: 1px solid var(--line); padding-top: 8px; }
 .plot-values summary { color: var(--accent); cursor: pointer; }
 .plot-table { overflow-x: auto; }

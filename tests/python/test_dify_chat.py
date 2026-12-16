@@ -363,7 +363,13 @@ class GraphCodeNodeTest(unittest.TestCase):
         self.assertEqual([self.bg.DATASETS[key] for key in ("affairs", "news", "general")], retrieval["dataset_ids"])
         self.assertEqual([e["source"] for e in graph["edges"] if e["target"] == "agg"], ["kr_student", "empty_to_arr"])
         # Candidates are authorized by the platform after retrieval; nothing enumerates versions up front.
-        self.assertEqual([n["id"] for n in graph["nodes"] if n["data"]["type"] == "http-request"], ["resolve", "authorize"])
+        self.assertEqual([n["id"] for n in graph["nodes"] if n["data"]["type"] == "http-request"], ["resolve", "authorize", "old_authorize"])
+        branch = next(n for n in graph["nodes"] if n["id"] == "fallback")
+        conditions = branch["data"]["cases"][0]["conditions"]
+        self.assertIn((["normalise", "count"], "=", "0"),
+                      [(c["variable_selector"], c["comparison_operator"], c["value"]) for c in conditions])
+        self.assertIn((["authorize", "status_code"], "=", "200"),
+                      [(c["variable_selector"], c["comparison_operator"], c["value"]) for c in conditions])
         self.assertTrue(all("version_ids" not in (n["data"].get("params") or "") for n in graph["nodes"]
                             if n["data"]["type"] == "http-request"))
         # An unresolved handle reaches no library, and the teacher tool still routes one category to one lane.

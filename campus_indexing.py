@@ -1,6 +1,7 @@
 """Publish and retire indexed versions without making Dify a source of authorization."""
 import asyncio
 import logging
+import campus_freshness
 from datetime import datetime, time
 
 from psycopg import OperationalError
@@ -18,6 +19,8 @@ logger = logging.getLogger(__name__)
 
 
 def wanted(job):
+    if job["state"] == "archived":
+        return False
     return (job["active"] and (job["valid"] or job.get("scheduled", False)) and review_index_category(job["category"]) in INDEXABLE
             and (job["state"] == "published" or (
                 job["state"] in ("pending", "superseded") and job["requested_by"] is not None
@@ -55,6 +58,11 @@ def next_job(db, knowledge):
     """Register every published, currently valid version in its category's dataset, then take one due job."""
     categories = [category for category in INDEXABLE if knowledge.manages(category)]
     datasets = sorted({knowledge.dataset_for(category) for category in categories})
+    with db.transaction():
+        campus_freshness.refresh(db, today())
+    # Retire any obsolete remote archive documents without creating new ones.
+    if "过期资料" in knowledge.datasets:
+        datasets.append(knowledge.dataset_for("过期资料"))
     queue_approved_review(db, knowledge, categories)
     for category in categories:
         dataset = knowledge.dataset_for(category)
@@ -63,9 +71,10 @@ def next_job(db, knowledge):
             SELECT %s, v.id FROM campus_versions v JOIN campus_documents d ON d.key = v.document
             JOIN campus_sources s ON s.key = d.source
             WHERE s.active AND v.state = 'published' AND v.category = %s
+              AND NOT EXISTS (SELECT 1 FROM campus_dify_index i WHERE i.dataset_id=%s AND i.version_id=v.id)
               AND v.effective_on <= %s AND (v.expires_on IS NULL OR v.expires_on >= %s)
             ON CONFLICT DO NOTHING
-        """, (dataset, category, today(), today()))
+        """, (dataset, category, dataset, today(), today()))
     with db.cursor(row_factory=dict_row) as cursor:
         return cursor.execute("""
             SELECT i.*, v.document, v.version, v.category, v.state, v.title, v.body, v.audience_roles, v.department, v.position,
@@ -216,7 +225,7 @@ def synchronize(db, knowledge, job):
             LEFT JOIN material_review_tickets t ON t.version_id=v.id
             WHERE i.dataset_id=%(dataset)s AND i.version_id=%(version_id)s
         """, dict(day=today(), dataset=job["dataset_id"], version_id=job["version_id"])).fetchone()
-        if not wanted(dict(current, active=active)):
+        if current["state"] != job["state"] or not wanted(dict(current, active=active)):
             update_index(db, job, document_id, False, 0)
             return
         db.execute("UPDATE campus_dify_index SET validity_tagged=true WHERE dataset_id=%s AND version_id=%s",

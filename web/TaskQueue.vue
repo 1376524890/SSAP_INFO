@@ -1,15 +1,21 @@
 <script setup lang="ts">
 import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
+import ScheduleDialog from './ScheduleDialog.vue'
 import { api } from './api'
 
+const props = defineProps<{teacher?:boolean}>()
+const endpoint = props.teacher ? '/api/staff/tasks' : '/api/admin/tasks'
+const reviewUrl = props.teacher ? '/staff/materials?view=review&ticket=' : '/admin/?view=review&ticket='
 interface Task {
   id:number; kind:string; title:string; state:string; started:string; phase?:string
+  depth?:number; page_limit?:number; single_page?:boolean; reused?:number; added?:number; revised?:number
   total?:number; completed?:number; daily?:boolean; daily_time?:string; next_run?:string; message?:string
   articles?:number; errors?:number; scope?:string; board?:string; run_id?:string
+  operation?:'archive'|'cleanup'|'both'; trigger_kind?:string; archived?:number; removed?:number; requeued?:number; finished?:string
   result_id?:string; collection_status?:string
 }
 interface Page {
-  id:number; title:string; url:string; stage:string; issued?:string; ticket?:number; checked?:string
+  id:number; title:string; url:string; parent_url?:string; stage:string; issued?:string; ticket?:number; checked?:string
   status?:string; state?:string; indexed?:boolean; index_error?:boolean; extraction_ok?:boolean; auto_approved?:boolean
   effective_on?:string; expires_on?:string
 }
@@ -18,13 +24,15 @@ const labels:Record<string,string> = {
   queued:'等待执行', running:'执行中', paused:'已暂停', done:'已完成', partial:'部分完成',
   failed:'执行失败', retry:'等待重试', timeout:'索引超时', interrupted:'未确认完成',
   pending:'待审核', needs_edit:'已退回', rejected:'已拒绝', approved:'审核通过',
-  published:'已发布', superseded:'已替换', withdrawn:'已撤回'
+  archived:'已归档', published:'已发布', superseded:'已替换', withdrawn:'已撤回'
 }
-const kinds = ['全部','信息采集','数据分析','态势研判']
-const filter = ref(kinds[0])
+const kinds = props.teacher ? ['信息采集'] : ['全部','信息采集','数据分析','态势研判','知识归档','过期清理','维护记录']
+const filter = ref(!props.teacher && new URLSearchParams(location.search).get('kind')==='maintenance' ? '维护记录' : kinds[0])
 const selected = ref(Number(new URLSearchParams(location.search).get('selected')) || 0)
 const data = ref<Queue>()
-const rows = computed(() => data.value?.items.filter(row => filter.value === '全部' || filter.value === row.kind))
+const rows = computed(() => data.value?.items.filter(row => filter.value === '全部' || filter.value === row.kind ||
+  (filter.value==='维护记录' && row.operation) ||
+  (row.operation==='both' && ['知识归档','过期清理'].includes(filter.value))))
 const error = ref('')
 const pending = ref(false)
 const stamp = (value:string) => new Date(value).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false})
@@ -33,7 +41,7 @@ let sequence = 0
 async function refresh() {
   const request = ++sequence
   try {
-    const response = await api<Queue>('/api/admin/tasks?selected='+selected.value)
+    const response = await api<Queue>(endpoint+'?selected='+selected.value)
     if (sequence === request) { data.value = response; error.value = '' }
   } catch (e) {
     if (sequence === request) { data.value = undefined; error.value = (e as Error).message }
@@ -48,7 +56,7 @@ async function change(row:Task, action:string) {
   pending.value = true
   try {
     const wall = row.kind === '态势研判'
-    await api(wall ? '/api/staff/campus-wall/'+action : '/api/admin/tasks/'+row.id+'/'+action, {
+    await api(wall ? '/api/staff/campus-wall/'+action : endpoint+'/'+row.id+'/'+action, {
       method:'POST', headers:{'Content-Type':'application/json'},
       body:wall ? JSON.stringify({scope:row.scope,board:row.board,run_id:row.run_id}) : undefined
     })
@@ -56,12 +64,25 @@ async function change(row:Task, action:string) {
   } catch(e) { error.value = (e as Error).message }
   finally { pending.value = false }
 }
-const clocks = ref<Record<number,string>>({})
-async function schedule(row:Task) {
+const clock = ref<InstanceType<typeof ScheduleDialog>>()
+const editing = ref(0)
+function configure(row:Task) {
+  editing.value = row.id
+  clock.value?.open({frequency:row.daily?'daily':'off',weekday:1,clock:row.daily_time || '08:00'})
+}
+async function schedule(plan:{frequency:string;clock:string}) {
+  pending.value = true
+  try {
+    await api(endpoint+'/'+editing.value+'/schedule',{method:'PUT',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({time:plan.clock,enabled:plan.frequency==='daily'})})
+    await refresh()
+  } finally { pending.value=false }
+}
+async function retry(row:Task) {
   pending.value=true
   try {
-    await api('/api/admin/tasks/'+row.id+'/schedule', {method:'PUT',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({time:clocks.value[row.id] || row.daily_time})})
+    await api('/api/admin/maintenance',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({operation:row.operation})})
     await refresh()
   } catch(e) { error.value=(e as Error).message }
   finally {pending.value=false}
@@ -77,6 +98,7 @@ async function cancel(row:Task) {
 function publication(page:Page) {
   if (!page.status) return ''
   if (page.status !== 'approved') return labels[page.status] + (page.extraction_ok === false ? ' · 需补充资料' : '')
+  if (page.state==='archived') return '已归档 · 仅供参考'
   const day = data.value!.today
   const state = page.expires_on && page.expires_on < day ? '已过期'
     : page.effective_on && page.effective_on > day ? '待生效'
@@ -91,28 +113,38 @@ onBeforeUnmount(() => { clearInterval(timer); sequence++ })
 </script>
 <template>
   <section class="card queue" aria-label="任务进度">
+    <ScheduleDialog v-if="!teacher" ref="clock" :save="schedule" />
     <div class="toolbar">
       <button v-for="kind in kinds" :key="kind" :aria-pressed="filter===kind" @click="filter=kind">{{ kind }}</button>
       <button class="refresh" @click="refresh">刷新</button>
     </div>
     <p v-if="error" role="alert">{{ error }}</p>
     <p v-else-if="!rows" role="status">正在读取任务…</p>
-    <p v-else-if="!rows.length">暂无相关任务。可从数据管理的「提交资料 → 指定网址」创建目录采集任务。</p>
+    <p v-else-if="!rows.length">暂无相关任务。</p>
     <article v-for="row in rows" :key="row.kind+row.id">
       <div class="summary">
         <div>
           <small>{{ row.kind }} · {{ stamp(row.started) }}</small>
           <h2>{{ row.title }}</h2>
+          <small v-if="row.operation">任务 #{{ row.id }} · {{ row.trigger_kind==='scheduled'?'定时执行':'手动执行' }}
+            <template v-if="row.finished"> · 结束于 {{ stamp(row.finished) }}</template>
+          </small>
+          <small v-if="row.kind==='信息采集'">任务 #{{ row.id }} ·
+            <template v-if="row.single_page">单页附件</template>
+            <template v-else>深度 {{ row.depth || '不限' }} · {{ row.page_limit ? '最多 ' + row.page_limit + ' 页' : '页数不限' }}</template>
+            {{ row.daily ? '' : ' · 仅本次' }}
+          </small>
           <small v-if="row.daily">每日 {{ row.daily_time }}（UTC+8）<span v-if="['done','partial','failed'].includes(row.state) && row.next_run"> · 下次 {{ stamp(row.next_run) }}</span></small>
         </div>
         <div>
           <strong :data-state="row.state">{{ labels[row.state] }}</strong> {{ row.phase }}
           <template v-if="row.total">
             <progress :max="row.total" :value="row.completed"></progress>
-            <small>{{ row.completed }} / {{ row.total }} {{ row.kind==='信息采集'?'页':'条' }}
+            <small>{{ row.completed }} / {{ row.total }} 项
               <template v-if="row.articles !== undefined"> · 关联工单 {{ row.articles }} · 失败 {{ row.errors }}</template>
             </small>
           </template>
+          <small v-if="row.kind==='信息采集'">新增 {{ row.added }} · 修订 {{ row.revised }} · 复用 {{ row.reused }}</small>
           <p v-if="row.message">{{ row.message }}</p>
         </div>
         <div class="actions" v-if="row.kind==='信息采集'">
@@ -120,10 +152,16 @@ onBeforeUnmount(() => { clearInterval(timer); sequence++ })
           <button v-if="['running','queued'].includes(row.state)" :disabled="pending" @click="change(row,'pause')">暂停后续网页</button>
           <button v-else-if="row.state==='paused'" :disabled="pending" @click="change(row,'resume')">继续采集</button>
           <button v-else :disabled="pending" @click="change(row,'restart')">重新采集</button>
-          <label>北京时间 <input type="time" :value="clocks[row.id] || row.daily_time" @input="clocks[row.id]=($event.target as HTMLInputElement).value"></label>
-          <button :disabled="pending" @click="schedule(row)">保存每日时间</button>
-          <button v-if="row.daily" :disabled="pending" @click="change(row,'daily')">{{ row.daily?'停止定期采集':'开启每日采集' }}</button>
+          <button v-if="!teacher" :disabled="pending" @click="configure(row)">定时任务配置</button>
+          <button v-else-if="row.daily" :disabled="pending" @click="change(row,'daily')">停止定期采集</button>
           <button class="danger" :disabled="pending" @click="cancel(row)">取消任务</button>
+        </div>
+        <div v-else-if="row.operation && !teacher">
+          <small>归档 {{ row.archived }} · 清理 {{ row.removed }} · 索引重试 {{ row.requeued }}</small>
+          <div class="actions">
+            <a href="?view=materials">数据维护</a>
+            <button v-if="row.state==='failed'" :disabled="pending" @click="retry(row)">重新执行</button>
+          </div>
         </div>
         <div class="actions" v-else-if="row.kind==='态势研判'">
           <button v-if="row.state==='timeout'" :disabled="pending" @click="change(row,'index-retry')">重试索引</button>
@@ -133,13 +171,13 @@ onBeforeUnmount(() => { clearInterval(timer); sequence++ })
       <div v-if="row.kind==='信息采集' && selected===row.id" class="pages">
         <details v-if="data?.history.length">
           <summary>最近执行记录</summary>
-          <p v-for="run in data.history" :key="run.started">{{ stamp(run.started) }} · {{ labels[run.state] }} · {{ run.total }} 页</p>
+          <p v-for="run in data.history" :key="run.started">{{ stamp(run.started) }} · {{ labels[run.state] }} · {{ run.total }} 项</p>
         </details>
         <div v-for="p in data?.pages" :key="p.id">
-          <a :href="p.url" target="_blank" rel="noreferrer">{{ p.title || p.url }}</a>
+          <a :href="p.url" target="_blank" rel="noreferrer">{{ p.parent_url ? '附件 · ' : '' }}{{ p.title || p.url }}</a>
           <small>{{ p.issued?'发布日期 '+p.issued:'' }} {{ p.checked?'核查于 '+stamp(p.checked):'' }}</small>
           <span>{{ labels[p.stage] || p.stage }} {{ publication(p) }}</span>
-          <a v-if="p.ticket" :href="'/admin/?view=review&ticket='+p.ticket">工单 #{{ p.ticket }}</a>
+          <a v-if="p.ticket" :href="reviewUrl+p.ticket">工单 #{{ p.ticket }}</a>
         </div>
       </div>
     </article>

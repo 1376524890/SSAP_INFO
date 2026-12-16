@@ -2,14 +2,15 @@
 import csv
 import io
 import json
+import subprocess
 from pathlib import Path
 from zipfile import ZipFile
 
 MAX_FILE = 20 * 1024 * 1024
 MAX_BATCH = 64 * 1024 * 1024
 MAX_TEXT = 50000
-FORMATS = {".txt", ".md", ".csv", ".json", ".docx", ".xlsx", ".pptx", ".pdf"}
-OOXML = {".docx", ".xlsx", ".pptx"}
+FORMATS = {".txt", ".md", ".csv", ".json", ".docx", ".doc", ".dot", ".dotx", ".rtf", ".xlsx", ".pptx", ".pdf"}
+OOXML = {".docx", ".dotx", ".xlsx", ".pptx"}
 
 
 def check_office_size(data):
@@ -49,6 +50,27 @@ def extract(filename, content):
             for i, page in enumerate(pdf.pages, 1):
                 if text := (page.extract_text() or "").strip():
                     yield f"第 {i} 页\n{text}"
+        elif kind in (".doc", ".dot", ".rtf") and content.lstrip().startswith(b"{\\rtf"):
+            from striprtf.striprtf import rtf_to_text
+            yield rtf_to_text(content.decode("latin-1"))
+        elif kind in (".doc", ".dot"):
+            if not content.startswith(bytes.fromhex("D0CF11E0A1B11AE1")):
+                raise ValueError("无法识别旧版 Word 文件，请检查文件格式")
+            try:
+                result = subprocess.run(["antiword", "-m", "UTF-8.txt", "-w", "0", "-"], input=content,
+                                        capture_output=True, timeout=20, check=True)
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+                raise ValueError("无法读取旧版 Word 文件，请检查是否加密或损坏") from error
+            yield result.stdout.decode("utf-8").replace("\f", "\n")
+        elif kind == ".rtf":
+            raise ValueError("RTF 文档格式无效")
+        elif kind == ".dotx":
+            from defusedxml.ElementTree import fromstring
+            with ZipFile(data) as archive:
+                root = fromstring(archive.read("word/document.xml"))
+            ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+            for para in root.iter(ns + "p"):
+                yield "".join(node.text or "" for node in para.iter(ns + "t"))
         elif kind == ".docx":
             from docx import Document
             from docx.table import Table

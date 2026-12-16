@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { isAtLatest, showLatest } from './conversation-scroll'
 import ChatFiles from './ChatFiles.vue'
 import ConversationHistory from './ConversationHistory.vue'
 import AnswerText from './AnswerText.vue'
-import { api, dateTime, params, type Answer, type Citation } from './api'
+import AnswerProgress from './AnswerProgress.vue'
+import { askWithProgress, dateTime, params, type Answer, type Citation } from './api'
 
+const stage = ref('正在提交问题')
 const outcomeLabel = (answer: Answer) => {
   const labels = {clarify: '需要补充', partial: '部分已确认', conflict: '口径待核',
     no_evidence: '暂无适用依据', unavailable: '服务暂不可用'}
@@ -14,7 +16,9 @@ const outcomeLabel = (answer: Answer) => {
 }
 
 const props = defineProps<{ student: boolean; collectStatistics?: boolean }>()
-const draft = ref((params.get('q') ?? '').slice(0, 600))
+const draft = ref(params.get('q') ?? '')
+const questionLength = computed(() => Array.from(draft.value.trim()).length)
+const tooLong = computed(() => questionLength.value > 4000)
 const context = ref<{document: string; title: string}>()
 const composer = ref<HTMLInputElement>()
 const attachments = ref<InstanceType<typeof ChatFiles>>()
@@ -58,15 +62,16 @@ async function restoreConversation(saved: Turn[]) {
 async function send() {
   const submittedDraft = draft.value
   const text = submittedDraft.trim()
-  if (busy.value || historyPanel.value?.historyBusy || text.length < 2 ||
+  if (busy.value || historyPanel.value?.historyBusy || questionLength.value < 2 || tooLong.value ||
       attachments.value?.blocked) return
   busy.value = true
   pendingQuestion.value = text
+  stage.value = '正在提交问题'
   draft.value = ''
   error.value = ''
   await showLatest(() => history.value, '.pending-turn')
   try {
-    const answer = await api<Answer>('/api/questions', {
+    const answer = await askWithProgress(message => { stage.value = message }, {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({
@@ -103,7 +108,6 @@ async function send() {
       <div v-if="student" class="conversation-bar">
         <h1 :class="{'sr-only': !turns.length && !pendingQuestion}">学工问答</h1>
       </div>
-    <p v-if="student && pendingQuestion" class="sr-only" role="status">正在查找相关资料</p>
     <div ref="history" class="turns" :class="{'welcome-state': !turns.length && !pendingQuestion}"
       role="region" aria-label="对话消息" tabindex="0" aria-live="polite" :aria-busy="busy">
       <div v-if="!turns.length && !pendingQuestion" class="card ask-welcome">
@@ -167,9 +171,9 @@ async function send() {
           <a v-if="student && turn.answer.official_entry_url && ['unanswered', 'unavailable'].includes(turn.answer.mode)" class="source-link official-link" :href="turn.answer.official_entry_url" target="_blank" rel="noopener noreferrer">前往官方渠道核实 ↗</a>
         </div>
       </article>
-      <article v-if="student && pendingQuestion" class="turn pending-turn">
+      <article v-if="pendingQuestion" class="turn pending-turn">
         <p class="question">{{ pendingQuestion }}</p>
-        <p class="answer-progress" aria-hidden="true"><span aria-hidden="true"></span>正在查找相关资料…</p>
+        <AnswerProgress :stage="stage" />
       </article>
     </div>
     <form @submit.prevent="send" class="ask-form">
@@ -179,12 +183,13 @@ async function send() {
         <button type="button" class="link-button" :disabled="busy" @click="clearContext">换个问题</button>
       </div>
       <ChatFiles v-if="student" ref="attachments" v-model="conversation" :disabled="busy" />
+      <p v-if="tooLong" role="alert" class="notice ask-error">已输入 {{ questionLength }} 个字符，最多 4000 个。请精简后发送，原文已保留。</p>
       <label class="sr-only" for="question">输入问题</label>
       <div class="input-row chat-composer">
         <button v-if="student" type="button" class="button secondary attach" aria-label="添加附件" :disabled="busy"
           @click="attachments?.open()">＋</button>
-        <input id="question" ref="composer" v-model="draft" maxlength="600" minlength="2" placeholder="输入问题" required>
-        <button class="button" :disabled="busy || historyPanel?.historyBusy || attachments?.blocked">{{ busy ? '查询中' : '发送' }}</button>
+        <input id="question" ref="composer" v-model="draft" minlength="2" placeholder="输入问题" required>
+        <button class="button" :disabled="busy || tooLong || historyPanel?.historyBusy || attachments?.blocked">{{ busy ? '查询中' : '发送' }}</button>
       </div>
     </form>
     </div>

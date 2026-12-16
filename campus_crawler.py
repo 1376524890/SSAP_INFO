@@ -1,4 +1,6 @@
 """Read public HTML inside one explicitly selected directory."""
+from pathlib import PurePosixPath
+from campus_files import FORMATS, MAX_FILE
 from functools import lru_cache
 import ipaddress
 import posixpath
@@ -84,14 +86,16 @@ def resolve(host):
     return str(min(addresses, key=lambda ip: ip.version))
 
 
-def download(url, root, *, robots=False):
+def download(url, root, *, robots=False, referer=''):
     with httpx.Client(trust_env=False, timeout=12) as client:
         host = urlsplit(url).hostname
         address = resolve(host)
         target = httpx.URL(url).copy_with(host=address)
         # Connect to the resolved address, retaining the original TLS and HTTP identity.
-        with client.stream('GET', target, headers={'Host': host, 'User-Agent': BOT,
-                          'Accept-Encoding': 'identity'}, extensions={'sni_hostname': host}) as response:
+        headers = {'Host': host, 'User-Agent': BOT, 'Accept-Encoding': 'identity'}
+        if referer:
+            headers['Referer'] = referer
+        with client.stream('GET', target, headers=headers, extensions={'sni_hostname': host}) as response:
             if robots and response.status_code == 404:
                 return b'', url
             if response.is_redirect and not robots:
@@ -100,7 +104,10 @@ def download(url, root, *, robots=False):
                     raise ValueError('重定向超出目录')
                 return None, url
             response.raise_for_status()
-            if not robots and 'html' not in response.headers.get('content-type', '').lower():
+            html = 'html' in response.headers.get('content-type', '').lower()
+            if referer and html:
+                raise ValueError('下载地址返回网页，请检查附件权限')
+            if not robots and not referer and not html:
                 raise ValueError('仅支持 HTML 网页')
             if response.headers.get('content-encoding', 'identity').lower() != 'identity':
                 raise ValueError('网站未提供未压缩正文')
@@ -108,7 +115,7 @@ def download(url, root, *, robots=False):
             deadline = time.monotonic() + 25
             for block in response.iter_bytes():
                 body.extend(block)
-                if len(body) > MAX_BYTES or time.monotonic() > deadline:
+                if len(body) > (MAX_FILE if referer else MAX_BYTES) or time.monotonic() > deadline:
                     raise ValueError('网页超出读取限制')
             return bytes(body), url
 
@@ -121,7 +128,7 @@ def robots_cache(root, hour):
     return rules
 
 
-def fetch(url, root):
+def fetch(url, root, *, referer=''):
     rules = robots_cache(root, int(time.time() // 3600))
     for _ in range(5):
         if not url.startswith(root) or not rules.can_fetch(BOT, url):
@@ -130,7 +137,7 @@ def fetch(url, root):
         if delay > 60:
             raise ValueError('站点要求的访问间隔超过一分钟')
         time.sleep(delay)
-        body, url = download(url, root)
+        body, url = download(url, root, referer=referer) if referer else download(url, root)
         if body is not None:
             return body, url
     raise ValueError('重定向次数过多')
@@ -430,7 +437,16 @@ def issued_of(soup):
     return issued or None
 
 
-def extract(body, url, root):
+def attachment_name(anchor, target):
+    path = PurePosixPath(unquote(urlsplit(target).path))
+    for label in (anchor.get('download'), anchor.get_text(' ', strip=True), anchor.get('title'), path.name):
+        name = tidy(label or '').replace('\\', '/').split('/')[-1]
+        if PurePosixPath(name).suffix.lower() in FORMATS and not any(ord(c) < 32 for c in name):
+            return name[-180:]
+    return ''
+
+
+def extract(body, url, root, *, attachments=None):
     if b'\x00' in body:
         raise ValueError('网页含有二进制数据')
     soup = BeautifulSoup(body, 'html.parser')
@@ -446,6 +462,11 @@ def extract(body, url, root):
         try:
             target = canonical(urljoin(url, a['href']))
         except ValueError:
+            continue
+        name = attachment_name(a, target)
+        if name:
+            if attachments is not None and target != url and target.startswith(urljoin(url, '/')):
+                attachments.setdefault(target, name)
             continue
         if (target.startswith(root) and target != url and
                 not re.search(r'\.(jpg|jpeg|gif|png|zip|pdf|docx?|xlsx?|mp4|pptx?)$', urlsplit(target).path, re.I)):

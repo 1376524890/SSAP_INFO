@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import AnswerText from './AnswerText.vue'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import AnalysisOptions from './AnalysisOptions.vue'
+import TaskQueue from './TaskQueue.vue'
 import TeacherAsk from './TeacherAsk.vue'
 import MaterialCatalog from './MaterialCatalog.vue'
 import { type LiveResponse, type WallPeriod } from './campus-wall-types'
@@ -71,7 +71,9 @@ const askPage = computed(() => path.value === '/staff/ask')
 const catalogPage = computed(() => path.value === '/staff/materials' && params.value.get('view') === 'catalog')
 const reviewPage = computed(() => path.value === '/staff/materials' && params.value.get('view') === 'review')
 const uploadPage = computed(() => path.value === '/staff/materials' && params.value.get('view') === 'submit')
-const desktopWorkspace = askPage
+const libraryPage = computed(() => path.value === '/staff/materials' && !catalogPage.value && !reviewPage.value && !uploadPage.value)
+// Pages that fill the viewport and scroll inside their own panes instead of the document.
+const desktopWorkspace = computed(() => askPage.value || libraryPage.value || reviewPage.value)
 const insights = ref<Insights>()
 const boardLoading = ref(false)
 const library = ref<Material[]>()
@@ -114,17 +116,31 @@ const matches = computed(() => (library.value ?? []).filter(item => (category.va
   : (!category.value || category.value === item.category) && (item.wall_observation_id == null || !!filter.value.trim()))
   && [item.title, item.publisher, ...item.keywords, ...(item.wall_observation_id ? [item.body] : [])].some(value => value.toLowerCase().includes(filter.value.trim().toLowerCase()))))
 const reader = ref<HTMLElement>()
-// The page scrolls, not the reader. When the teacher reads part of one document and picks another
-// from the sticky list, bring the top of the new one into view; otherwise the viewport stays halfway
-// down and the new document looks opened at a random page. On a phone selectMaterial() does this
-// together with moving focus to the heading.
+// On a desktop the list and the reader are two scroll areas side by side. Picking another document
+// from the list must open it at its top, not wherever the previous one was left; the list keeps its
+// own scroll position. On a phone the page scrolls and selectMaterial() moves focus to the heading.
 watch(selectedDocument, async () => {
   if (window.matchMedia('(max-width: 850px)').matches) return
   await nextTick()
-  const top = reader.value?.getBoundingClientRect().top ?? 0
-  if (top < 0 || top > window.innerHeight / 2) reader.value?.scrollIntoView({block: 'start'})
-}, {flush: 'post'})
+  reader.value?.scrollTo({top: 0})
+})
 const selected = computed(() => matches.value.find(item => item.document === selectedDocument.value) ?? matches.value[0])
+const pageSize = 40
+const visibleLimit = ref(pageSize)
+watch([filter, category], () => {
+  visibleLimit.value = pageSize
+  materialRows.value?.closest('.document-index')?.scrollTo({top: 0})
+  materialRows.value?.scrollTo({top: 0})
+})
+const visibleMaterials = computed(() => matches.value.slice(0, visibleLimit.value))
+async function showMoreMaterials(event: MouseEvent) {
+  const start = visibleLimit.value
+  visibleLimit.value += pageSize
+  await nextTick()
+  // Keep keyboard users at the newly loaded results, not at the end of the enlarged list.
+  if (event.detail === 0 || visibleLimit.value >= matches.value.length)
+    materialRows.value?.children[start]?.querySelector('button')?.focus()
+}
 function clearMaterialFilters() {
   filter.value = ''
   category.value = ''
@@ -228,7 +244,7 @@ watch(current, () => {
   boardLoading.value = false
   period.value = 0
   board.value = params.value.get('board') === 'week' ? 'week' : 'today'
-  if (path.value === '/staff/materials' && !reviewPage.value && !uploadPage.value && !catalogPage.value) void loadLibrary()
+  if (libraryPage.value) void loadLibrary()
   if (path.value === '/staff/topic') void loadDashboard()
   if (reportsPage.value) void loadDashboard()
 }, {immediate: true})
@@ -287,8 +303,8 @@ watch(current, () => {
         </nav>
       <KeepAlive>
         <section v-if="uploadPage">
-          <MaterialSubmit />
-          <AnalysisOptions v-if="profile.insights" upload-only />
+          <MaterialSubmit :can-import-tables="profile.insights" />
+          <TaskQueue teacher />
         </section>
       </KeepAlive>
       <CampusWallDashboard @board="board = $event" v-if="isDashboard" :key="current.search" :authorized="profile.insights" />
@@ -317,14 +333,20 @@ watch(current, () => {
               <p>正在加载工作资料…</p>
               <div class="material-skeleton" aria-hidden="true"><i v-for="index in 4" :key="index"></i></div>
             </div>
-            <ul v-else-if="matches.length" ref="materialRows" class="document-list">
-              <li v-for="item in matches" :key="item.document">
+            <template v-else-if="matches.length">
+            <ul ref="materialRows" class="document-list">
+              <li v-for="item in visibleMaterials" :key="item.document">
                 <button type="button" :aria-pressed="selected?.document === item.document" @click="selectMaterial(item.document)">
                   <strong>{{ item.title }}</strong>
-                  <span>{{ item.category }} · {{ item.publisher }} · {{ item.version }}</span>
+                  <span>{{ item.category }} · {{ item.publisher }}</span>
                 </button>
               </li>
             </ul>
+            <div v-if="matches.length > pageSize" class="library-page-controls">
+              <span role="status">显示 {{ visibleMaterials.length }} / {{ matches.length }} 份</span>
+              <button v-if="visibleLimit < matches.length" type="button" class="button secondary" @click="showMoreMaterials">加载更多资料</button>
+            </div>
+            </template>
             <div v-else-if="library" class="material-state" role="status">
               <strong>{{ library.length ? '没有匹配的资料' : '当前暂无已发布资料' }}</strong>
               <p>{{ library.length ? '可更换关键词或选择校园墙明细。' : '审核通过的资料会显示在这里。' }}</p>

@@ -50,6 +50,13 @@ export interface ReviewUpdate {
 }
 
 export interface ReviewTicket extends ReviewRow {
+  workbook?: {
+    filename: string
+    skipped: string[]
+    sheets: Array<{name:string; header:number; headers:string[]; count:number; purpose:string;
+      month:string; statistics:boolean; warning:string; note:string; fields:Record<string,string>;
+      links:Array<{field:string; target:string}>}>
+  }
   revision: number
   document: string
   version: string
@@ -73,7 +80,7 @@ export interface ReviewTicket extends ReviewRow {
   quality_flags: string[]
   reviewer_note: string | null
   can_decide: boolean
-  publication_status: 'not_published' | 'indexing' | 'published' | 'index_failed' | 'scheduled'
+  publication_status: 'archived' | 'not_published' | 'indexing' | 'published' | 'index_failed' | 'scheduled'
 }
 
 interface ReviewPage { items: ReviewRow[]; next_cursor: string | null }

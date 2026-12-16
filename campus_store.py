@@ -2,6 +2,7 @@
 from datetime import datetime
 from pathlib import Path
 import re
+import campus_freshness
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
@@ -21,6 +22,7 @@ def today():
 
 def initialize(db):
     db.execute(Path(__file__).with_name("campus.sql").read_text(encoding="utf-8"))
+    campus_freshness.refresh(db, today())
 
 
 def profile(db, user, *, insights=False):
@@ -42,16 +44,11 @@ def profile(db, user, *, insights=False):
 
 MAX_EXCERPT = 1500
 
-VISIBLE_VERSION_SQL = """
-        FROM campus_versions v JOIN campus_documents d ON v.document = d.key
-        JOIN campus_sources s ON d.source = s.key
-        LEFT JOIN campus_attachments a ON a.version_id = v.id
-        WHERE s.active
-          -- Only the version's own college scopes it: a source's college says who files and
-          -- reviews under that source, not who may read what was filed.
-          AND v.state = 'published' AND v.effective_on <= %(today)s
-          AND (v.expires_on IS NULL OR v.expires_on >= %(today)s)
-          AND ((%(role)s = 'teacher' AND (v.audience_roles && ARRAY['teacher','student']::text[]))
+CURRENT = "v.state='published' AND (v.event_cutoff IS NULL OR v.event_cutoff>now()) AND (v.expires_on IS NULL OR v.expires_on >= %(today)s)"
+ARCHIVED = "v.state='archived'"
+
+
+ACCESS_SQL = """((%(role)s = 'teacher' AND (v.audience_roles && ARRAY['teacher','student']::text[]))
             OR (%(role)s = 'student' AND 'student' = ANY(v.audience_roles)
                 AND v.category IN ('学工数据','通用知识','活动','办事指引','就业实习','官方入口','新闻','政策')))
           AND (v.department = '' OR v.department = %(department)s)
@@ -59,20 +56,54 @@ VISIBLE_VERSION_SQL = """
           AND (%(insights)s OR (v.wall_observation_id IS NULL AND
               NOT EXISTS (SELECT 1 FROM campus_data_versions t WHERE t.catalog_id=v.id)
               AND NOT EXISTS (SELECT 1 FROM campus_wall_observations w WHERE w.catalog_id=v.id)
-          ))
+          ))"""
+
+
+def visibility(archive=False, both=False):
+    condition = f"({CURRENT}) OR ({ARCHIVED})" if both else ARCHIVED if archive else CURRENT
+    return f"""
+        FROM campus_versions v JOIN campus_documents d ON v.document = d.key
+        JOIN campus_sources s ON d.source = s.key
+        LEFT JOIN campus_attachments a ON a.version_id = v.id
+        WHERE s.active
+          -- Only the version's own college scopes it: a source's college says who files and
+          -- reviews under that source, not who may read what was filed.
+          AND v.effective_on <= %(today)s AND ({condition})
+          AND {ACCESS_SQL}
 """
+
+
+VISIBLE_VERSION_SQL = visibility()
 
 
 def allowed_ids(db, scope, ids, *, lock=False):
     if not ids:
         return set()
-    query = "SELECT v.id " + VISIBLE_VERSION_SQL + " AND v.id = ANY(%(ids)s) ORDER BY v.id"
+    query = "SELECT v.id " + visibility(both=True) + " AND v.id = ANY(%(ids)s) ORDER BY v.id"
     if lock:
         query += " FOR SHARE OF v,s"
     return {r[0] for r in db.execute(query, dict(scope, today=today(), insights=scope.get("insights", False), ids=list(ids))).fetchall()}
 
 
-def authorized_candidates(db, scope, ids):
+def archive_candidates(db, scope, query):
+    """Search only the small historical directory and authorize before limiting results."""
+    terms = campus_freshness.archive_terms(query)
+    if not terms:
+        return []
+    sql = """
+        SELECT v.id, (SELECT count(*) FROM unnest(h.archive_terms) AS term
+                      WHERE term=ANY(%(terms)s::text[])) AS matches
+        FROM campus_archive h JOIN campus_versions v ON v.id=h.id
+        JOIN campus_documents d ON v.document=d.key JOIN campus_sources s ON d.source=s.key
+        WHERE h.archive_terms && %(terms)s::text[] AND s.active
+          AND v.effective_on<=%(today)s AND """ + ACCESS_SQL + """
+        ORDER BY matches DESC, v.effective_on DESC, v.id DESC LIMIT 8
+    """
+    rows = db.execute(sql, dict(scope, today=today(), insights=scope.get("insights", False), terms=terms))
+    return [vid for vid, matches in rows if matches >= min(3, (len(terms) + 2) // 3)]
+
+
+def authorized_candidates(db, scope, ids, *, archive=False):
     """Candidate versions the caller may read, with the body the Agent needs.
 
     Called for a bounded candidate list returned by the Dify retrieval tool. The
@@ -80,27 +111,29 @@ def authorized_candidates(db, scope, ids):
     (``VISIBLE_VERSION_SQL``): published, in effect, source active, audience,
     department and position. Returns at most ``MAX_CANDIDATES`` rows.
     """
-    ids = sorted({int(i) for i in ids if isinstance(i, int) or isinstance(i, str) and i.isdigit()})[:MAX_CANDIDATES]
+    ids = list(dict.fromkeys(int(i) for i in ids if isinstance(i, int) or isinstance(i, str) and i.isdigit()))[:MAX_CANDIDATES]
     if not ids:
         return []
     query = """
         SELECT v.id, v.title, v.category, v.keywords, v.search_summary, v.publisher, v.audience,
-               v.version, v.effective_on, v.expires_on, v.body, v.document
-    """ + VISIBLE_VERSION_SQL + " AND v.id = ANY(%(ids)s) ORDER BY v.id"
+               v.state, v.event_cutoff, v.version, v.effective_on, v.expires_on, v.body, v.document,
+               (SELECT max(p.issued) FROM material_review_tickets t JOIN web_pages p ON p.ticket=t.id
+                 WHERE t.version_id=v.id AND p.attachment_name='') AS web_issued
+    """ + visibility(archive) + " AND v.id = ANY(%(ids)s) ORDER BY v.id"
     cursor = db.execute(query, dict(scope, today=today(), insights=scope.get("insights", False), ids=ids))
     columns = [column.name for column in cursor.description]
-    return [dict(zip(columns, row)) for row in cursor.fetchall()]
+    return campus_freshness.rank([dict(zip(columns, row)) for row in cursor.fetchall()], ids, today())
 
 
 def materials(db, scope, *, category="", document="", search="", version_id=0, version_ids=None):
     rows = db.execute("""
         SELECT v.id, v.wall_observation_id, v.document, v.title, v.category, v.keywords, v.publisher, v.audience,
-               v.version, v.effective_on, v.expires_on,
+               v.state, v.event_cutoff, v.version, v.effective_on, v.expires_on,
                CASE WHEN a.version_id IS NOT NULL THEN '/api/citations/' || v.id
                     ELSE COALESCE(NULLIF(v.original_url, ''), '/api/citations/' || v.id) END AS original_url,
                v.official_url,
                v.body, v.activity_at, v.activity_end_at, v.location, s.name AS source
-    """ + VISIBLE_VERSION_SQL + """
+    """ + visibility(both=bool(version_id or version_ids)) + """
           AND (%(category)s = '' OR v.category = %(category)s)
           AND (%(document)s = '' OR v.document = %(document)s)
           AND (%(version_id)s = 0 OR v.id = %(version_id)s)
@@ -146,6 +179,17 @@ def replacement_history(db, scope, current_ids):
     return result
 
 
+def reference_notice(row):
+    if row["state"] != "archived":
+        return ""
+    if row.get("event_cutoff"):
+        stamp = row["event_cutoff"].astimezone(CAMPUS_TIME).strftime("%Y-%m-%d %H:%M")
+        return f"《{row['title']}》原定活动时间已过（北京时间 {stamp}），仅供参考。"
+    if row["expires_on"]:
+        return f"《{row['title']}》已过期（截止日期 {row['expires_on']}），仅供参考。"
+    return f"《{row['title']}》发布时间较早，已超过五年，仅供参考。"
+
+
 def answer_validity(answer, question, sources, history):
     """Include authoritative citation dates in the answer text."""
     notices = []
@@ -176,9 +220,11 @@ def source_metadata(row):
         "document", "title", "publisher", "audience", "version", "effective_on",
         "original_url", "official_url", "source",
     )}
+    if row.get("state") == "archived":
+        result.update(official_url=None, reference_notice=reference_notice(row), expires_on=row["expires_on"])
     return dict(result, citation_url=f"/api/citations/{row['id']}",
                 service_guide=row["category"] == "办事指引",
-                official_entry_url=official_entry_url(row))
+                official_entry_url=official_entry_url(result | {"id": row["id"]}))
 
 
 def service_fields(row):

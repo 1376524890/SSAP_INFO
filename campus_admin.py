@@ -4,7 +4,7 @@ import hmac
 import json
 import os
 import secrets
-from datetime import date, datetime
+from datetime import date, datetime, time
 from decimal import Decimal
 from io import BytesIO
 from time import monotonic
@@ -26,6 +26,7 @@ from campus_ai_billing import BEIJING, PROVIDERS
 import campus_analysis
 import campus_material_review
 import campus_operations
+import campus_maintenance
 from campus_store import today
 import identity
 
@@ -426,7 +427,48 @@ def import_records(file: UploadFile, preview: bool = True, confirmation: str = "
     return campus_profiles.import_records(ctx, file, preview, confirmation, mapping, recognize)
 
 
+class MaintenanceRequest(BaseModel):
+    operation: Literal["archive", "cleanup", "both"]
+
+
+class MaintenanceSchedule(BaseModel):
+    frequency: Literal["off", "daily", "weekly"]
+    weekday: int = Field(ge=1, le=7)
+    clock: str = Field(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
+
+
+@router.get("/admin/maintenance")
+def maintenance_settings(ctx=admin_context):
+    with ctx[0].cursor(row_factory=dict_row) as cur:
+        settings = cur.execute("""SELECT frequency,weekday,to_char(at_time,'HH24:MI') AS clock,next_run,
+            (SELECT id FROM knowledge_runs WHERE state IN ('queued','running')) AS active
+            FROM knowledge_schedule""").fetchone()
+    return dict(settings, configured=campus_maintenance.configured())
+
+
+@router.put("/admin/maintenance/schedule")
+def configure_maintenance(item: MaintenanceSchedule, ctx=admin_context):
+    at = time.fromisoformat(item.clock)
+    upcoming = campus_maintenance.next_run(item.frequency, item.weekday, at, datetime.now(BEIJING))
+    ctx[0].execute("""UPDATE knowledge_schedule SET frequency=%s,weekday=%s,at_time=%s,next_run=%s""",
+                   (item.frequency, item.weekday, at, upcoming))
+    audit(ctx, "maintenance-schedule", item.model_dump_json())
+    return maintenance_settings(ctx)
+
+
+@router.post("/admin/maintenance", status_code=202)
+def start_maintenance(item: MaintenanceRequest, ctx=admin_context):
+    if not campus_maintenance.configured():
+        raise HTTPException(503, "知识库维护工作流尚未配置，请检查 Dify 部署")
+    job = campus_maintenance.enqueue(ctx[0], item.operation, "manual")
+    if not job:
+        raise HTTPException(409, "已有维护任务在执行，请在任务管理中查看")
+    audit(ctx, "maintenance-start", f"{job[0]} {item.operation}")
+    return {"id": job[0]}
+
+
 class Clock(BaseModel):
+    enabled: bool = True
     time: str = Field(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
 
 
@@ -435,10 +477,10 @@ def schedule(job: int, item: Clock, ctx=admin_context):
     row = (
         ctx[0]
         .execute(
-            """UPDATE web_collections SET daily=true,daily_time=%s::time,
+            """UPDATE web_collections SET daily=%s,daily_time=%s::time,
         next_run=CASE WHEN state IN ('done','partial','failed') THEN ssap_next_daily(%s::time)
         ELSE next_run END WHERE id=%s RETURNING next_run""",
-            (item.time, item.time, job),
+            (item.enabled, item.time, item.time, job),
         )
         .fetchone()
     )
@@ -452,10 +494,38 @@ def schedule(job: int, item: Clock, ctx=admin_context):
 def dashboard(ctx=admin_context):
     db = ctx[0]
     with db.cursor(row_factory=dict_row) as cur:
-        counts = cur.execute("""SELECT (SELECT count(*) FROM accounts WHERE active) AS users,
-            (SELECT count(*) FROM campus_versions WHERE state='published') AS published,
-            (SELECT count(*) FROM material_review_tickets WHERE status='pending') AS pending,
-            (SELECT count(*) FROM web_collections WHERE daily) AS daily""").fetchone()
+        counts = cur.execute("""
+            WITH day AS (SELECT (now() AT TIME ZONE 'Asia/Shanghai')::date AS value),
+            bounds AS (
+                SELECT value, value::timestamp AT TIME ZONE 'Asia/Shanghai' AS starts,
+                       (value+1)::timestamp AT TIME ZONE 'Asia/Shanghai' AS ends
+                FROM day
+            )
+            SELECT (SELECT count(*) FROM accounts WHERE active) AS users,
+                   (SELECT count(*) FROM campus_versions WHERE state='published') AS published,
+                   (SELECT count(*) FROM material_review_tickets WHERE status='pending') AS pending,
+                   (SELECT count(*) FROM campus_versions v
+                    JOIN campus_documents d ON d.key=v.document
+                    JOIN campus_sources s ON s.key=d.source
+                    JOIN material_review_tickets t ON t.version_id=v.id
+                    WHERE v.state='published' AND s.active AND NOT t.is_synthetic
+                      AND v.effective_on<=bounds.value
+                      AND (v.expires_on IS NULL OR v.expires_on>=bounds.value)
+                      AND (EXISTS (SELECT 1 FROM web_pages p WHERE p.ticket=t.id)
+                           OR EXISTS (SELECT 1 FROM web_revisions r WHERE r.ticket=t.id)
+                           -- Keep provenance when collection history has been removed.
+                           OR (t.document ~ '^web-[0-9a-f]{48}$' AND t.version ~ '^web-[0-9]+-[0-9a-f]{12}$'))
+                      AND EXISTS (SELECT 1 FROM campus_dify_index i WHERE i.version_id=v.id AND i.ready)
+                      AND EXISTS (SELECT 1 FROM campus_audit a WHERE a.action='publish'
+                                  AND a.target=v.document||':'||v.version
+                                  AND a.recorded_at>=bounds.starts AND a.recorded_at<bounds.ends)
+                      AND NOT EXISTS (
+                          SELECT 1 FROM campus_versions old
+                          JOIN campus_audit a ON a.action='publish' AND a.target=old.document||':'||old.version
+                          WHERE old.document=v.document AND a.recorded_at<bounds.starts
+                      )) AS collected_today
+            FROM bounds
+        """).fetchone()
         counts["activity"] = cur.execute("""
             WITH bounds AS (SELECT (now() AT TIME ZONE 'Asia/Shanghai')::date AS day),
             daily AS (
@@ -492,6 +562,7 @@ def material_changes(
     end: date | None = None,
     offset: int = Query(0, ge=0, le=100000),
     ctx=admin_context,
+    latest_only: bool = False,
 ):
     if start and end and start > end:
         raise HTTPException(422, "开始日期不能晚于结束日期")
@@ -510,15 +581,19 @@ def material_changes(
             SELECT 'table:' || d.id, d.uploaded_at, 'table-upload', d.catalog_id
             FROM campus_data_versions d WHERE d.catalog_id IS NOT NULL
         )
-        SELECT e.event_id, e.happened_at, e.action, v.title, v.document, v.version, v.category
+        SELECT event_id,happened_at,action,title,document,version,category FROM (
+        SELECT e.event_id, e.happened_at, e.action, v.title, v.document, v.version, v.category,
+               row_number() OVER (PARTITION BY v.id ORDER BY e.happened_at DESC,
+                   split_part(e.event_id,':',2)::bigint DESC) AS sequence_number
         FROM events e JOIN campus_versions v ON v.id=e.version_id
         WHERE (%(category)s='' OR v.category=%(category)s)
           AND (%(start)s::date IS NULL OR e.happened_at >= (%(start)s::date::timestamp AT TIME ZONE 'Asia/Shanghai'))
           AND (%(end)s::date IS NULL OR e.happened_at < ((%(end)s::date+1)::timestamp AT TIME ZONE 'Asia/Shanghai'))
           AND (%(q)s='' OR strpos(lower(concat_ws(' ',v.title,v.document,v.version,v.body,
                  v.search_summary,array_to_string(v.keywords || v.admin_tags,' '))),lower(%(q)s))>0)
-        ORDER BY e.happened_at DESC, e.event_id DESC LIMIT 21 OFFSET %(offset)s
-    """, {"q": q.strip(), "category": category, "start": start, "end": end, "offset": offset}).fetchall()
+        ) latest WHERE NOT %(latest_only)s OR sequence_number=1
+        ORDER BY happened_at DESC,event_id DESC LIMIT 21 OFFSET %(offset)s
+    """, {"q": q.strip(), "category": category, "start": start, "end": end, "offset": offset, "latest_only": latest_only}).fetchall()
     categories = [row[0] for row in db.execute("SELECT DISTINCT category FROM campus_versions ORDER BY 1")]
     return {"items": rows[:20], "categories": categories, "has_more": len(rows) > 20}
 
@@ -542,7 +617,7 @@ def material_filters(ctx=admin_context):
 def inventory(
     q: str = Query("", max_length=120), offset: int = Query(0, ge=0),
     category: str = Query("", max_length=40), tag: str = Query("", max_length=40),
-    state: Literal["", "pending", "published", "superseded", "withdrawn"] = "",
+    state: Literal["", "pending", "published", "archived", "superseded", "withdrawn"] = "",
     scope: Literal["", "campus", "department", "position"] = "",
     validity: Literal["", "current", "future", "expired"] = "",
     sort: Literal["title", "uploader", "scope", "state", "effective_on"] | None = None,
@@ -555,7 +630,7 @@ def inventory(
     return ctx[0].cursor(row_factory=dict_row).execute(
         f"""SELECT v.id,v.document,v.version,v.title,v.category,v.admin_tags,
         v.state,v.department,v.position,v.audience_roles,v.effective_on,v.expires_on,
-        a.login,a.role,s.department AS source_department,d.id AS table_id
+        to_char(v.event_cutoff AT TIME ZONE 'Asia/Shanghai','HH24:MI') AS event_time, a.login,a.role,s.department AS source_department,d.id AS table_id
         FROM campus_versions v JOIN campus_documents doc ON doc.key=v.document JOIN campus_sources s ON s.key=doc.source
         LEFT JOIN campus_data_versions d ON d.catalog_id=v.id
         LEFT JOIN accounts a ON a.id=coalesce(d.uploaded_by,
@@ -570,7 +645,7 @@ def inventory(
           AND (%(scope)s='' OR %(scope)s=CASE WHEN v.position<>'' THEN 'position'
                 WHEN v.department<>'' THEN 'department' ELSE 'campus' END)
           AND (%(validity)s='' OR %(validity)s=CASE WHEN v.effective_on>%(day)s THEN 'future'
-                WHEN v.expires_on<%(day)s THEN 'expired' ELSE 'current' END)
+                WHEN v.state='archived' OR v.expires_on<%(day)s THEN 'expired' ELSE 'current' END)
         ORDER BY {order} {order_dir} NULLS LAST, v.id DESC LIMIT 50 OFFSET %(offset)s""",
         dict(q=q.strip(), offset=offset, category=category, tag=tag, state=state,
              scope=scope, validity=validity, day=day),
@@ -584,8 +659,9 @@ def material_detail(vid: int, ctx=admin_context):
         row = cur.execute("""
             SELECT v.id,v.document,v.version,v.title,v.category,v.admin_tags,v.keywords,
               v.state,v.department,v.position,v.audience_roles,v.effective_on,v.expires_on,
+              to_char(v.event_cutoff AT TIME ZONE 'Asia/Shanghai','HH24:MI') AS event_time,
               v.body,v.original_url,v.publisher,s.name AS source_name,
-              v.state='published' AND s.active AND v.wall_observation_id IS NULL
+              v.state IN ('published','archived') AND s.active AND v.wall_observation_id IS NULL
               AND NOT EXISTS (SELECT 1 FROM campus_data_versions WHERE catalog_id=v.id)
               AND NOT EXISTS (SELECT 1 FROM campus_wall_observations WHERE catalog_id=v.id) AS editable
             FROM campus_versions v JOIN campus_documents d ON d.key=v.document
@@ -594,7 +670,8 @@ def material_detail(vid: int, ctx=admin_context):
         if not row:
             raise HTTPException(404, "未找到资料版本")
         row["versions"] = cur.execute("""
-            SELECT id,title,version,state,effective_on,expires_on FROM campus_versions
+            SELECT id,title,version,state,effective_on,expires_on,
+                   to_char(event_cutoff AT TIME ZONE 'Asia/Shanghai','HH24:MI') AS event_time FROM campus_versions
             WHERE document=%s ORDER BY id DESC
         """, (row["document"],)).fetchall()
     return row
@@ -679,13 +756,13 @@ def edit_material_settings(vid: int, item: MaterialSettings, ctx=admin_context):
                    s.department AS source_department
             FROM campus_versions v JOIN campus_documents d ON d.key=v.document
             JOIN campus_sources s ON s.key=d.source
-            WHERE v.id=%s AND v.state='published' AND s.active AND v.wall_observation_id IS NULL
+            WHERE v.id=%s AND v.state IN ('published','archived') AND s.active AND v.wall_observation_id IS NULL
               AND NOT EXISTS (SELECT 1 FROM campus_data_versions WHERE catalog_id=v.id)
               AND NOT EXISTS (SELECT 1 FROM campus_wall_observations WHERE catalog_id=v.id)
             FOR UPDATE OF v FOR SHARE OF s
         """, (vid,)).fetchone()
     if not old:
-        raise HTTPException(409, "只可编辑普通已发布资料；历史版本和专用数据保留原规则")
+        raise HTTPException(409, "只可编辑已发布或已归档的普通资料")
     # A material filed under a college's source may be opened to the whole school or stay with that
     # college; the source's college does not hand it to another one.
     if item.department and old["source_department"] and old["source_department"] != item.department:
@@ -700,7 +777,8 @@ def edit_material_settings(vid: int, item: MaterialSettings, ctx=admin_context):
     db.execute("""
         UPDATE campus_versions SET department=%(department)s, position=%(position)s,
           audience_roles=%(audience_roles)s, audience=%(label)s,
-          effective_on=%(effective_on)s, expires_on=%(expires_on)s, admin_tags=%(admin_tags)s
+          effective_on=%(effective_on)s, expires_on=%(expires_on)s, freshness_due=NULL,
+          deadline_reviewed=deadline_reviewed OR expires_on IS DISTINCT FROM %(expires_on)s, admin_tags=%(admin_tags)s
         WHERE id=%(id)s
     """, {**after, "id": vid, "label": label})
     # Management tags are for the admin list, not prompt text or search expansion.
