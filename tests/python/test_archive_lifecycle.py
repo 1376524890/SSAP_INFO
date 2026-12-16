@@ -5,7 +5,7 @@ import unittest
 
 import yaml
 
-from campus_freshness import lifecycle
+from campus_freshness import archive_terms, lifecycle
 from campus_store import reference_notice
 from campus_version_governance import comparison
 from campus_version_payload import document_deadline, event_window
@@ -61,9 +61,10 @@ class ArchiveLifecycle(unittest.TestCase):
             graph = yaml.safe_load(file.read_text(encoding="utf-8"))["workflow"]["graph"]
             self.assertEqual(graph, build())
             nodes = {n["id"]: n["data"] for n in graph["nodes"]}
-            self.assertEqual(nodes["archive"]["dataset_ids"], ["dataset:archive"])
+            self.assertEqual(nodes["old_authorize_body"]["variables"][0]["value_selector"], ["start", "query"])
+            self.assertFalse(any("dataset:archive" in n.get("dataset_ids", []) for n in nodes.values()))
             self.assertEqual([(e["source"], e["sourceHandle"]) for e in graph["edges"]
-                              if e["target"] == "archive"], [("fallback", "archive")])
+                              if e["target"] == "old_authorize_body"], [("fallback", "archive")])
             self.assertIn("reference_notice", nodes["old_normalise"]["code"])
             for node in nodes.values():
                 if node["type"] == "code":
@@ -78,6 +79,9 @@ class ArchiveLifecycle(unittest.TestCase):
             {"source": "ie.cufe.edu.cn", "lineage": []})["metadata"]
         self.assertEqual(fields["expires_on"], "2024-06-27")
         self.assertEqual(fields["location"], "主教615会议室")
+        terms = set(archive_terms(title))
+        self.assertTrue(set(archive_terms("商学院卓越学术讲坛")).issubset(terms))
+        self.assertTrue(set(archive_terms("customer returns")).issubset(terms))
         first, last = event_window(body)
         self.assertEqual(first, last)
         cutoff = datetime.fromisoformat(last)

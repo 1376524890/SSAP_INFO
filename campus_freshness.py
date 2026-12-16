@@ -56,12 +56,12 @@ def refresh(db, day):
     now = datetime.now(CAMPUS_TIME)
     rows = db.execute("""
         SELECT v.id,v.title,v.category,v.body,v.effective_on,v.expires_on,v.state,v.deadline_reviewed,
-               v.activity_at, v.activity_end_at,
+               v.activity_at, v.activity_end_at, v.keywords, v.search_summary,
                (SELECT t.version_evidence->>'usefulness' FROM material_review_tickets t WHERE t.version_id=v.id),
                (SELECT max(p.issued) FROM material_review_tickets t JOIN web_pages p ON p.ticket=t.id
                 WHERE t.version_id=v.id AND p.attachment_name='')
         FROM campus_versions v
-        WHERE (v.freshness_due IS NULL OR v.freshness_due<=%s
+        WHERE (v.freshness_due IS NULL OR v.freshness_due<=%s OR (v.state='archived' AND v.archive_terms IS NULL)
                OR (v.state IN ('published','pending') AND v.event_cutoff<=%s))
           AND (v.state IN ('published','archived') OR (v.state='pending' AND EXISTS
              (SELECT 1 FROM material_review_tickets t WHERE t.version_id=v.id AND t.status='approved')))
@@ -71,7 +71,7 @@ def refresh(db, day):
         ORDER BY v.id FOR UPDATE OF v SKIP LOCKED
     """, (day, now)).fetchall()
     for row in rows:
-        vid, title, category, body, start, end, state, reviewed, begins, finishes, usefulness, issued = row
+        vid, title, category, body, start, end, state, reviewed, begins, finishes, keywords, summary, usefulness, issued = row
         header = re.search(r"(?m)^(?:发文日期|发布时间|发布日期)[：:]([^\n]+)", body)
         stamp = parse_date(header[1]) if header else ""
         issued = issued or (date.fromisoformat(stamp) if stamp else start)
@@ -94,8 +94,11 @@ def refresh(db, day):
                 target = "superseded"
         if target == "published" and state == "pending":
             target = "pending"
-        db.execute("""UPDATE campus_versions SET state=%s,expires_on=%s,freshness_due=%s,event_cutoff=%s
-                      WHERE id=%s""", (target, end, due, cutoff, vid))
+        terms = None
+        if target == "archived":
+            terms = archive_terms(" ".join((title, *keywords, summary[:160])))
+        db.execute("""UPDATE campus_versions SET archive_terms=%s,state=%s,expires_on=%s,freshness_due=%s,event_cutoff=%s
+                      WHERE id=%s""", (terms, target, end, due, cutoff, vid))
         if target != state:
             db.execute("""UPDATE campus_dify_index SET requested_by=NULL,next_attempt=now()
                           WHERE version_id=%s""", (vid,))
@@ -139,3 +142,17 @@ def rank(rows, ids, today):
             row.pop("web_issued")
             result.append(row)
     return result
+
+
+def archive_terms(text):
+    """Bounded Chinese bigrams and Latin words for the archive directory."""
+    words = re.findall(r"[一-鿿]+|[a-z0-9]{2,48}", unicodedata.normalize("NFKC", text).casefold())
+    terms = {}
+    for word in words:
+        if word.isascii():
+            if word not in {"the", "of", "in", "to", "for", "and"}:
+                terms[word] = None
+        else:
+            for i in range(len(word) - 1):
+                terms[word[i:i + 2]] = None
+    return list(terms)[:128]

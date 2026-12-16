@@ -48,6 +48,17 @@ CURRENT = "v.state='published' AND (v.event_cutoff IS NULL OR v.event_cutoff>now
 ARCHIVED = "v.state='archived'"
 
 
+ACCESS_SQL = """((%(role)s = 'teacher' AND (v.audience_roles && ARRAY['teacher','student']::text[]))
+            OR (%(role)s = 'student' AND 'student' = ANY(v.audience_roles)
+                AND v.category IN ('学工数据','通用知识','活动','办事指引','就业实习','官方入口','新闻','政策')))
+          AND (v.department = '' OR v.department = %(department)s)
+          AND (v.position = '' OR v.position = %(position)s)
+          AND (%(insights)s OR (v.wall_observation_id IS NULL AND
+              NOT EXISTS (SELECT 1 FROM campus_data_versions t WHERE t.catalog_id=v.id)
+              AND NOT EXISTS (SELECT 1 FROM campus_wall_observations w WHERE w.catalog_id=v.id)
+          ))"""
+
+
 def visibility(archive=False, both=False):
     condition = f"({CURRENT}) OR ({ARCHIVED})" if both else ARCHIVED if archive else CURRENT
     return f"""
@@ -58,15 +69,7 @@ def visibility(archive=False, both=False):
           -- Only the version's own college scopes it: a source's college says who files and
           -- reviews under that source, not who may read what was filed.
           AND v.effective_on <= %(today)s AND ({condition})
-          AND ((%(role)s = 'teacher' AND (v.audience_roles && ARRAY['teacher','student']::text[]))
-            OR (%(role)s = 'student' AND 'student' = ANY(v.audience_roles)
-                AND v.category IN ('学工数据','通用知识','活动','办事指引','就业实习','官方入口','新闻','政策')))
-          AND (v.department = '' OR v.department = %(department)s)
-          AND (v.position = '' OR v.position = %(position)s)
-          AND (%(insights)s OR (v.wall_observation_id IS NULL AND
-              NOT EXISTS (SELECT 1 FROM campus_data_versions t WHERE t.catalog_id=v.id)
-              AND NOT EXISTS (SELECT 1 FROM campus_wall_observations w WHERE w.catalog_id=v.id)
-          ))
+          AND {ACCESS_SQL}
 """
 
 
@@ -80,6 +83,24 @@ def allowed_ids(db, scope, ids, *, lock=False):
     if lock:
         query += " FOR SHARE OF v,s"
     return {r[0] for r in db.execute(query, dict(scope, today=today(), insights=scope.get("insights", False), ids=list(ids))).fetchall()}
+
+
+def archive_candidates(db, scope, query):
+    """Search only the small historical directory and authorize before limiting results."""
+    terms = campus_freshness.archive_terms(query)
+    if not terms:
+        return []
+    sql = """
+        SELECT v.id, (SELECT count(*) FROM unnest(h.archive_terms) AS term
+                      WHERE term=ANY(%(terms)s::text[])) AS matches
+        FROM campus_archive h JOIN campus_versions v ON v.id=h.id
+        JOIN campus_documents d ON v.document=d.key JOIN campus_sources s ON d.source=s.key
+        WHERE h.archive_terms && %(terms)s::text[] AND s.active
+          AND v.effective_on<=%(today)s AND """ + ACCESS_SQL + """
+        ORDER BY matches DESC, v.effective_on DESC, v.id DESC LIMIT 8
+    """
+    rows = db.execute(sql, dict(scope, today=today(), insights=scope.get("insights", False), terms=terms))
+    return [vid for vid, matches in rows if matches >= min(3, (len(terms) + 2) // 3)]
 
 
 def authorized_candidates(db, scope, ids, *, archive=False):

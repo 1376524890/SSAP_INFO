@@ -130,7 +130,7 @@ def matching_documents(db, source_id, document, position, body, threshold):
             SELECT v.id::text AS version_id, v.document, v.version, v.title, v.state,
                    v.effective_on::text, v.expires_on::text, v.body, v.location, v.position
             FROM campus_versions v JOIN campus_documents d ON d.key=v.document
-            WHERE d.source=%s AND v.document<>%s AND v.position=%s AND v.state IN ('published','archived')
+            WHERE d.source=%s AND v.document<>%s AND v.position=%s AND v.state='published'
             UNION ALL
             SELECT 'ticket:' || id, document, version, material->>'title', status,
                    material->>'effective_on', material->>'expires_on', material->>'body',

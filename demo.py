@@ -952,6 +952,7 @@ MAX_EXCERPT = campus_store.MAX_EXCERPT
 
 class AuthorizeRequest(BaseModel):
     archive: bool = False
+    query: str = Field(default="", max_length=600)
     request_context_id: str = Field(min_length=16, max_length=64)
     tool_name: str = Field(min_length=1, max_length=120)
     candidate_version_ids: list[str] = Field(default_factory=list, max_length=MAX_CANDIDATES)
@@ -1032,8 +1033,8 @@ def dify_retrieval_authorize(item: AuthorizeRequest, request: Request):
     source active, audience, department, position), records the invocation as
     started → succeeded, and returns only the authorized bodies.
 
-    A version that exists in the database but was not returned by this tool call
-    never reaches this endpoint, so it cannot become a citation for this turn.
+    A second call from the same empty regular retrieval may search the historical
+    directory. This call ignores supplied version ids and enforces the same permissions.
     """
     scopes = _dify_scopes(request)
     context_hash = campus_context.hash_of(item.request_context_id)
@@ -1056,6 +1057,7 @@ def dify_retrieval_authorize(item: AuthorizeRequest, request: Request):
                 AND tool_workflow_run_id=%s AND status='succeeded' AND result_count=0
             """, (context_hash,item.tool_name,run_id)).fetchone():
                 raise HTTPException(403, "常规检索尚未确认无匹配结果")
+            candidates = campus_store.archive_candidates(db, scope, item.query)
         rows = campus_store.authorized_candidates(db, scope, candidates, archive=item.archive)
         history = campus_store.replacement_history(db, scope, {row["id"] for row in rows})
         campus_audit.record_completion(db, context_hash=context_hash, tool_name=item.tool_name,
@@ -1196,13 +1198,11 @@ def material_catalog(request: Request, user=Depends(teacher)):
         knowledge = campus_dify.configuration()
         targets = {c: str(knowledge.dataset_for(c)) for c in campus_dify.INDEXABLE
                    if knowledge and knowledge.manages(c)}
-        if knowledge and "过期资料" in knowledge.datasets:
-            targets["过期资料"] = str(knowledge.dataset_for("过期资料"))
         rows = db.execute("""
             SELECT v.id,v.document,v.version,v.title,v.category,v.effective_on,v.expires_on,
                 s.name,s.owner,v.department,v.audience_roles,
                 CASE WHEN v.state='published' AND v.expires_on<%(today)s THEN 'expired' ELSE v.state END,
-                CASE WHEN i.ready THEN 'ready' WHEN coalesce(i.last_error,'')<>''
+                CASE WHEN v.state='archived' THEN 'directory' WHEN i.ready THEN 'ready' WHEN coalesce(i.last_error,'')<>''
                      THEN 'retrying' ELSE 'pending' END,
                 t.id,d.id,d.period,d.source,t.run_id
             FROM campus_versions v JOIN campus_documents doc ON doc.key=v.document
@@ -1210,7 +1210,7 @@ def material_catalog(request: Request, user=Depends(teacher)):
             LEFT JOIN material_review_tickets t ON t.version_id=v.id
             LEFT JOIN campus_data_versions d ON d.catalog_id=v.id
             LEFT JOIN campus_dify_index i ON i.version_id=v.id
-                AND i.dataset_id=(%(targets)s::jsonb->>(CASE WHEN v.state='archived' THEN '过期资料' ELSE v.category END))::uuid
+                AND i.dataset_id=(%(targets)s::jsonb->>v.category)::uuid
             WHERE (v.department='' OR v.department=%(department)s)
               AND v.audience_roles && ARRAY['teacher','student']::text[] AND (v.position='' OR v.position=%(position)s)
               AND (%(insights)s OR (v.wall_observation_id IS NULL AND d.id IS NULL AND NOT EXISTS (

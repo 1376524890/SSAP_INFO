@@ -36,7 +36,7 @@ RERANK = {
 # Logical dataset keys. The deployer maps each key to the target workspace's
 # dataset id (``scripts/dify_deploy.py`` ``managed_datasets``).
 DATASETS = {
-    key: "dataset:" + key for key in ("affairs", "news", "general", "records", "campus", "faculty", "archive")
+    key: "dataset:" + key for key in ("affairs", "news", "general", "records", "campus", "faculty")
 }
 
 # Logical roster Agent keys. ``agent-binding.json`` carries the real ids of the
@@ -429,14 +429,12 @@ AUTHORIZE_BODY = r'''import json
 TOOL_NAME = "__TOOL_NAME__"
 
 def main(candidates: str, request_context_id: str, run_id: str = "", app_id: str = "", workflow_id: str = "") -> dict:
-    try:
-        items = json.loads(candidates or "[]")
-    except Exception:
-        items = []
+    archive = __ARCHIVE__
+    items = [] if archive else json.loads(candidates or "[]")
     ids = [str(item.get("version_id")) for item in items if isinstance(item, dict) and item.get("version_id")]
     # Dify Code nodes must return a dict; the HTTP node reads ``body``.
     return {"body": json.dumps({"request_context_id": request_context_id or "", "tool_name": TOOL_NAME,
-                                "archive": __ARCHIVE__, "candidate_version_ids": ids, "sys": {"workflow_run_id": run_id or "",
+                                "archive": archive, "query": candidates if archive else "", "candidate_version_ids": ids, "sys": {"workflow_run_id": run_id or "",
                                 "app_id": app_id or "", "workflow_id": workflow_id or ""}}, ensure_ascii=False)}
 '''
 
@@ -585,7 +583,7 @@ def retrieval_tool_graph(*, title, description, categories, datasets, tool_role,
                 {"id": f"c_{key}", "varType": "string", "variable_selector": ["start", "category"], "comparison_operator": "is", "value": key},
                 {"id": f"auth_{key}", "varType": "string", "variable_selector": ["scope", "role"], "comparison_operator": "is", "value": tool_role},
             ]})
-            lanes.append((f"kr_{key}", f"检索常规知识库（{names[key]}）", list(dict.fromkeys(categories.values())), key))
+            lanes.append((f"kr_{key}", f"检索{names[key]}知识库", [categories[key]], key))
     nodes.append(node("route", "if-else", 820, 300, title=route_title, height=200,
                       logical_operator="and", cases=cases, isInIteration=False, isInLoop=False))
     edges.append(edge("scope", "route", stype="code", dtype="if-else"))
@@ -644,21 +642,26 @@ def retrieval_tool_graph(*, title, description, categories, datasets, tool_role,
     edges.append(edge("empty_to_arr", "agg", stype="code", dtype="variable-aggregator"))
 
     def authorize(prefix, selector, source_type, archive, offset, y):
-        # Candidate selection → platform authorization → tool output.
-        nodes.append(node(prefix + "candidates", "code", offset + 1740, y, title="提取候选版本", height=100, code_language="python3",
-                          code=RETRIEVAL_CANDIDATES,
-                          variables=[{"variable": "results", "value_selector": selector}],
-                          outputs={"candidates": {"type": "string"}, "count": {"type": "number"}}))
-        edges.append(edge(selector[0], prefix + "candidates", stype=source_type, dtype="code"))
-        nodes.append(node(prefix + "authorize_body", "code", offset + 1980, y, title="组装授权请求", height=100, code_language="python3",
+        if archive:
+            source = ["start", "query"]
+            edges.append(edge("fallback", "old_authorize_body", handle="archive", stype="if-else", dtype="code"))
+        else:
+            # Candidate selection → platform authorization → tool output.
+            nodes.append(node(prefix + "candidates", "code", offset + 1740, y, title="提取候选版本", height=100, code_language="python3",
+                              code=RETRIEVAL_CANDIDATES,
+                              variables=[{"variable": "results", "value_selector": selector}],
+                              outputs={"candidates": {"type": "string"}, "count": {"type": "number"}}))
+            edges.append(edge(selector[0], prefix + "candidates", stype=source_type, dtype="code"))
+            source = ["candidates", "candidates"]
+            edges.append(edge("candidates", "authorize_body", stype="code", dtype="code"))
+        nodes.append(node(prefix + "authorize_body", "code", offset + 1980, y, title="查询过期知识库目录" if archive else "组装授权请求", height=100, code_language="python3",
                           code=AUTHORIZE_BODY.replace("__TOOL_NAME__", tool_name).replace("__ARCHIVE__", str(archive)),
-                          variables=[{"variable": "candidates", "value_selector": [prefix + "candidates", "candidates"]},
+                          variables=[{"variable": "candidates", "value_selector": source},
                                      {"variable": "request_context_id", "value_selector": ["start", "request_context_id"]},
                                      {"variable": "run_id", "value_selector": ["sys", "workflow_run_id"]},
                                      {"variable": "app_id", "value_selector": ["sys", "app_id"]},
                                      {"variable": "workflow_id", "value_selector": ["sys", "workflow_id"]}],
                           outputs={"body": {"type": "string"}}))
-        edges.append(edge(prefix + "candidates", prefix + "authorize_body", stype="code", dtype="code"))
         nodes.append(node(prefix + "authorize", "http-request", offset + 2220, y, title="平台候选授权", height=140,
                           method="post",
                           url="{{#env.SSAP_API_BASE_URL#}}/api/dify/retrieval/authorize",
@@ -696,13 +699,7 @@ def retrieval_tool_graph(*, title, description, categories, datasets, tool_role,
                       ]}], isInIteration=False, isInLoop=False))
     edges.append(edge("normalise", "fallback", stype="code", dtype="if-else"))
     edges.append(edge("fallback", "end", handle="false", stype="if-else", dtype="end"))
-    conditions = [{"name": "publish_status", "comparison_operator": "is", "value": "archived"}]
-    if tool_role == "student":
-        conditions.append({"name": "role", "comparison_operator": "is", "value": "student"})
-    nodes.append(kr_node("archive", 3360, 650, "检索过期知识库", ["archive"], ["start", "query"],
-                         metadata_conditions={"logical_operator": "and", "conditions": conditions}))
-    edges.append(edge("fallback", "archive", handle="archive", stype="if-else", dtype="knowledge-retrieval"))
-    authorize("old_", ["archive", "result"], "knowledge-retrieval", True, 1920, 650)
+    authorize("old_", None, None, True, 1380, 650)
     return {"nodes": nodes, "edges": edges, "viewport": {"x": 0, "y": 0, "zoom": 0.5}}
 
 
@@ -730,6 +727,7 @@ REFERENCE_RULE = (
     "先核对提问的时间和目的。询问近期可参加的活动时，排除已过时间的场次，禁止把历史日程当作未来安排。"
     "报名截止但活动尚未举行时，分别说明可否报名和举办安排。历史查询可概述往届主题、讲者、摘要和研究结论，"
     "仅列开讲时间时说明原定开讲时间已过，不能据此断言实际结束时间。向用户明确区分历史事实和当前办理依据。"
+    "检索时保留具体事项、讲者姓名、年份、题目或关键词，避免使用泛化问句。多类别问题核对相关常规库后再引用历史资料。"
     "同一事项优先采用相关的现行材料。工具仅在常规库无可用结果时检索过期知识库。"
     "reference_notice 非空的材料仅能用于历史说明，必须在相关段落前注明该提示及截止日期，"
     "返回 partial 并在 evidence_refs 引用对应版本。禁止据此建议当前申请、投递、缴费或办理。"

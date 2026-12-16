@@ -8,7 +8,7 @@ const records = ref<RecordRow[]>([])
 const error = ref('')
 const busy = ref(false)
 const states: Record<string,string> = {
-  pending:'待生效', published:'已生效', superseded:'已替换', expired:'已过期', archived:'过期知识库，仅供参考', withdrawn:'已撤回',
+  pending:'待生效', published:'已生效', superseded:'已替换', expired:'已过期', archived:'过期知识库，仅供参考', directory:'按需查询', withdrawn:'已撤回',
   ready:'索引就绪', retrying:'索引重试中',
 }
 async function load() {

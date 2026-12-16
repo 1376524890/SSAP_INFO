@@ -672,3 +672,12 @@ BEGIN
 END $$;
 CREATE INDEX IF NOT EXISTS campus_freshness_due ON campus_versions(freshness_due)
     WHERE state IN ('published','archived','pending');
+
+-- Compact historical directory. Only archived rows contribute index entries.
+ALTER TABLE campus_versions ADD COLUMN IF NOT EXISTS archive_terms text[];
+CREATE INDEX IF NOT EXISTS campus_archive_terms ON campus_versions USING gin(archive_terms)
+    WHERE state='archived';
+CREATE OR REPLACE VIEW campus_archive AS
+    SELECT id, archive_terms FROM campus_versions WHERE state='archived';
+CREATE INDEX IF NOT EXISTS campus_current_by_category ON campus_versions(category,effective_on,id)
+    WHERE state='published';
