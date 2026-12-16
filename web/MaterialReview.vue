@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import AnswerText from './AnswerText.vue'
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import Icon from './Icon.vue'
 import { dateTime } from './api'
 import { decideReview, getReview, listReviews, ReviewError, type ReviewDecision, type ReviewRow, type ReviewStatus, type ReviewTicket, type ReviewUpdate, type MaterialRelation } from './materialReview'
@@ -34,6 +34,7 @@ const queueError = ref('')
 const detailError = ref('')
 const decisionError = ref('')
 const result = ref('')
+const lastReviewed = ref('')
 const action = ref<ReviewDecision>()
 const note = ref('')
 const relation = ref<ReviewUpdate['relation'] | ''>('')
@@ -72,24 +73,33 @@ function formatDate(value: string) {
   return Number.isFinite(Date.parse(value)) ? dateTime(value) : '时间未提供'
 }
 
-async function load(append = false, preserve = false) {
+const starts = ref<string[]>([''])
+const list = ref<HTMLElement>()
+const detailPane = ref<HTMLElement>()
+
+async function load(pages = starts.value, reset = false) {
   queueRequest?.abort()
   const controller = queueRequest = new AbortController()
   loading.value = true
   queueError.value = ''
-  if (!append && !preserve) {
-    rows.value = []
-    cursor.value = null
+  if (reset) {
     clearDetail()
     result.value = ''
+    rows.value = []
+    starts.value = ['']
+    cursor.value = null
   }
   try {
-    const page = await listReviews(filter.value, controller.signal, append ? cursor.value ?? undefined : undefined)
-    if (controller.signal.aborted) return
-    const items = new Map((append ? rows.value : []).map(item => [item.id, item]))
-    for (const item of page.items) items.set(item.id, item)
-    rows.value = [...items.values()]
+    let page = await listReviews(filter.value, controller.signal, pages[pages.length - 1] || undefined)
+    while (!page.items.length && pages.length > 1 && !controller.signal.aborted) {
+      pages = pages.slice(0, -1)
+      page = await listReviews(filter.value, controller.signal, pages[pages.length - 1] || undefined)
+    }
+    if (controller.signal.aborted) return false
+    starts.value = pages
+    rows.value = page.items
     cursor.value = page.next_cursor
+    return true
   } catch (error) {
     if (!controller.signal.aborted) {
       queueError.value = message(error)
@@ -98,13 +108,58 @@ async function load(append = false, preserve = false) {
         clearDetail()
       }
     }
+    return false
   } finally {
     if (!controller.signal.aborted) loading.value = false
   }
 }
+
+async function navigate(pages: string[]) {
+  if (!await load(pages)) return
+  if (list.value) list.value.scrollTop = 0
+  if (rows.value.length) await open(rows.value[0].id)
+  else clearDetail()
+}
+
+async function refresh() {
+  const id = selectedId.value
+  if (await load() && id && id === selectedId.value) {
+    // Keep unsaved review edits if only the queue was refreshed.
+    if (!ticket.value || refreshRequired.value || rows.value.find(row => row.id === id)?.status !== ticket.value.status) await open(id)
+  }
+}
+
+async function advance(updated: ReviewTicket) {
+  const position = rows.value.findIndex(row => row.id === updated.id)
+  const following = rows.value.slice(position + 1).find(row => row.status === 'pending')
+  lastReviewed.value = updated.id
+  const notice = '审核决定已登记 · ' + label[updated.status] +
+    (updated.status === 'approved' ? ' · ' + publication[updated.publication_status] : '')
+  result.value = notice
+  if (!await load()) return
+  if (filter.value === 'pending' || filter.value === 'all') {
+    let next = rows.value.find(row => row.id === following?.id && row.status === 'pending')
+    if (!next && filter.value === 'pending') next = rows.value[Math.max(position, 0)]
+    if (!next && filter.value === 'all') {
+      filter.value = 'pending'
+      if (!await load([''])) return
+      next = rows.value[0]
+    }
+    next ??= rows.value.find(row => row.status === 'pending')
+    if (next) {
+      await open(next.id)
+      result.value = notice
+    }
+  }
+}
+
 function clearDetail(id = '') {
   detailRequest?.abort()
   selectedId.value = id
+  const url = new URL(location.href)
+  if (id) url.searchParams.set('ticket', id)
+  else url.searchParams.delete('ticket')
+  window.history.replaceState(window.history.state, '', url)
   ticket.value = undefined
   loadingDetail.value = false
   action.value = undefined
@@ -126,6 +181,16 @@ async function open(id: string) {
   result.value = ''
   const controller = detailRequest = new AbortController()
   loadingDetail.value = true
+  if (detailPane.value) detailPane.value.scrollTop = 0
+  await nextTick()
+  const selected = list.value?.querySelector<HTMLElement>('[aria-pressed="true"]')
+  if (selected && list.value) {
+    const box = selected.getBoundingClientRect()
+    const area = list.value.getBoundingClientRect()
+    if (box.top < area.top) list.value.scrollTop += box.top - area.top
+    else if (box.bottom > area.bottom) list.value.scrollTop += box.bottom - area.bottom
+  }
+  if (controller.signal.aborted) return
   try {
     const data = await getReview(id, controller.signal)
     if (!controller.signal.aborted) {
@@ -189,10 +254,9 @@ async function submit() {
       throw new Error('未收到有效提交结果，请刷新工单确认状态。')
     }
     ticket.value = updated
-    result.value = '审核决定已登记：' + label[updated.status] + '。'
     action.value = undefined
     note.value = ''
-    await load(false, true)
+    await advance(updated)
   } catch (error) {
     if (!controller.signal.aborted) {
       decisionError.value = message(error)
@@ -215,10 +279,10 @@ onBeforeUnmount(() => { queueRequest?.abort(); detailRequest?.abort(); writeRequ
   <div class="review-grid" aria-label="资料审核工作区">
     <section class="card review-queue" aria-labelledby="review-queue-title">
       <header class="review-header"><h2 id="review-queue-title">审核工单</h2>
-        <button class="button secondary" type="button" :disabled="loading || busy" @click="load()">刷新</button>
+        <button class="button secondary" type="button" :disabled="loading || busy" @click="refresh">刷新</button>
       </header>
       <label class="review-filter">工单状态
-        <select v-model="filter" :disabled="loading || busy" @change="load()">
+        <select v-model="filter" :disabled="loading || busy" @change="load([''], true)">
           <option value="pending">待审核</option><option value="all">全部状态</option>
           <option value="approved">已同意</option><option value="needs_edit">已退回</option><option value="rejected">已拒绝</option>
         </select>
@@ -227,7 +291,7 @@ onBeforeUnmount(() => { queueRequest?.abort(); detailRequest?.abort(); writeRequ
       <p v-if="queueError" class="review-message" role="alert">{{ queueError }}</p>
       <p v-else-if="loading && !rows.length" class="review-message" role="status">正在载入工单…</p>
       <p v-else-if="!rows.length" class="review-message" role="status">当前筛选下没有工单。</p>
-      <ul v-if="rows.length" class="review-list">
+      <ul v-if="rows.length" class="review-list" ref="list">
         <li v-for="row in rows" :key="row.id">
           <button type="button" :disabled="busy" :aria-pressed="selectedId === row.id" @click="open(row.id)">
             <strong>{{ row.title }}</strong>
@@ -237,10 +301,15 @@ onBeforeUnmount(() => { queueRequest?.abort(); detailRequest?.abort(); writeRequ
           </button>
         </li>
       </ul>
-      <button v-if="cursor" class="button secondary" type="button" :disabled="loading || busy" @click="load(true)">加载更多</button>
+      <nav class="review-pages" aria-label="工单翻页">
+        <button class="button secondary" type="button" :disabled="busy || loading || starts.length === 1" @click="navigate(starts.slice(0,-1))">上一页</button>
+        <span>第 {{ starts.length }} 页</span>
+        <button class="button secondary" type="button" :disabled="busy || loading || !cursor" @click="cursor && navigate([...starts, cursor])">下一页</button>
+      </nav>
     </section>
-    <article class="card review-detail" aria-label="工单详情">
-      <p v-if="result" class="review-success" role="status">{{ result }}</p>
+    <article class="card review-detail" ref="detailPane" aria-label="工单详情">
+      <p v-if="result && ticket?.id !== lastReviewed" class="review-success" role="status">{{ result }}</p>
+      <p v-if="result && ticket?.id === lastReviewed" class="review-success" role="status">审核决定已登记</p>
       <p v-if="loadingDetail" class="review-message" role="status">正在载入工单详情…</p>
       <div v-else-if="detailError" class="review-message"><p role="alert">{{ detailError }}</p><button type="button" class="button secondary" @click="open(selectedId)">重新加载详情</button></div>
       <template v-else-if="ticket">
@@ -417,6 +486,17 @@ onBeforeUnmount(() => { queueRequest?.abort(); detailRequest?.abort(); writeRequ
 .review-success { background:#eaf7f1; color:#1e5b47; }
 .review-empty { min-height:230px; display:grid; place-content:center; justify-items:center; padding:10px; color:var(--muted); text-align:center; }
 .review-empty .ui-icon { width:30px; height:30px; }.review-empty h2 { margin:8px 0 4px; }.review-empty p { margin:0; }
-@media (min-width:851px) and (min-height:620px) { .review-queue,.review-detail { overflow:auto; overscroll-behavior:contain; } }
+ .review-grid { grid-template-rows:minmax(0,1fr); height:calc(100dvh - 150px); max-height:calc(100dvh - 128px); }
+.review-queue { display:flex; flex-direction:column; overflow:auto; }
+.review-list { flex:1; min-height:90px; overflow:auto; overscroll-behavior:contain; align-content:start; }
+.review-pages { display:flex; align-items:center; justify-content:space-between; gap:4px; font-size:.8rem; }
+.review-pages button { padding:5px 8px; min-height:34px; }
+.review-detail { overflow:auto; overscroll-behavior:contain; scrollbar-gutter:stable; }
+@media (max-width:760px) {
+  .review-grid { height:auto; max-height:none; grid-template-rows:auto auto; }
+  .review-queue { max-height:43dvh; }
+  .review-detail { max-height:72dvh; overscroll-behavior:auto; }
+  .review-hint { display:none; }
+}
 @media (max-width:760px) { .review-grid { grid-template-columns:minmax(0,1fr); } }
 </style>

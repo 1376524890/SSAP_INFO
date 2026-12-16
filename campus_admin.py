@@ -484,14 +484,16 @@ def material_changes(
             SELECT 'table:' || d.id, d.uploaded_at, 'table-upload', d.catalog_id
             FROM campus_data_versions d WHERE d.catalog_id IS NOT NULL
         )
-        SELECT e.event_id, e.happened_at, e.action, v.title, v.document, v.version, v.category
+        SELECT event_id,happened_at,action,title,document,version,category FROM (
+        SELECT DISTINCT ON (v.id) e.event_id, e.happened_at, e.action, v.title, v.document, v.version, v.category
         FROM events e JOIN campus_versions v ON v.id=e.version_id
         WHERE (%(category)s='' OR v.category=%(category)s)
           AND (%(start)s::date IS NULL OR e.happened_at >= (%(start)s::date::timestamp AT TIME ZONE 'Asia/Shanghai'))
           AND (%(end)s::date IS NULL OR e.happened_at < ((%(end)s::date+1)::timestamp AT TIME ZONE 'Asia/Shanghai'))
           AND (%(q)s='' OR strpos(lower(concat_ws(' ',v.title,v.document,v.version,v.body,
                  v.search_summary,array_to_string(v.keywords || v.admin_tags,' '))),lower(%(q)s))>0)
-        ORDER BY e.happened_at DESC, e.event_id DESC LIMIT 21 OFFSET %(offset)s
+        ORDER BY v.id,e.happened_at DESC,e.event_id DESC
+        ) latest ORDER BY happened_at DESC,event_id DESC LIMIT 21 OFFSET %(offset)s
     """, {"q": q.strip(), "category": category, "start": start, "end": end, "offset": offset}).fetchall()
     categories = [row[0] for row in db.execute("SELECT DISTINCT category FROM campus_versions ORDER BY 1")]
     return {"items": rows[:20], "categories": categories, "has_more": len(rows) > 20}

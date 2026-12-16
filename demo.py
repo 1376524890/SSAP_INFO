@@ -30,9 +30,10 @@ import campus_wall
 import campus_wall_pipeline
 from fastapi import (Depends, FastAPI, File, Form, HTTPException, Path, Query, Request,
                      Response, UploadFile)
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 import identity
 import campus_admin
+import campus_progress
 from fastapi.staticfiles import StaticFiles
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field, HttpUrl, model_validator
@@ -764,6 +765,7 @@ def ask_via_dify(item, request, user, question):
                 attachment_dependencies = [row["id"] for row in session_files]
                 attachments = [StudentAttachment.model_validate(row) for row in session_files]
         if attachments:
+            campus_progress.report("正在读取本轮附件")
             excerpts = [{"name": attachment.name, "method": attachment.kind,
                          "excerpt": campus_attachments.excerpt(attachment.text, question)} for attachment in attachments]
             provider_item = item.model_copy(update={"text": "【本轮附件摘录】" + json.dumps(
@@ -1444,6 +1446,23 @@ def review_batch(item: BatchReview, request: Request, user=Depends(staff_member)
     return dict(result, run_id=run_id)
 
 
+@app.post("/api/staff/materials/unpack")
+def unpack_materials(request: Request, file: UploadFile = File(), limit: int = Form(40, ge=1, le=40),
+                     user=Depends(staff_member)):
+    import campus_archives
+    material_review.check_origin(request)
+    with connect() as db:
+        locked_session(db, request, user)
+        material_review.grants(db, user["account_id"])
+    filename, content = read_table_upload(file)
+    try:
+        files, ignored = campus_archives.unpack(filename, content, limit)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    chunks, media = campus_archives.multipart(files, ignored)
+    return StreamingResponse(chunks, media_type=media, headers={"Cache-Control": "private, no-store"})
+
+
 @app.post("/api/staff/materials/submit")
 def staff_material_submit(request: Request,
                           version: str = Form(min_length=1, max_length=60),
@@ -1664,6 +1683,13 @@ def list_insight_reports(user=Depends(teacher)):
 
 @app.post("/api/questions")
 def ask(item: Question, request: Request, user=Depends(signed_in)):
+    if "application/x-ndjson" in request.headers.get("accept", ""):
+        return campus_progress.stream(answer_question, item, request, user)
+    return answer_question(item, request, user)
+
+
+def answer_question(item, request, user):
+    campus_progress.report("正在检查提问与访问权限")
     question = item.text.strip()
     if len(question) < 2:
         raise HTTPException(422, "请输入至少两个字符")
@@ -1758,6 +1784,7 @@ def ask_about_data(item, request, user, question):
         continuation = (campus_history.dify_conversation(db, user, item.conversation_id, scope)
                         if item.conversation_id else "")
         settings = item.analysis
+        campus_progress.report("正在计算授权范围内的表格数据")
         result = campus_tasks.calculate(db, scope, settings.metric, sorted(set(settings.months)) or [""],
                                            settings.category.strip(), settings.review_status, settings.major.strip())
         coverage, total = result["coverage"], len(result["periods"])

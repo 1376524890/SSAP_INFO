@@ -2,6 +2,7 @@
 from datetime import datetime
 from pathlib import Path
 import re
+import campus_freshness
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
@@ -80,16 +81,18 @@ def authorized_candidates(db, scope, ids):
     (``VISIBLE_VERSION_SQL``): published, in effect, source active, audience,
     department and position. Returns at most ``MAX_CANDIDATES`` rows.
     """
-    ids = sorted({int(i) for i in ids if isinstance(i, int) or isinstance(i, str) and i.isdigit()})[:MAX_CANDIDATES]
+    ids = list(dict.fromkeys(int(i) for i in ids if isinstance(i, int) or isinstance(i, str) and i.isdigit()))[:MAX_CANDIDATES]
     if not ids:
         return []
     query = """
         SELECT v.id, v.title, v.category, v.keywords, v.search_summary, v.publisher, v.audience,
-               v.version, v.effective_on, v.expires_on, v.body, v.document
+               v.version, v.effective_on, v.expires_on, v.body, v.document,
+               (SELECT max(p.issued) FROM material_review_tickets t JOIN web_pages p ON p.ticket=t.id
+                 WHERE t.version_id=v.id AND p.attachment_name='') AS web_issued
     """ + VISIBLE_VERSION_SQL + " AND v.id = ANY(%(ids)s) ORDER BY v.id"
     cursor = db.execute(query, dict(scope, today=today(), insights=scope.get("insights", False), ids=ids))
     columns = [column.name for column in cursor.description]
-    return [dict(zip(columns, row)) for row in cursor.fetchall()]
+    return campus_freshness.rank([dict(zip(columns, row)) for row in cursor.fetchall()], ids, today())
 
 
 def materials(db, scope, *, category="", document="", search="", version_id=0, version_ids=None):

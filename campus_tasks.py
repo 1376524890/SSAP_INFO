@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 
 import campus_crawler as crawler
 import campus_checkpoints
+import campus_freshness
 import campus_intake
 import campus_material_review as review
 import campus_store
@@ -151,18 +152,23 @@ def submit_page(db, job, page, url, title, text, issued, *, content=None):
     # This additional fingerprint excludes the traversal path and the URL added by SSAP.
     fingerprint = digest if content is not None else sha256(
         f'page\n{title}\n{issued or ""}\n{text}'.encode()).hexdigest()
-    previous = db.execute('SELECT digest,ticket FROM web_revisions WHERE document=%s', (document,)).fetchone()
-    if previous and previous[0] == digest:
-        db.execute('UPDATE web_revisions SET checked=now(),content_hash=%s WHERE document=%s',
-                   (fingerprint, document))
+    normalized = fingerprint if content is not None else sha256(
+        campus_freshness.canonical(f'page\n{title}\n{issued or ""}\n{text}').encode()).hexdigest()
+    previous = db.execute('SELECT digest,ticket,normalized_hash FROM web_revisions WHERE document=%s', (document,)).fetchone()
+    if previous and (previous[0] == digest or previous[2] == normalized):
+        db.execute('UPDATE web_revisions SET checked=now(),content_hash=%s,normalized_hash=%s WHERE document=%s',
+                   (fingerprint, normalized, document))
         return '未变化', previous[1]
     if not previous:
         # A mirror may reuse a current ticket in the SAME registered source. Never
         # redirect edits of an established URL into another document's history.
         mirror = db.execute("""SELECT r.ticket FROM web_revisions r
             JOIN material_review_tickets t ON t.id=r.ticket
-            WHERE r.content_hash=%s AND t.source_id=%s AND t.status IN ('pending','approved')
-            ORDER BY r.ticket DESC LIMIT 1""", (fingerprint, source)).fetchone()
+            LEFT JOIN campus_versions v ON v.id=t.version_id
+            WHERE (r.content_hash=%s OR r.normalized_hash=%s) AND t.source_id=%s
+              AND (t.status='pending' OR (t.status='approved' AND v.state IN ('pending','published')
+                  AND (v.expires_on IS NULL OR v.expires_on >= %s)))
+            ORDER BY r.ticket DESC LIMIT 1""", (fingerprint, normalized, source, campus_store.today())).fetchone()
         if mirror:
             return '内容重复', mirror[0]
     # The callback may have committed before the worker persisted web_revisions.
@@ -185,9 +191,9 @@ def submit_page(db, job, page, url, title, text, issued, *, content=None):
             if exc.status_code != 504 or not isinstance(exc.detail, dict) or not exc.detail.get('ticket_id'):
                 raise
             ticket = exc.detail['ticket_id']
-    db.execute("""INSERT INTO web_revisions(document,digest,ticket,content_hash) VALUES (%s,%s,%s,%s)
+    db.execute("""INSERT INTO web_revisions(document,digest,ticket,content_hash,normalized_hash) VALUES (%s,%s,%s,%s,%s)
         ON CONFLICT(document) DO UPDATE SET digest=excluded.digest,ticket=excluded.ticket,
-        content_hash=excluded.content_hash,checked=now()""", (document, digest, ticket, fingerprint))
+        content_hash=excluded.content_hash,normalized_hash=excluded.normalized_hash,checked=now()""", (document, digest, ticket, fingerprint, normalized))
     return '修订' if previous else '新增', ticket
 
 
@@ -244,7 +250,10 @@ def process(db, job, page, url, depth, filename='', parent='', issued=None):
         links, title, text, issued = crawler.extract(body, final, root, attachments=files)
     if not db.execute(f'SELECT 1 FROM web_collections j WHERE id=%s AND {ACCESS}', (job['id'],)).fetchone():
         raise HTTPException(403, '采集权限已失效')
+    historical = (not job['single_page'] and not filename
+                  and campus_freshness.historical(title, issued, campus_store.today()))
     if files:
+        # Attachments may be standing rules even on an old notice.
         enqueue_files(db, job['id'], final, depth, files, issued)
         if text.strip(' 。.！!\n') in ('详见附件', '见附件', '请见附件', '请下载附件'):
             text = ''
@@ -268,7 +277,9 @@ def process(db, job, page, url, depth, filename='', parent='', issued=None):
                             [(job['id'], link, depth+1) for link in links])
     db.execute("UPDATE web_pages SET title=%s,issued=%s,stage='信息整理' WHERE id=%s", (title, issued, page))
     db.commit()
-    if filename or (text and not job['single_page']):
+    if historical:
+        stage, ticket = '跳过十年前的时效性公告', None
+    elif filename or (text and not job['single_page']):
         stage, ticket = submit_page(db, job, page, final, title, text, issued,
                                     content=content if filename else None)
     else:
@@ -298,10 +309,10 @@ def step():
         page = db.execute("""SELECT id,url,depth,attachment_name,parent_url,issued FROM web_pages WHERE job=%s AND checked IS NULL
                            ORDER BY depth,id LIMIT 1""", (key,)).fetchone()
         if not page:
-            total, errors, articles = db.execute("""SELECT count(*),count(*) FILTER(WHERE stage LIKE '失败%%'),
-                count(ticket) FROM web_pages WHERE job=%s""", (key,)).fetchone()
-            state = 'failed' if errors == total else 'partial' if errors or job['limited'] or not articles else 'done'
-            note = '达到网页上限' if job['limited'] else '没有取得可审核的正文' if not articles else ''
+            total, errors, articles, historical = db.execute("""SELECT count(*),count(*) FILTER(WHERE stage LIKE '失败%%'),
+                count(ticket),count(*) FILTER(WHERE stage='跳过十年前的时效性公告') FROM web_pages WHERE job=%s""", (key,)).fetchone()
+            state = 'failed' if errors == total else 'partial' if errors or job['limited'] or not (articles or historical) else 'done'
+            note = '达到网页上限' if job['limited'] else f'跳过 {historical} 篇十年前的时效性公告' if historical else '没有取得可审核的正文' if not articles else ''
             db.execute("""UPDATE web_collections SET state=%s,message=%s,next_run=ssap_next_daily(daily_time)
                        WHERE id=%s""", (state, note, key))
             return True

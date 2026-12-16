@@ -651,3 +651,7 @@ JOIN campus_versions v ON v.id=t.version_id
 JOIN campus_sources src ON src.key=t.source_id
 WHERE t.status='approved' AND v.state='published' AND src.active
 AND v.effective_on<=CURRENT_DATE AND (v.expires_on IS NULL OR v.expires_on>=CURRENT_DATE);
+
+ALTER TABLE web_revisions ADD COLUMN IF NOT EXISTS normalized_hash text;
+CREATE INDEX IF NOT EXISTS web_revision_normalized ON web_revisions(normalized_hash);
+CREATE INDEX IF NOT EXISTS web_pages_ticket_issued ON web_pages(ticket,issued) WHERE ticket IS NOT NULL;

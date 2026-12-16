@@ -48,10 +48,37 @@ async function summarize() {
     batchError.value = (failure as Error).message
   } finally { summarizing.value = false }
 }
-function addFiles(event: Event) {
+const unpacking = ref(false)
+const ignored = ref<string[]>([])
+async function addFiles(event: Event) {
   const input = event.target as HTMLInputElement
-  files.value.push(...Array.from(input.files || []))
+  const selected = Array.from(input.files || [])
   input.value = ''
+  unpacking.value = true
+  ignored.value = []
+  error.value = ''
+  try {
+    for (const file of selected) {
+      const remaining = 40 - entries.value.length
+      if (remaining <= 0) throw new Error('本批已达到 40 项。')
+      if (!/\.(zip|rar|7z)$/i.test(file.name)) {
+        files.value.push(file)
+        continue
+      }
+      const body = new FormData()
+      body.set('file', file)
+      body.set('limit', String(remaining))
+      const response = await fetch('/api/staff/materials/unpack', {method:'POST', body, signal:controller.signal})
+      if (!response.ok) throw new Error(file.name + ' · ' + (await response.json()).detail)
+      const archive = await response.formData()
+      for (const member of archive.getAll('files')) {
+        if (typeof member !== 'string') files.value.push(member)
+      }
+      ignored.value.push(...archive.getAll('ignored').map(String))
+    }
+  } catch (reason) {
+    if (!controller.signal.aborted) report((reason as Error).message)
+  } finally { unpacking.value = false }
 }
 const entries = computed<Entry[]>(() => [
   ...files.value.map(file => ({label:file.name, file, status:'等待处理'})),
@@ -71,9 +98,9 @@ const sourceFormOpen = ref(false)
 const draft = ref<SourceDraft>({key: '', name: '', owner: '', homepage: '', department: ''})
 const controller = new AbortController()
 
-const ready = computed(() => Boolean((directory.value || version.value.trim()) && !busy.value && (
+const ready = computed(() => Boolean((directory.value || version.value.trim()) && !busy.value && !unpacking.value && (
   directory.value ? rootUrl.value.trim() : entries.value.length)))
-const accept = '.md,.txt,.pdf,.docx,.json,.pptx,.png,.jpg,.jpeg,.webp'
+const accept = '.zip,.rar,.7z,.md,.txt,.pdf,.doc,.dot,.dotx,.rtf,.docx,.json,.pptx,.png,.jpg,.jpeg,.webp'
 const size = (value: number) => value > 1024 * 1024 ? (value / 1024 / 1024).toFixed(1) + ' MiB' : Math.round(value / 1024) + ' KiB'
 const slug = (value: string) => value.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64)
 const KEY = /^[a-z0-9][a-z0-9_\-]{0,63}$/
@@ -254,11 +281,13 @@ onBeforeUnmount(() => controller.abort())
           <button type="button" :disabled="busy" :aria-pressed="directory" @click="directory=true">目录采集</button>
         </div>
         <template v-if="mixed">
-          <p class="submit-hint">可同时添加多份附件、正文和多个网址。每份资料单独查重并核对版本。网页中的同站文档附件将单独采集。<span v-if="canImportTables">提交后自动整理 Excel 和 CSV 的全部可见工作表，在审核工单中确认入库。</span></p>
+          <p class="submit-hint">支持 ZIP、RAR、7Z、Word、PDF 等资料。压缩包自动展开，按文件逐项审核。每份资料单独查重并核对版本。网页中的同站文档附件将单独采集。<span v-if="canImportTables">提交后自动整理 Excel 和 CSV 的全部可见工作表，在审核工单中确认入库。</span></p>
           <label>文档附件与表格
             <FilePicker multiple label="选择资料文件" :name="files.length ? '已选 ' + files.length + ' 个文件' : ''"
-              :accept="canImportTables ? accept + ',.xlsx,.csv' : accept" :disabled="busy" @change="addFiles" />
+              :accept="canImportTables ? accept + ',.xlsx,.csv' : accept" :disabled="busy || unpacking" @change="addFiles" />
           </label>
+          <p v-if="unpacking" role="status">正在展开压缩包并检查文件…</p>
+          <p v-if="ignored.length" class="review-message">已跳过空文件或暂不支持的格式 · {{ ignored.join('、') }}</p>
           <div v-for="(entry,i) in files" :key="i" class="batch-item">
             <span>{{ table(entry) ? '表格' : '附件' }} · {{ entry.name }} · {{ size(entry.size) }}</span>
             <button type="button" class="link-button" :disabled="busy" @click="files.splice(i,1)">移除</button>

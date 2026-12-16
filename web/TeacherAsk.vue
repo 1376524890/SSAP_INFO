@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onDeactivated, onActivated, ref} from 'vue'
-import {api, type AnalysisQuery, type Answer, type Profile} from './api'
+import {askWithProgress, type AnalysisQuery, type Answer, type Profile} from './api'
 import {isAtLatest, showLatest} from './conversation-scroll'
 import Icon from './Icon.vue'
 import ChatFiles from './ChatFiles.vue'
@@ -8,6 +8,8 @@ import ConversationHistory from './ConversationHistory.vue'
 import AnalysisOptions from './AnalysisOptions.vue'
 import AnalysisResult from './AnalysisResult.vue'
 import AnswerText from './AnswerText.vue'
+import AnswerProgress from './AnswerProgress.vue'
+const stage = ref('正在提交问题')
 
 defineProps<{profile: Profile}>()
 type Turn = {question: string; answer?: Answer}
@@ -68,12 +70,13 @@ async function send() {
   const question = draft.value.trim()
   if (questionLength.value < 2 || tooLong.value || analysisPanel.value?.valid === false || historyPanel.value?.historyBusy || pending.value || files.value?.blocked) return
   closeScope()
+  stage.value = '正在提交问题'
   pending.value = question
   draft.value = ''
   submitError.value = ''
   await showLatest(() => timeline.value, '.teacher-turn:last-child')
   try {
-    const answer = await api<Answer>('/api/questions', {
+    const answer = await askWithProgress(message => { stage.value = message }, {
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({text: question, document: useDocument.value ? documentKey : '',
         save_history: true, conversation_id: conversation.value || undefined, analysis: analysis.value,
@@ -148,7 +151,7 @@ function answerTitle(answer: Answer) { return (answer.status && outcomeTitles[an
           </div>
           <p v-if="turn.answer?.attachment_names?.length">会话材料 {{ turn.answer.attachment_names.join('、') }}</p>
         </article>
-        <article v-if="pending" class="teacher-turn"><p class="teacher-question">{{ pending }}</p><p class="waiting" role="status">正在查找可用依据…</p></article>
+        <article v-if="pending" class="teacher-turn"><p class="teacher-question">{{ pending }}</p><AnswerProgress :stage="stage" /></article>
       </div>
     </div>
 

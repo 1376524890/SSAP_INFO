@@ -96,6 +96,11 @@ export class ApiError extends Error {
 }
 
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await checkedResponse(path, init)
+  return response.json()
+}
+
+async function checkedResponse(path: string, init?: RequestInit) {
   const response = await fetch(path, init)
   if (response.status === 401) {
     window.location.replace('/login')
@@ -109,7 +114,37 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
     }
     throw new ApiError(typeof detail === 'string' ? detail : '请求失败，请核对输入后重试。')
   }
-  return response.json()
+  return response
+}
+
+export async function askWithProgress(progress: (message: string) => void, init: RequestInit): Promise<Answer> {
+  const headers = new Headers(init.headers)
+  headers.set('Accept', 'application/x-ndjson')
+  const response = await checkedResponse('/api/questions', {...init, headers})
+  if (response.headers.get('content-type')?.includes('application/json')) return response.json()
+  if (!response.body) throw new Error('未收到问答服务响应')
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
+  let buffer = ''
+  try {
+    while (true) {
+      const {value, done} = await reader.read()
+      if (done) break
+      buffer += value
+      const lines = buffer.split('\n')
+      buffer = lines.pop() || ''
+      for (const line of lines) {
+        if (!line.trim()) continue
+        const packet = JSON.parse(line)
+        if (packet.error) {
+          if (packet.status === 401) window.location.replace('/login')
+          throw new Error(packet.error)
+        }
+        if (packet.stage) progress(packet.stage)
+        if (packet.answer) return packet.answer
+      }
+    }
+    throw new Error('回答传输中断，请重新提问')
+  } finally { reader.releaseLock() }
 }
 
 export function route(path: string, parameters: Record<string, string>) {

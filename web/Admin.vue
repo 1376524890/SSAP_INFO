@@ -76,15 +76,23 @@ const changeTime = new Intl.DateTimeFormat('zh-CN', {
   timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
   year: 'numeric', hourCycle: 'h23',
 })
+let changeOffset = 0
 async function loadChanges(append = false) {
   if (changeBusy.value) return
   changeBusy.value = true
   changeError.value = ''
-  const filters = new URLSearchParams({ offset: String(append ? changeData.value.items.length : 0) })
+  const filters = new URLSearchParams({ offset: String(append ? changeOffset : 0) })
   for (const [key, value] of Object.entries(appliedFilter.value)) if (value.trim()) filters.set(key, value.trim())
   try {
     const data = await api<MaterialChanges>('/api/admin/material-changes?' + filters)
-    changeData.value = { ...data, items: append ? [...changeData.value.items, ...data.items] : data.items }
+    changeOffset = (append ? changeOffset : 0) + data.items.length
+    const items = append ? [...changeData.value.items, ...data.items] : data.items
+    const versions = new Map<string, MaterialChange>()
+    for (const entry of items) {
+      const key = JSON.stringify([entry.document, entry.version])
+      if (!versions.has(key)) versions.set(key, entry)
+    }
+    changeData.value = { ...data, items: [...versions.values()] }
     if (!append && changeViewport.value) changeViewport.value.scrollTop = 0
   } catch (error) {
     changeError.value = (error as Error).message
@@ -471,7 +479,7 @@ onMounted(() => {
           </div>
           <AdminCharts class="charts" :activity="stats.activity" :recalls="stats.recalls" />
           <section class="sheet changes-card" aria-labelledby="changes-title">
-            <div class="chart-heading"><div><h2 id="changes-title">最新资料变动</h2><p>按记录时间从新到旧排列 · 北京时间</p></div>
+            <div class="chart-heading"><div><h2 id="changes-title">最新资料变动</h2><p>每个版本显示最近一次变动 · 北京时间</p></div>
               <a href="?view=materials">查看数据维护</a>
             </div>
             <form class="changes-filter" aria-label="筛选最新资料变动" @submit.prevent="applyChanges()">
