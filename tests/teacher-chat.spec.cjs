@@ -39,7 +39,13 @@ test('教师附件上传鉴权、校验、续聊和移除', async ({page, reques
   await page.getByLabel('输入问题').fill('实习证明需要去哪里办？')
   const response = page.waitForResponse(res => res.url().endsWith('/api/questions') && res.request().method() === 'POST')
   await page.getByRole('button',{name:'发送',exact:true}).click()
-  const answer = await (await response).json()
+  const stream = await response
+  expect(stream.headers()['content-type']).toContain('application/x-ndjson')
+  const packets = (await stream.text()).trim().split('\n').map(line => JSON.parse(line))
+  expect(packets[0]).toEqual({stage:'正在检查提问与访问权限'})
+  expect(packets).toContainEqual({stage:'正在读取本轮附件'})
+  for (const packet of packets.slice(0,-1)) expect(Object.keys(packet)).toEqual(['stage'])
+  const answer = packets.at(-1).answer
   expect(answer.attachment_names).toEqual(['工作记录.txt'])
   const saved = base + '/api/conversations/' + answer.conversation_id
   const attachmentList = await (await page.request.get(saved + '/attachments')).json()
@@ -77,7 +83,7 @@ test('富文本渲染、提交状态及重试，并且 HTML 仅作为文本', as
   await expect(page.getByRole('alert')).toContainText('暂时连接失败')
   await expect(page.getByLabel('输入问题')).toHaveValue('如何开具实习证明？')
   await page.getByRole('button',{name:'发送',exact:true}).click()
-  await expect(page.getByRole('status')).toContainText('正在查找')
+  await expect(page.getByRole('status')).toHaveText('正在提交问题')
   await expect(page.getByRole('heading',{name:'办理要点'})).toBeVisible()
   await expect(page.getByRole('heading',{name:'部分已确认'})).toBeVisible()
   await expect(page.getByText('待核：适用年级')).toBeVisible()
