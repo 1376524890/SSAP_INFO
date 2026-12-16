@@ -516,8 +516,8 @@ CREATE TABLE IF NOT EXISTS web_collections (
     source_id text NOT NULL REFERENCES campus_sources(key),
     root text NOT NULL,
     origin text NOT NULL,
-    depth integer NOT NULL CHECK(depth BETWEEN 1 AND 6),
-    page_limit integer NOT NULL CHECK(page_limit BETWEEN 1 AND 500),
+    depth integer NOT NULL CHECK(depth >= 0),
+    page_limit integer NOT NULL CHECK(page_limit >= 0),
     daily boolean NOT NULL,
     state text NOT NULL DEFAULT 'queued' CHECK(state IN ('queued','running','paused','done','partial','failed')),
     started timestamptz NOT NULL DEFAULT now(),
@@ -538,6 +538,17 @@ CREATE TABLE IF NOT EXISTS web_pages (
     ticket bigint REFERENCES material_review_tickets(id),
     UNIQUE(job,url)
 );
+ALTER TABLE web_collections
+    DROP CONSTRAINT IF EXISTS web_collections_depth_check,
+    DROP CONSTRAINT IF EXISTS web_collections_page_limit_check;
+ALTER TABLE web_collections
+    ADD CONSTRAINT web_collections_depth_check CHECK(depth >= 0),
+    ADD CONSTRAINT web_collections_page_limit_check CHECK(page_limit >= 0),
+    ADD COLUMN IF NOT EXISTS single_page boolean NOT NULL DEFAULT false,
+    ADD COLUMN IF NOT EXISTS manual_review boolean NOT NULL DEFAULT false;
+ALTER TABLE web_pages ADD COLUMN IF NOT EXISTS attachment_name text NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS parent_url text NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS web_pages_pending ON web_pages(job,depth,id) WHERE checked IS NULL;
 CREATE INDEX IF NOT EXISTS web_pages_queue ON web_pages(job,stage,depth,id);
 CREATE TABLE IF NOT EXISTS web_revisions (
     document text PRIMARY KEY,

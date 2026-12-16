@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onDeactivated, onActivated, ref} from 'vue'
+import { computed, nextTick, onDeactivated, onActivated, ref} from 'vue'
 import {api, type AnalysisQuery, type Answer, type Profile} from './api'
 import {isAtLatest, showLatest} from './conversation-scroll'
 import Icon from './Icon.vue'
@@ -17,7 +17,9 @@ const examples = [
   ['核对工作资料', '实习证明的适用范围和办理渠道是什么？'],
 ]
 const params = new URLSearchParams(location.search)
-const draft = ref((params.get('q') ?? '').slice(0, 600))
+const draft = ref(params.get('q') ?? '')
+const questionLength = computed(() => Array.from(draft.value.trim()).length)
+const tooLong = computed(() => questionLength.value > 4000)
 const documentKey = params.get('document') ?? ''
 const useDocument = ref(Boolean(documentKey))
 const input = ref<HTMLInputElement>()
@@ -64,7 +66,7 @@ function restoreConversation(saved: {question: string; answer: Answer}[]) {
 
 async function send() {
   const question = draft.value.trim()
-  if (question.length < 2 || analysisPanel.value?.valid === false || historyPanel.value?.historyBusy || pending.value || files.value?.blocked) return
+  if (questionLength.value < 2 || tooLong.value || analysisPanel.value?.valid === false || historyPanel.value?.historyBusy || pending.value || files.value?.blocked) return
   closeScope()
   pending.value = question
   draft.value = ''
@@ -153,6 +155,7 @@ function answerTitle(answer: Answer) { return (answer.status && outcomeTitles[an
     <form class="teacher-composer" @submit.prevent="send">
       <div class="composer-tools">
         <AnalysisOptions v-if="mappingOpen && profile.insights" @imported="mappingOpen = false; analysis = undefined; files?.refresh()" ref="analysisPanel" v-model="analysis" />
+        <p v-if="tooLong" class="composer-error" role="alert">已输入 {{ questionLength }} 个字符，最多 4000 个。请精简后发送，原文已保留。</p>
         <p v-if="submitError" class="composer-error" role="alert">{{ submitError }} 可保留问题后重试。</p>
         <div v-if="useDocument" class="document-context">已带入工作资料 <button type="button" :disabled="Boolean(pending)" @click="useDocument = false">移除</button></div>
         <ChatFiles ref="files" v-model="conversation" teacher :disabled="Boolean(pending)"
@@ -161,8 +164,8 @@ function answerTitle(answer: Answer) { return (answer.status && outcomeTitles[an
       <div class="teacher-input-row chat-composer">
         <button type="button" class="attach" aria-label="添加附件" :disabled="Boolean(pending)" @click="files?.open()">+</button>
         <label class="sr-only" for="teacher-question">输入问题</label>
-        <input id="teacher-question" ref="input" v-model="draft" maxlength="600" minlength="2" placeholder="输入问题" required>
-        <button class="button send" :disabled="Boolean(pending) || analysisPanel?.valid === false || historyPanel?.historyBusy || files?.blocked">{{ pending ? '查询中' : '发送' }}</button>
+        <input id="teacher-question" ref="input" v-model="draft" minlength="2" placeholder="输入问题" required>
+        <button class="button send" :disabled="Boolean(pending) || tooLong || analysisPanel?.valid === false || historyPanel?.historyBusy || files?.blocked">{{ pending ? '查询中' : '发送' }}</button>
       </div>
     </form>
   </section>

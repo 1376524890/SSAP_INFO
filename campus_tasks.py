@@ -2,6 +2,9 @@
 import asyncio
 from hashlib import sha256
 import logging
+from io import BytesIO
+from urllib.parse import urljoin
+from fastapi import UploadFile
 
 import httpx
 from fastapi import HTTPException
@@ -23,8 +26,8 @@ logger = logging.getLogger(__name__)
 class Directory(BaseModel):
     root: str = Field(max_length=1800)
     source_id: str = Field(default='', max_length=64)
-    depth: int = Field(default=3, ge=1, le=6)
-    page_limit: int = Field(default=100, ge=1, le=500)
+    depth: int = Field(default=10, ge=0, le=2147483647)
+    page_limit: int = Field(default=5000, ge=0, le=2147483647)
     daily: bool = False
 
 
@@ -38,7 +41,7 @@ ACCESS = """
 """
 
 
-def create(db, account, item, origin):
+def create(db, account, item, origin, *, manual_review=False):
     try:
         root = crawler.directory(item.root.strip())
     except ValueError as exc:
@@ -51,16 +54,48 @@ def create(db, account, item, origin):
         AND s.kind NOT IN ('校园墙','匿名反馈','匿名问卷') AND g.account_id=%s""",
                       (source, account)).fetchone():
         raise HTTPException(403, '请登记或选择有权限的资料来源')
-    row = db.execute("""INSERT INTO web_collections(account_id,source_id,root,origin,depth,page_limit,daily)
-        VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING id""",
-                     (account, source, root, origin, item.depth, item.page_limit, item.daily)).fetchone()
+    row = db.execute("""INSERT INTO web_collections(account_id,source_id,root,origin,depth,page_limit,daily,manual_review)
+        VALUES (%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING id""",
+                     (account, source, root, origin, item.depth, item.page_limit, item.daily, manual_review)).fetchone()
     if not row:
         raise HTTPException(409, '此目录已登记，请在任务队列中查看或重新采集')
     db.execute('INSERT INTO web_pages(job,url,depth) VALUES (%s,%s,0)', (row[0], root))
     # Pages this collection files are approved without a reviewer when the Agent suggests it, so
     # record what the libraries held before it started (campus_checkpoints.restore).
-    campus_checkpoints.create(db, account, f'采集任务 {row[0]} 登记前的知识库', root)
+    if not manual_review:
+        campus_checkpoints.create(db, account, f'采集任务 {row[0]} 登记前的知识库', root)
     return {'id': row[0]}
+
+
+def enqueue_files(db, job, parent, depth, files, issued=None):
+    with db.cursor() as cur:
+        cur.executemany("""INSERT INTO web_pages(job,url,depth,attachment_name,title,parent_url,issued)
+            VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(job,url) DO NOTHING""",
+            [(job, link, depth, name, name, parent, issued) for link, name in files.items()])
+
+
+def collect_files(db, account, source, origin, url, files):
+    """Queue a named page's attachments independently of the parent review."""
+    try:
+        url = crawler.canonical(url)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    row = db.execute("""INSERT INTO web_collections(account_id,source_id,root,origin,depth,page_limit,
+                       daily,single_page,manual_review) VALUES (%s,%s,%s,%s,0,1,false,true,true)
+                       ON CONFLICT DO NOTHING RETURNING id""", (account, source, url, origin)).fetchone()
+    if row:
+        job = row[0]
+    else:
+        job, state, single = db.execute("""SELECT id,state,single_page FROM web_collections
+            WHERE account_id=%s AND source_id=%s AND root=%s FOR UPDATE""", (account, source, url)).fetchone()
+        if not single:
+            raise HTTPException(409, '此网址已有目录任务')
+        if state in ('done', 'partial', 'failed'):
+            restart(db, job)
+            db.execute('DELETE FROM web_pages WHERE job=%s', (job,))
+    enqueue_files(db, job, url, 0, files)
+    db.commit()
+    return job
 
 
 def restart(db, job):
@@ -106,11 +141,16 @@ def cancel(db, job):
     db.execute('DELETE FROM web_collections WHERE id=%s', (job,))
 
 
-def submit_page(db, job, page, url, title, text, issued):
+def submit_page(db, job, page, url, title, text, issued, *, content=None):
     source = job['source_id']
     document = 'web-' + sha256(f'{source}\n{url}'.encode()).hexdigest()[:48]
     body = f'{title}\n原文链接：{url}\n发文日期：{issued or "未标明"}\n\n{text}'
-    digest = sha256(body.encode()).hexdigest()
+    original = None
+    if content is not None:
+        if len(body) > campus_intake.MAX_TEXT:
+            raise ValueError('附件正文和来源信息超过 50000 字符')
+        original = (title, content, body)
+    digest = sha256(content if content is not None else body.encode()).hexdigest()
     previous = db.execute('SELECT digest,ticket FROM web_revisions WHERE document=%s', (document,)).fetchone()
     if previous and previous[0] == digest:
         db.execute('UPDATE web_revisions SET checked=now() WHERE document=%s', (document,))
@@ -124,7 +164,8 @@ def submit_page(db, job, page, url, title, text, issued):
     else:
         try:
             result = campus_intake.submit(db, job['account_id'], source_id=source, version=version,
-                version_explicit=True, document=document, origin=job['origin'], text=body, collected=True)
+                version_explicit=True, document=document, origin=job['origin'], text=body,
+                collected=not job.get('manual_review'), original=original, url=url if original else None)
             ticket = result['ticket_id']
         except HTTPException as exc:
             if exc.status_code != 504 or not isinstance(exc.detail, dict) or not exc.detail.get('ticket_id'):
@@ -147,7 +188,7 @@ def refile(db, ticket_ids):
     for ticket_id in ticket_ids:
         with db.cursor(row_factory=dict_row) as cur:
             page = cur.execute(f"""
-                SELECT p.id, p.url, p.title, p.issued, t.material->>'body' AS body, j.account_id, j.source_id, j.origin,
+                SELECT p.id, p.url, p.title, p.issued, t.material->>'body' AS body, j.manual_review, p.attachment_name, j.account_id, j.source_id, j.origin,
                        {ACCESS} AS allowed
                   FROM material_review_tickets t JOIN web_pages p ON p.ticket=t.id
                   JOIN web_collections j ON j.id=p.job
@@ -158,6 +199,8 @@ def refile(db, ticket_ids):
         reason = None
         if not page:
             reason = "不是待审核、没有判定的采集网页"
+        elif page["attachment_name"]:
+            reason = "请在采集任务中重新采集附件"
         elif not page["allowed"]:
             reason = "采集权限已失效"
         elif len(lines) != 4 or not lines[1].startswith("原文链接：") or not lines[2].startswith("发文日期："):
@@ -172,26 +215,50 @@ def refile(db, ticket_ids):
     return outcomes
 
 
-def process(db, job, page, url, depth):
+def process(db, job, page, url, depth, filename='', parent='', issued=None):
     root = job['root']
-    db.execute("UPDATE web_pages SET stage='读取网页' WHERE id=%s", (page,))
+    db.execute("UPDATE web_pages SET stage=%s WHERE id=%s", ('下载附件' if filename else '读取网页', page))
     db.commit()
-    body, final = crawler.fetch(url, root)
-    links, title, text, issued = crawler.extract(body, final, root)
+    files = {}
+    if filename:
+        content, _ = crawler.fetch(url, urljoin(root, '/'), referer=parent)
+        _, _, text = campus_intake.read_upload(UploadFile(BytesIO(content), filename=filename))
+        title, final = filename, url
+        text = f'来源网页：{parent}\n{text}'
+    else:
+        body, final = crawler.fetch(url, urljoin(root, '/') if job['single_page'] else root)
+        links, title, text, issued = crawler.extract(body, final, root, attachments=files)
     if not db.execute(f'SELECT 1 FROM web_collections j WHERE id=%s AND {ACCESS}', (job['id'],)).fetchone():
         raise HTTPException(403, '采集权限已失效')
-    if depth < job['depth'] and links:
-        seen = {r[0] for r in db.execute('SELECT url FROM web_pages WHERE job=%s', (job['id'],))}
-        new = [link for link in links if link not in seen]
-        room = job['page_limit'] - len(seen)
-        if len(new) > room:
-            db.execute('UPDATE web_collections SET limited=true WHERE id=%s', (job['id'],))
+    if files:
+        enqueue_files(db, job['id'], final, depth, files, issued)
+        if text.strip(' 。.！!\n') in ('详见附件', '见附件', '请见附件', '请下载附件'):
+            text = ''
+    if (not filename and not job['single_page'] and links
+            and (job['depth'] == 0 or depth < job['depth'])):
+        limit = job['page_limit']
+        if limit:
+            count = db.execute("SELECT count(*) FROM web_pages WHERE job=%s AND attachment_name=''",
+                               (job['id'],)).fetchone()[0]
+            room = max(0, limit - count)
+            seen = db.execute("SELECT url FROM web_pages WHERE job=%s AND url=ANY(%s)",
+                              (job['id'], links)).fetchall()
+            known = {row[0] for row in seen}
+            links = [link for link in links if link not in known]
+            if len(links) > room:
+                db.execute('UPDATE web_collections SET limited=true WHERE id=%s', (job['id'],))
+            links = links[:room]
         with db.cursor() as cur:
-            cur.executemany('INSERT INTO web_pages(job,url,depth) VALUES (%s,%s,%s)',
-                            [(job['id'], link, depth+1) for link in new[:room]])
+            cur.executemany("""INSERT INTO web_pages(job,url,depth) VALUES (%s,%s,%s)
+                            ON CONFLICT(job,url) DO NOTHING""",
+                            [(job['id'], link, depth+1) for link in links])
     db.execute("UPDATE web_pages SET title=%s,issued=%s,stage='信息整理' WHERE id=%s", (title, issued, page))
     db.commit()
-    stage, ticket = submit_page(db, job, page, final, title, text, issued) if text else ('目录或未识别正文', None)
+    if filename or (text and not job['single_page']):
+        stage, ticket = submit_page(db, job, page, final, title, text, issued,
+                                    content=content if filename else None)
+    else:
+        stage, ticket = (f'发现 {len(files)} 份附件' if files else '目录或未识别正文'), None
     db.execute('UPDATE web_pages SET stage=%s,ticket=%s,checked=now() WHERE id=%s', (stage, ticket, page))
 
 
@@ -214,7 +281,7 @@ def step():
             return True
         if job['state'] in ('done', 'partial', 'failed'):
             restart(db, key)
-        page = db.execute("""SELECT id,url,depth FROM web_pages WHERE job=%s AND checked IS NULL
+        page = db.execute("""SELECT id,url,depth,attachment_name,parent_url,issued FROM web_pages WHERE job=%s AND checked IS NULL
                            ORDER BY depth,id LIMIT 1""", (key,)).fetchone()
         if not page:
             total, errors, articles = db.execute("""SELECT count(*),count(*) FILTER(WHERE stage LIKE '失败%%'),
@@ -293,7 +360,7 @@ def queue(db, profile, selected=None):
         if selected in {job['id'] for job in jobs}:
             history = cur.execute('''SELECT started,state,jsonb_array_length(pages) AS total
                 FROM web_collection_history WHERE job=%s ORDER BY started DESC LIMIT 10''', (selected,)).fetchall()
-            details = cur.execute("""SELECT p.id,p.url,p.title,p.issued,p.stage,p.checked,
+            details = cur.execute("""SELECT p.id,p.url,p.title,p.parent_url,p.issued,p.stage,p.checked,
                     t.id AS ticket,t.status,t.extraction_ok,t.auto_approved,v.state,v.effective_on,v.expires_on,
                     (SELECT bool_or(i.ready) FROM campus_dify_index i WHERE i.version_id=v.id) AS indexed,
                     (SELECT bool_or(i.last_error IS NOT NULL AND NOT i.ready)
@@ -304,7 +371,7 @@ def queue(db, profile, selected=None):
                      AND (g.position='' OR g.position=t.material->>'position'))))
                 LEFT JOIN campus_versions v ON v.id=t.version_id WHERE p.job=%s ORDER BY p.id""",
                                   (account, selected)).fetchall()
-        if profile['insights'] and department:
+        if profile['insights'] and department and not profile.get('collections_only'):
             jobs.extend(cur.execute("""SELECT a.id,'数据分析' AS kind,coalesce(r.result->>'label',a.metric) AS title,
                 a.started,CASE WHEN a.state='running' AND a.started<now()-interval '10 minutes'
                 THEN 'interrupted' ELSE a.state END AS state,a.result_id

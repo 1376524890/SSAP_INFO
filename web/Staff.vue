@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import AnswerText from './AnswerText.vue'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import AnalysisOptions from './AnalysisOptions.vue'
+import TaskQueue from './TaskQueue.vue'
 import TeacherAsk from './TeacherAsk.vue'
 import MaterialCatalog from './MaterialCatalog.vue'
 import { type LiveResponse, type WallPeriod } from './campus-wall-types'
@@ -287,8 +287,8 @@ watch(current, () => {
         </nav>
       <KeepAlive>
         <section v-if="uploadPage">
-          <MaterialSubmit />
-          <AnalysisOptions v-if="profile.insights" upload-only />
+          <MaterialSubmit :can-import-tables="profile.insights" />
+          <TaskQueue teacher />
         </section>
       </KeepAlive>
       <CampusWallDashboard @board="board = $event" v-if="isDashboard" :key="current.search" :authorized="profile.insights" />

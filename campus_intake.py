@@ -379,7 +379,7 @@ def host_gateway():
     return os.getenv("SSAP_HOST_GATEWAY", "")
 
 
-def read_url(url):
+def read_url(url, *, attachments=None):
     """The text of a page the teacher named, fetched here so the platform holds the original.
 
     The fetch is limited to http(s) and a bounded reply, and the page is stored rather than
@@ -392,6 +392,7 @@ def read_url(url):
         with build_opener().open(UrlRequest(url, headers={"Accept": "text/*,application/json"}), timeout=15) as r:
             content = r.read(MAX_URL_BYTES + 1)
             media_type = r.headers.get_content_type()
+            final = r.geturl()
     except HTTPError as error:
         error.close()
         raise HTTPException(422, f"网址无法读取（HTTP {error.code}）") from None
@@ -404,9 +405,13 @@ def read_url(url):
         filename += ".html"
     if media_type in ("text/html", "application/xhtml+xml"):
         try:
-            _, title, text, _ = campus_crawler.extract(content, url, url)
+            _, title, text, _ = campus_crawler.extract(content, final, final,
+                attachments=attachments if attachments is not None and urlsplit(final).netloc == parts.netloc
+                and urlsplit(final).scheme == parts.scheme else None)
         except ValueError as error:
             raise HTTPException(422, "网页正文解析失败") from error
+        if attachments and text.strip(' 。.！!\n') in ('', '详见附件', '见附件', '请见附件', '请下载附件'):
+            return filename, content, ""
         if not text:
             raise HTTPException(422, "未取得网页正文，请指定文章详情页或使用目录采集")
         text = title + "\n" + text
@@ -421,7 +426,7 @@ def read_url(url):
 
 
 def submit(db, account_id, *, source_id, version, document, origin, upload=None, text=None, url=None,
-           version_explicit=False, collected=False):
+           version_explicit=False, collected=False, original=None):
     """Store the submitted original, then open a review ticket through the real workflow.
 
     ``collected`` marks a page the directory collector read from a public site. Only such a page is
@@ -429,7 +434,9 @@ def submit(db, account_id, *, source_id, version, document, origin, upload=None,
     """
     if not configured():
         raise review.intake_error(503, "service_unreachable", "未配置资料整理服务", "请联系管理员")
-    if upload is not None:
+    if original is not None:
+        filename, content, body = original
+    elif upload is not None:
         filename, content, body = read_upload(upload)
     elif url:
         filename, content, body = read_url(url)
