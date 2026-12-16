@@ -2,6 +2,8 @@
 from datetime import date, datetime, timedelta
 from pathlib import Path
 import unittest
+import os
+from uuid import uuid4
 
 import yaml
 
@@ -94,3 +96,41 @@ class ArchiveLifecycle(unittest.TestCase):
         notice = reference_notice(dict(state="archived", title=title, event_cutoff=cutoff))
         self.assertIn("2024-06-27 10:00", notice)
         self.assertIn("仅供参考", notice)
+
+
+@unittest.skipUnless(os.getenv("DATABASE_URL"), "requires PostgreSQL")
+class ArchiveDatabase(unittest.TestCase):
+    def test_backfill_visibility_and_retention(self):
+        import identity
+        import campus_freshness
+        import campus_store
+
+        with identity.connect() as db:
+            try:
+                source = uuid4().hex
+                document = uuid4().hex
+                db.execute("""INSERT INTO campus_sources(key,name,kind,owner,homepage,department,cadence)
+                    VALUES (%s,'中央财经大学','部门新闻','中央财经大学','https://www.cufe.edu.cn/','','每日')""",
+                           (source,))
+                db.execute("INSERT INTO campus_documents(key,source) VALUES (%s,%s)", (document, source))
+                vid = db.execute("""INSERT INTO campus_versions(document,version,title,category,keywords,publisher,
+                    audience,department,audience_roles,position,original_url,body,effective_on,state)
+                    VALUES (%s,'web-2202-359a2fc8c233',%s,'就业实习',ARRAY['招聘','行政岗位'],'中央财经大学',
+                    '在校师生','',ARRAY['student','teacher'],'','https://www.cufe.edu.cn/info/1186/22276.htm',
+                    %s,DATE '2024-06-14','published') RETURNING id""", (document, TITLE, NOTICE)).fetchone()[0]
+                scope = dict(role="student", department="", position="", insights=False)
+                campus_freshness.refresh(db, date(2026, 12, 16))
+                campus_freshness.refresh(db, date(2026, 12, 16))
+                self.assertEqual(campus_store.authorized_candidates(db, scope, [vid]), [])
+                found = campus_store.archive_candidates(db, scope, "体育经济与管理学院行政岗位招聘")
+                self.assertIn(vid, found)
+                row = campus_store.authorized_candidates(db, scope, [vid], archive=True)[0]
+                self.assertEqual(row["expires_on"], date(2024, 6, 30))
+                db.execute("UPDATE campus_versions SET audience_roles=ARRAY['teacher'] WHERE id=%s", (vid,))
+                self.assertNotIn(vid, campus_store.archive_candidates(db, scope, "行政岗位招聘"))
+                self.assertEqual(campus_store.authorized_candidates(db, scope, [vid], archive=True), [])
+                campus_freshness.refresh(db, date(2034, 6, 15))
+                self.assertEqual(db.execute("SELECT state,archive_terms FROM campus_versions WHERE id=%s",
+                                            (vid,)).fetchone(), ("withdrawn", None))
+            finally:
+                db.rollback()

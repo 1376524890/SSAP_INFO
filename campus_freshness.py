@@ -54,7 +54,10 @@ def historical(title, issued, today, body=""):
 def refresh(db, day):
     """Run inside a transaction. Keep review originals and version audit records."""
     now = datetime.now(CAMPUS_TIME)
-    rows = db.execute("""
+    # Stream the first migration in small blocks even for large collections.
+    with db.cursor(name="campus_freshness_review") as rows:
+        rows.itersize = 64
+        rows.execute("""
         SELECT v.id,v.title,v.category,v.body,v.effective_on,v.expires_on,v.state,v.deadline_reviewed,
                v.activity_at, v.activity_end_at, v.keywords, v.search_summary,
                (SELECT t.version_evidence->>'usefulness' FROM material_review_tickets t WHERE t.version_id=v.id),
@@ -69,7 +72,11 @@ def refresh(db, day):
           AND NOT EXISTS (SELECT 1 FROM campus_data_versions d WHERE d.catalog_id=v.id)
           AND NOT EXISTS (SELECT 1 FROM campus_wall_observations w WHERE w.catalog_id=v.id)
         ORDER BY v.id FOR UPDATE OF v SKIP LOCKED
-    """, (day, now)).fetchall()
+        """, (day, now))
+        _apply(db, rows, day, now)
+
+
+def _apply(db, rows, day, now):
     for row in rows:
         vid, title, category, body, start, end, state, reviewed, begins, finishes, keywords, summary, usefulness, issued = row
         header = re.search(r"(?m)^(?:发文日期|发布时间|发布日期)[：:]([^\n]+)", body)
