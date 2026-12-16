@@ -1,0 +1,23 @@
+tests/teacher-chat.spec.cjs
+  s_42c4fdb99b8400::t_55fb94169d3b7a 193-241
+web/Staff.vue
+  s_42c4fdb99b8400::t_05096e0b046c2b 74-76,119-121,125-126,231
+web/staff-workspace.css
+  s_42c4fdb99b8400::t_ac4694600bec30 160-169
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8-2612152207.149",
+  "base_commit_sha": "168fdf516feb77a0af8bf34b451e1df143669a8de6fa9ceb3f58c1c72bb3d29a",
+  "prompts": {},
+  "sessions": {
+    "s_42c4fdb99b8400": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ccac5ebb-33e0-44f7-839e-9530be1fdb1f",
+        "model": "unknown"
+      },
+      "human_author": "didi <didi@bogon.didichuxing.com>"
+    }
+  }
+}
