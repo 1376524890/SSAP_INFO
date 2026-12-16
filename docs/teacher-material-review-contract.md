@@ -12,7 +12,7 @@
 | GET | `/api/staff/material-reviews/{id}` | 返回详情。后端按当前会话计算 `can_decide`。 |
 | POST | `/api/staff/material-reviews/{id}/decision` | JSON：`{"expected_revision":3,"decision":"needs_edit","reviewer_note":"请核对生效日期"}`。成功返回更新后的完整详情（状态和 revision 已变更）。退回或拒绝必须填写理由，最多 2000 字符。 |
 
-精确类型见 `web/materialReview.ts`。列表返回 `id,title,category,source_name,submitted_at,status`，时间戳使用带时区的 ISO 8601。详情在此基础上返回 `revision,department,audience,effective_on,expires_on,source_url,summary,document_text,version_note,quality_flags,reviewer_note,can_decide,publication_status`；可空字段按类型返回 null，集合无数据返回 []。来源链接使用 http(s)，不传带凭据或 Dify 表单 token 的 URL。
+精确类型见 `web/materialReview.ts`。列表返回 `id,title,category,source_name,submitted_at,status,relevance,extraction_ok,auto_approved`，待审核的工单另有 `suggestion`（`action` 为 approve / reject / review，`reason` 为依据），时间戳使用带时区的 ISO 8601。详情在此基础上返回 `revision,department,audience,effective_on,expires_on,source_url,summary,document_text,version_note,quality_flags,reviewer_note,can_decide,publication_status`；可空字段按类型返回 null，集合无数据返回 []。来源链接使用 http(s)，不传带凭据或 Dify 表单 token 的 URL。
 
 401 会话过期；403 不具备权限；404 工单不可见或不存在；409 版本过期或已被处理；422 审核输入无效。会话、权限、记录归属、审批状态和修订号在同一事务锁内核对，校验同源请求并防止重复审核。不要采信浏览器提交的资料正文、院系、来源、Agent 结论或审阅人标识。
 
@@ -32,6 +32,8 @@
 ## 审核与索引验证
 
 教师在平台同意、退回或拒绝。通过后在同一个数据库事务登记决定、审计记录及待发布的资料版本。索引服务从该记录接手，在匹配的知识库中同步并验证检索，再把版本切换为已发布。经教师工单审批的官方入口进入办事指引知识库。新版本完成前，原有效版本继续可用。未配置匹配的知识库或索引出错时，详情显示索引同步失败；修复配置或服务后，平台恢复同步。教师可以在工单详情刷新发布状态。退回或拒绝保留意见，不写入待发布资料表。
+
+目录采集读到的网页不在这里等人：平台按一个判定处理（`suggestion`），队列标签显示的就是它——值得收录的按同一条审核流程自动通过（工单标为「自动通过，未经人工审核」），与学生和教师的工作都无关、已过期、与已入库资料重复的自动拒绝，修订版本和整理后仍无法判断的留在待审核并写明原因。教师手动提交的资料一律进入待审核。每次批量自动通过之前记录知识库回滚点，可整体撤回。判定、可见范围与命令见[教师端目录采集与任务队列](web-collection-tasks.md)。
 
 `tests/teacher-review-live.spec.cjs` 通过真实平台接口和 PostgreSQL 创建测试工单，经 Chromium 操作退回和同意，并验证缺少索引配置时不能发布。真实 Dify 验收需使用独立工作区，验证连续两次部署、真实 Agent 提单、同意后发布、拒绝和退回不检索、两位教师同时审核、跨院系工单权限、索引中断后恢复，以及学生问答引用和原文访问。使用独有关键词、有效的测试来源 URL 和能打开的合成原文；记录工单 ID、Dify 运行 ID、版本 ID 与索引状态。
 

@@ -1,6 +1,7 @@
 """Create, authorize and decide platform-owned material review tickets."""
 from datetime import date
 from hashlib import sha256
+import logging
 import os
 from typing import Literal
 from urllib.parse import parse_qsl, urlsplit
@@ -13,7 +14,10 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, HttpUrl, Valid
 from campus_dify import review_index_category
 import campus_operations as operations
 from campus_version_governance import comparison, normalize, similarity
+from campus_version_payload import WORK_INFORMATION, work_information
 from campus_store import today
+
+logger = logging.getLogger(__name__)
 
 MAX_ID = 2**63 - 1
 DecisionName = Literal["approved", "needs_edit", "rejected"]
@@ -333,7 +337,7 @@ def grants(db, account_id):
 
 ROW_FIELDS = """
     t.id::text AS id, t.material->>'title' AS title, t.material->>'category' AS category,
-    s.name AS source_name, t.submitted_at, t.status, t.relevance, t.extraction_ok
+    s.name AS source_name, t.submitted_at, t.status, t.relevance, t.extraction_ok, t.auto_approved
 """
 # Core pages first: the Agent judges them the source's own material for its readers, so they
 # are the ones the reviewer can approve with a glance. Pages of unclear place follow, then ones
@@ -362,6 +366,11 @@ def list_tickets(db, account_id, status, limit, cursor):
                     (SELECT ({RANK}), submitted_at, id FROM material_review_tickets WHERE id=%(cursor)s))
              ORDER BY {RANKED} DESC, t.submitted_at DESC, t.id DESC LIMIT %(size)s
         """, {"account": account_id, "status": status, "cursor": cursor, "size": limit + 1}).fetchall()
+    for row in rows[:limit]:
+        if row["status"] == "pending":
+            # What the platform suggests, so that the queue never shows a suggestion it will not act on.
+            action, reason = suggestion(db, pending(db, row["id"]), collected=collected_page(db, row["id"]))
+            row["suggestion"] = {"action": action, "reason": reason}
     return {"items": rows[:limit], "next_cursor": rows[limit - 1]["id"] if len(rows) > limit else None}
 
 
@@ -424,7 +433,26 @@ def detail(db, account_id, ticket_id, knowledge, *, lock=False):
                 can_decide=active and row["status"] == "pending", publication_status=publication)
 
 
-def decide(db, account_id, ticket_id, item, knowledge):
+def reader_college(db, account_id, values):
+    """The college whose members may read a version, as far as colleges go.
+
+    Only 学生信息 is scoped to a college: the one that filed it, else the reviewer's. Every other
+    material is for the whole school, whichever college's source filed it.
+    """
+    if values["category"] != "学生信息":
+        return ""
+    if values["department"]:
+        return values["department"]
+    row = db.execute("""
+        SELECT department FROM campus_access WHERE account_id=%s AND department<>''
+        UNION ALL SELECT department FROM identity_spaces WHERE account_id=%s AND department<>''
+        ORDER BY 1 LIMIT 1
+    """, (account_id, account_id)).fetchone()
+    return row[0] if row else ""
+
+
+def decide(db, account_id, ticket_id, item, knowledge, *, automatic=False):
+    """Record a decision. ``automatic`` marks an approval the platform gave without a reviewer."""
     grants(db, account_id)
     selected = db.execute("SELECT t.document FROM material_review_tickets t WHERE t.id=%(id)s AND " + VISIBLE,
                           {"id": ticket_id, "account": account_id}).fetchone()
@@ -486,8 +514,10 @@ def decide(db, account_id, ticket_id, item, knowledge):
                 if corrected["relation"] == "duplicate":
                     raise HTTPException(409, "正文与目标资料已有版本重复")
                 correction["changes"] = corrected["changes"]
-        # An incomplete extraction still needs the teacher to name the category and audience. The
-        # effective date no longer counts as missing: a page without one is filed as long-lived.
+        # An incomplete extraction needs the teacher to name the category and audience — or the
+        # platform, when it approves a collected page on the Agent's suggestion and confirms the
+        # fields as filed. The effective date no longer counts as missing: a page without one is
+        # filed as long-lived.
         if not row["extraction_ok"] and not (item.confirm_incomplete and item.category and item.audience):
             raise HTTPException(422, "请核对并确认资料类别、适用对象和生效日期")
         values["document"] = document
@@ -500,7 +530,7 @@ def decide(db, account_id, ticket_id, item, knowledge):
         if values["category"] != "活动":
             values["activity_at"] = values["activity_end_at"] = None
         try:
-            material = operations.Material.model_validate(values)
+            material = operations.Material.model_validate(dict(values, department=reader_college(db, account_id, values)))
         except ValidationError:
             raise HTTPException(422, "修正后的资料字段或访问范围无效") from None
         day = today()
@@ -527,7 +557,8 @@ def decide(db, account_id, ticket_id, item, knowledge):
             "SELECT id FROM campus_versions WHERE document=%s AND version=%s",
             (document, material.version),
         ).fetchone()[0]
-        row["material"] = material.model_dump(mode="json")
+        # The ticket keeps the college the material was filed under: that is who reviews it.
+        row["material"] = dict(material.model_dump(mode="json"), department=values["department"])
         row["document"] = document
     if version_id:
         # Keep the uploaded original with the version, so a citation serves the platform's own copy
@@ -544,8 +575,294 @@ def decide(db, account_id, ticket_id, item, knowledge):
     db.execute("""
         UPDATE material_review_tickets SET status=%s, revision=revision+1, reviewer_note=%s,
             reviewed_by=%s, reviewed_at=now(), version_id=%s, publication_mode=%s,
-            reviewer_relation=%s, material=%s, document=%s WHERE id=%s
+            reviewer_relation=%s, material=%s, document=%s, auto_approved=%s WHERE id=%s
     """, (item.decision, note or None, account_id, version_id, publication_mode,
-          Jsonb(correction) if correction else None, Jsonb(row["material"]), row["document"], ticket_id))
+          Jsonb(correction) if correction else None, Jsonb(row["material"]), row["document"],
+          automatic and item.decision == "approved", ticket_id))
     operations.audit(db, "material-review-" + item.decision, str(ticket_id), str(account_id))
     return detail(db, account_id, ticket_id, knowledge)
+
+
+# ---------------------------------------------------------------------------------------------
+# Decisions without a reviewer for pages the information Agent judged, and the one judgement
+# that both the queue's label and that decision are made from.
+
+AUTO_NOTE = "自动通过：信息整理判定为值得收录（建议通过），未经人工审核。"
+AUTO_REJECT = "自动拒绝："
+HELD = "待人工审核："
+SUSPECTED = "疑似重复资料，资料编号不同，请核对相似版本"
+# What the platform itself said about a page's place before its own rule settled it.
+RECLASSIFIED = "分类口径修正：" + WORK_INFORMATION
+OUTDATED = ("与来源职责无关，建议不予收录", "未能判断是否值得收录，请教师核对")
+APPROVE, REJECT, REVIEW = "approve", "reject", "review"
+
+
+class _Dry(Exception):
+    """Ends a trial decision inside its savepoint, so that nothing is kept."""
+
+
+def automatic():
+    """Whether the platform decides by itself what the Agent judged.
+
+    ``SSAP_REVIEW_AUTO_APPROVE`` is ``core``, the default, or one of off / false / 0 / no.
+    """
+    value = os.getenv("SSAP_REVIEW_AUTO_APPROVE", "core").strip().lower()
+    return value not in ("off", "false", "0", "no")
+
+
+def flag(db, ticket_id, text):
+    db.execute("""
+        UPDATE material_review_tickets
+        SET quality_flags=array_append(quality_flags, %s) WHERE id=%s AND NOT (%s = ANY(quality_flags))
+    """, (text, ticket_id, text))
+
+
+def interrupted(row):
+    """Whether the Agent's run ended without a result: by the metrics or by what the ticket says."""
+    metrics = row["runtime_metrics"] or {}
+    return bool(metrics.get("limit_reached") or metrics.get("timed_out")) or any(
+        text.startswith("信息 Agent 整理中断") or "运行超时" in text or "轮次上限" in text
+        for text in row["quality_flags"])
+
+
+def interrupted_ticket(db, ticket_id):
+    """Whether a run left this ticket with nothing judged."""
+    row = db.execute("SELECT relevance, quality_flags FROM material_review_tickets WHERE id=%s",
+                     (ticket_id,)).fetchone()
+    return bool(row) and row[0] == "" and interrupted({"quality_flags": row[1], "runtime_metrics": {}})
+
+
+def pending(db, ticket_id):
+    """The fields a decision reads, or None."""
+    with db.cursor(row_factory=dict_row) as query:
+        return query.execute("""
+            SELECT status, relevance, is_synthetic, summary, runtime_metrics, version_evidence, quality_flags,
+                   material, revision, document, source_id, extraction_ok
+              FROM material_review_tickets WHERE id=%s
+        """, (ticket_id,)).fetchone()
+
+
+def collected_page(db, ticket_id):
+    """Whether a directory collection read this page, as opposed to a teacher handing material in."""
+    return bool(db.execute("""
+        SELECT 1 FROM web_pages WHERE ticket=%s
+        UNION ALL SELECT 1 FROM web_revisions WHERE ticket=%s LIMIT 1
+    """, (ticket_id, ticket_id)).fetchone())
+
+
+def filed_look_alike(db, row):
+    """Why an already filed version repeats this page, or None. The workflow noted a nearly
+    identical body when the page was filed; a filed version with the same title is the same
+    article under another column."""
+    if SUSPECTED in row["quality_flags"]:
+        return "与已入库的资料正文几乎相同"
+    if db.execute(r"""
+        SELECT 1 FROM campus_versions v JOIN campus_documents d ON d.key=v.document
+        WHERE d.source=%s AND v.document<>%s AND v.state IN ('published','pending')
+          AND regexp_replace(v.title,'\s','','g')=regexp_replace(%s,'\s','','g') LIMIT 1
+    """, (row["source_id"], row["document"], row["material"]["title"])).fetchone():
+        return "已入库的资料里有标题相同的一份"
+    return None
+
+
+def suggestion(db, row, *, collected=True):
+    """What the platform suggests for a pending ticket, and why.
+
+    ``(APPROVE, None)`` files it, ``(REJECT, reason)`` closes it, ``(REVIEW, reason)`` leaves it to
+    a person. The queue shows this judgement and the automatic decision follows it, so a label
+    never promises what the platform will not do. The information Agent says whether a page is
+    worth filing; the platform adds what it can establish itself — an expired notice can never be
+    approved, a page already filed under another column adds nothing. What needs a person's
+    judgement is said plainly: a revision replaces a version people approved, the Agent could not
+    tell, its run was interrupted, or the material is a teacher's own submission.
+    """
+    relevance = row["relevance"]
+    unrelated = "信息整理判定与学生和教师的工作都无关"
+    if relevance == "off_topic":
+        # A teacher's own submission is never decided by the platform, so it is never told to reject.
+        return (REVIEW, unrelated + "，请确认") if not collected else (REJECT, unrelated)
+    if relevance == "related":
+        return REVIEW, "信息整理未能判断是否值得收录"
+    if relevance != "core":
+        return REVIEW, "信息整理没有给出判定"
+    if not collected:
+        return REVIEW, "教师提交的资料，确认后入库"
+    expires = row["material"].get("expires_on")
+    if expires and expires < today().isoformat():
+        return REJECT, f"资料已过期（{expires} 失效）"
+    if row["is_synthetic"]:
+        return REVIEW, "测试资料"
+    if len((row["summary"] or "").strip()) < 20:
+        return REVIEW, "信息整理没有给出摘要"
+    if interrupted(row):
+        return REVIEW, "信息整理的运行未完整结束"
+    if row["version_evidence"].get("relation") != "new_material" or db.execute(
+            "SELECT 1 FROM campus_versions WHERE document=%s LIMIT 1", (row["document"],)).fetchone():
+        return REVIEW, "新版本会替换已审核的现行版本"
+    alike = filed_look_alike(db, row)
+    return (REJECT, alike) if alike else (APPROVE, None)
+
+
+def decision(row, action, reason):
+    """The decision a teacher would enter for ``action`` on this ticket, with the fields as filed."""
+    material = row["material"]
+    item = {"expected_revision": row["revision"], "decision": "approved" if action == APPROVE else "rejected",
+            "reviewer_note": AUTO_NOTE if action == APPROVE else AUTO_REJECT + reason,
+            "publication_mode": "scheduled" if material["effective_on"] > today().isoformat() else "immediate"}
+    if action == APPROVE and not row["extraction_ok"]:
+        # An incomplete extraction: the fields as filed stand in for the ones a teacher would confirm.
+        roles = material["audience_roles"]
+        item.update(confirm_incomplete=True, effective_on=material["effective_on"],
+                    category=material["category"], audience=roles[0] if len(roles) == 1 else "all")
+    return Decision(**item)
+
+
+def settle_automatically(db, ticket_id, account_id, knowledge, *, dry=False):
+    """Decide a collected page's ticket on ``suggestion``, as the teacher who filed it would have.
+
+    Every decision goes through ``decide``, so versions, audit rows and index requests are written
+    exactly as they are from the review page, and the submitter is the reviewer of record.
+    Returns ``("approved", None)``, ``("rejected", reason)`` or ``(REVIEW, reason)``, and None when
+    the ticket is not waiting. One left for a person carries the reason among its flags; ``dry``
+    keeps nothing and only reports.
+    """
+    if not automatic():
+        return None
+    row = pending(db, ticket_id)
+    if not row or row["status"] != "pending":
+        return None
+    action, reason = suggestion(db, row)
+    if action != REVIEW:
+        try:
+            with db.transaction():
+                decide(db, account_id, ticket_id, decision(row, action, reason), knowledge, automatic=True)
+                if dry:
+                    raise _Dry
+            logger.info("资料工单 %s 已自动%s", ticket_id, "通过" if action == APPROVE else "拒绝")
+            return ("approved" if action == APPROVE else "rejected"), reason
+        except _Dry:
+            return ("approved" if action == APPROVE else "rejected"), reason
+        except HTTPException as error:
+            action = REVIEW
+            reason = error.detail if isinstance(error.detail, str) else "、".join(
+                detail.get("msg", "") for detail in error.detail)
+    if not dry:
+        flag(db, ticket_id, HELD + reason)
+    return action, reason
+
+
+def reopen_rejected(db, ticket_ids, operator):
+    """Put automatic rejections back to pending with an audit row each. Rejection has no undo on
+    the review page, so this is the way back for a page the platform should have kept."""
+    for ticket_id in ticket_ids:
+        if db.execute("""
+            UPDATE material_review_tickets SET status='pending', revision=revision+1, reviewed_by=NULL,
+                reviewed_at=NULL, reviewer_note=NULL WHERE id=%s AND status='rejected' AND version_id IS NULL
+              AND reviewer_note LIKE %s
+        """, (ticket_id, AUTO_REJECT + "%")).rowcount:
+            operations.audit(db, "material-review-reopen", str(ticket_id), operator)
+
+
+def discard(db, ticket_id):
+    """Remove the ticket of a run that was interrupted before anything was judged, so that the
+    page can be filed again. False for any ticket that already carries a judgement."""
+    with db.transaction():
+        row = db.execute("""
+            SELECT status, version_id, relevance FROM material_review_tickets
+            WHERE id=%s AND status='pending' AND version_id IS NULL AND relevance='' FOR UPDATE
+        """, (ticket_id,)).fetchone()
+        if not row:
+            return False
+        db.execute("UPDATE web_pages SET ticket=NULL WHERE ticket=%s", (ticket_id,))
+        db.execute("DELETE FROM web_revisions WHERE ticket=%s", (ticket_id,))
+        db.execute("UPDATE chat_archive_receipts SET ticket_id=NULL WHERE ticket_id=%s", (ticket_id,))
+        db.execute("DELETE FROM material_review_tickets WHERE id=%s", (ticket_id,))
+        operations.audit(db, "material-review-discard", str(ticket_id), "platform")
+    return True
+
+
+def submitter(db, ticket_id):
+    """The account a ticket was filed for: the one its intake was recorded for, else the owner of
+    the collection that read the page."""
+    row = db.execute("""
+        SELECT a.operator FROM campus_audit a JOIN material_review_tickets t ON t.id=%s
+        WHERE a.action='material-submit' AND a.target=t.document||':'||t.version ORDER BY a.id LIMIT 1
+    """, (ticket_id,)).fetchone()
+    if row:
+        return int(row[0]) if row[0].isdigit() else None
+    row = db.execute("""
+        SELECT j.account_id FROM web_pages p JOIN web_collections j ON j.id=p.job
+        WHERE p.ticket=%s ORDER BY p.id LIMIT 1
+    """, (ticket_id,)).fetchone()
+    return row[0] if row else None
+
+
+def waiting(db, source_id=None):
+    """Pending tickets of collected pages, oldest first, each with who filed them."""
+    rows = db.execute("""
+        SELECT t.id FROM material_review_tickets t
+        WHERE t.status='pending' AND (%s::text IS NULL OR t.source_id=%s)
+          AND (EXISTS (SELECT 1 FROM web_pages p WHERE p.ticket=t.id)
+               OR EXISTS (SELECT 1 FROM web_revisions r WHERE r.ticket=t.id))
+        ORDER BY t.id
+    """, (source_id, source_id)).fetchall()
+    return [(row[0], submitter(db, row[0])) for row in rows]
+
+
+def reclassify_pending(db, source_id=None, *, apply=False):
+    """File pending pages that the platform's rule calls work information under 工作资料.
+
+    The rule (campus_version_payload.work_information) is applied as a ticket is filed; these were
+    filed before it existed, mostly as 学工数据, which students search. Only the category, who may
+    read the page and the suggestion change; a run that was interrupted stays unjudged.
+    """
+    with db.cursor(row_factory=dict_row) as query:
+        rows = query.execute("""
+            SELECT id, relevance, quality_flags, runtime_metrics, material FROM material_review_tickets
+            WHERE status='pending' AND (%s::text IS NULL OR source_id=%s) ORDER BY id
+        """, (source_id, source_id)).fetchall()
+    changed = []
+    for row in rows:
+        material = row["material"]
+        if not work_information(material["title"]):
+            continue
+        relevance = row["relevance"] if interrupted(row) else "core"
+        if (relevance == row["relevance"] and material["category"] == "工作资料"
+                and material["audience_roles"] == ["teacher"]):
+            continue
+        before = material["category"]
+        material.update(category="工作资料", audience="教师", audience_roles=["teacher"])
+        flags = [text for text in row["quality_flags"] if text not in OUTDATED and not text.startswith("类别未能识别")]
+        changed.append({"id": row["id"], "title": material["title"], "before": before, "relevance": row["relevance"]})
+        if apply:
+            notes = flags if RECLASSIFIED in flags else flags + [RECLASSIFIED]
+            db.execute("""
+                UPDATE material_review_tickets SET material=%s, relevance=%s, quality_flags=%s,
+                    revision=revision+1 WHERE id=%s
+            """, (Jsonb(material), relevance, notes, row["id"]))
+            operations.audit(db, "material-review-reclassify", str(row["id"]), "platform")
+    return changed
+
+
+def school_wide(db, *, apply=False):
+    """Make material filed through review readable by the whole school, as new material is.
+
+    Only 学生信息 keeps a college. These were filed when a material took its college from the
+    source it was filed under, so pages of the school's own site were readable in one college only.
+    Returns the versions that change; ``apply`` also asks the indexing loop to tag them again.
+    """
+    rows = db.execute("""
+        SELECT v.id, v.title, v.department, v.category FROM campus_versions v
+        WHERE v.department<>'' AND v.category<>'学生信息'
+          AND EXISTS (SELECT 1 FROM material_review_tickets t WHERE t.version_id=v.id)
+        ORDER BY v.id
+    """).fetchall()
+    if apply and rows:
+        ids = [row[0] for row in rows]
+        db.execute("UPDATE campus_versions SET department='' WHERE id = ANY(%s)", (ids,))
+        db.execute("""
+            UPDATE campus_dify_index SET ready=false, validity_tagged=false, next_attempt=now()
+            WHERE version_id = ANY(%s)
+        """, (ids,))
+        operations.audit(db, "material-school-wide", f"{len(ids)} versions", "platform")
+    return rows

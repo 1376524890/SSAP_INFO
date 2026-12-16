@@ -52,7 +52,7 @@ const searchSummary = ref('')
 const keywords = ref('')
 const effective = computed(() => effectiveOn.value || ticket.value?.effective_on || '')
 const longLived = computed(() => effective.value === LONG_EFFECTIVE)
-const relevanceNames = {core: '值得收录 · 建议通过', related: '未能判断 · 请核对', off_topic: '与来源无关 · 建议拒绝', '': '未判断'}
+const suggestionNames = {approve: '值得收录 · 建议通过', reject: '建议拒绝', review: '请核对'}
 const isFuture = computed(() => effective.value > new Date().toLocaleDateString('sv-SE', {timeZone: 'Asia/Shanghai'}))
 const currentVersion = computed(() => correctedDocument.value.trim() && correctedDocument.value.trim() !== ticket.value?.document
   ? undefined : ticket.value?.current_version)
@@ -223,6 +223,7 @@ onBeforeUnmount(() => { queueRequest?.abort(); detailRequest?.abort(); writeRequ
           <option value="approved">已同意</option><option value="needs_edit">已退回</option><option value="rejected">已拒绝</option>
         </select>
       </label>
+      <p v-if="filter === 'pending'" class="review-hint">目录采集的网页按平台建议自动通过或自动拒绝，不进入待审核；这里留下的都是需要人来判断的工单，并写明原因。</p>
       <p v-if="queueError" class="review-message" role="alert">{{ queueError }}</p>
       <p v-else-if="loading && !rows.length" class="review-message" role="status">正在载入工单…</p>
       <p v-else-if="!rows.length" class="review-message" role="status">当前筛选下没有工单。</p>
@@ -230,9 +231,9 @@ onBeforeUnmount(() => { queueRequest?.abort(); detailRequest?.abort(); writeRequ
         <li v-for="row in rows" :key="row.id">
           <button type="button" :disabled="busy" :aria-pressed="selectedId === row.id" @click="open(row.id)">
             <strong>{{ row.title }}</strong>
-            <span v-if="row.status === 'pending' && row.relevance" class="review-relevance" :class="row.relevance">{{ relevanceNames[row.relevance] }}</span>
+            <span v-if="row.status === 'pending' && row.suggestion" class="review-relevance" :class="row.suggestion.action">{{ suggestionNames[row.suggestion.action] }}<template v-if="row.suggestion.reason"> · {{ row.suggestion.reason }}</template></span>
             <span>{{ row.category }} · {{ row.source_name }}</span>
-            <span>{{ formatDate(row.submitted_at) }} · {{ label[row.status] }}</span>
+            <span>{{ formatDate(row.submitted_at) }} · {{ label[row.status] }}{{ row.auto_approved ? '（自动通过，未经人工审核）' : '' }}</span>
           </button>
         </li>
       </ul>
@@ -373,15 +374,16 @@ onBeforeUnmount(() => { queueRequest?.abort(); detailRequest?.abort(); writeRequ
 .review-header .eyebrow { margin:0; font-size:.72rem; color:var(--muted); }
 .review-header .button,.review-grid > section > .button { min-height:34px; padding:4px 10px; flex:none; }
 .review-filter { display:grid; gap:4px; color:var(--muted); font-size:.8rem; }
+.review-hint { margin:8px 0 0; color:var(--muted); font-size:.76rem; line-height:1.5; }
 .review-filter select { width:100%; }
 .review-list { padding:0; list-style:none; display:grid; gap:5px; margin:10px 0; }
 .review-list button { width:100%; text-align:left; display:grid; gap:4px; padding:10px; color:var(--blue); background:var(--surface); border:1px solid transparent; border-radius:7px; overflow-wrap:anywhere; }
 .review-list button[aria-pressed="true"] { background:var(--surface); border-color:var(--muted); }
 .review-list span,.review-note span { font-size:.75rem; color:var(--muted); }
 .review-relevance { justify-self:start; border-radius:5px; padding:2px 7px; background:var(--surface); color:var(--blue); }
-.review-relevance.core { background:var(--insight); }
-.review-relevance.off_topic { color:var(--muted); text-decoration:line-through; }
-.review-relevance.related { color:#694313; }.review-badge { flex:none; border-radius:5px; padding:4px 8px; background:var(--surface); color:var(--blue); font-size:.76rem; }
+.review-relevance.approve { background:var(--insight); }
+.review-relevance.reject { color:#8d3d23; }
+.review-relevance.review { color:#694313; }.review-badge { flex:none; border-radius:5px; padding:4px 8px; background:var(--surface); color:var(--blue); font-size:.76rem; }
 .ticket-meta { display:grid; grid-template-columns:auto 1fr; gap:7px 14px; background:#f3f7fc; padding:11px; margin-block:10px; border-radius:7px; font-size:.86rem; }
 .ticket-meta dt { color:var(--muted); }.ticket-meta dd { margin:0; }
 .review-evidence,.review-source { padding:10px 0; border-bottom:1px solid var(--surface); font-size:.88rem; line-height:1.65; }

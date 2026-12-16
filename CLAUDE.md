@@ -89,25 +89,80 @@ sudo docker exec ssap_info-app-1 python scripts/register_fixtures.py --status   
 
 ## 5a. 目录采集的类别口径与审核阈值（2026-12-15 实测）
 
-整站采集（`web_collections`）会把学院简介、师资页、书目全部送进审核队列：`ie.cufe.edu.cn` 一次 299 页 → 164 条工单。三个类别的边界必须分清（第一版混了，110 条介绍性页面被整批拒绝；第二版又把它们全塞进学工数据——用户再次纠正）：
+整站采集（`web_collections`）会把学院简介、师资页、书目全部送进审核队列：`ie.cufe.edu.cn` 一次 299 页 → 164 条工单。四个类别的边界必须分清（第一版混了，110 条介绍性页面被整批拒绝；第二版又把它们全塞进学工数据——用户再次纠正；2026-12-15 晚校官网主站 `www.cufe.edu.cn` 一次 219 张，一百多张采购招标公示又被归进学工数据——用户第三次纠正）：
 
 | 类别 | 含义 | Dify 库 | 谁能看 |
 |---|---|---|---|
-| **学工数据** | 与学生发展**直接相关**：政策、通知、新闻、办事指引、活动、招生就业 | `affairs` | 学生可检索 |
+| **学工数据** | 与学生发展**直接相关**，学生需要据此办理或参与：政策、通知、新闻、办事指引、活动、招生就业、讲座论坛 | `affairs` | 学生可检索 |
 | **通用知识** | 学校其他相关信息：学院概况、院系机构、师资与领导介绍、专业与课程、科研项目、著作书目、合作院校 | `general` | 学生可检索 |
+| **工作资料** | 学校**行政运转**和教师内部工作的信息，与学生发展无关：采购与招标、基建后勤、人事管理（编制外用工、人才引进计划、拟录用人选公示）、信息公开工作报告、内部安排、会议纪要 | `faculty` | 仅教师 |
 | **学生信息** | 学生个人成长档案：名册、成绩、评优、谈话记录 | `records` | 仅教师（`Material.check_scope` 强制） |
 
 学生问答检索 **学工数据 + 新闻政策 + 通用知识** 三个库；教师六个库全查。只有完全没有读者的页面才拒绝。
 
-信息 Agent 的 prompt（`build_graphs.py: INFO_AGENT_PROMPT`）写明这个三分法，并输出 `relevance`：`core`（值得师生检索，按口径归通用知识或学工数据）/ `off_topic`（与来源职责无关）/ `related`（无法判断）。`ticket_payload` 把它写进 `material_review_tickets.relevance` 并给 `off_topic`/`related` 各加一条 flag；待审队列按它排序，core 在前。
+**判断看内容与谁有关，不看标题和文号**：采购公告即使由学校正式发文，也是工作资料，不是政策或学工数据；反过来，面向社会发布的招聘启事是就业实习，即使用人部门叫「采购与招标管理中心」。此前口径里没有行政运转信息的去处，「工作资料」只写了辅导员手册、内部安排、会议纪要，Agent 在工单备注里写「采购结果公示不属于学工数据/通用知识/学生信息口径……请教师核对是否应另设类别」，只好挑「最接近的候选」。
+
+口径写在 prompt 里，平台另有一条**不依赖 Agent 用词的规则**兜底：`campus_version_payload.work_information(title)`，标题属于采购招标或人事管理的页面一律归工作资料、适用对象教师、判定 core（整理中断的除外）；招聘启事、招收简章不适用。该模块的源码嵌在资料整理工作流的 Code 节点里，**改它必须重新渲染 DSL 并 `./start.sh`**。
+
+信息 Agent 的 prompt（`build_graphs.py: INFO_AGENT_PROMPT`）写明这个分法，并输出 `relevance`：`core`（值得师生检索，按口径归通用知识、学工数据或工作资料）/ `off_topic`（与学生和教师的工作都无关）/ `related`（无法判断）。`ticket_payload` 把它写进 `material_review_tickets.relevance` 并给 `off_topic`/`related` 各加一条 flag；待审队列按它排序，core 在前。
 
 **发布日期与采集日期分开**：`comparison()` 把正文"发文日期"（`submit_page` 拼进正文的，来自 `web_pages.issued`）作为 `effective_on`，有显式"生效日期"标签仍优先；都没有的用 `LONG_EFFECTIVE = 0001-01-01`（`campus_version_payload`），表示长期有效、立即可见，**不再拿采集当天兜底**。`decide()` 对 `extraction_ok=false` 只要求类别和适用对象，不再要日期。
 
-两个运维脚本（都走正规路径、默认只打印计划）：
+三个运维脚本（都走正规路径、默认只打印计划，2026-12-15 起随镜像打包）：
+- `scripts/auto_approve_reviews.py`：采集网页的自动处理、按分类规则重新归类、改为全校可检索、知识库回滚点，见 5b。
 - `scripts/decide_pending_reviews.py`：批量决定待审工单，`--reopen` 把此前批量拒绝的恢复为待审再按新口径决定。
 - `scripts/recategorize_materials.py`：把已入库版本在类别间迁移。**只改 `category`**，其余交给索引循环：`campus_indexing.synchronize` 发现某行所在库 ≠ 版本类别对应的库，就按撤回处理（删远端文档+行），`next_job` 下一轮登记进新库。**不要用 `cancel_publication` 做迁移**——它按 document 清空所有版本的索引请求，同一份资料若有待生效版本会连坐。
 
 改了 `INFO_FIELDS`、prompt 或 `manifest.yml` 的 datasets **必须 `./start.sh`**（会建新库、重发 Agent 和检索工具）。启动检查的学生问答接受 `answered` / `no_evidence` / `partial`——检查目的是确认 Agent 调了检索工具，学工数据库还在填充时 `partial` 是正确回答。
+
+## 5b. 采集网页的自动处理、可见范围与知识库回滚点（2026-12-15/16 实测）
+
+采集网页的工单在提单末尾由平台处理（`campus_intake.submit` → `campus_material_review.settle_automatically`），走审核页 `decide` 的同一条流程，提交人记为审核人，通过的工单标 `auto_approved`。
+
+**标签和自动处理同出一个判定**（`campus_material_review.suggestion`，队列列表每行返回 `suggestion`）。第一版队列显示的是 Agent 的 `relevance`、拦下工单的却是平台自己的条件（已过期、疑似重复），于是出现「建议通过却没有通过」的工单，被用户指出。现在标签写什么，平台就做什么：
+
+| 判定 | 依据 | 处理 |
+|---|---|---|
+| approve | Agent 判定 `core`；首次收录；运行完整结束；有摘要；未过期；库里没有重复 | 自动通过 |
+| reject | Agent 判定 `off_topic`；失效日期早于今天（平台本来就不允许通过）；正文与已入库资料几乎相同，或已有标题相同的一份（同一篇文章挂在多个栏目） | 自动拒绝，意见以「自动拒绝：」开头 |
+| review | 修订（会替换已审核的现行版本）；`related` 或没有判定；运行未完整结束；测试资料；**教师手动提交的资料** | 留给人，flag 前缀「待人工审核：」 |
+
+- **只对采集网页**（`collected=True`，或工单挂在 `web_pages` / `web_revisions` 上）。教师手动上传、粘贴、按网址提交的资料一律「请核对 · 教师提交的资料，确认后入库」，平台不替提交人决定——上传的可能是内部文件。要放开是一行的事。
+- `SSAP_REVIEW_AUTO_APPROVE=off` 关闭自动处理。自动处理在保存点里执行，出错只记日志、工单保留待审，不会中断采集。
+- **整理中断的页面自动重读一次**：提单时运行超时或中断，先 `review.discard` 移除没有判定的工单（否则工作流会把自己的版本判成重复，走退回分支），再读一遍。此前留下的用 `scripts/auto_approve_reviews.py refile --apply`（`campus_tasks.refile`）。
+- **自动拒绝可以恢复**：`reopen <工单号> --apply --operator …`（`reopen_rejected`），审核页没有撤销拒绝的入口。
+
+**可见范围：只有学生信息分学院，其余资料全校可检索**（用户 2026-12-16 明确）。第一版里校官网主站的 219 张页面挂在 `web-ie-cufe-edu-cn`（信息学院）来源下，只有信息学院能检索，被指出不符合预期。
+
+- 读者可见的学院**只看资料自己的 `campus_versions.department`**。来源的学院（`campus_sources.department`）只决定谁能在该来源下登记、采集、审核，不再限制读者（已从 `VISIBLE_VERSION_SQL`、`replacement_history`、`/api/staff/material-catalog` 去掉；核对过库里没有任何版本只靠来源的学院来限制）。学生端在 Dify 检索时本来就不按学院过滤，学院过滤只在平台授权这一步。
+- 入库时（`decide` → `reader_college`）：`学生信息` 取登记来源的学院，来源不分学院时取审核人的学院；其余类别一律空（全校）。**工单的 `material.department` 保留登记时的学院**，那是审核范围，回滚后工单还能被原审核人看到。
+- 管理端「可见学院」可以把学院来源下的资料改成留空（全校），但不能改成另一个学院。
+- 此前入库的 370 份用 `school-wide --apply` 改为全校（`review.school_wide`），同时把索引行标回未就绪，索引循环重新打 `department=public` 并逐个核对可检索，370 份用了约 16 分钟（01:12–01:28），0 错误。
+
+**实测**：任务 4 的 219 张 → 207 张自动通过、0 失败；第一轮留下的 12 张里 9 张自动拒绝（4 张已过期、5 张与库里页面正文相似度 0.96–0.996 或标题相同）、3 张整理中断的重读后通过（工单 421–423）。**待审核队列清空。** 207 份首次入库用了约 17 分钟，索引循环 0 错误。
+
+**真实问答核对**：信息学院的学生问四六级考试封楼通告 → 从新入库的页面答出（引用 `/api/citations/1040`）；**经济学院的学生**问同一问题 → 同样答出、同一条引用；学生问采购中标公示 → `no_evidence`、无引用，工作资料的引用链接对学生是 404；信息学院的教师问采购公示 → 引用工作资料（见下面的检索路由）。**经济学院的教师**（临时账号）问采购公示 → 同样答出、6 条工作资料；问四六级封楼通告 → 答出；问那份只归信息学院的学生名册 → `no_evidence`。按平台规则逐条核对也是这样：经济学院的学生能读 265 份、教师能读 370 份，与信息学院相同，唯一差别是那份学生信息只归信息学院的教师。Dify 里的范围标记核对过 374 份：266 份 `public`/student、107 份 `public`/teacher、1 份 `信息学院`/teacher。
+
+**检索路由要跟着分类口径走**：教师资料检索工具一次调用只查一个库，库由教师问答 Agent 给的 `category` 决定（`staff` = 教师工作库）。分类口径改了之后，教师问答的提示词还写着「教师工作用 staff」，Agent 把它理解成教师自己的工作——教师问「最近有哪些采购项目中标公示」时三次检索都落在别的库，答「没有收录」。提示词改为「教师工作资料用 staff（…以及采购招标、基建后勤、人事管理等学校行政运转信息）」后才答出来（1 次检索、8 条、全是工作资料）。**以后调整类别含义，要同时核对使用该类别的检索路由提示词。**
+
+**回滚点**（`knowledge_checkpoints`）：记录当时知识库里的全部资料版本（已发布和已通过待发布）。登记采集任务时自动记一条（`campus_tasks.create`）；`apply` 在有工单要通过之前记一条。回滚只撤销**回滚点没有包含的自动通过**：`campus_checkpoints.restore` 在索引锁内移除 Dify 文档、删除资料版本、工单回到待审核；人工的通过、修改、撤回不受影响。版本是删除而不是撤回，这样工单可以重新审核。回滚点 #1 = 2026-12-15 20:39，272 个版本，即未接入校官网主站数据的状态；#1 之后的自动通过（含重读的 3 张）都在它的撤销范围内。
+
+```bash
+docker exec -it ssap_info-app-1 python scripts/auto_approve_reviews.py plan                       # 只打印：每张会被怎样处理
+docker exec -it ssap_info-app-1 python scripts/auto_approve_reviews.py checkpoints                # 回滚点及其后的自动通过、各库篇数
+docker exec -it ssap_info-app-1 python scripts/auto_approve_reviews.py restore 1                  # 回滚计划
+docker exec -it ssap_info-app-1 python scripts/auto_approve_reviews.py restore 1 --apply --operator 实际操作人
+```
+
+`restore --apply` 只在一次性库上用模拟的知识库验证过，没有在正式环境执行。
+
+**试跑信息 Agent 而不落工单**：工作流不能对已有的资料版本重跑（`compare` 节点把自己的版本判成重复，直接走退回分支）。把请求里的 `document` 换成属于另一来源的资料编号，Agent 照常运行，平台在写入前以 409「资料编号已归属另一来源」拒绝；从流式事件的 `node_finished`（`ssap_material_information`）读 Agent 的原始输出。改 prompt 后用这个办法核对，12 个页面约 1 分钟。
+
+**用另一个学院的身份核对可见范围**：正式库只有信息学院的账号。建一个临时账号（`accounts` + `campus_access`），走 `/api/login` → `/api/questions` 问一次，再删掉它在该问里写下的行（`dify_tool_invocations`、`request_contexts`、`conversations`、`dify_end_users`、`sessions`、`campus_access`，以及 `campus_audit` 里 operator 等于该账号的行），否则管理端首页的活跃统计会多出一个不存在的学生。
+
+**测试夹具里的网址不要带数字**：`uuid4().hex` 做的随机网址约每几百个页面出现一次连续 11 位数字，命中「个人手机号码」规则而 422（同一库上连跑 6 次失败 2 次）。`tests/python/test_review_relevance.py` 等既有用例仍是这种写法，偶发失败时先看是不是它。
+
+`campus_tasks.create` 在未选来源时调用 `site_source`，而它在账户已有可用来源时直接沿用那个来源，不会按站点另建——所以校官网主站（`https://www.cufe.edu.cn/`，任务 4）的页面登记在信息学院站的来源 `web-ie-cufe-edu-cn` 下。这只影响谁能在该来源下登记和审核，不再影响读者；采集别的站点时仍应在表单里选对来源。
 
 ## 6. 验证链路（真实 Dify）
 
