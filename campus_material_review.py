@@ -451,7 +451,7 @@ def reader_college(db, account_id, values):
     return row[0] if row else ""
 
 
-def decide(db, account_id, ticket_id, item, knowledge, *, automatic=False):
+def decide(db, account_id, ticket_id, item, knowledge, *, automatic=False, reviewer=None):
     """Record a decision. ``automatic`` marks an approval the platform gave without a reviewer."""
     grants(db, account_id)
     selected = db.execute("SELECT t.document FROM material_review_tickets t WHERE t.id=%(id)s AND " + VISIBLE,
@@ -464,6 +464,15 @@ def decide(db, account_id, ticket_id, item, knowledge, *, automatic=False):
     row = detail(db, account_id, ticket_id, knowledge, lock=True)
     if row["status"] != "pending" or row["revision"] != item.expected_revision:
         raise HTTPException(409, "工单已更新")
+    workbook = row["version_evidence"].get("workbook")
+    if workbook:
+        import campus_workbook_intake as workbooks
+        if automatic or not reviewer or reviewer["account_id"] != account_id:
+            raise HTTPException(403, "请在表格工单中人工确认")
+        if item.model_fields_set - {"expected_revision", "decision", "reviewer_note", "publication_mode",
+                                    "expected_current_version"} or item.publication_mode != "immediate":
+            raise HTTPException(422, "表格工单仅支持确认、退回或拒绝")
+        row["workbook"] = workbooks.inspect(db, reviewer, ticket_id)
     note = item.reviewer_note.strip()
     if (item.decision != "approved" or item.relation or item.corrected_document) and not note:
         raise HTTPException(422, "请填写审核意见或关系修正依据")
@@ -560,6 +569,8 @@ def decide(db, account_id, ticket_id, item, knowledge, *, automatic=False):
         # The ticket keeps the college the material was filed under: that is who reviews it.
         row["material"] = dict(material.model_dump(mode="json"), department=values["department"])
         row["document"] = document
+    if workbook and version_id:
+        workbooks.approve(db, dict(reviewer, department=row["material"]["department"]), ticket_id)
     if version_id:
         # Keep the uploaded original with the version, so a citation serves the platform's own copy
         # instead of the address the Dify containers reach it on.
@@ -580,7 +591,10 @@ def decide(db, account_id, ticket_id, item, knowledge, *, automatic=False):
           Jsonb(correction) if correction else None, Jsonb(row["material"]), row["document"],
           automatic and item.decision == "approved", ticket_id))
     operations.audit(db, "material-review-" + item.decision, str(ticket_id), str(account_id))
-    return detail(db, account_id, ticket_id, knowledge)
+    result = detail(db, account_id, ticket_id, knowledge)
+    if workbook:
+        result["workbook"] = row["workbook"]
+    return result
 
 
 # ---------------------------------------------------------------------------------------------
@@ -676,6 +690,8 @@ def suggestion(db, row, *, collected=True):
     judgement is said plainly: a revision replaces a version people approved, the Agent could not
     tell, its run was interrupted, or the material is a teacher's own submission.
     """
+    if row["version_evidence"].get("workbook"):
+        return REVIEW, "请确认工作表用途、字段和记录数"
     relevance = row["relevance"]
     unrelated = "信息整理判定与学生和教师的工作都无关"
     if relevance == "off_topic":

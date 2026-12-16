@@ -50,6 +50,13 @@ export interface ReviewUpdate {
 }
 
 export interface ReviewTicket extends ReviewRow {
+  workbook?: {
+    filename: string
+    skipped: string[]
+    sheets: Array<{name:string; header:number; headers:string[]; count:number; purpose:string;
+      month:string; statistics:boolean; warning:string; note:string; mapping:Record<string,string>;
+      links:Array<{field:string; target:string}>}>
+  }
   revision: number
   document: string
   version: string

@@ -1,8 +1,7 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import FilePicker from './FilePicker.vue'
 import UploadConfirm from './UploadConfirm.vue'
-import AnalysisOptions from './AnalysisOptions.vue'
 import { api, ApiError } from './api'
 
 const props = withDefaults(defineProps<{canImportTables?:boolean}>(), {canImportTables:true})
@@ -30,16 +29,14 @@ const mixed = computed(() => !directory.value)
 const files = ref<File[]>([])
 const links = computed(() => [...new Set(url.value.split(/\r?\n/).map(line => line.trim()).filter(Boolean))])
 const table = (file: File) => /\.(csv|xlsx)$/i.test(file.name)
-type Entry = {label:string; file?:File; text?:string; url?:string; status:string; collection?:number; ticket?:string; proposal?:string; failed?:boolean}
+type Entry = {label:string; file?:File; text?:string; url?:string; status:string; collection?:number; ticket?:string; failed?:boolean}
 const results = ref<Entry[]>([])
-const tables = ref<File[]>([])
-const panels = new Map<number, InstanceType<typeof AnalysisOptions>>()
 const batch = ref<{summary:string; review:string}>()
 const batchError = ref('')
 const summarizing = ref(false)
 async function summarize() {
-  const entries = results.value.flatMap((item,i) => item.ticket || item.proposal ?
-    [{number:i+1, ticket:item.ticket, table:item.proposal}] : [])
+  const entries = results.value.flatMap((item,i) => item.ticket && results.value.findIndex(entry => entry.ticket === item.ticket) === i ?
+    [{number:i+1, ticket:item.ticket}] : [])
   if (entries.length < 2 || summarizing.value) return
   summarizing.value = true
   batchError.value = ''
@@ -61,7 +58,7 @@ const entries = computed<Entry[]>(() => [
   ...(pasted.value.trim() ? [{label:'粘贴正文', text:pasted.value.trim(), status:'等待处理'}] : []),
   ...links.value.map(url => ({label:url, url, status:'等待处理'})),
 ])
-const materialCount = computed(() => entries.value.filter(item => !item.file || !table(item.file)).length)
+const materialCount = computed(() => entries.value.length)
 const daily = ref(false)
 const depth = ref(10)
 const limit = ref(5000)
@@ -179,7 +176,7 @@ function prepareSubmit() {
 }
 
 async function submitEntry(item: Entry) {
-  item.status = '正在整理…'
+  item.status = item.file && table(item.file) ? '正在识别工作表和字段…' : '正在整理…'
   item.failed = false
   const body = new FormData()
   body.set('source_id', sourceId.value)
@@ -207,15 +204,7 @@ async function submitMixed() {
   batch.value = undefined
   batchError.value = ''
   results.value = entries.value.map(item => ({...item}))
-  for (const item of results.value) {
-    if (item.file && table(item.file)) {
-      const index = tables.value.push(item.file) - 1
-      item.status = '正在识别表头…'
-      await nextTick()
-      item.proposal = await panels.get(index)!.recognize()
-      item.status = item.proposal ? '表头已识别，请在下方核对月份和字段' : '请在下方检查表格识别结果'
-    } else await submitEntry(item)
-  }
+  for (const item of results.value) await submitEntry(item)
   await summarize()
   files.value = results.value.flatMap(item => item.failed && item.file ? [item.file] : [])
   url.value = results.value.filter(item => item.failed && item.url).map(item => item.url).join('\n')
@@ -265,7 +254,7 @@ onBeforeUnmount(() => controller.abort())
           <button type="button" :disabled="busy" :aria-pressed="directory" @click="directory=true">目录采集</button>
         </div>
         <template v-if="mixed">
-          <p class="submit-hint">可同时添加多份附件、正文和多个网址。每份资料单独查重并核对版本。网页中的同站文档附件将单独采集。<span v-if="canImportTables">Excel 和 CSV 自动识别表头，核对后导入。</span></p>
+          <p class="submit-hint">可同时添加多份附件、正文和多个网址。每份资料单独查重并核对版本。网页中的同站文档附件将单独采集。<span v-if="canImportTables">提交后自动整理 Excel 和 CSV 的全部可见工作表，在审核工单中确认入库。</span></p>
           <label>文档附件与表格
             <FilePicker multiple label="选择资料文件" :name="files.length ? '已选 ' + files.length + ' 个文件' : ''"
               :accept="canImportTables ? accept + ',.xlsx,.csv' : accept" :disabled="busy" @change="addFiles" />
@@ -348,7 +337,7 @@ onBeforeUnmount(() => controller.abort())
         <a v-if="item.collection" :href="tasksUrl + item.collection">查看附件进度</a>
         <a v-if="item.ticket" :href="reviewUrl + encodeURIComponent(item.ticket)">审核工单 {{ item.ticket }}</a>
       </div>
-      <p v-if="summarizing">正在归纳已取得工单和表头识别结果的资料…</p>
+      <p v-if="summarizing">正在归纳已生成工单的资料…</p>
       <div v-if="batch" class="batch-summary">
         <h3>本批归纳</h3>
         <p>{{ batch.summary }}</p>
@@ -357,10 +346,6 @@ onBeforeUnmount(() => controller.abort())
       </div>
       <p v-if="batchError" class="review-message">{{ batchError }} <button type="button" class="link-button" @click="summarize">重新归纳</button></p>
       <p v-if="!busy && results.some(item => item.failed)" class="submit-hint">未成功的资料已保留在表单中，可修改后重新提交。</p>
-    </section>
-    <section v-for="(entry,i) in tables" :key="i" class="sheet upload-table">
-      <AnalysisOptions upload-only :batch-file="entry"
-        :ref="panel => { if (panel) panels.set(i, panel as InstanceType<typeof AnalysisOptions>); else panels.delete(i) }" />
     </section>
     <p v-if="error" class="review-message" role="alert">{{ error }}
       <a v-if="interruptedTicket" :href="reviewUrl + encodeURIComponent(interruptedTicket)">打开审核工单</a>

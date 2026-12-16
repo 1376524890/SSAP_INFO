@@ -300,12 +300,27 @@ onBeforeUnmount(() => { queueRequest?.abort(); detailRequest?.abort(); writeRequ
             </li></ul>
           </details>
         </section>
-        <details class="review-source"><summary>展开资料正文</summary><p class="preserve">{{ ticket.document_text || '暂无提取正文，请核对原文。' }}</p></details>
+        <section v-if="ticket.workbook" class="review-evidence">
+          <h3>{{ ticket.workbook.filename }}</h3>
+          <a :href="'/api/staff/material-reviews/' + ticket.id + '/workbook'" download>下载原表核对</a>
+          <p v-if="currentVersion && ticket.can_decide">审核通过后，新目录完成索引时将替换版本 {{ currentVersion.version }}。</p>
+          <p>确认后按学院保存明细，检索目录仅包含表格用途和记录数。</p>
+          <article v-for="sheet in ticket.workbook.sheets" :key="sheet.name">
+            <h4>{{ sheet.name }} · {{ sheet.purpose }} · {{ sheet.count }} 条记录</h4>
+            <p>第 {{ sheet.header }} 行表头 · {{ sheet.headers.map((h,i) => h || '第'+(i+1)+'列').join('、') }}</p>
+            <p v-for="link in sheet.links" :key="link.field">通过「{{ link.field }}」匹配《{{ link.target }}》，每条记录均有唯一对应项。</p>
+            <p v-if="sheet.statistics">同步更新{{ sheet.month || '期间未标注的' }}统计 · {{ Object.values(sheet.mapping).join('、') }}</p>
+            <p v-if="sheet.note">{{ sheet.note }}</p>
+            <p v-if="sheet.warning" class="review-message">{{ sheet.warning }}</p>
+          </article>
+          <p v-if="ticket.workbook.skipped.length">空白工作表已跳过 · {{ ticket.workbook.skipped.join('、') }}</p>
+        </section>
+        <details v-else class="review-source"><summary>展开资料正文</summary><p class="preserve">{{ ticket.document_text || '暂无提取正文，请核对原文。' }}</p></details>
         <form v-if="ticket.can_decide && ticket.status === 'pending'" class="review-form" @submit.prevent="submit">
           <fieldset :disabled="busy || refreshRequired">
             <legend>审核决定</legend>
             <div class="review-decisions"><label v-for="choice in actions" :key="choice.id"><input v-model="action" type="radio" name="decision" :value="choice.id"> {{ choice.title }}</label></div>
-            <template v-if="action === 'approved'">
+            <template v-if="action === 'approved' && !ticket.workbook">
               <div class="review-fields">
                 <label>修正资料关系
                   <select v-model="relation"><option value="">沿用整理结果</option>

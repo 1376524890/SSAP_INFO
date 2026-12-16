@@ -622,3 +622,32 @@ BEGIN
         WHERE daily AND state IN ('done','partial','failed') AND next_run>now();
     END IF;
 END $$;
+
+-- One review per file. Raw cells never enter material, batch prompts or the search index.
+CREATE TABLE IF NOT EXISTS campus_workbooks (
+    ticket_id bigint PRIMARY KEY REFERENCES material_review_tickets(id) ON DELETE CASCADE,
+    department text NOT NULL CHECK (department <> ''),
+    uploaded_by bigint NOT NULL REFERENCES accounts(id),
+    filename text NOT NULL,
+    fingerprint text NOT NULL,
+    original bytea NOT NULL,
+    skipped text[] NOT NULL,
+    run_refs text[] NOT NULL
+);
+CREATE INDEX IF NOT EXISTS workbook_digest ON campus_workbooks(department,fingerprint);
+CREATE TABLE IF NOT EXISTS campus_workbook_sheets (
+    ticket_id bigint NOT NULL REFERENCES campus_workbooks(ticket_id) ON DELETE CASCADE,
+    ordinal integer NOT NULL,
+    descriptor jsonb NOT NULL,
+    contents jsonb NOT NULL,
+    data_version_id bigint REFERENCES campus_data_versions(id),
+    PRIMARY KEY(ticket_id,ordinal)
+);
+CREATE OR REPLACE VIEW campus_current_sheets AS
+SELECT w.department,t.document,t.version,s.* FROM campus_workbooks w
+JOIN material_review_tickets t ON t.id=w.ticket_id
+JOIN campus_workbook_sheets s ON s.ticket_id=t.id
+JOIN campus_versions v ON v.id=t.version_id
+JOIN campus_sources src ON src.key=t.source_id
+WHERE t.status='approved' AND v.state='published' AND src.active
+AND v.effective_on<=CURRENT_DATE AND (v.expires_on IS NULL OR v.expires_on>=CURRENT_DATE);

@@ -12,6 +12,8 @@ from urllib.parse import quote, unquote
 import campus_dify
 import campus_audit
 import campus_analysis
+import campus_workbook
+import campus_workbook_intake as workbooks
 import campus_attachments
 import campus_chat_files
 import campus_context
@@ -563,6 +565,14 @@ def table_input(db, user, scope, file, attachment_id):
     return read_table_upload(file)
 
 
+def table_types():
+    return {
+        kind: {"name": campus_analysis.KIND_LABELS[kind],
+               "required": {field: campus_analysis.FIELD_LABELS[field] for field in required},
+               "optional": {field: campus_analysis.FIELD_LABELS[field] for field in campus_analysis.OPTIONAL_FIELDS.get(kind, ())}}
+        for kind, required in campus_analysis.FIELDS.items()}
+
+
 @app.post("/api/staff/data/recognize")
 def recognize_data_version(request: Request, sheet: str = Form(default="", max_length=100),
                            file: UploadFile | None = File(None), attachment_id: UUID | None = Form(None),
@@ -581,11 +591,7 @@ def recognize_data_version(request: Request, sheet: str = Form(default="", max_l
     key = os.getenv("DIFY_TABLE_SCHEMA_KEY")
     if not key or not os.getenv("DIFY_CHAT_BASE_URL"):
         raise HTTPException(503, "信息 Agent 的表格识别工作流尚未部署")
-    schema = {"headers": headers, "types": {
-        kind: {"name": campus_analysis.KIND_LABELS[kind],
-               "required": {field: campus_analysis.FIELD_LABELS[field] for field in required},
-               "optional": {field: campus_analysis.FIELD_LABELS[field] for field in campus_analysis.OPTIONAL_FIELDS.get(kind, ())}}
-        for kind, required in campus_analysis.FIELDS.items()}}
+    schema = {"headers": headers, "types": table_types()}
     try:
         proposal, run_ref = campus_intake.run_workflow(schema, api_key=key, schema_only=True)
     except campus_intake.IntakeTimedOut:
@@ -1214,7 +1220,29 @@ def staff_material_review_detail(request: Request, ticket_id: int = Path(ge=1, l
                                  user=Depends(staff_member)):
     with connect() as db:
         locked_session(db, request, user)
-        return material_review.detail(db, user["account_id"], ticket_id, request.app.state.knowledge)
+        detail = material_review.detail(db, user["account_id"], ticket_id, request.app.state.knowledge)
+        if detail["version_evidence"].get("workbook"):
+            detail["workbook"] = workbooks.inspect(db, user, ticket_id)
+        return detail
+
+
+@app.get("/api/staff/material-reviews/{ticket_id}/workbook")
+def review_workbook(request: Request, ticket_id: int = Path(ge=1, le=material_review.MAX_ID),
+                    user=Depends(staff_member)):
+    with connect() as db:
+        locked_session(db, request, user)
+        scope = campus_store.profile(db, user, insights=True)
+        row = db.execute("""
+            SELECT w.filename,w.original FROM campus_workbooks w JOIN material_review_tickets t ON t.id=w.ticket_id
+            WHERE t.id=%(ticket)s AND w.department=%(department)s AND """ + material_review.VISIBLE,
+            dict(ticket=ticket_id, account=user["account_id"], department=scope["department"])).fetchone()
+        if not row:
+            raise HTTPException(404, "表格不存在或不在当前审核范围")
+        db.execute("INSERT INTO campus_audit(action,target,operator) VALUES ('workbook-download',%s,%s)",
+                   (str(ticket_id), str(user["account_id"])))
+        return Response(bytes(row[1]), media_type="application/octet-stream", headers={
+            "Content-Disposition": "attachment; filename*=UTF-8''" + quote(row[0], safe=""),
+            "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
 
 
 @app.post("/api/staff/material-reviews/{ticket_id}/decision")
@@ -1223,7 +1251,8 @@ def staff_material_review_decision(item: material_review.Decision, request: Requ
     material_review.check_origin(request)
     with connect() as db:
         locked_session(db, request, user)
-        return material_review.decide(db, user["account_id"], ticket_id, item, request.app.state.knowledge)
+        return material_review.decide(db, user["account_id"], ticket_id, item, request.app.state.knowledge,
+                                      reviewer=user)
 
 
 @app.get("/api/staff/material-sources")
@@ -1432,7 +1461,34 @@ def staff_material_submit(request: Request,
     """
     material_review.check_origin(request)
     if file and (file.filename or "").lower().endswith((".xlsx", ".csv")):
-        raise HTTPException(422, "请在资料上传页面导入业务表格")
+        if text.strip() or url.strip():
+            raise HTTPException(422, "每项资料只能包含一个来源")
+        filename, content = read_table_upload(file)
+        with connect() as db:
+            locked_session(db, request, user)
+            scope = campus_store.profile(db, user, insights=True)
+            college = scope["department"]
+            source_id, _ = workbooks.source_for(db, scope, source_id)
+            base_name = re.sub(r"\s*[（(]\d+[）)](?=\.(?:csv|xlsx)$)", "", filename, flags=re.I)
+            identity_key = "\n".join((college, source_id, base_name))
+            document = document or "workbook-" + sha256(identity_key.encode()).hexdigest()[:32]
+            repeat = workbooks.duplicate(db, college, source_id, sha256(content).hexdigest(), document)
+            if repeat:
+                return repeat
+        try:
+            sheets, skipped = campus_workbook.parse(filename, content)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+        proposals, runs = workbooks.classify(sheets, table_types())
+        descriptors = workbooks.describe(sheets, proposals, college)
+        with connect() as db:
+            locked_session(db, request, user)
+            scope = campus_store.profile(db, user, insights=True)
+            if scope["department"] != college:
+                raise HTTPException(409, "学院权限已变化，请重新提交")
+            return workbooks.file_ticket(db, scope, source_id, filename, content, document,
+                                         version if version_explicit == "true" else "",
+                                         sheets, skipped, descriptors, runs)
     with connect() as db:
         locked_session(db, request, user)
         material_review.grants(db, user["account_id"])
