@@ -523,8 +523,7 @@ CREATE TABLE IF NOT EXISTS web_collections (
     started timestamptz NOT NULL DEFAULT now(),
     next_run timestamptz NOT NULL DEFAULT now(),
     limited boolean NOT NULL DEFAULT false,
-    message text NOT NULL DEFAULT '',
-    UNIQUE(account_id,source_id,root)
+    message text NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS web_pages (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -546,6 +545,11 @@ ALTER TABLE web_collections
     ADD CONSTRAINT web_collections_page_limit_check CHECK(page_limit >= 0),
     ADD COLUMN IF NOT EXISTS single_page boolean NOT NULL DEFAULT false,
     ADD COLUMN IF NOT EXISTS manual_review boolean NOT NULL DEFAULT false;
+-- Each directory submission owns its traversal and schedule. Only the single-page
+-- attachment queue is shared across submissions of the same page.
+ALTER TABLE web_collections DROP CONSTRAINT IF EXISTS web_collections_account_id_source_id_root_key;
+CREATE UNIQUE INDEX IF NOT EXISTS web_single_page_owner
+    ON web_collections(account_id,source_id,root) WHERE single_page;
 ALTER TABLE web_pages ADD COLUMN IF NOT EXISTS attachment_name text NOT NULL DEFAULT '',
     ADD COLUMN IF NOT EXISTS parent_url text NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS web_pages_pending ON web_pages(job,depth,id) WHERE checked IS NULL;
@@ -556,6 +560,8 @@ CREATE TABLE IF NOT EXISTS web_revisions (
     ticket bigint NOT NULL REFERENCES material_review_tickets(id),
     checked timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE web_revisions ADD COLUMN IF NOT EXISTS content_hash text;
+CREATE INDEX IF NOT EXISTS web_revision_content ON web_revisions(content_hash);
 CREATE TABLE IF NOT EXISTS analysis_runs (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     account_id bigint NOT NULL REFERENCES accounts(id),

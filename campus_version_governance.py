@@ -170,6 +170,8 @@ def comparison(intake, lookup):
     similar_threshold = lookup.get("related_similarity", 0.7)
     scores, duplicate, suspected = [], None, False
     automatic = re.fullmatch(r"(?:text|web|file)-[a-f0-9]{24}", intake["document"])
+    # A one-digit change in a long collected notice can change a deadline or amount.
+    collected = re.fullmatch(r"web-[a-f0-9]{48}", intake["document"])
     for row in versions + lookup.get("candidates", []):
         prior = normalize(row["body"])
         old_title, previous_fields, _ = parse_document(row["body"])
@@ -191,7 +193,7 @@ def comparison(intake, lookup):
         if automatic and same_content and row["state"] in ("pending", "published"):
             duplicate = duplicate or row
         if same_document and not number_differs and row["state"] in ("published", "superseded", "pending", "scheduled") and (
-                same_content or score >= threshold and row["version"] != intake["version"] and not changes):
+                same_content or not collected and score >= threshold and row["version"] != intake["version"] and not changes):
             duplicate = duplicate or row
         if (not same_document and score >= threshold) or (number_differs and score >= similar_threshold):
             suspected = True

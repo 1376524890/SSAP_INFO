@@ -7,6 +7,7 @@ const endpoint = props.teacher ? '/api/staff/tasks' : '/api/admin/tasks'
 const reviewUrl = props.teacher ? '/staff/materials?view=review&ticket=' : '/admin/?view=review&ticket='
 interface Task {
   id:number; kind:string; title:string; state:string; started:string; phase?:string
+  depth?:number; page_limit?:number; single_page?:boolean; reused?:number; added?:number; revised?:number
   total?:number; completed?:number; daily?:boolean; daily_time?:string; next_run?:string; message?:string
   articles?:number; errors?:number; scope?:string; board?:string; run_id?:string
   result_id?:string; collection_status?:string
@@ -106,6 +107,11 @@ onBeforeUnmount(() => { clearInterval(timer); sequence++ })
         <div>
           <small>{{ row.kind }} · {{ stamp(row.started) }}</small>
           <h2>{{ row.title }}</h2>
+          <small v-if="row.kind==='信息采集'">任务 #{{ row.id }} ·
+            <template v-if="row.single_page">单页附件</template>
+            <template v-else>深度 {{ row.depth || '不限' }} · {{ row.page_limit ? '最多 ' + row.page_limit + ' 页' : '页数不限' }}</template>
+            {{ row.daily ? '' : ' · 仅本次' }}
+          </small>
           <small v-if="row.daily">每日 {{ row.daily_time }}（UTC+8）<span v-if="['done','partial','failed'].includes(row.state) && row.next_run"> · 下次 {{ stamp(row.next_run) }}</span></small>
         </div>
         <div>
@@ -116,6 +122,7 @@ onBeforeUnmount(() => { clearInterval(timer); sequence++ })
               <template v-if="row.articles !== undefined"> · 关联工单 {{ row.articles }} · 失败 {{ row.errors }}</template>
             </small>
           </template>
+          <small v-if="row.kind==='信息采集'">新增 {{ row.added }} · 修订 {{ row.revised }} · 复用 {{ row.reused }}</small>
           <p v-if="row.message">{{ row.message }}</p>
         </div>
         <div class="actions" v-if="row.kind==='信息采集'">

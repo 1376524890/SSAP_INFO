@@ -55,10 +55,8 @@ def create(db, account, item, origin, *, manual_review=False):
                       (source, account)).fetchone():
         raise HTTPException(403, '请登记或选择有权限的资料来源')
     row = db.execute("""INSERT INTO web_collections(account_id,source_id,root,origin,depth,page_limit,daily,manual_review)
-        VALUES (%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING id""",
+        VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
                      (account, source, root, origin, item.depth, item.page_limit, item.daily, manual_review)).fetchone()
-    if not row:
-        raise HTTPException(409, '此目录已登记，请在任务队列中查看或重新采集')
     db.execute('INSERT INTO web_pages(job,url,depth) VALUES (%s,%s,0)', (row[0], root))
     # Pages this collection files are approved without a reviewer when the Agent suggests it, so
     # record what the libraries held before it started (campus_checkpoints.restore).
@@ -82,14 +80,12 @@ def collect_files(db, account, source, origin, url, files):
         raise HTTPException(422, str(exc)) from exc
     row = db.execute("""INSERT INTO web_collections(account_id,source_id,root,origin,depth,page_limit,
                        daily,single_page,manual_review) VALUES (%s,%s,%s,%s,0,1,false,true,true)
-                       ON CONFLICT DO NOTHING RETURNING id""", (account, source, url, origin)).fetchone()
+                       ON CONFLICT(account_id,source_id,root) WHERE single_page DO NOTHING RETURNING id""", (account, source, url, origin)).fetchone()
     if row:
         job = row[0]
     else:
-        job, state, single = db.execute("""SELECT id,state,single_page FROM web_collections
-            WHERE account_id=%s AND source_id=%s AND root=%s FOR UPDATE""", (account, source, url)).fetchone()
-        if not single:
-            raise HTTPException(409, '此网址已有目录任务')
+        job, state = db.execute("""SELECT id,state FROM web_collections
+            WHERE account_id=%s AND source_id=%s AND root=%s AND single_page FOR UPDATE""", (account, source, url)).fetchone()
         if state in ('done', 'partial', 'failed'):
             restart(db, job)
             db.execute('DELETE FROM web_pages WHERE job=%s', (job,))
@@ -132,7 +128,7 @@ def control(db, account, job, action, *, administrator=False):
 
 
 def cancel(db, job):
-    """Remove a collection task with its pages and past runs, so the directory can be registered again.
+    """Remove only this collection task, its pages and its past runs.
     The review tickets it produced are the teacher's to approve or reject, and stay. A page the task is
     still reading is dropped: its access check no longer finds the task. One that is already being filed
     finishes and keeps its ticket."""
@@ -151,14 +147,32 @@ def submit_page(db, job, page, url, title, text, issued, *, content=None):
             raise ValueError('附件正文和来源信息超过 50000 字符')
         original = (title, content, body)
     digest = sha256(content if content is not None else body.encode()).hexdigest()
+    # Keep the existing URL-based document and raw digest for old deployments.
+    # This additional fingerprint excludes the traversal path and the URL added by SSAP.
+    fingerprint = digest if content is not None else sha256(
+        f'page\n{title}\n{issued or ""}\n{text}'.encode()).hexdigest()
     previous = db.execute('SELECT digest,ticket FROM web_revisions WHERE document=%s', (document,)).fetchone()
     if previous and previous[0] == digest:
-        db.execute('UPDATE web_revisions SET checked=now() WHERE document=%s', (document,))
+        db.execute('UPDATE web_revisions SET checked=now(),content_hash=%s WHERE document=%s',
+                   (fingerprint, document))
         return '未变化', previous[1]
-    # A page id survives a process restart. Recover a callback committed before interruption.
+    if not previous:
+        # A mirror may reuse a current ticket in the SAME registered source. Never
+        # redirect edits of an established URL into another document's history.
+        mirror = db.execute("""SELECT r.ticket FROM web_revisions r
+            JOIN material_review_tickets t ON t.id=r.ticket
+            WHERE r.content_hash=%s AND t.source_id=%s AND t.status IN ('pending','approved')
+            ORDER BY r.ticket DESC LIMIT 1""", (fingerprint, source)).fetchone()
+        if mirror:
+            return '内容重复', mirror[0]
+    # The callback may have committed before the worker persisted web_revisions.
+    # Another job may reach the same document first after a restart.
     version = f'web-{page}-{digest[:12]}'
-    receipt = db.execute("""SELECT id FROM material_review_tickets WHERE document=%s
-                         AND source_id=%s AND version=%s""", (document, source, version)).fetchone()
+    receipt = db.execute("""SELECT id FROM material_review_tickets WHERE document=%s AND source_id=%s
+        AND (version=%s OR (id>%s AND status IN ('pending','approved')
+             AND right(version,13)=%s AND material->>'body'=%s))
+        ORDER BY id DESC LIMIT 1""",
+        (document, source, version, previous[1] if previous else 0, '-' + digest[:12], body.strip())).fetchone()
     if receipt:
         ticket = receipt[0]
     else:
@@ -171,9 +185,9 @@ def submit_page(db, job, page, url, title, text, issued, *, content=None):
             if exc.status_code != 504 or not isinstance(exc.detail, dict) or not exc.detail.get('ticket_id'):
                 raise
             ticket = exc.detail['ticket_id']
-    db.execute("""INSERT INTO web_revisions(document,digest,ticket) VALUES (%s,%s,%s)
-        ON CONFLICT(document) DO UPDATE SET digest=excluded.digest,ticket=excluded.ticket,checked=now()""",
-               (document, digest, ticket))
+    db.execute("""INSERT INTO web_revisions(document,digest,ticket,content_hash) VALUES (%s,%s,%s,%s)
+        ON CONFLICT(document) DO UPDATE SET digest=excluded.digest,ticket=excluded.ticket,
+        content_hash=excluded.content_hash,checked=now()""", (document, digest, ticket, fingerprint))
     return '修订' if previous else '新增', ticket
 
 
@@ -347,9 +361,12 @@ def queue(db, profile, selected=None):
     admin = profile.get('role') == 'admin'
     account, department = profile['account_id'], profile['department']
     with db.cursor(row_factory=dict_row) as cur:
-        jobs = cur.execute(f"""SELECT j.id,j.root AS title,j.state,j.started,j.daily,to_char(j.daily_time,'HH24:MI') AS daily_time,j.next_run,j.message,
+        jobs = cur.execute(f"""SELECT j.id,j.root AS title,j.depth,j.page_limit,j.single_page,j.state,j.started,j.daily,to_char(j.daily_time,'HH24:MI') AS daily_time,j.next_run,j.message,
                 count(p.id) AS total,count(p.checked) AS completed,
-                count(p.ticket) AS articles,count(*) FILTER(WHERE p.stage LIKE '失败%%') AS errors,
+                count(DISTINCT p.ticket) AS articles,
+                count(*) FILTER(WHERE p.stage IN ('未变化','内容重复')) AS reused,
+                count(*) FILTER(WHERE p.stage='新增') AS added,
+                count(*) FILTER(WHERE p.stage='修订') AS revised,count(*) FILTER(WHERE p.stage LIKE '失败%%') AS errors,
                 max(p.stage) FILTER(WHERE p.checked IS NULL AND p.stage<>'queued') AS phase
             FROM web_collections j LEFT JOIN web_pages p ON p.job=j.id
             WHERE %s OR (j.account_id=%s AND {ACCESS}) GROUP BY j.id ORDER BY j.started DESC""", (admin,account)).fetchall()

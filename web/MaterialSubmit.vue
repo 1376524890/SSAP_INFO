@@ -253,7 +253,8 @@ onBeforeUnmount(() => controller.abort())
 <template>
   <section class="card submit-panel" aria-labelledby="submit-title">
     <div class="work-section-header"><h2 id="submit-title">提交资料</h2></div>
-    <p class="submit-lede">一次可录入最多 40 项。系统逐项整理，取得至少两份有效结果后归纳本批资料。请保持页面打开，待处理完成后再离开。</p>
+    <p v-if="mixed" class="submit-lede">一次可录入最多 40 项。系统逐项整理，取得至少两份有效结果后归纳本批资料。请保持页面打开，待处理完成后再离开。</p>
+    <p v-else class="submit-lede">同一目录可以创建多个独立任务。新任务使用本次参数，原任务和每日计划保持不变。相同资料复用已有工单，内容变化时提交新版本审核。</p>
     <p v-if="!intakeConfigured" class="submit-note" role="status">资料整理服务暂不可用，请联系管理员。</p>
 
     <form class="submit-form" @submit.prevent="prepareSubmit">
