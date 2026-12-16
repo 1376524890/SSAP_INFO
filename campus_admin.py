@@ -21,6 +21,7 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field
 
 import campus_ai_billing
+import campus_profiles
 from campus_ai_billing import BEIJING, PROVIDERS
 import campus_analysis
 import campus_material_review
@@ -155,7 +156,16 @@ def update_profile(item: Contact, request: Request, user=current_user):
     return {"saved": True}
 
 
+class ProfileGrant(BaseModel):
+    class_name: str = Field(min_length=1, max_length=80, pattern=r"\S")
+    fields: list[Literal["credits","grades","courses","awards","discipline"]] = Field(min_length=1, max_length=5)
+
+
 class Account(Contact):
+    profile_grants: list[ProfileGrant] | None = Field(default=None, max_length=100)
+    is_committee: str = Field(default="",max_length=10)
+    committee: str = Field(default="", max_length=80)
+    staff_title: str = Field(default="", max_length=80)
     login: str = Field(pattern=r"^[A-Za-z0-9_.-]{1,64}$")
     role: Literal["student", "teacher", "admin"]
     name: str = Field(min_length=1, max_length=64)
@@ -173,7 +183,7 @@ def save_account(ctx, item, uid=None):
     db = ctx[0]
     info = Jsonb(
         item.model_dump(
-            include={"phone", "email", "grade", "major", "class_name", "work"}
+            include={"is_committee", "committee", "staff_title", "phone", "email", "grade", "major", "class_name", "work"}
         )
     )
     if item.role == "student" and (item.insights or item.position or item.review):
@@ -211,6 +221,16 @@ def save_account(ctx, item, uid=None):
                 "INSERT INTO material_review_grants(account_id,department) VALUES(%s,%s)",
                 (uid, item.department),
             )
+    if item.role == "teacher":
+        db.execute("DELETE FROM campus_profile_grants WHERE teacher_id=%s AND department<>%s",
+                   (uid, item.department))
+        if item.profile_grants is not None:
+            db.execute("DELETE FROM campus_profile_grants WHERE teacher_id=%s", (uid,))
+            for grant in item.profile_grants:
+                for field in grant.fields:
+                    db.execute("""INSERT INTO campus_profile_grants VALUES(%s,%s,%s,%s)
+                                  ON CONFLICT DO NOTHING""", (uid, item.department, grant.class_name.strip(), field))
+            audit(ctx, "profile-grants", uid)
     audit(ctx, "save-account", uid)
     if item.role == "admin":
         db.execute(
@@ -253,6 +273,10 @@ def accounts(
     return ctx[0].cursor(row_factory=dict_row).execute(
         f"""SELECT a.id,a.login,a.role,a.name,a.active,a.created_at,
         a.must_change,a.info,c.department,c.position,c.insights,
+        COALESCE((SELECT jsonb_agg(g) FROM (
+            SELECT class_name,array_agg(field ORDER BY field) AS fields FROM campus_profile_grants
+            WHERE teacher_id=a.id AND department=c.department GROUP BY class_name
+        ) g),'[]') AS profile_grants,
         ARRAY(SELECT concat(g.department,' / ',g.position) FROM material_review_grants g
             WHERE g.account_id=a.id) AS grants FROM accounts a LEFT JOIN campus_access c ON c.account_id=a.id
         WHERE concat_ws(' ',a.login,a.name,c.department,c.position) ILIKE %s
@@ -306,14 +330,15 @@ HEADERS = {
     "学号": "login", "学生学号": "login", "工号": "login", "教工号": "login", "教职工号": "login",
     "姓名": "name", "学生姓名": "name", "教师姓名": "name",
     "学院": "department", "所属学院": "department", "院系": "department",
-    "岗位": "position", "年级": "grade", "专业": "major", "班级": "class_name", "学生工作": "work",
+    "部门": "department", "所属部门": "department", "班委职务": "committee", "是否班委": "is_committee", "是否是班委": "is_committee",
+    "岗位": "staff_title", "年级": "grade", "专业": "major", "班级": "class_name", "学生工作": "work",
     "电话": "phone", "手机号": "phone", "邮箱": "email",
 }
 STUDENT_HEADERS = {"学号", "学生学号"}
 STAFF_HEADERS = {"工号", "教工号", "教职工号"}
 
 
-def parse_account_workbook(raw: bytes, default_department: str):
+def parse_account_workbook(raw: bytes, default_department: str, columns=None):
     if len(raw) > 5_000_000:
         raise HTTPException(413, "文件超过 5 MB")
     book = None
@@ -335,6 +360,8 @@ def parse_account_workbook(raw: bytes, default_department: str):
         else:
             raise HTTPException(422, "未识别到姓名与学号或工号")
         mapped = [HEADERS.get(k) for k in keys]
+        if columns is not None:
+            columns.update({k: v for k, v in zip(keys, mapped) if k})
         relevant = [k for k in mapped if k]
         if len(relevant) != len(set(relevant)):
             raise HTTPException(422, "识别到重复字段，请保留一列姓名和一列学号或工号")
@@ -363,7 +390,9 @@ def parse_account_workbook(raw: bytes, default_department: str):
                 item = Account(role=role, **fields)
             except ValueError as exc:
                 raise HTTPException(422, f"第 {n} 行字段格式不符合账号要求") from exc
-            if role == "student" and item.position:
+            if item.is_committee in ("否","不是","0","无") and item.committee:
+                raise HTTPException(422, f"第 {n} 行班委身份与职务冲突")
+            if role == "student" and item.staff_title:
                 raise HTTPException(422, f"第 {n} 行学生账号不能配置教师岗位")
             if item.login in seen:
                 raise HTTPException(422, f"第 {n} 行账号与本文件前面的记录重复")
@@ -382,22 +411,19 @@ def parse_account_workbook(raw: bytes, default_department: str):
 @router.post("/admin/import")
 def import_accounts(
     file: UploadFile, preview: bool = False,
-    default_department: str = Query("", max_length=120), ctx=admin_context,
+    default_department: str = Query("", max_length=120), ctx=admin_context, confirmation: str = "",
 ):
-    db = ctx[0]
-    records = parse_account_workbook(file.file.read(5_000_001), default_department.strip())
-    login_list = [item.login for item in records]
-    existing = db.execute("SELECT login FROM accounts WHERE login=ANY(%s) ORDER BY login", (login_list,)).fetchall()
-    if existing:
-        raise HTTPException(409, f"已有 {len(existing)} 个同名账号，未导入："
-                            + "、".join(row[0] for row in existing[:10]))
-    if preview:
-        return {"count": len(records), "rows": [
-            item.model_dump(include={"login","name","role","department"}) for item in records
-        ]}
-    for item in records:
-        save_account(ctx, item)
-    return {"count": len(records)}
+    columns = {}
+    raw = file.file.read(5_000_001)
+    records = parse_account_workbook(raw, default_department.strip(), columns)
+    return campus_profiles.import_accounts(ctx, records, columns, raw, file.filename, preview,
+                                           confirmation, save_account)
+
+
+@router.post("/admin/records")
+def import_records(file: UploadFile, preview: bool = True, confirmation: str = "",
+                   mapping: str = "", recognize: bool = False, ctx=admin_context):
+    return campus_profiles.import_records(ctx, file, preview, confirmation, mapping, recognize)
 
 
 class Clock(BaseModel):

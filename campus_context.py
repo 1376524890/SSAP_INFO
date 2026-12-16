@@ -37,6 +37,8 @@ def initialize(db):
             uses int NOT NULL DEFAULT 0,
             created_at timestamptz NOT NULL DEFAULT now()
         );
+        ALTER TABLE request_contexts ADD COLUMN IF NOT EXISTS profile_query jsonb;
+        ALTER TABLE request_contexts ADD COLUMN IF NOT EXISTS profile_receipt text;
         CREATE INDEX IF NOT EXISTS request_contexts_expiry ON request_contexts(expires_at);
     """)
 

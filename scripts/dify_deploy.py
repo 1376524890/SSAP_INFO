@@ -794,6 +794,8 @@ class Deployment:
         ingest_app = self.application("ingest-review", binding=self.agents["info"],
                                       env=dict(env, SSAP_INGEST_TOKEN=ingest_token))
         self.api_key("ingest-workflow", f"/apps/{ingest_app}/api-keys", {}, revision=ingest_app)
+        profile_app = self.application("profile-query", env=env)
+        self.api_key("profile-query", f"/apps/{profile_app}/api-keys", {}, revision=profile_app)
         schema_app = self.application("table-schema", binding=self.agents["info"])
         self.api_key("table-schema", f"/apps/{schema_app}/api-keys", {}, revision=schema_app)
         for application, agent in (("batch-review", "info"), ("conversation-title", None), ("wall-information", None), ("wall-analysis", "insights")):
@@ -835,6 +837,7 @@ class Deployment:
             "DIFY_CONVERSATION_TITLE_KEY": self.keys["conversation-title"]["token"],
             "DIFY_WALL_INFO_KEY": self.keys["wall-information"]["token"],
             "DIFY_WALL_ANALYSIS_KEY": self.keys["wall-analysis"]["token"],
+            "DIFY_PROFILE_QUERY_KEY": self.keys["profile-query"]["token"],
             "DIFY_TABLE_SCHEMA_KEY": self.keys["table-schema"]["token"],
             # The address Dify containers reach the platform on; an uploaded original is served
             # there so the information Agent can read it back.

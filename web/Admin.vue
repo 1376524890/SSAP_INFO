@@ -108,6 +108,10 @@ const blank = () => ({
   major: '',
   class_name: '',
   work: '',
+  is_committee: '',
+  committee: '',
+  staff_title: '',
+  profile_grants: [] as { class_name: string; fields: string[] }[],
   phone: '',
   email: '',
   insights: false,
@@ -185,13 +189,17 @@ const importFile = ref<File>()
 const importDepartment = ref('')
 const importBusy = ref(false)
 const importError = ref('')
-type ImportPreview = { count: number; rows: Pick<Person, 'name' | 'login' | 'role' | 'department'>[] }
+const recordMode = ref(false)
+const profileFields = { credits: '学分', courses: '选课', grades: '成绩', awards: '获奖', discipline: '处分' }
+type ImportPreview = { count: number; columns: string[]; confirmation: string; mapping?: Record<string,string>
+  rows: (Pick<Person, 'name' | 'login' | 'role' | 'department'> & {action:string;changes:string[]})[] }
 const importPreview = ref<ImportPreview>()
 function addAccount() {
   if (addMenu.value) addMenu.value.open = false
   edit()
 }
-async function openImport(department: string) {
+async function openImport(department: string, records = false) {
+  recordMode.value = records
   if (addMenu.value) addMenu.value.open = false
   importDepartment.value = department
   importFile.value = undefined
@@ -203,7 +211,7 @@ async function openImport(department: string) {
   if (input) input.value = ''
   if (dialog && !dialog.open) dialog.showModal()
 }
-async function transferAccounts(preview: boolean) {
+async function transferAccounts(preview: boolean, recognize = false) {
   if (!importFile.value || importBusy.value) return
   if (!preview && !importPreview.value) return
   importBusy.value = true
@@ -213,7 +221,12 @@ async function transferAccounts(preview: boolean) {
   data.append('file', importFile.value)
   const filters = new URLSearchParams({ preview: String(preview), default_department: importDepartment.value })
   try {
-    const result = await api<ImportPreview>(base + 'import?' + filters, { method: 'POST', body: data })
+    if (recognize) filters.set('recognize', 'true')
+    if (!preview && importPreview.value) {
+      filters.set('confirmation', importPreview.value.confirmation)
+      if (importPreview.value.mapping) filters.set('mapping', JSON.stringify(importPreview.value.mapping))
+    }
+    const result = await api<ImportPreview>(base + (recordMode.value ? 'records?' : 'import?') + filters, { method: 'POST', body: data })
     if (preview) {
       importPreview.value = result
     } else {
@@ -221,7 +234,7 @@ async function transferAccounts(preview: boolean) {
       void run(async () => {
         offset.value = 0
         await load()
-        message.value = '已导入 ' + result.count + ' 个账号'
+        message.value = '已导入 ' + result.count + (recordMode.value ? ' 条成长记录' : ' 个账号')
       })
     }
   } catch (e) {
@@ -247,6 +260,8 @@ const fields: Record<string, string> = {
   major: '专业',
   class_name: '班级',
   work: '学生工作',
+  is_committee: '是否班委',
+  committee: '班委职务',
   phone: '电话',
   email: '邮箱',
 }
@@ -316,12 +331,14 @@ function edit(row?: Person) {
       department: row.department || '',
       position: row.position || '',
       insights: !!row.insights,
+      profile_grants: row.profile_grants.map(g => ({ class_name: g.class_name, fields: [...g.fields] })),
     })
   editing.value = row?.id
   editor.value = true
 }
 function resetPrivileges() {
   form.value.insights = false
+  form.value.profile_grants = []
   form.value.review = null
   form.value.position = ''
 }
@@ -550,6 +567,7 @@ onMounted(() => {
               <option value="pending">待修改密码</option><option value="disabled">已停用</option>
             </select>
             <button :disabled="busy">搜索</button>
+            <button type="button" @click="openImport(profile.department,true)">导入成长记录</button>
             <details class="account-add" ref="addMenu">
               <summary>添加账号 <span aria-hidden="true">▾</span></summary>
               <div class="account-add-options">
@@ -562,29 +580,32 @@ onMounted(() => {
             @cancel="importBusy && $event.preventDefault()">
             <div class="chart-heading">
               <div><h2 id="account-import-title">Excel 导入预览</h2>
-                <p>自动识别姓名和学号或工号。检查列表后再确认写入。</p>
+                <p v-if="recordMode">表头为学号、学期、类别、项目、结果。学号使用文本，学期如 2026-1。类别支持学分、选课、成绩、获奖、处分。学分按课程分别填写，禁止同时填写合计。</p>
+                <p v-else>自动识别姓名和学号或工号。空白字段保留原值，岗位仅作说明。重导保留密码及授权。</p>
               </div>
               <button type="button" aria-label="关闭导入预览" :disabled="importBusy" @click="importDialog?.close()">关闭</button>
             </div>
             <div class="fields import-fields">
               <label>Excel 文件<FilePicker label="选择 Excel 文件" accept=".xlsx"
                 :name="importFile?.name" :disabled="importBusy" @change="chooseImport" /></label>
-              <label>默认学院（表中未填写时使用）<input v-model.trim="importDepartment" maxlength="100"
+              <label v-if="!recordMode">默认学院（表中未填写时使用）<input v-model.trim="importDepartment" maxlength="100"
                 :disabled="importBusy" @input="importPreview = undefined" /></label>
             </div>
             <p v-if="importError" class="feedback failed" role="alert">{{ importError }}</p>
             <p v-if="importBusy" role="status">正在处理表格…</p>
             <template v-if="importPreview">
-              <p>识别到 {{ importPreview.count }} 个账号，尚未写入。</p>
+              <p>识别到 {{ importPreview.count }} 条记录，尚未写入。</p>
+              <p>{{ importPreview.columns.join(' · ') }}</p>
               <div class="scroll import-preview-scroll" tabindex="0" aria-label="滚动查看导入预览">
-                <table><thead><tr><th>姓名</th><th>学号 / 工号</th><th>身份</th><th>学院</th></tr></thead>
-                  <tbody><tr v-for="row in importPreview.rows" :key="row.login">
-                    <td>{{ row.name }}</td><td>{{ row.login }}</td><td>{{ roles[row.role] }}</td><td>{{ row.department }}</td>
+                <table><thead><tr><th>姓名</th><th>学号 / 工号</th><th>身份</th><th>学院</th><th>处理</th><th>变更内容</th></tr></thead>
+                  <tbody><tr v-for="(row,index) in importPreview.rows" :key="index">
+                    <td>{{ row.name }}</td><td>{{ row.login }}</td><td>{{ roles[row.role] }}</td><td>{{ row.department }}</td><td>{{ row.action }}</td><td>{{ row.changes.join("，") }}</td>
                   </tr></tbody>
                 </table>
               </div>
             </template>
             <div class="line import-actions">
+              <button v-if="recordMode" type="button" :disabled="!importFile || importBusy" @click="transferAccounts(true,true)">信息 Agent 识别表头</button>
               <button type="button" :disabled="!importFile || importBusy" @click="transferAccounts(true)">重新预览</button>
               <button type="button" class="primary" :disabled="!importPreview || importBusy" @click="transferAccounts(false)">确认导入</button>
             </div>
@@ -606,7 +627,7 @@ onMounted(() => {
                 }}<input v-model.trim="form.login" required :disabled="!!editing"
               /></label>
               <label>姓名<input v-model.trim="form.name" required /></label
-              ><label>学院<input v-model.trim="form.department" required /></label>
+              ><label>学院<input v-model.trim="form.department" @input="form.profile_grants = []" required /></label>
               <label v-if="form.role !== 'student'">岗位<input v-model.trim="form.position" /></label>
               <template v-for="(title, key) in fields" :key="key"
                 ><label v-if="form.role === 'student' || ['phone', 'email'].includes(key)"
@@ -623,7 +644,19 @@ onMounted(() => {
                 </select></label
               >
             </div>
-            <button class="primary" :disabled="busy">保存账号</button>
+            <fieldset v-if="form.role === 'teacher'">
+              <legend>个人查档授权 · 仅限所属学院</legend>
+              <label>岗位说明（不授予权限）<input v-model.trim="form.staff_title" maxlength="80" /></label>
+              <div v-for="(grant,index) in form.profile_grants" :key="index" class="line">
+                <input aria-label="负责班级" placeholder="完整班级名称" v-model.trim="grant.class_name" required />
+                <label v-for="(label, field) in profileFields" :key="field">
+                  <input type="checkbox" v-model="grant.fields" :value="field" />{{ label }}
+                </label>
+                <button type="button" @click="form.profile_grants.splice(index,1)">移除授权</button>
+              </div>
+              <button type="button" @click="form.profile_grants.push({class_name:'',fields:[]})">添加负责班级</button>
+            </fieldset>
+            <button class="primary" :disabled="busy || form.profile_grants.some(g => !g.fields.length)">保存账号</button>
             <button type="button" @click="editor = false">取消</button>
           </form>
           <div class="sheet scroll">

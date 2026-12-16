@@ -10,6 +10,8 @@ from uuid import UUID, uuid4
 from urllib.parse import quote, unquote
 
 import campus_dify
+import campus_profiles
+import httpx
 import campus_audit
 import campus_analysis
 import campus_attachments
@@ -983,6 +985,62 @@ def dify_authorized_data(request: Request,
             "data_versions": [source["version"] for source in result["sources"]]}
 
 
+@app.get("/api/dify/profile-query")
+def dify_profile_query(request: Request, request_context_id: str = Query(min_length=16, max_length=64)):
+    scopes = _dify_scopes(request)
+    with connect() as db:
+        scope = campus_context.resolve(db, context_id=request_context_id, app=None, token_scopes=scopes)
+        if not scope.get("valid") or scope["app"] != scope["role"] + "_chat":
+            raise HTTPException(403, "档案查询凭据无效")
+        fingerprint = campus_context.hash_of(request_context_id)
+        row = db.execute("""SELECT profile_query FROM request_contexts WHERE id=%s
+                          AND profile_receipt IS NULL FOR UPDATE""", (fingerprint,)).fetchone()
+        if not row or not row[0]:
+            raise HTTPException(403, "个人查询已使用或未授权")
+        campus_profiles.lookup(db, scope, row[0])
+        receipt = uuid4().hex
+        db.execute("UPDATE request_contexts SET profile_receipt=%s WHERE id=%s", (receipt, fingerprint))
+        return {"receipt": receipt}
+
+
+def ask_profile(request, user, plan):
+    key = os.getenv("DIFY_PROFILE_QUERY_KEY")
+    base = os.getenv("DIFY_CHAT_BASE_URL", "").rstrip("/")
+    if not key or not base:
+        raise HTTPException(503, "个人档案查询工作流尚未部署")
+    with connect() as db:
+        locked_session(db, request, user)
+        handle = campus_context.issue(db, user=user, app=user["role"] + "_chat")
+        fingerprint = campus_context.hash_of(handle)
+        db.execute("UPDATE request_contexts SET profile_query=%s WHERE id=%s", (Jsonb(plan), fingerprint))
+    try:
+        response = httpx.post(base + "/workflows/run", headers={"Authorization": "Bearer " + key},
+                              json={"inputs": {"request_context_id": handle}, "response_mode": "blocking",
+                                    "user": "ssap-profile"}, timeout=20, trust_env=False)
+        response.raise_for_status()
+        data = response.json()["data"]
+        output = data["outputs"]
+        if output["status"] == 403:
+            raise HTTPException(403, "无法核实查询对象或查档权限")
+        if data["status"] != "succeeded" or output["status"] != 200:
+            raise HTTPException(502, "个人档案工作流查询失败")
+        receipt = json.loads(output["result"])["receipt"]
+    except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
+        raise HTTPException(502, "个人档案工作流未返回有效凭据") from exc
+    with connect() as db:
+        locked_session(db, request, user)
+        row = db.execute("""DELETE FROM request_contexts WHERE id=%s AND account_id=%s
+                            AND profile_receipt=%s AND expires_at>now() RETURNING department""",
+                         (fingerprint,user["account_id"],receipt)).fetchone()
+        scope = campus_store.profile(db,user)
+        if not row or row[0] != scope["department"]:
+            raise HTTPException(403, "档案查询授权已失效")
+        answer = campus_profiles.lookup(db, scope, plan)
+        db.execute("INSERT INTO campus_audit(action,target,operator) VALUES('profile-read',%s,%s)",
+                   (json.dumps({"fields":plan["fields"],"term":plan["term"],"context":fingerprint}), user["login"]))
+        return answer
+
+
 @app.get("/api/dify/context")
 def dify_context(request: Request, request_context_id: str = "", app: str = ""):
     """Resolve an opaque request_context_id into the scope a Workflow Tool may use.
@@ -1580,6 +1638,9 @@ def ask(item: Question, request: Request, user=Depends(signed_in)):
         raise HTTPException(422, "问题使用了平台保留标记")
     if item.attachments and user["role"] != "student":
         raise HTTPException(403, "教师附件须使用对话上传接口")
+    plan = campus_profiles.query_plan(user, question, campus_store.today())
+    if plan and not (item.attachments or item.attachment_ids or item.analysis):
+        return ask_profile(request, user, plan)
     if item.analysis is not None:
         return ask_about_data(item, request, user, question)
     if item.attachment_ids:

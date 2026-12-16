@@ -605,3 +605,38 @@ BEGIN
         WHERE daily AND state IN ('done','partial','failed') AND next_run>now();
     END IF;
 END $$;
+
+-- Canonical profile projection, including accounts created before profile import.
+CREATE OR REPLACE VIEW campus_profiles AS
+SELECT a.id AS person_id,a.login,a.role,a.name,a.active,c.department,
+       a.info->>'grade' AS grade,a.info->>'major' AS major,
+       a.info->>'class_name' AS class_name,a.info->>'committee' AS committee,a.info->>'is_committee' AS is_committee
+FROM accounts a JOIN campus_access c ON c.account_id=a.id
+WHERE a.role IN ('teacher','student');
+CREATE INDEX IF NOT EXISTS campus_student_name ON accounts(name) WHERE role='student';
+CREATE INDEX IF NOT EXISTS campus_student_class ON accounts((info->>'class_name')) WHERE role='student';
+CREATE TABLE IF NOT EXISTS campus_profile_grants (
+    teacher_id bigint REFERENCES accounts ON DELETE CASCADE,
+    department text NOT NULL, class_name text NOT NULL, field text NOT NULL
+        CHECK(field IN ('credits','courses','grades','awards','discipline')),
+    PRIMARY KEY(teacher_id,department,class_name,field)
+);
+CREATE TABLE IF NOT EXISTS campus_profile_batches (
+    id uuid PRIMARY KEY, source text NOT NULL, operator_login text NOT NULL,
+    imported_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS campus_profile_changes (
+    batch uuid REFERENCES campus_profile_batches, person_id bigint REFERENCES accounts,
+    fields text[] NOT NULL, PRIMARY KEY(batch,person_id)
+);
+CREATE TABLE IF NOT EXISTS campus_student_records (
+    person_id bigint NOT NULL REFERENCES accounts, term text NOT NULL,
+    field text NOT NULL CHECK(field IN ('credits','courses','grades','awards','discipline')),
+    item text NOT NULL, value text NOT NULL, batch uuid NOT NULL REFERENCES campus_profile_batches,
+    PRIMARY KEY(person_id,field,term,item)
+) PARTITION BY LIST(field);
+CREATE TABLE IF NOT EXISTS campus_student_credits PARTITION OF campus_student_records FOR VALUES IN ('credits');
+CREATE TABLE IF NOT EXISTS campus_student_courses PARTITION OF campus_student_records FOR VALUES IN ('courses');
+CREATE TABLE IF NOT EXISTS campus_student_grades PARTITION OF campus_student_records FOR VALUES IN ('grades');
+CREATE TABLE IF NOT EXISTS campus_student_awards PARTITION OF campus_student_records FOR VALUES IN ('awards');
+CREATE TABLE IF NOT EXISTS campus_student_discipline PARTITION OF campus_student_records FOR VALUES IN ('discipline');
