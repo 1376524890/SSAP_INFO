@@ -305,9 +305,11 @@ onBeforeUnmount(() => controller.abort())
         <template v-else>
           <label>根目录网址<input v-model="rootUrl" type="url" required :disabled="busy" placeholder="https://…/"></label>
           <p class="submit-hint">目录地址以 / 结尾。单篇文章请使用混合录入。深度和网页数分别填 0 表示不限，全部填 0 将持续采集至目录内没有新网址。根目录计入页数，同站文档附件不占页数。</p>
-          <label>链接深度<input v-model.number="depth" type="number" min="0" max="2147483647" required></label>
-          <label>每次最多采集网页数<input v-model.number="limit" type="number" min="0" max="2147483647" required></label>
-          <label>执行频率<select v-model="daily"><option :value="false">仅本次</option><option :value="true">每日 08:00（北京时间）</option></select></label>
+          <div class="collection-fields">
+            <label>链接深度<input v-model.number="depth" type="number" min="0" max="2147483647" required></label>
+            <label>每次最多采集网页数<input v-model.number="limit" type="number" min="0" max="2147483647" required></label>
+            <label>执行频率<select v-model="daily"><option :value="false">仅本次</option><option :value="true">每日 08:00（北京时间）</option></select></label>
+          </div>
         </template>
       </fieldset>
 
@@ -414,6 +416,12 @@ onBeforeUnmount(() => controller.abort())
 .submit-form input[type="file"] { font: inherit; font-weight: 400; }
 .submit-form fieldset { display: grid; gap: 10px; margin: 0; padding: 0; border: 0; }
 .submit-form legend { margin-bottom: 2px; padding: 0; font-size: .85rem; color: var(--blue); font-weight: 600; }
+.collection-fields { display: grid; gap: 10px; }
+.collection-fields :is(label, input, select) { min-width: 0; }
+.collection-fields :is(input, select) { width: 100%; height: 42px; }
+@media (min-width: 940px) {
+  .collection-fields { grid-template-columns: 1fr 1fr 1.35fr; align-items: end; }
+}
 .submit-mode-tabs { display: flex; gap: 8px; flex-wrap: wrap; }
 .submit-mode-tabs button { min-height: 34px; padding: 5px 14px; border: 1px solid var(--border); border-radius: 7px;
   background: #fff; color: var(--blue); font: inherit; font-size: .85rem; cursor: pointer; }

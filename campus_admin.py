@@ -426,10 +426,38 @@ def schedule(job: int, item: Clock, ctx=admin_context):
 def dashboard(ctx=admin_context):
     db = ctx[0]
     with db.cursor(row_factory=dict_row) as cur:
-        counts = cur.execute("""SELECT (SELECT count(*) FROM accounts WHERE active) AS users,
-            (SELECT count(*) FROM campus_versions WHERE state='published') AS published,
-            (SELECT count(*) FROM material_review_tickets WHERE status='pending') AS pending,
-            (SELECT count(*) FROM web_collections WHERE daily) AS daily""").fetchone()
+        counts = cur.execute("""
+            WITH day AS (SELECT (now() AT TIME ZONE 'Asia/Shanghai')::date AS value),
+            bounds AS (
+                SELECT value, value::timestamp AT TIME ZONE 'Asia/Shanghai' AS starts,
+                       (value+1)::timestamp AT TIME ZONE 'Asia/Shanghai' AS ends
+                FROM day
+            )
+            SELECT (SELECT count(*) FROM accounts WHERE active) AS users,
+                   (SELECT count(*) FROM campus_versions WHERE state='published') AS published,
+                   (SELECT count(*) FROM material_review_tickets WHERE status='pending') AS pending,
+                   (SELECT count(*) FROM campus_versions v
+                    JOIN campus_documents d ON d.key=v.document
+                    JOIN campus_sources s ON s.key=d.source
+                    JOIN material_review_tickets t ON t.version_id=v.id
+                    WHERE v.state='published' AND s.active AND NOT t.is_synthetic
+                      AND v.effective_on<=bounds.value
+                      AND (v.expires_on IS NULL OR v.expires_on>=bounds.value)
+                      AND (EXISTS (SELECT 1 FROM web_pages p WHERE p.ticket=t.id)
+                           OR EXISTS (SELECT 1 FROM web_revisions r WHERE r.ticket=t.id)
+                           -- Keep provenance when collection history has been removed.
+                           OR (t.document ~ '^web-[0-9a-f]{48}$' AND t.version ~ '^web-[0-9]+-[0-9a-f]{12}$'))
+                      AND EXISTS (SELECT 1 FROM campus_dify_index i WHERE i.version_id=v.id AND i.ready)
+                      AND EXISTS (SELECT 1 FROM campus_audit a WHERE a.action='publish'
+                                  AND a.target=v.document||':'||v.version
+                                  AND a.recorded_at>=bounds.starts AND a.recorded_at<bounds.ends)
+                      AND NOT EXISTS (
+                          SELECT 1 FROM campus_versions old
+                          JOIN campus_audit a ON a.action='publish' AND a.target=old.document||':'||old.version
+                          WHERE old.document=v.document AND a.recorded_at<bounds.starts
+                      )) AS collected_today
+            FROM bounds
+        """).fetchone()
         counts["activity"] = cur.execute("""
             WITH bounds AS (SELECT (now() AT TIME ZONE 'Asia/Shanghai')::date AS day),
             daily AS (

@@ -276,17 +276,27 @@
 .management .chart-legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 13px; }
 .management .chart-legend span::before { content: ''; display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; background: #2f6db7; }
 .management .chart-legend span + span::before { background: #1c887a; }
-.management .changes-filter { display: grid; grid-template-columns: minmax(105px,.65fr) minmax(155px,1.25fr) repeat(2,minmax(120px,.8fr)) auto auto; align-items: end; gap: 10px; margin: 14px 0; }
+.management .changes-filter { display: grid; grid-template-columns: minmax(105px,.65fr) minmax(155px,1.25fr) repeat(2,minmax(120px,.8fr)) auto; align-items: end; gap: 10px; margin: 14px 0; }
 .management .changes-filter label { font-size: 13px; min-width: 0; }
-.management .changes-filter label :is(input,select) { margin: 3px 0 0; box-sizing: border-box; }
-.management .changes-filter :is(input,select,button) { height: 40px; }
-.management .changes-filter button { white-space: nowrap; }
+.management .sheet .changes-filter label :is(input,select) { margin: 3px 0 0; }
+.management .changes-filter :is(input,select,button) { box-sizing: border-box; height: 42px; min-height: 42px; }
+.management .changes-filter button { white-space: nowrap; margin: 0; }
+.management .changes-filter-actions { min-width: 0; display: flex; align-items: center; gap: 8px; }
 @media (max-width:1100px) {
   .management .changes-filter { grid-template-columns: repeat(auto-fit,minmax(130px,1fr)); }
 }
 .management .changes-viewport { min-width: 0; }
 .management .changes-card > .chart-heading { flex-wrap: wrap; }
-.management .changes-card > .chart-heading > div { flex: 1 1 230px; }
+.management .changes-card > .chart-heading > div:first-child { flex: 1 1 225px; }
+.management .changes-heading-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.management .changes-heading-actions :is(button,a) { display: inline-flex; align-items: center; justify-content: center;
+  box-sizing: border-box; min-height: 42px; margin: 0; white-space: nowrap; }
+.management .changes-heading-actions a { padding-inline: 6px; }
+.management .metrics small { display: block; margin-top: 2px; font-size: .73rem; color: #506680; }
+@media (max-width:650px) {
+  .management .changes-filter-actions { grid-column: 1 / -1; }
+  .management .changes-filter-actions > button { flex: 1; }
+}
 @media (min-width: 851px) {
   .management .metrics { gap: 12px; }
   .management .metrics .sheet { padding: 10px 16px; }

@@ -34,7 +34,7 @@ const state: Record<string, string> = {
 const counts: Record<string, string> = {
   published: '已发布资料',
   pending: '待审核资料',
-  daily: '每日采集',
+  collected_today: '今日采集',
   users: '启用账号',
 }
 interface Group {
@@ -474,14 +474,17 @@ onMounted(() => {
             <div class="sheet" v-for="(label, k) in counts" :key="k">
               <span>{{ label }}</span
               ><b>{{ stats[k] }}</b>
+              <small v-if="k === 'collected_today'">北京时间 · 首次入库并可检索</small>
             </div>
           </div>
           <AdminCharts class="charts" :activity="stats.activity" :recalls="stats.recalls" />
           <section class="sheet changes-card" aria-labelledby="changes-title">
             <div class="chart-heading"><div><h2 id="changes-title">最新资料变动</h2><p>{{ fullHistory ? '按时间显示全部操作' : '每个版本显示最近一次变动' }} · 北京时间</p></div>
-              <button type="button" :disabled="changeBusy" :aria-pressed="fullHistory"
-                @click="fullHistory = !fullHistory; loadChanges()">{{ fullHistory ? '按版本合并' : '显示全部操作' }}</button>
-              <a href="?view=materials">查看数据维护</a>
+              <div class="changes-heading-actions">
+                <button type="button" :disabled="changeBusy" :aria-pressed="fullHistory"
+                  @click="fullHistory = !fullHistory; loadChanges()">{{ fullHistory ? '按版本合并' : '显示全部操作' }}</button>
+                <a href="?view=materials">查看数据维护</a>
+              </div>
             </div>
             <form class="changes-filter" aria-label="筛选最新资料变动" @submit.prevent="applyChanges()">
               <label>分类标签<select v-model="changeFilter.category">
@@ -490,8 +493,10 @@ onMounted(() => {
               <label>内容搜索<input type="search" maxlength="120" placeholder="搜索标题、正文或关键词" v-model="changeFilter.q" /></label>
               <label>开始日期<input type="date" v-model="changeFilter.start" :max="changeFilter.end || undefined" /></label>
               <label>结束日期<input type="date" v-model="changeFilter.end" :min="changeFilter.start || undefined" /></label>
-              <button class="primary" :disabled="changeBusy">筛选</button>
-              <button type="button" :disabled="changeBusy" @click="applyChanges(true)">重置</button>
+              <div class="changes-filter-actions">
+                <button class="primary" :disabled="changeBusy">筛选</button>
+                <button type="button" :disabled="changeBusy" @click="applyChanges(true)">重置</button>
+              </div>
             </form>
             <p v-if="changeError" class="feedback failed" role="alert">{{ changeError }}</p>
             <div class="changes-viewport">

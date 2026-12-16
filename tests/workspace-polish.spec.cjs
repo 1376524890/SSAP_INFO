@@ -24,7 +24,7 @@ async function mock(page, role) {
         document:'material-'+t.id, version:'v1', effective_on:'2026-12-01', version_evidence:{}, index_status:'pending',
         publication_status:'not_published', summary:'资料摘要', quality_flags:[], document_text:'测试正文\n'.repeat(200), can_decide:false} :
       p === '/api/staff/material-sources' ? {items:[],departments:[],intake_configured:true,next_version:'v1'} :
-      p === '/api/admin/dashboard' ? {published:45,pending:20,daily:2,users:40,activity:[],recalls:[]} :
+      p === '/api/admin/dashboard' ? {published:45,pending:20,collected_today:2,users:40,activity:[],recalls:[]} :
       p === '/api/admin/material-changes' ? {items:changes,categories:[],has_more:false} : []
     await r.fulfill({json:payload})
   })
@@ -102,4 +102,32 @@ test('学生端在常用短屏和手机上保留输入区与历史入口',async 
     await expect(page.getByRole('button',{name:'发送',exact:true})).toBeInViewport()
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy()
   }
+})
+
+test('管理端今日采集显示实际数值，卡片操作和表单字段对齐', async ({page})=>{
+  await page.setViewportSize({width:1366,height:768})
+  await mock(page,'admin')
+  await page.goto(base + '/admin/')
+  await expect(page.locator('.metrics .sheet').filter({hasText:'今日采集'}).locator('b')).toHaveText('2')
+  const bounds = async (selector) => page.locator(selector).evaluateAll(els=>els.map(e=>{
+    const r=e.getBoundingClientRect()
+    return {top:r.top,bottom:r.bottom,left:r.left,height:r.height}
+  }))
+  const aligned = (rects,edge) => Math.max(...rects.map(r=>r[edge]))-Math.min(...rects.map(r=>r[edge]))<2
+  const controls = await bounds('.changes-filter :is(button,select,input)')
+  expect(controls).toHaveLength(6)
+  expect(aligned(controls,'bottom')).toBeTruthy()
+  expect(aligned(controls,'height')).toBeTruthy()
+  expect(aligned(await bounds('.changes-heading-actions :is(button,a)'),'top')).toBeTruthy()
+  await page.setViewportSize({width:390,height:844})
+  expect(aligned(await bounds('.changes-filter-actions button'),'top')).toBeTruthy()
+  await page.getByRole('link',{name:'资料上传'}).click()
+  await page.getByRole('button',{name:'目录采集'}).click()
+  const fields = '.collection-fields :is(input,select)'
+  const narrow = await bounds(fields)
+  expect(narrow).toHaveLength(3)
+  expect(aligned(narrow,'left')).toBeTruthy()
+  expect(narrow[2].top).toBeGreaterThan(narrow[1].bottom)
+  await page.setViewportSize({width:1366,height:768})
+  expect(aligned(await bounds(fields),'bottom')).toBeTruthy()
 })
