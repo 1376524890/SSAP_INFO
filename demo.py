@@ -725,7 +725,7 @@ class StudentAttachment(BaseModel):
 
 
 class Question(BaseModel):
-    text: str = Field(min_length=2, max_length=600, pattern=r"\S")
+    text: str = Field(min_length=2, max_length=4000, pattern=r"\S")
     event_id: UUID | None = None
     conversation_id: UUID | None = None
     save_history: bool = False
@@ -1324,6 +1324,31 @@ def control_collection(job: int, action: Literal["pause", "resume", "restart", "
         return campus_tasks.control(db, user["account_id"], job, action, administrator=True)
 
 
+@app.get("/api/staff/tasks")
+def teacher_collections(request: Request, selected: int | None = None, user=Depends(teacher)):
+    with connect() as db:
+        locked_session(db, request, user)
+        return campus_tasks.queue(db, dict(campus_store.profile(db, user), collections_only=True), selected)
+
+
+@app.post("/api/staff/tasks")
+def teacher_collect(item: campus_tasks.Directory, request: Request, user=Depends(teacher)):
+    material_review.check_origin(request)
+    with connect() as db:
+        locked_session(db, request, user)
+        return campus_tasks.create(db, user["account_id"], item, str(request.base_url).rstrip("/"),
+                                   manual_review=True)
+
+
+@app.post("/api/staff/tasks/{job}/{action}")
+def teacher_control(job: int, action: Literal["pause", "resume", "restart", "daily", "cancel"],
+                    request: Request, user=Depends(teacher)):
+    material_review.check_origin(request)
+    with connect() as db:
+        locked_session(db, request, user)
+        return campus_tasks.control(db, user["account_id"], job, action)
+
+
 class BatchEntry(BaseModel):
     number: int = Field(ge=1, le=40)
     ticket: int | None = Field(default=None, ge=1, le=material_review.MAX_ID)
@@ -1368,7 +1393,7 @@ def batch_evidence(db, user, entries):
 
 
 @app.post("/api/staff/materials/batch-review")
-def review_batch(item: BatchReview, request: Request, user=Depends(admin)):
+def review_batch(item: BatchReview, request: Request, user=Depends(staff_member)):
     material_review.check_origin(request)
     key = os.getenv("DIFY_BATCH_REVIEW_KEY")
     if not key or not os.getenv("DIFY_CHAT_BASE_URL"):
@@ -1430,10 +1455,20 @@ def staff_material_submit(request: Request,
                 source_id = campus_intake.site_source(db, user["account_id"], url.strip())
             if not source_id:
                 raise HTTPException(403, "当前没有可提交资料的已登记来源，请先登记一个来源")
-        return campus_intake.submit(db, user["account_id"], source_id=source_id, version=version,
-                                    document=document or "", origin=str(request.base_url).rstrip("/"),
+        origin = str(request.base_url).rstrip("/")
+        files = {}
+        original = campus_intake.read_url(url.strip(), attachments=files) if url.strip() and not file else None
+        task = {}
+        if files:
+            job = campus_tasks.collect_files(db, user["account_id"], source_id, origin, url.strip(), files)
+            task = {"collection_id": job, "attachment_count": len(files)}
+            if not original[2]:
+                return task
+        result = campus_intake.submit(db, user["account_id"], source_id=source_id, version=version,
+                                    document=document or "", origin=origin, original=original,
                                     upload=file, text=text, url=url.strip(),
                                     version_explicit=version_explicit == "true")
+        return {**result, **task}
 
 
 class InsightDraft(BaseModel):

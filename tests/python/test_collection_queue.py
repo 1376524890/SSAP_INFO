@@ -56,14 +56,27 @@ class DirectoryQueue(unittest.TestCase):
                 # The libraries as they were before this collection are kept as a point to return to.
                 self.assertEqual(db.execute('SELECT count(*) FROM knowledge_checkpoints WHERE note=%s',
                                             (item.root,)).fetchone()[0], 1)
-                with self.assertRaises(HTTPException) as duplicate:
-                    campus_tasks.create(db, account, item, origin)
-                self.assertEqual(duplicate.exception.status_code, 409)
+                expanded = campus_tasks.Directory(root=item.root, source_id=source, depth=0,
+                                                  page_limit=0, daily=True)
+                second = campus_tasks.create(db, account, expanded, origin, manual_review=True)['id']
+                third = campus_tasks.create(db, account, item, origin)['id']
+                self.assertEqual(len({job, second, third}), 3)
+                campus_tasks.control(db, account, third, 'cancel')
+                original = campus_tasks.queue(db, profile, job)
+                repeated = campus_tasks.queue(db, profile, second)
+                self.assertNotEqual(original['pages'][0]['id'], repeated['pages'][0]['id'])
+                rows = {entry['id']: entry for entry in repeated['items'] if entry['kind'] == '信息采集'}
+                self.assertEqual(set(rows), {job, second})
+                self.assertEqual((rows[job]['depth'], rows[job]['page_limit'], rows[job]['daily']),
+                                 (item.depth, item.page_limit, False))
+                self.assertEqual((rows[second]['depth'], rows[second]['page_limit'], rows[second]['daily']),
+                                 (0, 0, True))
                 for action, state in [('pause','paused'), ('resume','queued')]:
                     campus_tasks.control(db, account, job, action)
                     result = campus_tasks.queue(db, profile, job)
                     self.assertEqual(result['pages'][0]['url'], item.root)
-                    self.assertEqual(result['items'][0]['state'], state)
+                    states = {entry['id']: entry['state'] for entry in result['items'] if entry['kind'] == '信息采集'}
+                    self.assertEqual(states, {job: state, second: 'queued'})
                 db.execute('DELETE FROM material_review_grants WHERE account_id=%s', (account,))
                 self.assertEqual(campus_tasks.queue(db, profile, job)['pages'], [])
                 with self.assertRaises(HTTPException) as missing:
