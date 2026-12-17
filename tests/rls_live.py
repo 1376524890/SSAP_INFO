@@ -286,6 +286,29 @@ class Security(unittest.TestCase):
         self.assertEqual(colleague.get(download).content, body.encode())
         self.assertIn(colleague.get(path).status_code, (403,404))
 
+    def test_extended_roster_import_keeps_privileges_and_values(self):
+        login = "roster-" + uuid4().hex[:12]
+        name, qq = "合成导入测试", "0000137"
+        headers = ["姓名", "学号", "学院", "专业名称", "班号", "政治面貌", "QQ号码"]
+        upload(self.admin, "import", [headers, [name, login, self.dep, "合成专业", "004", "合成标记", qq]])
+        client = client_for(login, login)
+        actor = session(client)
+        uid = actor["account_id"]
+        with security.connect_as(self.manager) as db:
+            row = db.execute("SELECT details FROM campus_roster_profiles WHERE person_id=%s", (uid,)).fetchone()
+            self.assertEqual(row[0], {"class_code": "004", "political_status": "合成标记", "qq": qq})
+            digest, = db.execute("SELECT digest FROM accounts WHERE id=%s", (uid,)).fetchone()
+        upload(self.admin, "import", [headers, [name, login, self.dep, "合成专业", "005", None, None]])
+        with security.connect_as(self.manager) as db:
+            self.assertEqual(db.execute("SELECT details FROM campus_roster_profiles WHERE person_id=%s",
+                                        (uid,)).fetchone()[0],
+                             {"class_code": "005", "political_status": "合成标记", "qq": qq})
+            self.assertEqual(db.execute("SELECT digest FROM accounts WHERE id=%s", (uid,)).fetchone()[0], digest)
+        for principal in (actor, self.users[self.t]):
+            with security.connect_as(principal) as db:
+                self.assertIsNone(db.execute("SELECT details FROM campus_roster_profiles").fetchone())
+        self.assertNotIn(qq, client.get("/api/profile").text)
+
     def test_enforcement(self):
         with identity.connect() as db:
             security.verify_runtime(db)
@@ -295,7 +318,7 @@ class Security(unittest.TestCase):
                 with self.assertRaises(psycopg.errors.InsufficientPrivilege), db.transaction():
                     db.execute(sql)
             for table in ["campus_profiles", "campus_workbooks", "campus_workbook_sheets", "campus_data_versions",
-                          "campus_profile_grants", "campus_profile_changes", "request_contexts", "sessions", "accounts"]:
+                          "campus_roster_profiles", "campus_profile_grants", "campus_profile_changes", "request_contexts", "sessions", "accounts"]:
                 self.assertIsNone(db.execute("SELECT 1 FROM " + table + " LIMIT 1").fetchone())
             db.execute("SELECT set_config('ssap.claim','admin',true),set_config('ssap.account_id','1',true)")
             self.assertFalse(db.execute("SELECT * FROM campus_student_records").fetchall())

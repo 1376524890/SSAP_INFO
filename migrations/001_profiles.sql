@@ -97,7 +97,7 @@ DO $$
 DECLARE t text;
 BEGIN
  FOREACH t IN ARRAY ARRAY['material_originals','campus_attachments','campus_data_versions','campus_workbooks','campus_workbook_sheets','material_review_grants','accounts','sessions','identity_spaces','campus_access','request_contexts',
-   'campus_profile_grants','campus_profile_batches','campus_profile_changes','campus_student_records',
+   'campus_roster_profiles','campus_profile_grants','campus_profile_batches','campus_profile_changes','campus_student_records',
    'campus_student_credits','campus_student_courses','campus_student_grades','campus_student_awards','campus_student_discipline']
  LOOP
    EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY',t);
@@ -165,7 +165,7 @@ CREATE POLICY ssap_remove ON request_contexts FOR DELETE TO ssap_app USING (
  session_hash=decode((SELECT ssap_claim('session')),'hex'));
 
 GRANT SELECT ON campus_profiles,ssap_staff,ssap_departments,ssap_demo,ssap_staff_scope,identity_spaces TO ssap_app;
-GRANT SELECT,INSERT,UPDATE ON accounts,campus_access,campus_student_records TO ssap_app;
+GRANT SELECT,INSERT,UPDATE ON accounts,campus_access,campus_roster_profiles,campus_student_records TO ssap_app;
 GRANT SELECT,INSERT,DELETE ON campus_profile_grants TO ssap_app;
 GRANT SELECT(id,source),INSERT ON campus_profile_batches TO ssap_app;
 GRANT SELECT,INSERT ON campus_profile_changes TO ssap_app;

@@ -76,7 +76,7 @@ def verify_runtime(db):
         raise RuntimeError("应用必须使用无特权的独立 ssap_app 账号")
     names = ["material_originals", "campus_attachments", "campus_data_versions", "campus_workbooks", "campus_workbook_sheets", "material_review_grants",
              "accounts", "sessions", "identity_spaces", "campus_access", "request_contexts",
-             "campus_profile_batches", "campus_profile_changes", "campus_profile_grants",
+             "campus_roster_profiles", "campus_profile_batches", "campus_profile_changes", "campus_profile_grants",
              "campus_student_records", *["campus_student_" + k for k in
                                          ("grades", "credits", "courses", "awards", "discipline")]]
     count = db.execute("""SELECT count(*) FROM pg_class c WHERE relnamespace='public'::regnamespace
@@ -94,5 +94,6 @@ def verify_runtime(db):
     _sign(db, "probe", "ready")
     if db.execute("SELECT ssap_claim('probe')").fetchone()[0] != "ready" or current_principal(db):
         raise RuntimeError("事务签名校验失败")
-    if db.execute("SELECT 1 FROM campus_student_records LIMIT 1").fetchone():
+    if db.execute("""SELECT 1 FROM campus_student_records UNION ALL
+                SELECT 1 FROM campus_roster_profiles LIMIT 1""").fetchone():
         raise RuntimeError("未绑定身份时档案可见")
