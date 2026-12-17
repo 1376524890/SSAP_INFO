@@ -252,7 +252,7 @@ def synchronize(db, knowledge, job):
         """, (job["document"],))
         active = cursor.fetchone()["active"]
         current = cursor.execute("""
-            SELECT i.requested_by, v.state, v.category, v.effective_on, v.archived_on,
+            SELECT i.requested_by, i.dataset_id, v.state, v.category, v.effective_on, v.archived_on,
                    v.effective_on <= %(day)s AND (v.expires_on IS NULL OR v.expires_on >= %(day)s) AS valid,
                    COALESCE(t.publication_mode='scheduled' AND v.effective_on>%(day)s AND v.state='pending',false) AS scheduled
             FROM campus_dify_index i JOIN campus_versions v ON v.id = i.version_id
