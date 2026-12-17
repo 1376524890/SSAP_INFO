@@ -247,9 +247,12 @@ def notices(db, args, config):
         print(f"{ticket_id:>4} {status:<8} {'自动' if auto else '人工'} 版本 {version_id or '-':>5}  网页 {page_id}"
               f"（任务 {job_id}）  附件行 {waiting} 待读 / {filed - waiting} 已提单  {title[:34]}")
     if not args.apply:
-        print(f"将移除 {len(rows)} 张工单及其版本，网页重新采集。未写入。加 --apply --operator <执行人> 执行。")
+        filed = sum(1 for row in rows if db.execute("""SELECT 1 FROM web_pages WHERE parent_url=%s AND attachment_name<>''
+                         AND (ticket IS NOT NULL OR checked IS NOT NULL) LIMIT 1""", (row[7],)).fetchone())
+        print(f"将移除 {len(rows)} 张工单及其版本；{len(rows) - filed} 页重新采集，{filed} 页的正文已由附件行入库、不再重采。"
+              "未写入。加 --apply --operator <执行人> 执行。")
         return
-    removed = 0
+    removed = kept = 0
     for ticket_id, status, auto, version_id, document, page_id, job_id, url, title, _ in rows:
         with db.transaction():
             # The index loop's own lock: it must not be half way through the version being removed.
@@ -269,15 +272,25 @@ def notices(db, args, config):
             db.execute("DELETE FROM web_revisions WHERE ticket=%s", (ticket_id,))
             db.execute("UPDATE chat_archive_receipts SET ticket_id=NULL WHERE ticket_id=%s", (ticket_id,))
             db.execute("DELETE FROM material_review_tickets WHERE id=%s", (ticket_id,))
-            # The document was also queued as a file of its own; it is filed with the page now.
-            db.execute("""DELETE FROM web_pages WHERE parent_url=%s AND attachment_name<>''
-                          AND ticket IS NULL AND checked IS NULL""", (url,))
-            db.execute("UPDATE web_pages SET stage='queued',checked=NULL,ticket=NULL WHERE id=%s", (page_id,))
+            # The document was also queued as a file of its own. Filed already, it stays as it is and
+            # the page is not read again (a second copy would only be refused as its duplicate); still
+            # queued, it will be filed the same way. Only a page without such a row is read again,
+            # which now files the page as the document it presents.
+            filed = db.execute("""SELECT count(*) FROM web_pages WHERE parent_url=%s AND attachment_name<>''
+                                  AND (ticket IS NOT NULL OR checked IS NOT NULL)""", (url,)).fetchone()[0]
+            if filed:
+                db.execute("UPDATE web_pages SET stage='正文为附件，由附件行入库',checked=now(),ticket=NULL WHERE id=%s",
+                           (page_id,))
+                kept += 1
+            else:
+                db.execute("""DELETE FROM web_pages WHERE parent_url=%s AND attachment_name<>''
+                              AND ticket IS NULL AND checked IS NULL""", (url,))
+                db.execute("UPDATE web_pages SET stage='queued',checked=NULL,ticket=NULL WHERE id=%s", (page_id,))
+                wake(db, job_id)
             operations.audit(db, "material-review-remove", str(ticket_id), args.operator)
-            wake(db, job_id)
         removed += 1
-        print(f"已移除工单 {ticket_id}，网页 {page_id} 重新采集")
-    print(f"已移除 {removed} 张工单。")
+        print(f"已移除工单 {ticket_id}，网页 {page_id} " + ("的附件已入库" if filed else "重新采集"))
+    print(f"已移除 {removed} 张工单，其中 {kept} 张的正文已由附件行入库。")
 
 
 def retry(db, args):
