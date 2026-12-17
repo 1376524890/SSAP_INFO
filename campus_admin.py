@@ -3,6 +3,7 @@
 import hmac
 import json
 import os
+import re
 import secrets
 from datetime import date, datetime, time
 from decimal import Decimal
@@ -175,6 +176,10 @@ class Account(Contact):
     review: bool | None = None
 
 
+class ImportedAccount(Account):
+    roster: dict[str, str] = Field(default_factory=dict)
+
+
 def save_account(ctx, item, uid=None):
     db = ctx[0]
     info = Jsonb(
@@ -328,62 +333,116 @@ HEADERS = {
     "学院": "department", "所属学院": "department", "院系": "department",
     "部门": "department", "所属部门": "department", "班委职务": "committee", "是否班委": "is_committee", "是否是班委": "is_committee",
     "岗位": "staff_title", "年级": "grade", "专业": "major", "班级": "class_name", "学生工作": "work",
-    "电话": "phone", "手机号": "phone", "邮箱": "email",
+    "电话": "phone", "手机号": "phone", "手机号码": "phone", "邮箱": "email", "电子邮箱": "email",
+    "专业名称": "major",
+    **{label: key for key, label in campus_profiles.ROSTER_FIELDS.items()},
+    "QQ号": "qq", "qq号码": "qq", "校区": "campus",
 }
+ACCOUNT_COLUMNS = 128
+ACCOUNT_HEADER_ROWS = 8
+ACCOUNT_EXPANDED_BYTES = 96 * 1024 * 1024
 STUDENT_HEADERS = {"学号", "学生学号"}
 STAFF_HEADERS = {"工号", "教工号", "教职工号"}
 
 
+def roster_cell(key, cell, line):
+    value = cell.value
+    if cell.data_type in {"f", "e"}:
+        raise HTTPException(422, f"第 {line} 行含公式或单元格错误，请粘贴计算结果后导入")
+    if key in campus_profiles.ROSTER_DATES:
+        if isinstance(value, date):
+            return (value.date() if isinstance(value, datetime) else value).isoformat()
+        text = str(value).strip()
+        if not text:
+            return ""
+        try:
+            if re.fullmatch(r"[0-9]{4}", text):
+                return f"{date(int(text), 1, 1).year:04d}"
+            if re.fullmatch(r"[0-9]{4}[-/.年][0-9]{1,2}月?", text):
+                return date(*map(int, re.findall(r"[0-9]+", text)), 1).isoformat()[:7]
+            if re.fullmatch(r"[0-9]{8}", text):
+                return datetime.strptime(text, "%Y%m%d").date().isoformat()
+            if re.fullmatch(r"[0-9]{4}[-/.年][0-9]{1,2}[-/.月][0-9]{1,2}日?", text):
+                return date(*map(int, re.findall(r"[0-9]+", text))).isoformat()
+        except ValueError:
+            pass
+        raise HTTPException(422, f"第 {line} 行「{campus_profiles.ROSTER_FIELDS[key]}」应为有效日期")
+    if key in campus_profiles.ROSTER_CODES | {"login", "phone"} and not isinstance(value, str):
+        if type(value) is not int or not 0 <= value < 10**15:
+            raise HTTPException(422, f"第 {line} 行含无法可靠识别的编号，请将该单元格设为文本")
+        zeros = getattr(cell, "number_format", "") or ""
+        return str(value).zfill(len(zeros)) if 0 < len(zeros) <= 64 and set(zeros) == {"0"} else str(value)
+    return str(value).strip()
+
+
 def parse_account_workbook(raw: bytes, default_department: str, columns=None):
-    if len(raw) > 5_000_000:
-        raise HTTPException(413, "文件超过 5 MB")
+    if len(raw) > campus_profiles.IMPORT_MAX_BYTES:
+        raise HTTPException(413, "文件超过 20 MiB")
     book = None
     try:
         with ZipFile(BytesIO(raw)) as archive:
-            if sum(i.file_size for i in archive.infolist()) > 32_000_000:
+            if sum(i.file_size for i in archive.infolist()) > ACCOUNT_EXPANDED_BYTES:
                 raise HTTPException(413, "工作簿展开后过大")
-        book = load_workbook(BytesIO(raw), read_only=True)
-        sheet = book.worksheets[0]
-        if (sheet.max_row or 0) > 1008 or (sheet.max_column or 0) > 32:
-            raise HTTPException(422, "最多 1000 条记录、32 列")
-        rows = sheet.iter_rows(max_row=1008, max_col=min(sheet.max_column or 32, 32))
+        book = load_workbook(BytesIO(raw), read_only=True, keep_links=False)
+        sheet = next((tab for tab in book.worksheets if tab.sheet_state == "visible"), None)
+        if sheet is None:
+            raise HTTPException(422, "没有可导入的可见工作表")
+        # Dimensions emitted by some Excel exporters are stale. Read actual cells
+        # and reject an over-limit row rather than truncating it to max_col.
+        sheet.reset_dimensions()
+        rows = sheet.iter_rows()
+        limit = campus_profiles.IMPORT_MAX_ROWS
+        def check_width(row):
+            if len(row) > ACCOUNT_COLUMNS and any(cell.value is not None for cell in row[ACCOUNT_COLUMNS:]):
+                raise HTTPException(422, f"账号表最多 {ACCOUNT_COLUMNS} 列")
+
         for line, row in enumerate(rows, 1):
-            if line > 8:
+            if line > ACCOUNT_HEADER_ROWS:
                 raise HTTPException(422, "前 8 行未识别到姓名与学号或工号的表头")
-            keys = ["".join(str(cell.value or "").split()) for cell in row]
+            check_width(row)
+            keys = ["".join(str(cell.value or "").split()) for cell in row[:ACCOUNT_COLUMNS]]
             if any(HEADERS.get(k) == "name" for k in keys) and (STUDENT_HEADERS | STAFF_HEADERS).intersection(keys):
                 break
         else:
             raise HTTPException(422, "未识别到姓名与学号或工号")
-        mapped = [HEADERS.get(k) for k in keys]
+        if STUDENT_HEADERS.intersection(keys) and STAFF_HEADERS.intersection(keys):
+            raise HTTPException(422, "学号和工号不能混在同一张表，请按学生、教师分别导入")
+        role = "student" if STUDENT_HEADERS.intersection(keys) else "teacher"
+        mapped = [
+            field if role == "student" or field not in campus_profiles.ROSTER_FIELDS else None
+            for field in map(HEADERS.get, keys)
+        ]
         if columns is not None:
             columns.update({k: v for k, v in zip(keys, mapped) if k})
         relevant = [k for k in mapped if k]
         if len(relevant) != len(set(relevant)):
             raise HTTPException(422, "识别到重复字段，请保留一列姓名和一列学号或工号")
-        role = "student" if STUDENT_HEADERS.intersection(keys) else "teacher"
         records, seen = [], set()
         for n, row in enumerate(rows, line + 1):
+            if n > limit + ACCOUNT_HEADER_ROWS:
+                raise HTTPException(422, f"账号表最多 {limit} 条记录，请拆分后重试")
+            check_width(row)
             if not any(cell.value is not None for cell in row):
                 continue
-            fields = {}
+            if len(records) >= limit:
+                raise HTTPException(422, f"账号表最多 {limit} 条记录，请拆分后重试")
+            fields, roster = {}, {}
             for key, cell in zip(mapped, row):
                 if not key or cell.value is None:
                     continue
-                value = cell.value
-                if cell.data_type == "f":
-                    raise HTTPException(422, f"第 {n} 行含公式，请粘贴计算结果后导入")
-                if key == "login" and type(value) is int and 0 <= value < 10**15:
-                    zeros = getattr(cell, "number_format", "") or ""
-                    value = str(value).zfill(len(zeros)) if zeros and set(zeros) == {"0"} else str(value)
-                if key == "login" and not isinstance(value, str):
-                    raise HTTPException(422, f"第 {n} 行的账号无法可靠识别，请将学号或工号设为文本")
-                fields[key] = str(value).strip()
+                value = roster_cell(key, cell, n)
+                if key in campus_profiles.ROSTER_FIELDS:
+                    if len(value) > 160:
+                        raise HTTPException(422, f"第 {n} 行「{campus_profiles.ROSTER_FIELDS[key]}」超过 160 字")
+                    if value:
+                        roster[key] = value
+                else:
+                    fields[key] = value
             fields["department"] = fields.get("department") or default_department
             if not all(fields.get(k) for k in ("login", "name", "department")):
                 raise HTTPException(422, f"第 {n} 行缺少姓名、账号或学院；未提供学院时请填写默认学院")
             try:
-                item = Account(role=role, **fields)
+                item = ImportedAccount(role=role, roster=roster, **fields)
             except ValueError as exc:
                 raise HTTPException(422, f"第 {n} 行字段格式不符合账号要求") from exc
             if item.is_committee in ("否","不是","0","无") and item.committee:
@@ -394,8 +453,8 @@ def parse_account_workbook(raw: bytes, default_department: str, columns=None):
                 raise HTTPException(422, f"第 {n} 行账号与本文件前面的记录重复")
             seen.add(item.login)
             records.append(item)
-        if not records or len(records) > 1000:
-            raise HTTPException(422, "请提供 1 至 1000 条记录")
+        if not records:
+            raise HTTPException(422, "请提供至少一条记录")
         return records
     except (BadZipFile, InvalidFileException, ValueError, KeyError, IndexError, OSError) as exc:
         raise HTTPException(422, "请核对 Excel 文件及必填字段") from exc
@@ -410,7 +469,7 @@ def import_accounts(
     default_department: str = Query("", max_length=120), ctx=admin_context, confirmation: str = "",
 ):
     columns = {}
-    raw = file.file.read(5_000_001)
+    raw = file.file.read(campus_profiles.IMPORT_MAX_BYTES + 1)
     records = parse_account_workbook(raw, default_department.strip(), columns)
     return campus_profiles.import_accounts(ctx, records, columns, raw, file.filename, preview,
                                            confirmation, save_account)

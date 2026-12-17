@@ -36,6 +36,25 @@ LABELS = {
     "value": "结果",
 }
 KINDS = {"credits": "学分", "courses": "选课", "grades": "成绩", "awards": "获奖", "discipline": "处分"}
+# The roster fields are not teaching permissions or LLM context. Keep them
+# in a separate administrator-only profile extension keyed by person_id.
+ROSTER_FIELDS = {
+    "sex": "性别", "campus": "所在校区", "major_code": "专业代码", "class_code": "班号",
+    "program_duration": "学制", "admission_college": "招生学院", "admission_major": "招生专业",
+    "admission_year": "招生年度", "admission_subject": "招生科类", "student_category": "学生类别",
+    "training_level": "培养层次", "training_mode": "培养方式", "birth_date": "出生日期",
+    "enrollment_date": "入学日期", "ethnicity": "民族", "political_status": "政治面貌",
+    "origin": "生源地", "student_tag": "学生标记", "expected_graduation_date": "预计毕业日期",
+    "admission_method": "入学方式", "foreign_language": "外语类别", "high_school": "毕业中学",
+    "qq": "QQ号码", "candidate_source": "考生来源",
+}
+ROSTER_DATES = {"birth_date", "enrollment_date", "expected_graduation_date"}
+ROSTER_CODES = {"major_code", "class_code", "qq"}
+PRIVATE_PREVIEW_FIELDS = ROSTER_FIELDS.keys() | {"phone", "email"}
+IMPORT_MAX_ROWS = 5000
+IMPORT_MAX_BYTES = 20 * 1024 * 1024
+PREVIEW_ROWS = 100
+
 COLUMNS = {"login": "学号", "term": "学期", "field": "类别", "item": "项目", "value": "结果"}
 # One growth-record workbook: raised from 1,000 rows and 5 MB on 2026-12-17.
 MAX_RECORDS = 20000
@@ -96,19 +115,22 @@ def import_accounts(ctx, records, columns, raw, filename, preview, confirmation,
     db = ctx[0]
     current = db.execute(
         """
-        SELECT a.login,a.id,a.role,a.name,c.department,a.info FROM accounts a
+        SELECT a.login,a.id,a.role,a.name,c.department,a.info,coalesce(p.details,'{}'::jsonb) FROM accounts a
         LEFT JOIN campus_access c ON c.account_id=a.id
+        LEFT JOIN campus_roster_profiles p ON p.person_id=a.id
         WHERE a.login=ANY(%s) ORDER BY a.id FOR UPDATE OF a
     """,
         ([r.login for r in records],),
     ).fetchall()
     existing = {login: data for login, *data in current}
-    rows, updates = [], []
+    rows, updates, roster_updates = [], [], []
     for r in records:
         data = existing.get(r.login)
         if data and tuple(data[1:4]) != (r.role, r.name, r.department):
             raise HTTPException(409, f"{r.login} 身份、姓名或所属单位冲突，请核对账号后单独修改")
-        info = data[-1] if data else {}
+        info, stored_roster = data[-2:] if data else ({}, {})
+        roster_changes = {k: v for k, v in r.roster.items() if stored_roster.get(k) != v}
+        roster_updates.append(roster_changes)
         changes = {
             k: v
             for k, v in r.model_dump(include=set(columns.values()) - {"login", "name", "department"}).items()
@@ -130,32 +152,55 @@ def import_accounts(ctx, records, columns, raw, filename, preview, confirmation,
                 "name": r.name,
                 "role": r.role,
                 "department": r.department,
-                "action": ("更新" if changes else "无变化") if data else "新建",
-                "changes": [f"{LABELS[k]} {info.get(k) or '空'} → {v}" for k, v in sorted(changes.items())],
+                "action": ("更新" if changes or roster_changes else "无变化") if data else "新建",
+                "changes": [
+                    f"{LABELS[k]} {info.get(k) or '空'} → {v}" for k, v in sorted(changes.items())
+                ] + [
+                    f"{ROSTER_FIELDS[k]} {stored_roster.get(k) or '空'} → {v}"
+                    for k, v in sorted(roster_changes.items())
+                ],
             }
         )
     token = receipt(raw, rows, columns)
     if preview:
+        labels = LABELS | ROSTER_FIELDS
+        private_labels = {labels[k] for k in PRIVATE_PREVIEW_FIELDS}
         return {
             "count": len(rows),
-            "rows": rows,
+            "rows": [
+                {**row, "changes": [
+                    text.partition(" ")[0] + "（新增或更新）"
+                    if text.partition(" ")[0] in private_labels else text
+                    for text in row["changes"]
+                ]}
+                for row in rows[:PREVIEW_ROWS]
+            ],
             "confirmation": token,
-            "columns": [f"{key} → {LABELS.get(value, '忽略')}" for key, value in columns.items()],
+            "columns": [f"{key} → {labels.get(value, '忽略')}" for key, value in columns.items()],
         }
     if (existing or confirmation) and confirmation != token:
         raise HTTPException(409, "已有账号或预览内容变化，请重新预览并确认")
     if any(row["action"] != "无变化" for row in rows):
         key = batch(ctx, filename)
-        for r, changes in zip(records, updates):
+        for r, changes, roster_changes in zip(records, updates, roster_updates):
             if r.login in existing:
-                if not changes:
+                if not changes and not roster_changes:
                     continue
                 uid = existing[r.login][0]
-                db.execute("UPDATE accounts SET info=info || %s WHERE id=%s", (Jsonb(changes), uid))
+                if changes:
+                    db.execute("UPDATE accounts SET info=info || %s WHERE id=%s", (Jsonb(changes), uid))
             else:
                 uid = save(ctx, r)["id"]
                 changes.update(name=r.name, department=r.department, login=r.login)
-            db.execute("INSERT INTO campus_profile_changes VALUES(%s,%s,%s)", (key, uid, list(changes)))
+            if roster_changes:
+                db.execute(
+                    """INSERT INTO campus_roster_profiles(person_id,details) VALUES(%s,%s)
+                    ON CONFLICT(person_id) DO UPDATE SET
+                    details=campus_roster_profiles.details||excluded.details""",
+                    (uid, Jsonb(roster_changes)),
+                )
+            db.execute("INSERT INTO campus_profile_changes VALUES(%s,%s,%s)",
+                       (key, uid, list(changes) + list(roster_changes)))
     catalog(ctx, {r.department for r in records if r.role == "student"})
     return {"count": len(rows)}
 

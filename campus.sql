@@ -746,6 +746,12 @@ FROM accounts a JOIN campus_access c ON c.account_id=a.id
 WHERE a.role IN ('teacher','student');
 CREATE INDEX IF NOT EXISTS campus_student_name ON accounts(name) WHERE role='student';
 CREATE INDEX IF NOT EXISTS campus_student_class ON accounts((info->>'class_name')) WHERE role='student';
+-- Administrative student roster details are stored separately from sign-in,
+-- self-service contact information and the teacher's field-scoped query view.
+CREATE TABLE IF NOT EXISTS campus_roster_profiles (
+    person_id bigint PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+    details jsonb NOT NULL CHECK (jsonb_typeof(details)='object')
+);
 CREATE TABLE IF NOT EXISTS campus_profile_grants (
     teacher_id bigint REFERENCES accounts ON DELETE CASCADE,
     department text NOT NULL, class_name text NOT NULL, field text NOT NULL
