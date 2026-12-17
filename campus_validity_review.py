@@ -29,6 +29,12 @@ BATCH = 20
 DATED = re.compile(r"\d{4}\s*年\s*\d{1,2}\s*月|\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|截止|有效期|延期|时间|会期|日程|议程")
 DATE_LINE = re.compile(r"\d{4}\s*(?:年|[-/.])\s*\d{1,2}\s*(?:月|[-/.])\s*\d{1,2}\s*日?")
 FULL_DATE = r"\d{4}\s*(?:年|[-/.])\s*\d{1,2}\s*(?:月|[-/.])\s*\d{1,2}"
+# A date written without its year (「征文截止日期为9月1日」), and the words that make a material hold for one
+# term or one school year only. The first review read neither: it passed on only lines with a full date, so such
+# notices were filed as「no date」and stayed current forever (2026-12-17, 70 published pages).
+MONTH_DAY = re.compile(r"(\d{1,2})\s*月\s*(\d{1,2})\s*日")
+TERM = re.compile(r"本学期|这学期")
+SCHOOL_YEAR = re.compile(r"本学年|这学年|本学年度|这学年度|(?:19|20)\d{2}\s*届")
 
 
 def configured():
@@ -36,11 +42,12 @@ def configured():
 
 
 def evidence(body):
-    """Only the dated lines of the body, in order, bounded: the LLM sees no unrelated text."""
+    """Only the lines that carry a date or a period, in order, bounded: the LLM sees no unrelated text."""
     lines, seen = [], set()
     for raw in body.splitlines():
         line = re.sub(r"\s+", " ", raw).strip()[:160]
-        if not line or line in seen or not DATE_LINE.search(line):
+        if not line or line in seen or not (DATE_LINE.search(line) or MONTH_DAY.search(line)
+                                            or TERM.search(line) or SCHOOL_YEAR.search(line)):
             continue
         seen.add(line)
         lines.append(line)
@@ -56,12 +63,13 @@ def candidates(db):
     marked reviewed on the spot and never counted as pending again.
     """
     rows = db.execute("""
-        SELECT v.id, v.title, v.category, v.body, v.effective_on, v.expires_on, v.event_cutoff, v.state
+        SELECT v.id, v.title, v.category, v.body, v.effective_on, v.expires_on, v.event_cutoff, v.state,
+               (SELECT max(t.submitted_at)::date FROM material_review_tickets t WHERE t.version_id=v.id)
         FROM campus_versions v JOIN campus_documents d ON d.key=v.document
         JOIN campus_sources s ON s.key=d.source
         WHERE v.state IN ('published','archived') AND NOT v.deadline_reviewed AND s.active
           AND v.wall_observation_id IS NULL
-          AND NOT EXISTS (SELECT 1 FROM campus_data_versions t WHERE t.catalog_id=v.id)
+          AND NOT EXISTS (SELECT 1 FROM ssap_catalog_links t WHERE t.catalog_id=v.id)
           AND NOT EXISTS (SELECT 1 FROM campus_wall_observations w WHERE w.catalog_id=v.id)
         ORDER BY v.state DESC, v.effective_on DESC, v.id DESC
     """).fetchall()
@@ -76,22 +84,63 @@ def candidates(db):
 
 def batch_payload(rows):
     items = []
-    for vid, title, category, body, effective, expires, cutoff, state in rows:
+    for row in rows:
+        vid, title, category, body, effective, expires, cutoff, state = row[:8]
         item = {"id": vid, "title": title[:120], "category": category,
                 "effective_on": effective.isoformat(), "lines": evidence(body)}
         if expires:
             item["expires_on"] = expires.isoformat()
         if cutoff:
             item["event_cutoff"] = cutoff.astimezone(CAMPUS_TIME).strftime("%Y-%m-%d %H:%M")
+        if row[8:] and row[8]:
+            item["filed_on"] = row[8].isoformat()
         items.append(item)
     return items
 
 
-def accepted(rows, proposal, day):
-    """Keep only proposals whose date really appears in that material's own text and is not in the future.
+def year_less(body, end):
+    """``end``'s month and day are written in the text; the year is not (or is the same one)."""
+    for line in body.splitlines():
+        for match in MONTH_DAY.finditer(line):
+            if (int(match[1]), int(match[2])) != (end.month, end.day):
+                continue
+            full = parse_date(line[max(0, match.start() - 6):match.end()])
+            if not full or full == end.isoformat():
+                return True
+    return False
 
-    A version that already has an expiry keeps it: the reviewer or the information Agent set it
-    on purpose, and this job is not allowed to move it.
+
+def period_end(title, body, start, scope):
+    """The last day of the term or the school year a material holds for, or None.
+
+    The model names the scope from the material; the word itself must be in the title or the text, so a
+    long-term page is not given an end date merely because it reads like a notice. An autumn term runs
+    into January and its make-up exams into March; a school year ends on 30 June, as does the year of a
+    graduating class (「2027届」).
+    """
+    if not start or scope not in ("term", "year"):
+        return None
+    text = title + "\n" + body
+    if scope == "year" and SCHOOL_YEAR.search(text):
+        graduating = re.search(r"(20\d{2})\s*届", title)
+        if graduating and date(int(graduating[1]), 6, 30) >= start:
+            return date(int(graduating[1]), 6, 30)
+        return date(start.year + 1 if start.month >= 7 else start.year, 6, 30)
+    if scope == "term" and TERM.search(text):
+        if start.month == 1:
+            return date(start.year, 3, 31)
+        return date(start.year + 1, 3, 31) if start.month >= 9 else date(start.year, 8, 31)
+    return None
+
+
+def accepted(rows, proposal, day):
+    """Keep the proposals the material's own text supports.
+
+    Three kinds survive: a full date written in the text (not before the publishing date, not after today);
+    a month and day written without the year, completed with the year the material was published or filed in
+    (or the one after); and a term or school year the model names and the text mentions, whose last day the
+    platform computes. A version that already has an expiry keeps it: the reviewer or the information Agent
+    set it on purpose, and this job is not allowed to move it.
     """
     verdicts = {}
     for item in (proposal or {}).get("items") or []:
@@ -100,23 +149,63 @@ def accepted(rows, proposal, day):
         except (TypeError, ValueError):
             continue
     result = []
-    for vid, title, category, body, effective, expires, cutoff, state in rows:
+    for row in rows:
+        vid, title, category, body, effective, expires, cutoff, state = row[:8]
+        if expires or cutoff:
+            continue
         item = verdicts.get(vid)
-        stamp = parse_date(item.get("end")) if item else ""
+        if not item:
+            continue
+        # A page without a publishing date is anchored to the day it was filed.
+        anchor = effective if effective and effective.year > 1 else (row[8] if row[8:] and row[8] else day)
+        stamp = parse_date(item.get("end"))
         try:
             end = date.fromisoformat(stamp) if stamp else None
         except ValueError:
             end = None
-        # The last day must not precede the publishing date: a notice cannot expire before it is issued,
-        # and must not lie in the future: a date the text does not justify yet.
-        if not end or end > day or expires or cutoff or (effective and effective.year > 1 and end < effective):
+        # A notice cannot expire before it is issued.
+        if end and effective and effective.year > 1 and end < effective:
             continue
-        if not any(parse_date(line) == stamp for line in evidence(body)):
-            continue
+        scoped = None
+        if end:
+            # A full date must be in the text and must not lie in the future: a date the text does not justify yet.
+            verbatim = end <= day and any(parse_date(line) == stamp for line in evidence(body))
+            loose = str(end.year) in (str(anchor.year), str(anchor.year + 1)) and year_less(body, end)
+            if not (verbatim or loose):
+                continue
+        else:
+            scoped = period_end(title, body, anchor, item.get("scope"))
+            if not scoped:
+                continue
+            end = scoped
         basis = str(item.get("basis") or "").strip()[:120]
+        if scoped:
+            basis = basis or "适用期间：" + ("本学期" if item.get("scope") == "term" else "本学年")
         confidence = item.get("confidence") if item.get("confidence") in ("high", "medium", "low") else "low"
         result.append((vid, end, basis, confidence))
     return result
+
+
+def reopen(db, apply=False):
+    """Give published materials reviewed as「no date」another read when the new rules can date them.
+
+    Only those whose text carries a month and day without a year, or a term or school-year word, are
+    returned to the queue; the others were judged correctly and are left alone.
+    """
+    rows = db.execute("""SELECT v.id, v.title, v.body FROM campus_versions v JOIN campus_documents d ON d.key=v.document
+        JOIN campus_sources s ON s.key=d.source
+        WHERE v.state='published' AND v.deadline_reviewed AND v.validity_confidence='none'
+          AND v.expires_on IS NULL AND v.event_cutoff IS NULL AND s.active
+          AND v.wall_observation_id IS NULL
+          AND NOT EXISTS (SELECT 1 FROM ssap_catalog_links t WHERE t.catalog_id=v.id)
+          AND NOT EXISTS (SELECT 1 FROM campus_wall_observations w WHERE w.catalog_id=v.id)""").fetchall()
+    ids = [vid for vid, title, body in rows
+           if MONTH_DAY.search(body) or TERM.search(title + body) or SCHOOL_YEAR.search(title + body)]
+    if apply and ids:
+        db.execute("UPDATE campus_versions SET deadline_reviewed=false WHERE id=ANY(%s)", (ids,))
+        db.execute("INSERT INTO campus_audit(action,target,operator) VALUES ('validity-reopen',%s,'freshness')",
+                   (f"{len(ids)} versions",))
+    return ids
 
 
 def apply(db, verdicts, day, rows=()):

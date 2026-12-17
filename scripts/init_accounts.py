@@ -13,6 +13,9 @@ values = {
     "SSAP_AI_KEY": base64.urlsafe_b64encode(secrets.token_bytes(32)).decode(),
 }
 if not path.exists():
+    values["SSAP_MIGRATION_PASSWORD"] = secrets.token_hex(32)
+    values["SSAP_APP_PASSWORD"] = secrets.token_hex(32)
+    values["SSAP_DB_SIGNING_KEY"] = secrets.token_hex(32)
     for role in ("STUDENT", "TEACHER"):
         values[f"{role}_DEMO_PASSWORD"] = secrets.token_urlsafe(18)
 missing = [f"{k}={v}\n" for k, v in values.items() if k not in keys]

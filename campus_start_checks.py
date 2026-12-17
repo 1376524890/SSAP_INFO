@@ -13,10 +13,13 @@ from identity import connect
 
 
 def retrieval_target(db, datasets):
-    user = db.execute("SELECT id,role FROM accounts WHERE login='teacher01' AND active AND role='teacher'").fetchone()
+    user = db.execute("SELECT id,role FROM ssap_demo WHERE login='teacher01' AND active AND role='teacher'").fetchone()
     if not user:
         raise SystemExit("教师验收账号不可用")
-    scope = campus_store.profile(db, {"account_id": user[0], "role": user[1]}, insights=True)
+    access = db.execute("SELECT department,position,insights FROM ssap_staff_scope WHERE id=%s", (user[0],)).fetchone()
+    if not access or not access[0] or not access[2]:
+        raise SystemExit("教师验收账号缺少研判权限")
+    scope = dict(account_id=user[0], role=user[1], department=access[0], position=access[1], insights=True)
     with db.cursor(row_factory=dict_row) as cur:
         row = cur.execute("""
             SELECT visible.id,visible.title,i.marker,i.document_id,i.dataset_id
@@ -87,7 +90,7 @@ def audit_mark(db, after=None):
         print(db.execute("SELECT COALESCE(max(id), 0) FROM campus_audit").fetchone()[0])
         return
     rows = db.execute("""
-        SELECT a.target::jsonb FROM campus_audit a JOIN accounts u ON a.operator=u.id::text
+        SELECT a.target::jsonb FROM campus_audit a JOIN ssap_demo u ON a.operator=u.id::text
         WHERE a.id > %s AND a.action='dify_turn' AND u.login='student01' ORDER BY a.id
     """, (after,)).fetchall()
     if len(rows) != 1:

@@ -109,7 +109,7 @@ def default_source(db, account_id, *, department=None):
         WHERE s.active AND s.kind NOT IN ('校园墙','匿名问卷','匿名反馈')
           AND (%s::text IS NULL OR s.department IN ('',%s))
           AND EXISTS (SELECT 1 FROM material_review_grants g WHERE g.account_id=%s
-                      AND (g.department='' OR g.department=s.department))
+                      AND (s.department='' OR g.department='' OR g.department=s.department))
         ORDER BY (s.department = '') , s.department, s.key LIMIT 1
     """, (department, department, account_id)).fetchone()
     return row[0] if row else ""
@@ -158,7 +158,7 @@ def site_source(db, account_id, url):
         SELECT 1 FROM campus_sources s WHERE s.key=%s AND s.active
           AND s.kind NOT IN ('校园墙','匿名问卷','匿名反馈')
           AND EXISTS (SELECT 1 FROM material_review_grants g WHERE g.account_id=%s
-                      AND (g.department='' OR g.department=s.department))
+                      AND (s.department='' OR g.department='' OR g.department=s.department))
     """, (key, account_id)).fetchone():
         raise HTTPException(403, "该网站已登记的来源不可用或不在您的审核范围内，请选择有权限的资料来源")
     return key
@@ -425,15 +425,25 @@ def read_url(url, *, attachments=None):
     return filename, content, (text or "").strip()[:MAX_TEXT]
 
 
+def match_upload(db, content, *, workbook=False, session_lock=False):
+    # Standard file intake commits before calling Dify. Its request connection
+    # closes on exit, releasing the session lock even on workflow failure.
+    digest = sha256(content).hexdigest()
+    lock = "pg_advisory_lock" if session_lock else "pg_advisory_xact_lock"
+    db.execute(f"SELECT {lock}(hashtextextended(%s, 723))", (digest,))
+    row = db.execute("SELECT * FROM ssap_match_upload(%s,%s)", (content, workbook)).fetchone()
+    if row:
+        return dict(ticket_id=str(row[0]), document=row[1], version=row[2], created=False,
+                    shared=True, suggestion="已复用相同文件，本学院教师可查看原件")
+
+
 def submit(db, account_id, *, source_id, version, document, origin, upload=None, text=None, url=None,
-           version_explicit=False, collected=False, original=None):
+           version_explicit=False, collected=False, original=None, background=False):
     """Store the submitted original, then open a review ticket through the real workflow.
 
     ``collected`` marks a page the directory collector read from a public site. Only such a page is
     approved without a reviewer; what a teacher hands in still gets one.
     """
-    if not configured():
-        raise review.intake_error(503, "service_unreachable", "未配置资料整理服务", "请联系管理员")
     if original is not None:
         filename, content, body = original
     elif upload is not None:
@@ -445,6 +455,12 @@ def submit(db, account_id, *, source_id, version, document, origin, upload=None,
     if not (body or "").strip():
         raise HTTPException(422, "未能取得资料正文，请补充正文或改用其他提交方式")
     body = body.strip()[:MAX_TEXT]
+    if not collected and not background:
+        duplicate = match_upload(db, content, session_lock=True)
+        if duplicate:
+            return duplicate
+    if not configured():
+        raise review.intake_error(503, "service_unreachable", "未配置资料整理服务", "请联系管理员")
 
     row = db.execute("""
         SELECT key, active FROM campus_sources
@@ -474,9 +490,10 @@ def submit(db, account_id, *, source_id, version, document, origin, upload=None,
         version = next_version(version, used)
     key = f"{document}-{secrets.token_hex(6)}"
     db.execute("""
-        INSERT INTO material_originals(key, source_id, uploaded_by, filename, content, submitted_url)
-        VALUES (%s,%s,%s,%s,%s,%s)
-    """, (key, source_id, account_id, filename, content, url or None))
+        INSERT INTO material_originals(key, source_id, uploaded_by, filename, content, submitted_url,
+                                       upload_department, manual_upload)
+        VALUES (%s,%s,%s,%s,%s,%s,ssap_principal()->>'department',%s)
+    """, (key, source_id, account_id, filename, content, url or None, not collected and not background))
     # The workflow calls back into the platform on its own connection, so the original must be
     # committed before the run: submit() looks it up to accept the link.
     db.commit()

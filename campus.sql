@@ -758,3 +758,7 @@ CREATE TABLE IF NOT EXISTS campus_student_courses PARTITION OF campus_student_re
 CREATE TABLE IF NOT EXISTS campus_student_grades PARTITION OF campus_student_records FOR VALUES IN ('grades');
 CREATE TABLE IF NOT EXISTS campus_student_awards PARTITION OF campus_student_records FOR VALUES IN ('awards');
 CREATE TABLE IF NOT EXISTS campus_student_discipline PARTITION OF campus_student_records FOR VALUES IN ('discipline');
+
+-- Maintenance can check references without receiving any imported rows.
+CREATE OR REPLACE VIEW ssap_catalog_links WITH (security_barrier=true) AS
+ SELECT id,catalog_id,revoked FROM campus_data_versions;

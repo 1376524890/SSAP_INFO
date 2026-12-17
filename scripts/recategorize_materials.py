@@ -91,7 +91,7 @@ def main():
     if not knowledge or not knowledge.manages(GENERAL):
         raise SystemExit("通用知识库尚未部署：请先用 ./start.sh 发布 manifest 中的 general 知识库")
     with connect() as db:
-        account = db.execute("SELECT id FROM accounts WHERE login=%s AND active", (args.account,)).fetchone()
+        account = db.execute("SELECT id FROM ssap_staff WHERE login=%s AND active", (args.account,)).fetchone()
         if not account:
             raise SystemExit(f"账号 {args.account} 不存在或已停用")
         items = [item for item in plan(db, args.source) if not only or item["id"] in only]

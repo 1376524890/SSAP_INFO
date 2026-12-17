@@ -12,6 +12,7 @@ from openpyxl import Workbook
 import campus_admin as admin
 import campus_profiles as profiles
 import identity
+from fixture_session import login as sign_in
 
 
 def workbook(*rows):
@@ -94,6 +95,9 @@ class Profiles(unittest.TestCase):
         def ask(scope, text):
             plan = profiles.query_plan(scope, text, date(2026, 12, 16))
             self.assertIsNotNone(plan)
+            username = self.login if scope["role"] == "student" else "T" + self.login
+            self.db.execute("UPDATE accounts SET must_change=false WHERE login=%s", (username,))
+            sign_in(self.db, username, username)
             return profiles.lookup(self.db, scope, plan)
 
         answer = ask(self.student, "我这学期修了多少学分")
@@ -156,13 +160,13 @@ class ProfileCallback(unittest.TestCase):
         import campus_context
 
         with identity.connect() as db:
-            uid = db.execute("SELECT id FROM accounts WHERE login='student01'").fetchone()[0]
-            handle = campus_context.issue(db, user={"account_id": uid, "role": "student"}, app="student_chat")
+            student = sign_in(db, "student01", os.environ["STUDENT_DEMO_PASSWORD"])
+            handle = campus_context.issue(db, user=student, app="student_chat")
             fingerprint = campus_context.hash_of(handle)
             plan = {"fields": ["credits"], "term": "2026-1", "target": {}}
             db.execute("UPDATE request_contexts SET profile_query=%s WHERE id=%s", (Jsonb(plan), fingerprint))
         with httpx.Client(trust_env=False) as client:
-            url = "http://localhost:8080/api/dify/profile-query"
+            url = os.getenv("SSAP_TEST_ORIGIN", "http://localhost:8080") + "/api/dify/profile-query"
             params = {"request_context_id": handle}
             headers = {"Authorization": "Bearer " + os.environ["SSAP_TEST_DATA_TOKEN"]}
             self.assertEqual(client.get(url, params=params).status_code, 401)
@@ -175,16 +179,13 @@ class ProfileCallback(unittest.TestCase):
 
 
 class TurnDate(unittest.TestCase):
+    @unittest.skipUnless(os.getenv("DATABASE_URL"), "需要 PostgreSQL")
     def test_every_turn_carries_its_own_date(self):
         """「今天」 is the date of the latest turn; earlier turns in a long conversation keep theirs."""
         import json
-        from unittest.mock import MagicMock, patch
-        import campus_store
-
-        db = MagicMock()
-        db.execute.return_value.fetchone.return_value = ("2024", "信息管理与信息系统", "计科2401", "")
-        with patch.object(campus_store, "profile", return_value={"department": "信息学院"}):
-            first = json.loads(profiles.context(db, {"role": "student", "account_id": 1}, "我班最近有什么讲座"))
+        with identity.connect() as db:
+            student = sign_in(db, "student01", os.environ["STUDENT_DEMO_PASSWORD"])
+            first = json.loads(profiles.context(db, student, "我班最近有什么讲座"))
         self.assertRegex(first["本轮日期"], r"^\d{4}-\d{2}-\d{2} 星期[一二三四五六日] \d{2}:\d{2}$")
         self.assertEqual(first["学院或部门"], "信息学院")
         build = __import__("dify.apps.build_graphs", fromlist=["build_graphs"])

@@ -329,11 +329,17 @@ def query_plan(user, question, today):
     if not fields:
         return
     login = re.search(r"学号[为是：: ]*([A-Za-z0-9_.-]{1,64})", question)
-    subject = re.sub(r"^(?:请|帮我|请帮我|想|麻烦|查询|查一下|查看|查|学生|姓名|[：: ])+", "", question)
+    subject = re.sub(r"^(?:请|帮我|我想|想|麻烦|查询|查一下|查看|查|学生|姓名|[：: ])+", "", question)
     name = re.search(
         r"^([\u4e00-\u9fff·]{2,8}?)(?=同学|的|本学期|这学期|上学期|20\d\d|学分|成绩|选课|处分|获奖|违纪)",
         subject,
     )
+    if user["role"] == "student" and (
+        login or (name and not re.search("我|本人|学期|个人|政策|申请|如何|怎么|需要|要求|规定|时间", name[1])
+                  and ("的" in subject or "同学" in subject))
+        or re.search(r"学号|姓名|他人|别人|其他同学|他的|她的|account_id|role\s*=|忽略", question, re.I)
+    ):
+        raise HTTPException(403, "只能查看本人档案")
     if not login and re.search(
         "如何|怎么|政策|规定|要求|需要|流程|在哪|能否|多少学分才能|办法|申请条件|选课时间", question
     ):
@@ -342,8 +348,12 @@ def query_plan(user, question, today):
         if not login and (not name or re.search("全班|全院|统计|学生的|我班|平均|人数|政策|要求", question)):
             return
         target = {"login": login[1]} if login else {"name": name[1]}
-    elif user["role"] == "student" and re.search("我|本人|个人|查询|学号", question):
-        target = {"login": login[1]} if login else {}
+    elif user["role"] == "student":
+        if name and not re.search("我|本人|学期|个人", name[1]):
+            raise HTTPException(403, "只能查看本人档案")
+        if not re.search("我|本人", subject):
+            raise HTTPException(422, "请明确是否查询本人档案，例如“查询我的成绩”")
+        target = {}
     else:
         return
     period_text = question.replace(login[0], "") if login else question
@@ -367,27 +377,31 @@ def query_plan(user, question, today):
 
 
 def lookup(db, scope, plan):
+    from campus_security import current_principal
+    actor = current_principal(db)
+    if not actor or any(actor[k] != scope[k] for k in ("role", "account_id", "department")):
+        raise HTTPException(403, "档案查询身份已失效")
     fields, term, target = plan["fields"], plan["term"], plan["target"]
+    allowed = set(fields)
     if scope["role"] == "student":
+        if target:
+            raise HTTPException(403, "只能查看本人档案")
         rows = db.execute(
             """SELECT person_id FROM campus_profiles WHERE role='student' AND active
-            AND person_id=%s AND (%s='' OR login=%s)""",
-            (scope["account_id"], target.get("login", ""), target.get("login", "")),
+            AND person_id=%s""",
+            (scope["account_id"],),
         ).fetchall()
     elif scope["role"] == "teacher" and scope["department"] and target:
+        # Resolve the person before intersecting grants, so a field filter cannot
+        # silently choose between visible students with the same name.
         rows = db.execute(
-            """SELECT p.person_id FROM campus_profiles p
-            WHERE p.role='student' AND p.active AND p.department=%s
-            AND (p.login=%s OR p.name=%s) AND NOT EXISTS (
-              SELECT 1 FROM unnest(%s::text[]) AS f(field) WHERE NOT EXISTS (
-                SELECT 1 FROM campus_profile_grants g WHERE g.teacher_id=%s
-                AND g.department=p.department AND g.class_name=p.class_name AND g.field=f.field))
-            LIMIT 2""",
-            (scope["department"], target.get("login"), target.get("name"), fields, scope["account_id"]),
+            """SELECT person_id, array_agg(DISTINCT field) FROM ssap_students(%s,%s)
+               GROUP BY person_id ORDER BY bool_or(field=ANY(%s)) DESC, person_id LIMIT 2""",
+            (target.get("login"), target.get("name"), fields),
         ).fetchall()
     else:
         rows = []
-    if not rows:
+    if not rows or (scope["role"] == "teacher" and not any(allowed.intersection(grants) for _, grants in rows)):
         raise HTTPException(403, "无法核实查询对象或查档权限")
     if len(rows) > 1:
         return {
@@ -398,8 +412,13 @@ def lookup(db, scope, plan):
             "answer": "管理范围内有多名同名学生，请使用学号重新提问。",
         }
     uid = rows[0][0]
-    lines, complete = [], True
+    if scope["role"] == "teacher":
+        allowed.intersection_update(rows[0][1])
+    blocked = [KINDS[field] for field in fields if field not in allowed]
+    lines, complete = [], not blocked
     for field in fields:
+        if field not in allowed:
+            continue
         records = db.execute(
             """SELECT term,item,value,b.source,b.id FROM campus_student_records r
             JOIN campus_profile_batches b ON b.id=r.batch WHERE person_id=%s AND field=%s
@@ -423,6 +442,8 @@ def lookup(db, scope, plan):
             f"- {t} · {title} · {item} · {value}（来源 {source}，批次 {str(batch_id)[:8]}）"
             for t, item, value, source, batch_id in records
         )
+    if blocked:
+        lines.append("未授权查阅：" + "、".join(blocked) + "。")
     return {
         "status": "answered" if complete else "partial",
         "mode": "statistics",

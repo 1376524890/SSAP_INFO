@@ -84,6 +84,7 @@ class Submission(BaseModel):
 class Decision(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    publication_scope: Literal["school", "college"] | None = None
     expected_revision: int = Field(ge=1, le=2**31 - 1, strict=True)
     decision: DecisionName
     reviewer_note: str = Field(default="", max_length=2000)
@@ -207,7 +208,7 @@ def submit(db, item, scopes):
     # the platform's own. It is still the authoritative text, so accept that one route and keep
     # rejecting every other link outside the registered source.
     uploaded = supplied.path.startswith(UPLOADED_ORIGINAL_ROUTE) and db.execute(
-        "SELECT 1 FROM material_originals WHERE key=%s AND source_id=%s",
+        "SELECT upload_department,manual_upload FROM ssap_upload_scope WHERE key=%s AND source_id=%s",
         (supplied.path.rsplit("/", 1)[-1], item.source_id)).fetchone()
     if (supplied.username or supplied.password or supplied.fragment
             or not uploaded and (supplied.scheme, supplied.hostname, supplied.port)
@@ -215,6 +216,10 @@ def submit(db, item, scopes):
             or any(key.lower() in {"token", "access_token", "api_key", "signature", "key", "auth"}
                    for key, _ in parse_qsl(supplied.query))):
         raise HTTPException(422, "原文链接必须属于已登记的公开来源")
+    owner_college = uploaded[0] if uploaded and uploaded[1] else None
+    school_source = not department
+    if owner_college:
+        department = owner_college
     if not item.document_text.strip() or not item.title.strip():
         raise HTTPException(422, "标题和资料正文不能为空")
     if item.expires_on and item.expires_on < item.effective_on:
@@ -277,6 +282,13 @@ def submit(db, item, scopes):
         evidence["relation_reason"] = item.relation_reason
     elif item.relation:
         evidence["flags"].append("整理期间版本谱系发生变化，已重新计算，请核对比对结果")
+    if owner_college:
+        locked = item.category == "学生信息" or bool(item.position)
+        school = (not locked and item.extraction_ok and item.extraction_confidence != "low"
+                  and (school_source or "全校" in item.title or "全校" in item.document_text[:500])
+                  and item.category not in ("工作资料", "学工数据"))
+        evidence.update(review_department=department, scope_locked=locked,
+                        suggested_scope="school" if school else "college")
     evidence["usefulness"] = item.usefulness
     evidence["comparison_base_id"] = evidence["compared_with"]
     if evidence["relation"] == "new_material":
@@ -334,7 +346,7 @@ class RuntimeReceipt(BaseModel):
 
 
 def grants(db, account_id):
-    if not db.execute("SELECT 1 FROM material_review_grants WHERE account_id=%s FOR SHARE", (account_id,)).fetchone():
+    if not db.execute("SELECT 1 WHERE ssap_review_lock(%s)", (account_id,)).fetchone():
         raise HTTPException(403, "当前账号没有资料审核权限")
 
 
@@ -350,7 +362,9 @@ RANKED = RANK.replace("relevance", "t.relevance")
 VISIBLE = """
     EXISTS (SELECT 1 FROM material_review_grants g WHERE g.account_id=%(account)s
        AND (g.department='' OR (g.department=t.material->>'department'
-            AND (g.position='' OR g.position=t.material->>'position'))))
+            AND (g.position='' OR g.position=t.material->>'position')))
+       AND (NOT (t.version_evidence ? 'review_department') OR ssap_principal()->>'role'='admin'
+            OR t.material->>'department'=ssap_principal()->>'department'))
 """
 
 
@@ -452,10 +466,9 @@ def reader_college(db, account_id, values):
     if values["department"]:
         return values["department"]
     row = db.execute("""
-        SELECT department FROM campus_access WHERE account_id=%s AND department<>''
-        UNION ALL SELECT department FROM identity_spaces WHERE account_id=%s AND department<>''
+        SELECT department FROM ssap_staff_departments WHERE account_id=%s AND department<>''
         ORDER BY 1 LIMIT 1
-    """, (account_id, account_id)).fetchone()
+    """, (account_id,)).fetchone()
     return row[0] if row else ""
 
 
@@ -478,7 +491,7 @@ def decide(db, account_id, ticket_id, item, knowledge, *, automatic=False, revie
         if automatic or not reviewer or reviewer["account_id"] != account_id:
             raise HTTPException(403, "请在表格工单中人工确认")
         if item.model_fields_set - {"expected_revision", "decision", "reviewer_note", "publication_mode",
-                                    "expected_current_version"} or item.publication_mode != "immediate":
+                                    "expected_current_version", "publication_scope"} or item.publication_mode != "immediate":
             raise HTTPException(422, "表格工单仅支持确认、退回或拒绝")
         row["workbook"] = workbooks.inspect(db, reviewer, ticket_id)
     note = item.reviewer_note.strip()
@@ -546,8 +559,26 @@ def decide(db, account_id, ticket_id, item, knowledge, *, automatic=False, revie
             values["audience_roles"] = ["student", "teacher"] if item.audience == "all" else [item.audience]
         if values["category"] != "活动":
             values["activity_at"] = values["activity_end_at"] = None
+        evidence = row["version_evidence"]
+        choice = item.publication_scope
+        if evidence.get("review_department") or workbook or choice:
+            locked = (evidence.get("scope_locked", bool(workbook)) or values["category"] == "学生信息"
+                      or row["category"] == "学生信息" or values.get("position"))
+            if choice == "school" and (locked or automatic or not reviewer):
+                raise HTTPException(403, "个人信息、业务明细或岗位资料不能扩大到全校")
+            # A model suggestion never authorizes expansion without reviewer confirmation.
+            if choice == "school":
+                readers = ""
+            else:
+                readers = values["department"]
+                if not readers:
+                    raise HTTPException(422, "请确认资料所属学院")
+            if workbook:
+                values["audience"] = "本学院教师" if readers else "全校教师"
+        else:
+            readers = reader_college(db, account_id, values)
         try:
-            material = operations.Material.model_validate(dict(values, department=values["department"] if workbook else reader_college(db, account_id, values)))
+            material = operations.Material.model_validate(dict(values, department=readers))
         except ValidationError:
             raise HTTPException(422, "修正后的资料字段或访问范围无效") from None
         day = today()
@@ -588,6 +619,8 @@ def decide(db, account_id, ticket_id, item, knowledge, *, automatic=False, revie
             WHERE o.key = split_part(%s, '/', -1)
             ON CONFLICT (version_id) DO NOTHING
         """, (version_id, row["material"].get("original_url") or "")).rowcount
+        if row["version_evidence"].get("review_department") and not workbook and not original:
+            raise HTTPException(403, "原件不可访问，请核对审核权限")
         if original:
             db.execute("UPDATE campus_versions SET original_url = %s WHERE id = %s",
                        (f"/api/citations/{version_id}", version_id))
@@ -876,7 +909,8 @@ def school_wide(db, *, apply=False):
     rows = db.execute("""
         SELECT v.id, v.title, v.department, v.category FROM campus_versions v
         WHERE v.department<>'' AND v.category<>'学生信息'
-          AND EXISTS (SELECT 1 FROM material_review_tickets t WHERE t.version_id=v.id)
+          AND EXISTS (SELECT 1 FROM material_review_tickets t WHERE t.version_id=v.id
+              AND NOT (t.version_evidence ? 'review_department' OR t.version_evidence ? 'workbook'))
         ORDER BY v.id
     """).fetchall()
     if apply and rows:

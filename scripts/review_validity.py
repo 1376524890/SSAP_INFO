@@ -10,6 +10,8 @@ date is checked against the material's own text before it is written.
     python scripts/review_validity.py run --batch 20            # one batch, dry run (prints the plan)
     python scripts/review_validity.py run --batch 20 --apply
     python scripts/review_validity.py drain --apply --operator 实际操作人   # until nothing is left
+    python scripts/review_validity.py reopen                               # materials read as「no date」that the
+    python scripts/review_validity.py reopen --apply                       # year-less / term rules can now date
 """
 import argparse
 import os
@@ -30,14 +32,14 @@ def pending(db):
         JOIN campus_sources s ON s.key=d.source
         WHERE v.state IN ('published','archived') AND NOT v.deadline_reviewed AND s.active
           AND v.wall_observation_id IS NULL
-          AND NOT EXISTS (SELECT 1 FROM campus_data_versions t WHERE t.catalog_id=v.id)
+          AND NOT EXISTS (SELECT 1 FROM ssap_catalog_links t WHERE t.catalog_id=v.id)
           AND NOT EXISTS (SELECT 1 FROM campus_wall_observations w WHERE w.catalog_id=v.id)""").fetchall()
     return sum(1 for (body,) in rows if review.evidence(body))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("status", "run", "drain"))
+    parser.add_argument("command", choices=("status", "run", "drain", "reopen"))
     parser.add_argument("--batch", type=int, default=review.BATCH)
     parser.add_argument("--apply", action="store_true", help="write the dates; without it only print the plan")
     parser.add_argument("--operator", default="", help="recorded in the audit log")
@@ -48,6 +50,12 @@ def main():
         db.autocommit = True
         if args.command == "status":
             print(f"待复核 {pending(db)} 份")
+            return
+        if args.command == "reopen":
+            # Materials judged「no date」before the review could read a year-less date or a term: back to the queue,
+            # where the background loop reads them again. Prints the ids without --apply.
+            ids = review.reopen(db, args.apply)
+            print(f"{'已退回待复核' if args.apply else '可退回待复核'} {len(ids)} 份")
             return
         total = 0
         while True:

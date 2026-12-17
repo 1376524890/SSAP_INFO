@@ -177,10 +177,21 @@ docker exec -it ssap_info-app-1 python scripts/auto_approve_reviews.py restore 1
 | 新资料 | 信息 Agent 的 prompt（`INFO_AGENT_PROMPT`）和 `INFO_FIELDS.expires_on` 改为上面的口径；`event_window()` 新认「会期/考试时间/举行时间/举办时间/活动时间/会议时间/日程」。`ticket_payload` 本来就读 Agent 的 `expires_on`。只有日期没有钟点的场次，`_apply` 把 `event_cutoff` 定在当天 23:59:59（北京时间），不再定在零点 |
 | 存量资料 | 一次性运维脚本 `scripts/review_validity.py` 调 Dify `validity-review`（智慧学工-资料有效期复核，LLM 节点 + Code 节点整 JSON）。平台只接受**正文里确实出现**的日期（`accepted()` 用 `parse_date` 逐行核对）、不早于发文日期、不晚于今天、且该版本原本没有失效日期。写入 `expires_on`、`deadline_reviewed=true`、`validity_reviewed_on/basis/confidence`，并把索引行标 `validity_tagged=false`。没给出日期的也标 `deadline_reviewed`（`confidence='none'`），否则同一批会反复复核 |
 
+**2026-12-17 放宽（用户口径：评估不要太死板）**。第一版只把带年份的完整日期交给模型，于是「征文截止日期为9月1日」这种没写年份的日期根本没送进去；「本学期」「2027 届毕业实习」这类只在一段期间内适用的通知一律长期有效、永不归档。现行 557 份「无日期」里有 70 份带这种月日。现在 `accepted()` 接受三种依据：
+
+| 依据 | 平台核对 |
+|---|---|
+| 正文里的完整日期 | 和原来一样：逐行 `parse_date` 相等、不早于发文日期、不晚于今天 |
+| 只有月日、没写年份 | 月日必须在正文出现（`year_less`）；年份取发文日期（`effective_on` 为 `0001-01-01` 时取登记日期 `filed_on`）的那一年或下一年 |
+| 适用期间（模型给 `scope`，`end` 留空） | 词必须在标题或正文出现。`term`（本学期）：9–12 月登记 → 次年 3 月 31 日，1 月 → 当年 3 月 31 日，2–8 月 → 当年 8 月 31 日。`year`（本学年 / 某届）：标题有「20XX届」→ 那年 6 月 30 日；否则 7–12 月 → 次年 6 月 30 日，1–6 月 → 当年 6 月 30 日 |
+
+提示词在 `build_graphs.py` 的 `VALIDITY_INSTRUCTIONS`，Code 节点把 `scope` 限定为 `term` / `year`。按新规则重读已判「无日期」的现行资料用 `reopen`（只挑正文有不带年份的月日、或学期学年字样的；先不加 `--apply` 看数量，后台循环随后分批重读）：
+
 ```bash
 docker exec -it ssap_info-app-1 python scripts/review_validity.py status
 docker exec -it ssap_info-app-1 python scripts/review_validity.py run --batch 20            # 只打印
 docker exec -it ssap_info-app-1 python scripts/review_validity.py drain --apply --operator 实际操作人
+docker exec -it ssap_info-app-1 python scripts/review_validity.py reopen [--apply]
 ```
 
 后台也有一个循环（`campus_validity_review.run`，`demo.py` 启动）每批 20 份清存量，`DIFY_VALIDITY_REVIEW_KEY` 由 `dify_deploy.py` 注入。**夜间整理只读标记，不重跑分析**：`campus_freshness.refresh` 对 `deadline_reviewed=true` 的行跳过正文推导，只按 `expires_on`/`event_cutoff` 判归档。

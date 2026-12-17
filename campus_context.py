@@ -11,6 +11,7 @@ use. One handle may be resolved by several tool calls of the *same* turn (a
 teacher may call three tools), so the use counter is bounded rather than 1.
 """
 import hashlib
+import campus_security as security
 import logging
 import secrets
 
@@ -55,13 +56,14 @@ def hash_of(context_id):
 def issue(db, *, user, app, conversation_id="", dify_conversation_id="", alias=""):
     """Mint one handle for ``user`` on ``app``. Returns the opaque request_context_id."""
     from datetime import datetime, timedelta
+    security.bind_principal(db, user)
     scope = _profile(db, user)
     handle = secrets.token_urlsafe(24)  # 128 bits, URL-safe, no padding
     now = datetime.now(CAMPUS_TIME)
     db.execute("""
         INSERT INTO request_contexts(id, account_id, role, department, position, app, alias,
-                                     conversation_id, dify_conversation_id, expires_at)
-        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                                     conversation_id, dify_conversation_id, expires_at, session_hash)
+        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,decode(ssap_claim('session'),'hex'))
     """, (_hash(handle), scope["account_id"], scope["role"], scope["department"], scope["position"],
           app, alias, conversation_id or None, dify_conversation_id or None, now + timedelta(seconds=TTL_SECONDS)))
     return handle
@@ -83,6 +85,7 @@ def resolve(db, *, context_id, app, token_scopes):
     from datetime import datetime
     if not isinstance(context_id, str) or not 16 <= len(context_id) <= 64:
         return {"valid": False, "reason": "malformed"}
+    security.bind_callback(db, _hash(context_id))
     row = db.execute("SELECT account_id, role, department, position, app, conversation_id, expires_at, uses "
                      "FROM request_contexts WHERE id=%s", (_hash(context_id),)).fetchone()
     if row is None:
@@ -102,6 +105,8 @@ def resolve(db, *, context_id, app, token_scopes):
     # libraries, so it is not restricted by the credential's department list.
     if bound_app != "student_chat" and token_scopes is not None and department and department not in token_scopes:
         return {"valid": False, "reason": "department_not_in_token_scope"}
+    if not security.current_principal(db):
+        return {"valid": False, "reason": "scope_changed"}
     member = db.execute("""
         SELECT 1 FROM accounts WHERE id=%s AND active AND
             (role=%s OR EXISTS (SELECT 1 FROM identity_spaces WHERE account_id=%s AND role=%s))
@@ -121,6 +126,7 @@ def resolve(db, *, context_id, app, token_scopes):
 
 def uses(db, context_id):
     """How many workflow tools have resolved ``context_id`` so far (0 once the handle is purged)."""
+    security.bind_callback(db, _hash(context_id))
     row = db.execute("SELECT uses FROM request_contexts WHERE id=%s", (_hash(context_id),)).fetchone()
     return row[0] if row else 0
 

@@ -125,7 +125,7 @@ def apply(db, args, config):
     approving = [ticket_id for ticket_id, outcome in verdicts.items() if outcome and outcome[0] == "approved"]
     checkpoint = None
     if approving:
-        account = db.execute("SELECT id FROM accounts WHERE login=%s AND active", (args.account,)).fetchone()
+        account = db.execute("SELECT id FROM ssap_staff WHERE login=%s AND active", (args.account,)).fetchone()
         if not account:
             raise SystemExit(f"账号 {args.account} 不存在或已停用")
         checkpoint = campus_checkpoints.create(

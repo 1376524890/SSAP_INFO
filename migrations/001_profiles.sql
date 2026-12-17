@@ -1,0 +1,355 @@
+-- Run only as the isolated cluster bootstrap owner. All function references are pinned.
+REVOKE CREATE ON SCHEMA public FROM PUBLIC, ssap_app;
+CREATE TABLE IF NOT EXISTS ssap_keys(singleton boolean PRIMARY KEY CHECK(singleton), ipad bytea, opad bytea);
+REVOKE ALL ON ssap_keys FROM PUBLIC, ssap_app;
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS auth_scope jsonb;
+ALTER TABLE request_contexts ADD COLUMN IF NOT EXISTS session_hash bytea;
+ALTER VIEW campus_profiles SET (security_invoker=true, security_barrier=true);
+
+-- RFC 2104 HMAC-SHA256 using PostgreSQL core sha256; no extension dependency.
+CREATE OR REPLACE FUNCTION ssap_claim(purpose text) RETURNS text LANGUAGE plpgsql STABLE SECURITY DEFINER
+SET search_path=pg_catalog,public,pg_temp AS $$
+DECLARE body text := nullif(current_setting('ssap.claim',true),''); data jsonb;
+BEGIN
+ IF body IS NULL OR NOT EXISTS (SELECT FROM ssap_keys WHERE
+    encode(sha256(opad || sha256(ipad || convert_to(body,'UTF8'))),'hex')=current_setting('ssap.mac',true))
+ THEN RETURN NULL; END IF;
+ data := body::jsonb;
+ IF data->>0=pg_current_xact_id_if_assigned()::text AND data->>1=purpose THEN RETURN data->>2; END IF;
+ RETURN NULL;
+END $$;
+
+CREATE OR REPLACE FUNCTION ssap_scope(uid bigint, space text) RETURNS jsonb LANGUAGE sql STABLE
+SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
+ SELECT jsonb_build_object('account_id',a.id,'role',space,'login',a.login,'primary_role',a.role,
+   'department',coalesce(m.department,c.department,''),'position',coalesce(m.position,c.position,''),
+   'class_name',a.info->>'class_name','insights',coalesce(m.insights,c.insights,false),'must_change',a.must_change)
+ FROM accounts a LEFT JOIN campus_access c ON c.account_id=a.id
+ LEFT JOIN identity_spaces m ON m.account_id=a.id AND m.role=space
+ WHERE a.id=uid AND a.active AND (a.role=space OR m.account_id IS NOT NULL)
+$$;
+REVOKE ALL ON FUNCTION ssap_scope(bigint,text) FROM PUBLIC,ssap_app;
+
+CREATE OR REPLACE FUNCTION ssap_snapshot() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
+SET search_path=pg_catalog,public,pg_temp AS $$
+BEGIN
+ NEW.active_role := coalesce(NEW.active_role,(SELECT role FROM accounts WHERE id=NEW.account_id));
+ NEW.auth_scope := ssap_scope(NEW.account_id,NEW.active_role);
+ IF NEW.auth_scope IS NULL THEN RAISE EXCEPTION 'invalid session'; END IF;
+ RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER ssap_snapshot BEFORE INSERT ON sessions FOR EACH ROW EXECUTE FUNCTION ssap_snapshot();
+
+CREATE OR REPLACE FUNCTION ssap_principal() RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path=pg_catalog,public,pg_temp AS $$
+ WITH claim AS MATERIALIZED (SELECT ssap_claim('callback') callback,ssap_claim('session') sid)
+ SELECT s.auth_scope FROM claim
+ LEFT JOIN request_contexts r ON r.id=claim.callback
+ JOIN sessions s ON s.digest=coalesce(decode(claim.sid,'hex'),r.session_hash)
+ WHERE s.expires>statement_timestamp() AND s.auth_scope->>'must_change'='false'
+ AND s.auth_scope=ssap_scope(s.account_id,s.active_role)
+ AND (r.id IS NULL OR (r.expires_at>statement_timestamp() AND r.account_id=s.account_id
+   AND r.role=s.active_role AND r.department=s.auth_scope->>'department'
+   AND r.position=s.auth_scope->>'position' AND r.app=r.role||'_chat'))
+$$;
+CREATE OR REPLACE FUNCTION ssap_uid() RETURNS bigint LANGUAGE sql STABLE AS
+$$ SELECT (public.ssap_principal()->>'account_id')::bigint $$;
+CREATE OR REPLACE FUNCTION ssap_admin() RETURNS boolean LANGUAGE sql STABLE AS
+$$ SELECT public.ssap_principal()->>'role'='admin' $$;
+
+-- No exposure of student info, password hashes or contact fields to teachers.
+CREATE OR REPLACE FUNCTION ssap_students(wanted_login text,wanted_name text)
+RETURNS TABLE(person_id bigint,field text) LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path=pg_catalog,public,pg_temp AS $$
+ WITH actor AS MATERIALIZED (SELECT ssap_principal() p)
+ SELECT a.id,g.field FROM actor JOIN campus_profile_grants g
+ ON p->>'role'='teacher' AND g.teacher_id=(p->>'account_id')::bigint
+ AND g.department=p->>'department' AND g.department<>'' AND g.class_name<>''
+ JOIN campus_access c ON c.department=g.department
+ JOIN accounts a ON a.id=c.account_id AND a.active AND a.role='student' AND a.info->>'class_name'=g.class_name
+ WHERE (wanted_login IS NULL AND wanted_name IS NULL OR a.login=wanted_login OR a.name=wanted_name)
+$$;
+CREATE INDEX IF NOT EXISTS ssap_department ON campus_access(department,account_id);
+CREATE INDEX IF NOT EXISTS ssap_batch ON campus_student_records(batch);
+CREATE OR REPLACE FUNCTION ssap_contact(phone text,email text) RETURNS void LANGUAGE sql SECURITY DEFINER
+SET search_path=pg_catalog,public,pg_temp AS $$
+ UPDATE accounts SET info=info||jsonb_build_object('phone',phone,'email',email)
+ WHERE id=ssap_uid() AND ssap_claim('session') IS NOT NULL
+$$;
+
+-- Narrow metadata for jobs that have no personal-record capability.
+CREATE OR REPLACE VIEW ssap_departments WITH (security_barrier=true) AS
+ SELECT department FROM campus_access UNION SELECT department FROM identity_spaces;
+CREATE OR REPLACE VIEW ssap_staff WITH (security_barrier=true) AS
+ SELECT id,login,active,role FROM accounts a WHERE role IN ('teacher','admin')
+ OR EXISTS(SELECT FROM identity_spaces WHERE account_id=a.id AND role='teacher');
+CREATE OR REPLACE VIEW ssap_demo WITH (security_barrier=true) AS
+ SELECT id,login,active,role FROM accounts WHERE login IN ('teacher01','student01');
+CREATE OR REPLACE VIEW ssap_staff_departments WITH (security_barrier=true) AS
+ SELECT c.account_id,c.department FROM campus_access c JOIN ssap_staff a ON a.id=c.account_id
+ UNION SELECT m.account_id,m.department FROM identity_spaces m JOIN ssap_staff a ON a.id=m.account_id;
+GRANT SELECT ON ssap_staff_departments TO ssap_app;
+CREATE OR REPLACE VIEW ssap_staff_scope WITH (security_barrier=true) AS
+ SELECT id,department,position,insights FROM ssap_staff a JOIN campus_access c ON c.account_id=a.id
+ WHERE a.login='teacher01' AND a.role='teacher';
+
+DO $$
+DECLARE t text;
+BEGIN
+ FOREACH t IN ARRAY ARRAY['material_originals','campus_attachments','campus_data_versions','campus_workbooks','campus_workbook_sheets','material_review_grants','accounts','sessions','identity_spaces','campus_access','request_contexts',
+   'campus_profile_grants','campus_profile_batches','campus_profile_changes','campus_student_records',
+   'campus_student_credits','campus_student_courses','campus_student_grades','campus_student_awards','campus_student_discipline']
+ LOOP
+   EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY',t);
+   EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY',t);
+   EXECUTE format('REVOKE ALL ON %I FROM PUBLIC,ssap_app',t);
+   EXECUTE format('DROP POLICY IF EXISTS ssap_read ON %I',t);
+   EXECUTE format('DROP POLICY IF EXISTS ssap_write ON %I',t);
+   EXECUTE format('DROP POLICY IF EXISTS ssap_insert ON %I',t);
+   EXECUTE format('DROP POLICY IF EXISTS ssap_remove ON %I',t);
+   IF t LIKE 'campus_student_%' AND t<>'campus_student_records' THEN CONTINUE; END IF;
+   IF t NOT IN ('sessions','request_contexts') THEN
+     EXECUTE format('CREATE POLICY ssap_write ON %I FOR ALL TO ssap_app USING ((SELECT ssap_admin())) WITH CHECK ((SELECT ssap_admin()))',t);
+   END IF;
+ END LOOP;
+END $$;
+
+CREATE POLICY ssap_read ON campus_student_records FOR SELECT TO ssap_app USING (
+ person_id=(SELECT (p->>'account_id')::bigint FROM ssap_principal() p WHERE p->>'role'='student')
+ OR (person_id,field) IN (SELECT * FROM ssap_students(NULL,NULL)));
+CREATE POLICY ssap_read ON campus_profile_grants FOR SELECT TO ssap_app USING (
+ teacher_id=(SELECT ssap_uid() WHERE ssap_principal()->>'role'='teacher')
+ AND department=(SELECT ssap_principal()->>'department'));
+-- INVOKER keeps the record policies in force, including when called directly.
+CREATE OR REPLACE FUNCTION ssap_visible_batch(key uuid) RETURNS boolean LANGUAGE sql STABLE
+SECURITY INVOKER SET search_path=pg_catalog,public,pg_temp AS $$
+ SELECT EXISTS(SELECT FROM campus_student_records WHERE batch=key)
+$$;
+CREATE POLICY ssap_read ON campus_profile_batches FOR SELECT TO ssap_app USING (ssap_visible_batch(id));
+CREATE POLICY ssap_read ON campus_access FOR SELECT TO ssap_app USING (account_id=(SELECT ssap_uid()));
+CREATE POLICY ssap_read ON identity_spaces FOR SELECT TO ssap_app USING (account_id=(SELECT ssap_uid()));
+
+CREATE OR REPLACE FUNCTION ssap_session_uid() RETURNS bigint LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path=pg_catalog,public,pg_temp AS $$
+ SELECT account_id FROM sessions WHERE digest=decode(coalesce(ssap_claim('restricted'),ssap_claim('session'),
+ ssap_claim('password')),'hex') AND expires>statement_timestamp() AND auth_scope=ssap_scope(account_id,active_role)
+$$;
+CREATE POLICY ssap_read ON accounts FOR SELECT TO ssap_app USING (
+ id=(SELECT ssap_uid()) OR id=(SELECT ssap_session_uid()) OR login=(SELECT ssap_claim('login')));
+CREATE OR REPLACE FUNCTION ssap_change_password(new_salt bytea,new_digest bytea) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
+DECLARE uid bigint := ssap_session_uid();
+BEGIN
+ IF uid IS NULL OR ssap_claim('password') IS NULL THEN RAISE EXCEPTION 'password authorization required'; END IF;
+ UPDATE accounts SET salt=new_salt,digest=new_digest,must_change=false WHERE id=uid;
+ DELETE FROM sessions WHERE account_id=uid;
+END $$;
+CREATE POLICY ssap_read ON sessions FOR SELECT TO ssap_app USING (
+ digest=decode((SELECT coalesce(ssap_claim('session'),ssap_claim('restricted'),ssap_claim('password'))),'hex')
+ OR (SELECT ssap_admin()));
+CREATE POLICY ssap_insert ON sessions FOR INSERT TO ssap_app WITH CHECK (
+ (SELECT ssap_claim('issue'))=account_id::text||':'||active_role||':'||encode(digest,'hex')
+ AND expires<=now()+interval '8 hours');
+CREATE POLICY ssap_remove ON sessions FOR DELETE TO ssap_app USING (
+ digest=decode((SELECT coalesce(ssap_claim('session'),ssap_claim('restricted'))),'hex')
+ OR (SELECT ssap_admin()));
+CREATE POLICY ssap_read ON request_contexts FOR SELECT TO ssap_app USING (
+ id=(SELECT ssap_claim('callback')) OR session_hash=decode((SELECT ssap_claim('session')),'hex'));
+CREATE POLICY ssap_insert ON request_contexts FOR INSERT TO ssap_app WITH CHECK (
+ account_id=(SELECT ssap_uid()) AND role=(SELECT ssap_principal()->>'role') AND app=role||'_chat'
+ AND session_hash=decode((SELECT ssap_claim('session')),'hex') AND expires_at<=now()+interval '11 minutes');
+CREATE POLICY ssap_write ON request_contexts FOR UPDATE TO ssap_app USING (
+ id=(SELECT ssap_claim('callback')) OR session_hash=decode((SELECT ssap_claim('session')),'hex'))
+ WITH CHECK (account_id=(SELECT ssap_uid()) AND role=(SELECT ssap_principal()->>'role'));
+CREATE POLICY ssap_remove ON request_contexts FOR DELETE TO ssap_app USING (
+ session_hash=decode((SELECT ssap_claim('session')),'hex'));
+
+GRANT SELECT ON campus_profiles,ssap_staff,ssap_departments,ssap_demo,ssap_staff_scope,identity_spaces TO ssap_app;
+GRANT SELECT,INSERT,UPDATE ON accounts,campus_access,campus_student_records TO ssap_app;
+GRANT SELECT,INSERT,DELETE ON campus_profile_grants TO ssap_app;
+GRANT SELECT(id,source),INSERT ON campus_profile_batches TO ssap_app;
+GRANT SELECT,INSERT ON campus_profile_changes TO ssap_app;
+GRANT SELECT,INSERT,DELETE,UPDATE(uses,profile_query,profile_receipt) ON request_contexts TO ssap_app;
+GRANT SELECT,INSERT,DELETE ON sessions TO ssap_app;
+
+CREATE OR REPLACE FUNCTION ssap_lock_session() RETURNS void LANGUAGE sql SECURITY DEFINER
+SET search_path=pg_catalog,public,pg_temp AS $$
+ SELECT NULL::void FROM sessions s JOIN accounts a ON a.id=s.account_id
+ WHERE s.digest=decode(coalesce(ssap_claim('restricted'),ssap_claim('session')),'hex')
+ FOR SHARE OF a,s
+$$;
+
+REVOKE ALL ON campus_current_sheets FROM PUBLIC,ssap_app;
+ALTER VIEW campus_current_sheets SET (security_invoker=true,security_barrier=true);
+GRANT SELECT ON campus_archive TO ssap_app;
+GRANT SELECT ON ssap_catalog_links TO ssap_app;
+
+-- Statistical data has hashed identifiers and its own existing insights permission.
+CREATE OR REPLACE FUNCTION ssap_insights_department() RETURNS text LANGUAGE sql STABLE
+SET search_path=pg_catalog,public,pg_temp AS $$
+ SELECT nullif(p->>'department','') FROM ssap_principal() p
+ WHERE p->>'role'='teacher' AND p->>'insights'='true'
+$$;
+CREATE POLICY ssap_read ON campus_data_versions FOR SELECT TO ssap_app
+ USING (department=(SELECT ssap_insights_department()));
+CREATE POLICY ssap_insert ON campus_data_versions FOR ALL TO ssap_app
+ USING (department=(SELECT ssap_insights_department()) AND uploaded_by=(SELECT ssap_uid()))
+ WITH CHECK (department=(SELECT ssap_insights_department()) AND uploaded_by=(SELECT ssap_uid()));
+-- Review belongs to the college. Only the authenticated uploader may create a file.
+ALTER TABLE material_originals ADD COLUMN IF NOT EXISTS upload_department text;
+ALTER TABLE material_originals ADD COLUMN IF NOT EXISTS manual_upload boolean NOT NULL DEFAULT false;
+-- Only backfill local uploads with a known college. Never infer school scope from missing metadata.
+UPDATE material_originals o SET manual_upload=true,upload_department=coalesce(
+ nullif(t.material->>'department',''),nullif(c.department,''))
+ FROM material_review_tickets t, campus_access c
+ WHERE o.upload_department IS NULL AND o.submitted_url IS NULL AND c.account_id=o.uploaded_by
+ AND t.source_id=o.source_id AND o.key=split_part(t.material->>'original_url','/api/materials/originals/',2)
+ AND coalesce(nullif(t.material->>'department',''),nullif(c.department,'')) IS NOT NULL
+-- A page the directory collector read is filed under the task owner's account with no submitted_url, exactly
+-- like a pasted text. It is not a teacher's upload and keeps the publication scope it already has: on the formal
+-- instance 1243 of the 1256 rows this UPDATE matched were collected pages.
+ AND NOT EXISTS (SELECT FROM web_pages w WHERE w.ticket=t.id)
+ AND NOT EXISTS (SELECT FROM web_revisions r WHERE r.ticket=t.id);
+UPDATE material_review_tickets t SET version_evidence=t.version_evidence ||
+ jsonb_build_object('review_department',o.upload_department,'suggested_scope','college',
+   'scope_locked',t.material->>'category'='学生信息' OR coalesce(t.material->>'position','')<>''),
+ material=jsonb_set(t.material,'{department}',to_jsonb(o.upload_department))
+ FROM material_originals o WHERE o.manual_upload AND o.upload_department<>''
+ AND NOT (t.version_evidence ? 'review_department') AND o.source_id=t.source_id
+ AND o.key=split_part(t.material->>'original_url','/api/materials/originals/',2);
+CREATE POLICY ssap_read ON campus_workbooks FOR SELECT TO ssap_app
+ USING (department=(SELECT ssap_insights_department())
+   AND EXISTS(SELECT FROM material_review_grants g WHERE g.account_id=(SELECT ssap_uid())
+              AND g.department IN ('',campus_workbooks.department) AND g.position=''));
+CREATE POLICY ssap_insert ON campus_workbooks FOR INSERT TO ssap_app
+ WITH CHECK (department=(SELECT ssap_insights_department()) AND uploaded_by=(SELECT ssap_uid())
+   AND EXISTS(SELECT FROM material_review_grants g WHERE g.account_id=(SELECT ssap_uid())
+              AND g.department IN ('',campus_workbooks.department) AND g.position=''));
+CREATE POLICY ssap_read ON campus_workbook_sheets FOR ALL TO ssap_app
+ USING (ticket_id IN (SELECT ticket_id FROM campus_workbooks))
+ WITH CHECK (ticket_id IN (SELECT ticket_id FROM campus_workbooks));
+CREATE POLICY ssap_read ON material_review_grants FOR SELECT TO ssap_app USING (true);
+GRANT SELECT,INSERT,DELETE ON material_review_grants TO ssap_app;
+GRANT SELECT,INSERT ON campus_workbooks TO ssap_app;
+GRANT SELECT,INSERT,UPDATE(data_version_id) ON campus_workbook_sheets TO ssap_app;
+GRANT SELECT,INSERT,UPDATE(catalog_id,revoked) ON campus_data_versions TO ssap_app;
+CREATE OR REPLACE FUNCTION ssap_review_lock(uid bigint) RETURNS boolean LANGUAGE sql SECURITY DEFINER
+SET search_path=pg_catalog,public,pg_temp AS $$
+ SELECT EXISTS (SELECT FROM material_review_grants WHERE account_id=uid FOR SHARE)
+$$;
+CREATE OR REPLACE FUNCTION ssap_login_lock() RETURNS void LANGUAGE sql SECURITY DEFINER
+SET search_path=pg_catalog,public,pg_temp AS $$
+ SELECT NULL::void FROM accounts WHERE login=ssap_claim('login') FOR SHARE
+$$;
+GRANT SELECT,INSERT,UPDATE,DELETE ON campus_sources,campus_documents,campus_versions,
+ campus_events,campus_dify_index,conversations,conversation_turns,dify_end_users,
+ insight_reports,ingest_reviews,insight_drafts,dify_tool_invocations,
+ material_review_tickets,knowledge_checkpoints,campus_wall_batches,
+ campus_table_schema_runs,campus_analysis_results,campus_wall_observations,
+ campus_wall_post_tags,chat_attachments,chat_archive_receipts,web_collections,web_pages,
+ web_revisions,analysis_runs,web_collection_history,admin_ai,ai_usage,knowledge_schedule,knowledge_runs TO ssap_app;
+GRANT SELECT,INSERT ON campus_audit TO ssap_app;
+
+-- The Dify callback resolves submission metadata only. It cannot retrieve the file.
+CREATE OR REPLACE VIEW ssap_upload_scope WITH (security_barrier=true) AS
+ SELECT key,source_id,upload_department,manual_upload FROM material_originals;
+GRANT SELECT ON ssap_upload_scope TO ssap_app;
+GRANT SELECT,INSERT ON material_originals TO ssap_app;
+CREATE POLICY ssap_insert ON material_originals FOR INSERT TO ssap_app
+ WITH CHECK (NOT manual_upload OR (uploaded_by=(SELECT ssap_uid())
+   AND upload_department=(SELECT ssap_principal()->>'department') AND upload_department<>''));
+CREATE POLICY ssap_read ON material_originals FOR SELECT TO ssap_app
+ USING (NOT manual_upload OR (upload_department=(SELECT ssap_principal()->>'department')
+   AND (SELECT ssap_principal()->>'role')='teacher'
+   AND EXISTS (SELECT FROM material_review_grants g WHERE g.account_id=(SELECT ssap_uid())
+        AND g.department IN ('',upload_department) AND (g.position='' OR g.position=(SELECT ssap_principal()->>'position')))));
+-- Published copies follow publication scope, independently of the submitting college.
+GRANT SELECT,INSERT,UPDATE ON campus_attachments TO ssap_app;
+CREATE POLICY ssap_insert ON campus_attachments FOR INSERT TO ssap_app WITH CHECK (true);
+CREATE POLICY ssap_remove ON campus_attachments FOR UPDATE TO ssap_app
+ USING (NOT EXISTS (SELECT FROM material_review_tickets t WHERE t.version_id=campus_attachments.version_id))
+ WITH CHECK (NOT EXISTS (SELECT FROM material_review_tickets t WHERE t.version_id=campus_attachments.version_id));
+
+-- A file can be held by several departments without duplicating the ticket or the bytes.
+CREATE TABLE IF NOT EXISTS campus_file_departments (
+ ticket_id bigint NOT NULL REFERENCES material_review_tickets ON DELETE CASCADE,
+ department text NOT NULL CHECK(department<>''), uploaded_by bigint NOT NULL REFERENCES accounts,
+ registered_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(ticket_id,department,uploaded_by)
+);
+REVOKE ALL ON campus_file_departments FROM PUBLIC,ssap_app;
+CREATE INDEX IF NOT EXISTS ssap_original_hash ON material_originals(sha256(content));
+CREATE INDEX IF NOT EXISTS ssap_workbook_hash ON campus_workbooks(fingerprint);
+
+CREATE OR REPLACE VIEW ssap_file_registry AS
+ SELECT t.id,t.version_id,t.document,t.version,t.status,t.material->>'title' title,
+        coalesce(w.department,o.upload_department,nullif(t.material->>'department','')) department,
+        coalesce(w.filename,o.filename) filename,coalesce(w.original,o.content) content,
+        w.ticket_id IS NOT NULL workbook,o.key,
+        coalesce(t.material->>'position','') position_name,
+        (t.material->>'category'<>'学生信息' AND coalesce(v.category,'')<>'学生信息'
+          AND coalesce(t.material->>'position','')='' AND coalesce(v.position,'')=''
+          AND NOT coalesce((t.version_evidence->>'scope_locked')::boolean,w.ticket_id IS NOT NULL)) shareable,
+        coalesce(v.department='' AND v.state='published' AND v.effective_on<=(statement_timestamp() AT TIME ZONE 'Asia/Shanghai')::date,false) school,
+        coalesce(w.fingerprint,encode(sha256(o.content),'hex')) fingerprint
+ FROM material_review_tickets t JOIN campus_sources s ON s.key=t.source_id
+ LEFT JOIN campus_versions v ON v.id=t.version_id
+ LEFT JOIN campus_workbooks w ON w.ticket_id=t.id
+ LEFT JOIN material_originals o ON o.source_id=t.source_id
+    AND o.key=split_part(t.material->>'original_url','/api/materials/originals/',2)
+ WHERE s.active AND (w.ticket_id IS NOT NULL OR o.manual_upload)
+ AND (t.status='pending' OR (t.status='approved' AND v.state IN ('pending','published')
+      AND (v.expires_on IS NULL OR v.expires_on>=(statement_timestamp() AT TIME ZONE 'Asia/Shanghai')::date)
+      AND (v.event_cutoff IS NULL OR v.event_cutoff>statement_timestamp())));
+REVOKE ALL ON ssap_file_registry FROM PUBLIC,ssap_app;
+
+CREATE OR REPLACE FUNCTION ssap_teacher_files(wanted bigint DEFAULT NULL)
+RETURNS TABLE(ticket_id bigint,version_id bigint,filename text,title text,status text,workbook boolean,
+              school boolean,original_key text,body bytea)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
+ WITH actor AS MATERIALIZED (SELECT ssap_principal() p)
+ SELECT f.id,f.version_id,f.filename,f.title,f.status,f.workbook,f.school AND f.shareable,f.key,
+        CASE WHEN wanted=f.id THEN f.content END
+ FROM ssap_file_registry f CROSS JOIN actor
+ WHERE p->>'role'='teacher' AND p->>'department'<>''
+ AND (wanted IS NULL OR f.id=wanted) AND f.position_name IN ('',p->>'position')
+ AND ((f.department=p->>'department' AND (f.shareable OR EXISTS (
+      SELECT FROM material_review_grants g WHERE g.account_id=(p->>'account_id')::bigint
+      AND g.department IN ('',f.department) AND g.position IN ('',p->>'position')
+      AND (NOT f.workbook OR p->>'insights'='true')))) OR (f.shareable AND (f.school OR EXISTS (
+      SELECT FROM campus_file_departments d WHERE d.ticket_id=f.id AND d.department=p->>'department'))))
+$$;
+
+CREATE OR REPLACE FUNCTION ssap_match_upload(payload bytea,is_book boolean)
+RETURNS TABLE(ticket_id bigint,document text,version text) LANGUAGE plpgsql SECURITY DEFINER
+SET search_path=pg_catalog,public,pg_temp AS $$
+DECLARE p jsonb := ssap_principal(); dept text := p->>'department'; uid bigint := (p->>'account_id')::bigint;
+        matched record;
+BEGIN
+ IF p IS NULL OR p->>'role'<>'teacher' OR nullif(dept,'') IS NULL THEN RETURN; END IF;
+ SELECT f.id,f.document,f.version INTO matched FROM ssap_file_registry f
+ WHERE f.workbook=is_book AND f.fingerprint=encode(sha256(payload),'hex') AND f.content=payload
+ AND f.position_name IN ('',p->>'position') AND (f.shareable OR f.id IN (SELECT x.ticket_id FROM ssap_teacher_files(f.id) x))
+ ORDER BY (f.department=dept) DESC NULLS LAST,f.school DESC,f.id DESC LIMIT 1;
+ IF NOT FOUND THEN RETURN; END IF;
+ INSERT INTO campus_file_departments(ticket_id,department,uploaded_by)
+ VALUES(matched.id,dept,uid) ON CONFLICT DO NOTHING;
+ RETURN QUERY SELECT matched.id,matched.document,matched.version;
+END $$;
+REVOKE ALL ON FUNCTION ssap_teacher_files(bigint),ssap_match_upload(bytea,boolean) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION ssap_teacher_files(bigint),ssap_match_upload(bytea,boolean) TO ssap_app;
+
+CREATE POLICY ssap_read ON campus_attachments FOR SELECT TO ssap_app USING (
+ NOT EXISTS (SELECT FROM material_review_tickets t WHERE t.version_id=campus_attachments.version_id
+             AND t.version_evidence ? 'review_department')
+ OR EXISTS (SELECT FROM campus_versions v JOIN campus_documents d ON d.key=v.document
+    JOIN campus_sources s ON s.key=d.source CROSS JOIN ssap_principal() p
+    WHERE v.id=campus_attachments.version_id AND s.active AND v.state IN ('published','archived')
+    -- An archived copy stays readable for its year in the expired library, with its notice, like any other citation.
+    AND (v.state='archived' OR (
+      v.effective_on<=(statement_timestamp() AT TIME ZONE 'Asia/Shanghai')::date
+      AND (v.expires_on IS NULL OR v.expires_on>=(statement_timestamp() AT TIME ZONE 'Asia/Shanghai')::date)
+      AND (v.event_cutoff IS NULL OR v.event_cutoff>statement_timestamp())))
+    AND (v.department IN ('',p->>'department') OR v.id IN
+        (SELECT version_id FROM ssap_teacher_files() WHERE version_id IS NOT NULL)) AND v.position IN ('',p->>'position')
+    AND (p->>'role'='teacher' OR (p->>'role'='student' AND 'student'=ANY(v.audience_roles)
+         AND v.category IN ('学工数据','通用知识','活动','办事指引','就业实习','官方入口','新闻','政策')))));

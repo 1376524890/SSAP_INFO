@@ -6,7 +6,7 @@ x-index-environment: &index-environment
   DIFY_RERANK_PROVIDER: ${DIFY_RERANK_PROVIDER:-}
   DIFY_RERANK_MODEL: ${DIFY_RERANK_MODEL:-}
   DIFY_DATASETS: ${DIFY_DATASETS:-}
-  DATABASE_URL: postgresql://demo:local-demo@db/demo
+  DATABASE_URL: postgresql://ssap_app:${SSAP_APP_PASSWORD:?缺少独立应用密码}@db/demo
 
 # Both images are built from the same definition. PIP_INDEX_URL selects the Python package index and
 # defaults to PyPI; set it in .env where PyPI is slow or unreachable.
@@ -22,7 +22,7 @@ services:
     environment:
       POSTGRES_DB: demo
       POSTGRES_USER: demo
-      POSTGRES_PASSWORD: local-demo
+      POSTGRES_PASSWORD: ${SSAP_MIGRATION_PASSWORD:?请配置现有数据库密码}
     volumes:
       - feedback:/var/lib/postgresql/data
     healthcheck:
@@ -30,6 +30,20 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
+  migrate:
+    profiles: ["maintenance"]
+    build: *build
+    command: ["python", "-m", "campus_migrate"]
+    environment:
+      DATABASE_URL: postgresql://ssap_app:${SSAP_APP_PASSWORD:?缺少独立应用密码}@db/demo
+      SSAP_MIGRATION_URL: postgresql://demo@db/demo
+      PGPASSWORD: ${SSAP_MIGRATION_PASSWORD:?缺少迁移密码}
+      SSAP_DB_SIGNING_KEY: ${SSAP_DB_SIGNING_KEY:?缺少事务签名密钥}
+      SSAP_ADMIN_PASSWORD: ${SSAP_ADMIN_PASSWORD:-}
+      SSAP_ADMIN_DEPARTMENT: ${SSAP_ADMIN_DEPARTMENT:-信息学院}
+      DEMO_ACCOUNTS_ENABLED: ${DEMO_ACCOUNTS_ENABLED:-true}
+      STUDENT_DEMO_PASSWORD: ${STUDENT_DEMO_PASSWORD:?缺少初始化配置}
+      TEACHER_DEMO_PASSWORD: ${TEACHER_DEMO_PASSWORD:?缺少初始化配置}
   app:
     build: *build
     environment:
@@ -41,10 +55,7 @@ services:
       # client the container sees for every request published from the host.
       FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1}
       SSAP_AI_KEY: ${SSAP_AI_KEY:-}
-      SSAP_ADMIN_PASSWORD: ${SSAP_ADMIN_PASSWORD:-}
-      SSAP_ADMIN_DEPARTMENT: ${SSAP_ADMIN_DEPARTMENT:-信息学院}
-      STUDENT_DEMO_PASSWORD: ${STUDENT_DEMO_PASSWORD:?请先运行 python3 scripts/init_accounts.py}
-      TEACHER_DEMO_PASSWORD: ${TEACHER_DEMO_PASSWORD:?请先运行 python3 scripts/init_accounts.py}
+      SSAP_DB_SIGNING_KEY: ${SSAP_DB_SIGNING_KEY:?缺少事务签名密钥}
       <<: *index-environment
       SSAP_SMOKE_DEPARTMENT: ${SSAP_SMOKE_DEPARTMENT:-信息学院}
       DIFY_CHAT_BASE_URL: ${DIFY_CHAT_BASE_URL:-}

@@ -11,6 +11,7 @@ from urllib.parse import quote, unquote
 
 import campus_dify
 import campus_profiles
+import campus_security as security
 import httpx
 import campus_audit
 import campus_analysis
@@ -57,11 +58,7 @@ async def lifespan(app):
     if knowledge and not (knowledge.provider and knowledge.model):
         logger.warning("Dify 知识库未配置重排模型，按加权混合得分检索（联调模式）")
     with connect() as db:
-        identity.initialize(db)
-        campus_store.initialize(db)
-        campus_context.initialize(db)
-        campus_audit.initialize(db)
-        campus_admin.initialize(db)
+        security.verify_runtime(db)
     # Classification, retrieval and generation live in Dify Chatflow; there is no local AI path.
     dify_chat = campus_dify_chat.configuration()
     if dify_chat is None:
@@ -103,13 +100,14 @@ class Login(BaseModel):
 def login(item: Login, request: Request, response: Response):
     with connect() as db:
         account_id, role = identity.authenticate(db, item.login.strip(), item.password)
-        identity.issue_session(db, account_id, request, response)
         change = db.execute("SELECT must_change FROM accounts WHERE id=%s", (account_id,)).fetchone()[0]
+        identity.issue_session(db, account_id, request, response, role=role)
     return {"home": "/password" if change else identity.HOME[role]}
 
 @app.post("/api/logout")
 def logout(request: Request, response: Response):
     with connect() as db:
+        security.bind_session(db, identity.session_digest(request), restricted=True)
         db.execute("DELETE FROM sessions WHERE digest=%s", (identity.session_digest(request),))
     response.delete_cookie(identity.COOKIE)
     return {"logged_out": True}
@@ -118,7 +116,9 @@ def logout(request: Request, response: Response):
 def me(user=Depends(identity.current)):
     if not user:
         raise HTTPException(401, "请登录")
-    with connect() as db:
+    if user.get("must_change"):
+        return {k: v for k, v in user.items() if k != "account_id"}
+    with security.connect_as(user) as db:
         result = campus_store.profile(db, user)
         result.pop("account_id")
         return dict(result, available_roles=identity.roles(db, user))
@@ -161,9 +161,8 @@ def locked_session(db, request, user):
 
 @app.post("/api/session/space")
 def switch_space(item: SpaceChange, request: Request, response: Response, user=Depends(signed_in)):
-    with connect() as db:
-        db.execute("SELECT id FROM accounts WHERE id=%s FOR UPDATE", (user["account_id"],))
-        if identity.session_user(db, request) != user:
+    with security.connect_as(user) as db:
+        if identity.session_user(db, request, lock=True) != user:
             raise HTTPException(401, "会话已变化，请重新登录")
         if item.role not in identity.roles(db, user):
             raise HTTPException(403, "当前账号未获得该身份")
@@ -173,7 +172,7 @@ def switch_space(item: SpaceChange, request: Request, response: Response, user=D
 
 @app.get("/api/conversations")
 def list_history(request: Request, user=Depends(signed_in)):
-    with connect() as db:
+    with security.connect_as(user) as db:
         locked_session(db, request, user)
         return campus_history.list_conversations(db, user)
 
@@ -183,7 +182,7 @@ def name_conversation(conversation_id: UUID, request: Request, user=Depends(sign
     key = os.getenv("DIFY_CONVERSATION_TITLE_KEY")
     if not key or not os.getenv("DIFY_CHAT_BASE_URL"):
         raise HTTPException(503, "对话命名工作流尚未部署")
-    with connect() as db:
+    with security.connect_as(user) as db:
         locked_session(db, request, user)
         claim = campus_history.claim_title(db, user, conversation_id)
     if not claim:
@@ -194,21 +193,21 @@ def name_conversation(conversation_id: UUID, request: Request, user=Depends(sign
         proposal, _ = campus_intake.run_workflow({"questions": questions}, api_key=key, schema_only=True)
     except (campus_intake.IntakeUnavailable, campus_intake.IntakeRejected, campus_intake.IntakeTimedOut):
         raise HTTPException(502, "对话命名失败，请稍后重试") from None
-    with connect() as db:
+    with security.connect_as(user) as db:
         locked_session(db, request, user)
         return {"title": campus_history.save_title(db, user, conversation_id, requested_at, proposal)}
 
 
 @app.get("/api/conversations/{conversation_id}")
 def read_history(conversation_id: UUID, request: Request, user=Depends(signed_in)):
-    with connect() as db:
+    with security.connect_as(user) as db:
         locked_session(db, request, user)
         return campus_history.read(db, user, conversation_id)
 
 
 @app.delete("/api/conversations/{conversation_id}")
 def delete_history(conversation_id: UUID, request: Request, user=Depends(signed_in)):
-    with connect() as db:
+    with security.connect_as(user) as db:
         locked_session(db, request, user)
         campus_history.delete(db, user, conversation_id)
     return {"deleted": True}
@@ -216,7 +215,7 @@ def delete_history(conversation_id: UUID, request: Request, user=Depends(signed_
 
 @app.get("/api/student/services")
 def student_services(document: str = "", user=Depends(student)):
-    with connect() as db:
+    with security.connect_as(user) as db:
         scope = campus_store.profile(db, user)
         rows = campus_store.materials(db, scope, document=document)
     return {
@@ -228,7 +227,7 @@ def student_services(document: str = "", user=Depends(student)):
 
 @app.get("/api/staff/materials")
 def staff_materials(search: str = "", category: str = "", user=Depends(teacher)):
-    with connect() as db:
+    with security.connect_as(user) as db:
         scope = campus_store.profile(db, user)
         return [(row | campus_store.source_metadata(row))
                 for row in campus_store.materials(db, scope, category=category, search=search)]
@@ -294,7 +293,7 @@ async def read_student_attachment(request: Request, user=Depends(student)):
 
 @app.get("/api/staff/insights")
 def staff_insights(user=Depends(teacher)):
-    with connect() as db:
+    with security.connect_as(user) as db:
         scope = campus_store.profile(db, user, insights=True)
         return {
             "reports": campus_insights.reports(db, scope["department"]),
@@ -307,7 +306,7 @@ def staff_insights(user=Depends(teacher)):
 def upload_chat_attachment(request: Request, file: UploadFile = File(), conversation_id: UUID | None = Form(None),
                            purpose: Literal["session", "archive"] = Form("session"), user=Depends(signed_in)):
     material_review.check_origin(request)
-    with connect() as db:
+    with security.connect_as(user) as db:
         locked_session(db, request, user)
         scope = campus_store.profile(db, user)
         if purpose == "archive" and user["role"] != "teacher":
@@ -333,7 +332,7 @@ def upload_chat_attachment(request: Request, file: UploadFile = File(), conversa
 
 @app.get("/api/conversations/{conversation_id}/attachments")
 def list_chat_attachments(conversation_id: UUID, request: Request, user=Depends(signed_in)):
-    with connect() as db:
+    with security.connect_as(user) as db:
         locked_session(db, request, user)
         scope = campus_store.profile(db, user)
         campus_history.require(db, user, conversation_id)
@@ -358,7 +357,7 @@ def list_chat_attachments(conversation_id: UUID, request: Request, user=Depends(
 @app.delete("/api/conversations/attachments/{attachment_id}")
 def revoke_chat_attachment(attachment_id: UUID, request: Request, user=Depends(signed_in)):
     material_review.check_origin(request)
-    with connect() as db:
+    with security.connect_as(user) as db:
         locked_session(db, request, user)
         scope = campus_store.profile(db, user)
         key, _, _, _ = campus_chat_files.original(db, user, scope, attachment_id)
@@ -369,7 +368,7 @@ def revoke_chat_attachment(attachment_id: UUID, request: Request, user=Depends(s
 @app.post("/api/conversations/attachments/{attachment_id}/archive")
 def archive_chat_attachment(attachment_id: UUID, request: Request, user=Depends(teacher)):
     material_review.check_origin(request)
-    with connect() as db:
+    with security.connect_as(user) as db:
         locked_session(db, request, user)
         scope = campus_store.profile(db, user)
         material_review.grants(db, user["account_id"])
@@ -416,7 +415,7 @@ async def receive_campus_wall(request: Request):
 
 @app.get("/api/staff/campus-wall")
 def staff_campus_wall(request: Request, user=Depends(teacher)):
-    with connect() as db:
+    with security.connect_as(user) as db:
         locked_session(db, request, user)
         scope = campus_store.profile(db, user, insights=True)
         return campus_wall.overview(db, scope["department"])
@@ -426,7 +425,7 @@ def staff_campus_wall(request: Request, user=Depends(teacher)):
 def staff_wall_dashboard(request: Request, board: Literal["today", "week"] = "today",
                          topic: str = Query("", max_length=80), scope: str = Query("全校", max_length=100),
                          user=Depends(teacher)):
-    with connect() as db:
+    with security.connect_as(user) as db:
         locked_session(db, request, user)
         profile = campus_store.profile(db, user, insights=True)
         if scope not in (campus_wall_pipeline.SCHOOL, profile["department"]):
@@ -443,7 +442,7 @@ class WallRetry(BaseModel):
 @app.post("/api/staff/campus-wall/index-retry")
 @app.post("/api/staff/campus-wall/analysis-retry")
 def staff_wall_retry(item: WallRetry, request: Request, user=Depends(staff_member)):
-    with connect() as db:
+    with security.connect_as(user) as db:
         locked_session(db, request, user)
         profile = campus_store.profile(db, user, insights=True)
         if user["role"] != "admin" and item.scope not in (campus_wall_pipeline.SCHOOL, profile["department"]):
@@ -460,7 +459,7 @@ def staff_wall_retry(item: WallRetry, request: Request, user=Depends(staff_membe
 def citation(version_id: int, user=Depends(signed_in)):
     if version_id <= 0:
         raise HTTPException(404, "资料当前不可查看")
-    with connect() as db:
+    with security.connect_as(user) as db:
         scope = campus_store.profile(db, user)
         matches = campus_store.materials(db, scope, version_id=version_id)
         if not matches:
@@ -485,9 +484,13 @@ def material_original(request: Request, key: str = Path(pattern=r"^[a-z0-9][a-z0
     """Serve uploaded originals only under current publication or review permissions."""
     if not user:
         raise HTTPException(401, "请登录")
-    with connect() as db:
+    with security.connect_as(user) as db:
         locked_session(db, request, user)
         scope = campus_store.profile(db, user)
+        if user["role"] == "teacher":
+            file = db.execute("SELECT ticket_id FROM ssap_teacher_files() WHERE original_key=%s", (key,)).fetchone()
+            if file:
+                return teacher_file(db, file[0])
         row = db.execute("SELECT filename,content,source_id,uploaded_by FROM material_originals WHERE key=%s",
                          (key,)).fetchone()
         if not row:
@@ -502,17 +505,11 @@ def material_original(request: Request, key: str = Path(pattern=r"^[a-z0-9][a-z0
                                  (user["account_id"],)).fetchone()
         if not visible and user["role"] == "teacher":
             visible = db.execute("""
-                SELECT 1 FROM campus_sources s JOIN material_review_grants g ON g.account_id=%s
-                WHERE s.key=%s AND s.active
-                  AND (s.department = '' OR s.department = %s)
-                  AND (g.department = '' OR g.department = s.department)
-                  AND (%s = %s OR EXISTS (
-                      SELECT 1 FROM material_review_tickets t WHERE t.source_id=s.key
-                        AND right(t.material->>'original_url', length(%s))=%s
-                        AND (g.department = '' OR g.department = t.material->>'department')
-                  ))
-            """, (user["account_id"], source_id, scope["department"], uploader,
-                  user["account_id"], url_suffix, url_suffix)).fetchone()
+                SELECT 1 FROM material_review_tickets t JOIN campus_sources s ON s.key=t.source_id
+                WHERE s.key=%(source)s AND s.active
+                  AND right(t.material->>'original_url', length(%(suffix)s))=%(suffix)s
+                  AND """ + material_review.VISIBLE,
+                dict(account=user["account_id"], source=source_id, suffix=url_suffix)).fetchone()
         if not visible:
             raise HTTPException(404, "原始文件不可查看")
     return Response(content, media_type="application/octet-stream", headers={
@@ -525,7 +522,7 @@ def material_original(request: Request, key: str = Path(pattern=r"^[a-z0-9][a-z0
 def official_entry(version_id: int, user=Depends(signed_in)):
     if version_id <= 0:
         raise HTTPException(404, "当前没有可用的官方办理入口")
-    with connect() as db:
+    with security.connect_as(user) as db:
         scope = campus_store.profile(db, user)
         matches = campus_store.materials(db, scope, version_id=version_id)
         url = matches[0]["official_url"] if matches and matches[0]["state"] == "published" else None
@@ -586,7 +583,7 @@ def recognize_data_version(request: Request, sheet: str = Form(default="", max_l
                            file: UploadFile | None = File(None), attachment_id: UUID | None = Form(None),
                            user=Depends(staff_member)):
     material_review.check_origin(request)
-    with connect() as db:
+    with security.connect_as(user) as db:
         locked_session(db, request, user)
         scope = campus_store.profile(db, user, insights=True)
         filename, content = table_input(db, user, scope, file, attachment_id)
@@ -619,7 +616,7 @@ def recognize_data_version(request: Request, sheet: str = Form(default="", max_l
     except ValueError:
         raise HTTPException(502, "信息 Agent 建议的表头无法通过核验") from None
     proposal_id = uuid4()
-    with connect() as db:
+    with security.connect_as(user) as db:
         locked_session(db, request, user)
         if campus_store.profile(db, user, insights=True)["department"] != scope["department"]:
             raise HTTPException(409, "学院权限已变化，请重新识别")
@@ -643,7 +640,7 @@ def import_data_version(request: Request,
     material_review.check_origin(request)
     if not month and kind != "scholarships":
         raise HTTPException(422, "请选择表格的统计月份")
-    with connect() as db:
+    with security.connect_as(user) as db:
         locked_session(db, request, user)
         scope = campus_store.profile(db, user, insights=True)
         filename, content = table_input(db, user, scope, file, attachment_id)
@@ -673,7 +670,7 @@ def import_data_version(request: Request,
 
 @app.get("/api/staff/data/versions/{version_id}/reference")
 def data_version_reference(version_id: int, request: Request, user=Depends(teacher)):
-    with connect() as db:
+    with security.connect_as(user) as db:
         locked_session(db, request, user)
         scope = campus_store.profile(db, user, insights=True)
         return campus_analysis.reference(db, scope, version_id)
@@ -682,7 +679,7 @@ def data_version_reference(version_id: int, request: Request, user=Depends(teach
 @app.delete("/api/staff/data/versions/{version_id}")
 def revoke_data_version(version_id: int, request: Request, user=Depends(teacher)):
     material_review.check_origin(request)
-    with connect() as db:
+    with security.connect_as(user) as db:
         locked_session(db, request, user)
         scope = campus_store.profile(db, user, insights=True)
         campus_analysis.revoke(db, scope, version_id)
@@ -691,7 +688,7 @@ def revoke_data_version(version_id: int, request: Request, user=Depends(teacher)
 
 @app.get("/api/staff/data/results/{result_id}/excel")
 def export_data_result(result_id: UUID, request: Request, user=Depends(teacher)):
-    with connect() as db:
+    with security.connect_as(user) as db:
         locked_session(db, request, user)
         scope = campus_store.profile(db, user, insights=True)
         content = campus_analysis.excel(campus_analysis.result(db, scope, result_id))
@@ -706,7 +703,7 @@ class ReportEdit(BaseModel):
 
 @app.get("/api/staff/data/results/{result_id}/report")
 def read_analysis_report(result_id: UUID, request: Request, user=Depends(teacher)):
-    with connect() as db:
+    with security.connect_as(user) as db:
         locked_session(db, request, user)
         scope = campus_store.profile(db, user, insights=True)
         campus_analysis.result(db, scope, result_id)
@@ -719,7 +716,7 @@ def read_analysis_report(result_id: UUID, request: Request, user=Depends(teacher
 @app.put("/api/staff/data/results/{result_id}/report")
 def save_analysis_report(result_id: UUID, item: ReportEdit, request: Request, user=Depends(teacher)):
     material_review.check_origin(request)
-    with connect() as db:
+    with security.connect_as(user) as db:
         locked_session(db, request, user)
         scope = campus_store.profile(db, user, insights=True)
         campus_analysis.result(db, scope, result_id)
@@ -760,7 +757,7 @@ def ask_via_dify(item, request, user, question):
     provider_item = item
     attachment_dependencies = []
     unavailable = {"mode": "unavailable", "status": "unavailable", "answer": campus_dify_chat.UNAVAILABLE_ANSWER}
-    with connect() as db:
+    with security.connect_as(user) as db:
         locked_session(db, request, user)
         initial_scope = campus_store.profile(db, user)
         if item.attachment_ids and not item.conversation_id:
@@ -941,8 +938,7 @@ def _dify_scopes(request):
     if "*" in scopes:
         with connect() as db:
             known = {row[0] for row in db.execute(
-                "SELECT DISTINCT department FROM identity_spaces WHERE department <> '' "
-                "UNION SELECT DISTINCT department FROM campus_access WHERE department <> ''").fetchall()}
+                "SELECT DISTINCT department FROM ssap_departments WHERE department <> ''").fetchall()}
         scopes = known
     return scopes
 
@@ -1028,7 +1024,7 @@ def ask_profile(request, user, plan):
     base = os.getenv("DIFY_CHAT_BASE_URL", "").rstrip("/")
     if not key or not base:
         raise HTTPException(503, "个人档案查询工作流尚未部署")
-    with connect() as db:
+    with security.connect_as(user) as db:
         locked_session(db, request, user)
         handle = campus_context.issue(db, user=user, app=user["role"] + "_chat")
         fingerprint = campus_context.hash_of(handle)
@@ -1047,7 +1043,7 @@ def ask_profile(request, user, plan):
         receipt = json.loads(output["result"])["receipt"]
     except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
         raise HTTPException(502, "个人档案工作流未返回有效凭据") from exc
-    with connect() as db:
+    with security.connect_as(user) as db:
         locked_session(db, request, user)
         row = db.execute("""DELETE FROM request_contexts WHERE id=%s AND account_id=%s
                             AND profile_receipt=%s AND expires_at>now() RETURNING department""",
@@ -1182,9 +1178,8 @@ def dify_insights(request: Request, department: str = "", request_context_id: st
         # teacher grant, identity_spaces a second space. Both must count, or a department whose
         # teachers were granted through campus_access looks nonexistent to the Dify tools.
         row = db.execute("""
-            SELECT 1 FROM identity_spaces WHERE department=%s
-            UNION ALL SELECT 1 FROM campus_access WHERE department=%s LIMIT 1
-        """, (department, department)).fetchone()
+            SELECT 1 FROM ssap_departments WHERE department=%s LIMIT 1
+        """, (department,)).fetchone()
         if not row:
             raise HTTPException(404, "院系不存在")
         reports = campus_insights.reports(db, department, period=period)
@@ -1255,9 +1250,37 @@ def legacy_dify_ingest_review():
     raise HTTPException(410, "请在智慧学工工作资料库处理审核工单")
 
 
+@app.get("/api/staff/files")
+def staff_files(search: str = Query("", max_length=120), user=Depends(teacher)):
+    with security.connect_as(user) as db:
+        rows = db.execute("""SELECT ticket_id,filename,title,status,school FROM ssap_teacher_files()
+                             WHERE strpos(lower(filename || ' ' || title),lower(%s))>0
+                             ORDER BY ticket_id DESC""", (search.strip(),))
+        return [dict(id=str(key), filename=name, title=title, status=status, school=school)
+                for key, name, title, status, school in rows]
+
+
+def teacher_file(db, ticket_id, workbook=None):
+    row = db.execute("""SELECT filename,body FROM ssap_teacher_files(%s)
+                        WHERE %s::boolean IS NULL OR workbook=%s""", (ticket_id, workbook, workbook)).fetchone()
+    if not row:
+        raise HTTPException(404, "文件不存在或不可见")
+    db.execute("INSERT INTO campus_audit(action,target,operator) VALUES ('teacher-file-read',%s,ssap_uid()::text)",
+               (str(ticket_id),))
+    return Response(bytes(row[1]), media_type="application/octet-stream", headers={
+        "Content-Disposition": "attachment; filename*=UTF-8''" + quote(row[0], safe=""),
+        "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
+
+
+@app.get("/api/staff/files/{ticket_id}")
+def download_teacher_file(ticket_id: int = Path(ge=1, le=material_review.MAX_ID), user=Depends(teacher)):
+    with security.connect_as(user) as db:
+        return teacher_file(db, ticket_id)
+
+
 @app.get("/api/staff/material-catalog")
 def material_catalog(request: Request, user=Depends(teacher)):
-    with connect() as db:
+    with security.connect_as(user) as db:
         locked_session(db, request, user)
         scope = campus_store.profile(db, user)
         knowledge = campus_dify.configuration()
@@ -1276,7 +1299,8 @@ def material_catalog(request: Request, user=Depends(teacher)):
             LEFT JOIN campus_data_versions d ON d.catalog_id=v.id
             LEFT JOIN campus_dify_index i ON i.version_id=v.id
                 AND i.dataset_id=(%(targets)s::jsonb->>v.category)::uuid
-            WHERE (v.department='' OR v.department=%(department)s)
+            WHERE (v.department='' OR v.department=%(department)s OR
+               (%(role)s='teacher' AND v.id IN (SELECT version_id FROM ssap_teacher_files() WHERE version_id IS NOT NULL)))
               AND v.audience_roles && ARRAY['teacher','student']::text[] AND (v.position='' OR v.position=%(position)s)
               AND (%(insights)s OR (v.wall_observation_id IS NULL AND d.id IS NULL AND NOT EXISTS (
                    SELECT 1 FROM campus_wall_observations w WHERE w.catalog_id=v.id)))
@@ -1293,7 +1317,7 @@ def staff_material_review_queue(request: Request, status: material_review.Status
                                 limit: int = Query(30, ge=1, le=100),
                                 cursor: int | None = Query(None, ge=1, le=material_review.MAX_ID),
                                 user=Depends(staff_member)):
-    with connect() as db:
+    with security.connect_as(user) as db:
         locked_session(db, request, user)
         return material_review.list_tickets(db, user["account_id"], status, limit, cursor)
 
@@ -1301,7 +1325,7 @@ def staff_material_review_queue(request: Request, status: material_review.Status
 @app.get("/api/staff/material-reviews/{ticket_id}")
 def staff_material_review_detail(request: Request, ticket_id: int = Path(ge=1, le=material_review.MAX_ID),
                                  user=Depends(staff_member)):
-    with connect() as db:
+    with security.connect_as(user) as db:
         locked_session(db, request, user)
         detail = material_review.detail(db, user["account_id"], ticket_id, request.app.state.knowledge)
         if detail["version_evidence"].get("workbook"):
@@ -1312,8 +1336,10 @@ def staff_material_review_detail(request: Request, ticket_id: int = Path(ge=1, l
 @app.get("/api/staff/material-reviews/{ticket_id}/workbook")
 def review_workbook(request: Request, ticket_id: int = Path(ge=1, le=material_review.MAX_ID),
                     user=Depends(staff_member)):
-    with connect() as db:
+    with security.connect_as(user) as db:
         locked_session(db, request, user)
+        if user["role"] == "teacher":
+            return teacher_file(db, ticket_id, workbook=True)
         scope = campus_store.profile(db, user, insights=True)
         row = db.execute("""
             SELECT w.filename,w.original FROM campus_workbooks w JOIN material_review_tickets t ON t.id=w.ticket_id
@@ -1332,7 +1358,7 @@ def review_workbook(request: Request, ticket_id: int = Path(ge=1, le=material_re
 def staff_material_review_decision(item: material_review.Decision, request: Request,
                                    ticket_id: int = Path(ge=1, le=material_review.MAX_ID), user=Depends(staff_member)):
     material_review.check_origin(request)
-    with connect() as db:
+    with security.connect_as(user) as db:
         locked_session(db, request, user)
         return material_review.decide(db, user["account_id"], ticket_id, item, request.app.state.knowledge,
                                       reviewer=user)
@@ -1342,7 +1368,7 @@ def staff_material_review_decision(item: material_review.Decision, request: Requ
 def staff_material_sources(request: Request, document: str = Query(default="", max_length=64),
                            user=Depends(staff_member)):
     """Registered sources a teacher may submit material under, for the 工作资料库 upload form."""
-    with connect() as db:
+    with security.connect_as(user) as db:
         locked_session(db, request, user)
         material_review.grants(db, user["account_id"])
         next_version_document = document if re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", document or "") else ""
@@ -1351,7 +1377,7 @@ def staff_material_sources(request: Request, document: str = Query(default="", m
                 SELECT s.key, s.name, s.department, s.homepage FROM campus_sources s
                 WHERE s.active AND s.kind NOT IN ('校园墙','匿名问卷','匿名反馈')
                   AND EXISTS (SELECT 1 FROM material_review_grants g WHERE g.account_id=%s
-                              AND (g.department='' OR g.department=s.department))
+                              AND (s.department='' OR g.department='' OR g.department=s.department))
                 ORDER BY s.department, s.name
             """, (user["account_id"],)).fetchall()
         # Departments this teacher may review, for registering a source from the same form.
@@ -1362,8 +1388,7 @@ def staff_material_sources(request: Request, document: str = Query(default="", m
             if "" in scope:
                 scope = [row[0] for row in query.execute("""
                     SELECT DISTINCT department FROM campus_sources WHERE department <> ''
-                    UNION SELECT DISTINCT department FROM identity_spaces WHERE department <> ''
-                    UNION SELECT DISTINCT department FROM campus_access WHERE department <> ''
+                    UNION SELECT DISTINCT department FROM ssap_departments WHERE department <> ''
                     ORDER BY 1
                 """).fetchall()]
         with db.cursor() as query:
@@ -1393,7 +1418,7 @@ def staff_material_source_register(item: SourceDraft, request: Request, user=Dep
     a department they are not authorized to review.
     """
     material_review.check_origin(request)
-    with connect() as db:
+    with security.connect_as(user) as db:
         locked_session(db, request, user)
         material_review.grants(db, user["account_id"])
         grants = [row[0] for row in db.execute(
@@ -1414,7 +1439,7 @@ def staff_material_source_register(item: SourceDraft, request: Request, user=Dep
 
 @app.get("/api/admin/tasks")
 def staff_tasks(request: Request, selected: int | None = None, user=Depends(admin)):
-    with connect() as db:
+    with security.connect_as(user) as db:
         locked_session(db, request, user)
         return campus_tasks.queue(db, campus_store.profile(db, user), selected)
 
@@ -1422,7 +1447,7 @@ def staff_tasks(request: Request, selected: int | None = None, user=Depends(admi
 @app.post("/api/admin/tasks")
 def collect_directory(item: campus_tasks.Directory, request: Request, user=Depends(admin)):
     material_review.check_origin(request)
-    with connect() as db:
+    with security.connect_as(user) as db:
         locked_session(db, request, user)
         return campus_tasks.create(db, user["account_id"], item, str(request.base_url).rstrip("/"))
 
@@ -1431,14 +1456,14 @@ def collect_directory(item: campus_tasks.Directory, request: Request, user=Depen
 def control_collection(job: int, action: Literal["pause", "resume", "restart", "daily", "cancel"],
                        request: Request, user=Depends(admin)):
     material_review.check_origin(request)
-    with connect() as db:
+    with security.connect_as(user) as db:
         locked_session(db, request, user)
         return campus_tasks.control(db, user["account_id"], job, action, administrator=True)
 
 
 @app.get("/api/staff/tasks")
 def teacher_collections(request: Request, selected: int | None = None, user=Depends(teacher)):
-    with connect() as db:
+    with security.connect_as(user) as db:
         locked_session(db, request, user)
         return campus_tasks.queue(db, dict(campus_store.profile(db, user), collections_only=True), selected)
 
@@ -1446,7 +1471,7 @@ def teacher_collections(request: Request, selected: int | None = None, user=Depe
 @app.post("/api/staff/tasks")
 def teacher_collect(item: campus_tasks.Directory, request: Request, user=Depends(teacher)):
     material_review.check_origin(request)
-    with connect() as db:
+    with security.connect_as(user) as db:
         locked_session(db, request, user)
         return campus_tasks.create(db, user["account_id"], item, str(request.base_url).rstrip("/"),
                                    manual_review=True)
@@ -1456,7 +1481,7 @@ def teacher_collect(item: campus_tasks.Directory, request: Request, user=Depends
 def teacher_control(job: int, action: Literal["pause", "resume", "restart", "daily", "cancel"],
                     request: Request, user=Depends(teacher)):
     material_review.check_origin(request)
-    with connect() as db:
+    with security.connect_as(user) as db:
         locked_session(db, request, user)
         return campus_tasks.control(db, user["account_id"], job, action)
 
@@ -1510,7 +1535,7 @@ def review_batch(item: BatchReview, request: Request, user=Depends(staff_member)
     key = os.getenv("DIFY_BATCH_REVIEW_KEY")
     if not key or not os.getenv("DIFY_CHAT_BASE_URL"):
         raise HTTPException(503, "混合资料归纳工作流尚未部署")
-    with connect() as db:
+    with security.connect_as(user) as db:
         locked_session(db, request, user)
         evidence = batch_evidence(db, user, item.entries)
     try:
@@ -1520,7 +1545,7 @@ def review_batch(item: BatchReview, request: Request, user=Depends(staff_member)
     if (not isinstance(result, dict) or set(result) != {"summary", "review"}
             or not all(isinstance(v, str) and v.strip() and len(v) <= 1500 for v in result.values())):
         raise HTTPException(502, "批次归纳格式无效")
-    with connect() as db:
+    with security.connect_as(user) as db:
         locked_session(db, request, user)
         if evidence != batch_evidence(db, user, item.entries):
             raise HTTPException(409, "资料已修改，请重新归纳")
@@ -1532,7 +1557,7 @@ def unpack_materials(request: Request, file: UploadFile = File(), limit: int = F
                      user=Depends(staff_member)):
     import campus_archives
     material_review.check_origin(request)
-    with connect() as db:
+    with security.connect_as(user) as db:
         locked_session(db, request, user)
         material_review.grants(db, user["account_id"])
     filename, content = read_table_upload(file)
@@ -1564,8 +1589,11 @@ def staff_material_submit(request: Request,
         if text.strip() or url.strip():
             raise HTTPException(422, "每项资料只能包含一个来源")
         filename, content = read_table_upload(file)
-        with connect() as db:
+        with security.connect_as(user) as db:
             locked_session(db, request, user)
+            repeat = campus_intake.match_upload(db, content, workbook=True)
+            if repeat:
+                return repeat
             scope = campus_store.profile(db, user, insights=True)
             college = scope["department"]
             source_id, _ = workbooks.source_for(db, scope, source_id)
@@ -1581,16 +1609,26 @@ def staff_material_submit(request: Request,
             raise HTTPException(422, str(exc)) from None
         proposals, runs = workbooks.classify(sheets, table_types())
         descriptors = workbooks.describe(sheets, proposals, college)
-        with connect() as db:
+        with security.connect_as(user) as db:
             locked_session(db, request, user)
             scope = campus_store.profile(db, user, insights=True)
             if scope["department"] != college:
                 raise HTTPException(409, "学院权限已变化，请重新提交")
+            repeat = campus_intake.match_upload(db, content, workbook=True)
+            if repeat:
+                return repeat
             return workbooks.file_ticket(db, scope, source_id, filename, content, document,
                                          version if version_explicit == "true" else "",
                                          sheets, skipped, descriptors, runs)
-    with connect() as db:
+    with security.connect_as(user) as db:
         locked_session(db, request, user)
+        if file and user["role"] == "teacher":
+            content = file.file.read(campus_intake.MAX_FILE + 1)
+            file.file.seek(0)
+            if 0 < len(content) <= campus_intake.MAX_FILE:
+                repeat = campus_intake.match_upload(db, content, session_lock=True)
+                if repeat:
+                    return repeat
         material_review.grants(db, user["account_id"])
         if not (file is not None or url.strip() or text.strip()):
             raise HTTPException(422, "请上传附件、粘贴正文或提供资料网址")
@@ -1598,7 +1636,7 @@ def staff_material_submit(request: Request,
             row = db.execute("""
                 SELECT 1 FROM campus_sources s WHERE s.key=%s AND s.active
                   AND EXISTS (SELECT 1 FROM material_review_grants g WHERE g.account_id=%s
-                              AND (g.department='' OR g.department=s.department))
+                              AND (s.department='' OR g.department='' OR g.department=s.department))
             """, (source_id, user["account_id"])).fetchone()
             if not row:
                 raise HTTPException(404, "资料来源不可用或不在您的审核范围内")
@@ -1653,8 +1691,7 @@ def dify_insight_departments(request: Request):
     scopes = sorted(_dify_scopes(request))
     with connect() as db:
         known = {row[0] for row in db.execute("""
-            SELECT DISTINCT department FROM identity_spaces WHERE department <> ''
-            UNION SELECT DISTINCT department FROM campus_access WHERE department <> ''
+            SELECT DISTINCT department FROM ssap_departments WHERE department <> ''
         """).fetchall()}
     return {"departments": [name for name in scopes if name in known], "scope": scopes}
 
@@ -1672,9 +1709,8 @@ def save_insight_draft(item: InsightDraft, request: Request):
         raise HTTPException(403, "该凭据无权保存该院系研判草稿")
     with connect() as db:
         row = db.execute("""
-            SELECT 1 FROM identity_spaces WHERE department=%s
-            UNION ALL SELECT 1 FROM campus_access WHERE department=%s LIMIT 1
-        """, (item.department, item.department)).fetchone()
+            SELECT 1 FROM ssap_departments WHERE department=%s LIMIT 1
+        """, (item.department,)).fetchone()
         if not row:
             raise HTTPException(404, "院系不存在")
         db.execute("""
@@ -1693,7 +1729,7 @@ def save_insight_draft(item: InsightDraft, request: Request):
 @app.get("/api/staff/insights/drafts")
 def list_insight_drafts(user=Depends(teacher)):
     """Pending scheduled-insights drafts for the teacher's own department."""
-    with connect() as db:
+    with security.connect_as(user) as db:
         scope = campus_store.profile(db, user, insights=True)
         rows = db.execute("""
             SELECT id, period, period_kind, report_md, to_verify, suggestions, metrics_used,
@@ -1727,7 +1763,7 @@ def save_insight_report(item: InsightReport, request: Request, user=Depends(teac
     When ``draft_id`` names a scheduled-insights draft of this department, the
     draft is marked saved so it leaves the pending list.
     """
-    with connect() as db:
+    with security.connect_as(user) as db:
         locked_session(db, request, user)
         scope = campus_store.profile(db, user, insights=True)
         if not item.numbers_verified:
@@ -1753,7 +1789,7 @@ def save_insight_report(item: InsightReport, request: Request, user=Depends(teac
 @app.get("/api/staff/insights/reports")
 def list_insight_reports(user=Depends(teacher)):
     """Saved (human-reviewed) insight reports for the teacher's own department."""
-    with connect() as db:
+    with security.connect_as(user) as db:
         scope = campus_store.profile(db, user, insights=True)
         rows = db.execute("""
             SELECT id, period, period_kind, report_md, to_verify, suggestions, metrics_used, numbers_verified, run_id, reviewed_at
@@ -1808,7 +1844,7 @@ def answer_question(item, request, user):
 
 
 def ask_about_scholarships(item, request, user, question):
-    with connect() as db:
+    with security.connect_as(user) as db:
         locked_session(db, request, user)
         campus_store.profile(db, user, insights=True)
 
@@ -1842,7 +1878,7 @@ def ask_about_scholarships(item, request, user, question):
         review_status = "已通过"
     major = re.search(r'专业[：:\s]*[「“《]([^」”》]{1,80})[」”》]', question)
     category = re.search(r'(?:类别[：:\s]*|[「“《])([^」”》：:，。？?]{2,75}奖学金)(?:[」”》]|[，。？?]|$)', question)
-    with connect() as db:
+    with security.connect_as(user) as db:
         locked_session(db, request, user)
         scope = campus_store.profile(db, user, insights=True)
         names = campus_analysis.mentioned_awards(db, scope, question, months)
@@ -1862,7 +1898,7 @@ def ask_about_scholarships(item, request, user, question):
 
 def ask_about_data(item, request, user, question):
     material_review.check_origin(request)
-    with connect() as db:
+    with security.connect_as(user) as db:
         locked_session(db, request, user)
         scope = campus_store.profile(db, user, insights=True)
         continuation = (campus_history.dify_conversation(db, user, item.conversation_id, scope)

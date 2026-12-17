@@ -97,9 +97,6 @@ def source_for(db, scope, source_id):
                           AND (department='' OR (department=%s AND position=''))""",
                       (account, college)).fetchone():
         raise HTTPException(403, "缺少所属学院的表格审核权限")
-    if not source[4] and not db.execute("""SELECT 1 FROM material_review_grants
-                                            WHERE account_id=%s AND department=''""", (account,)).fetchone():
-        raise HTTPException(403, "请使用本学院资料来源")
     return key, source
 
 
@@ -153,13 +150,19 @@ def file_ticket(db, scope, source_id, filename, content, document, version, shee
         ) else "工作资料", keywords=["表格目录"], publisher=source[2] or source[0], audience="本学院教师",
         audience_roles=["teacher"], department=college, body=body, effective_on=campus_store.today(),
         search_summary=summary[:400]).model_dump(mode="json")
+    # Only a general, non-personal catalog is eligible for wider distribution.
+    shareable = material["category"] != "学生信息" and not workbook.has_hidden_sheets(filename, content) and all(
+        d["kind"] == "general" and not any(re.search("工号|成绩|学分|处分|获奖|名单|学籍|学号", h)
+                                           for h in d["headers"]) for d in descriptors)
+    evidence = dict(workbook=True, scope_locked=not shareable, review_department=college,
+                    suggested_scope="school" if shareable and not source[4] else "college")
     ticket = db.execute("""
         INSERT INTO material_review_tickets(source_id,document,version,material,payload_hash,run_id,
             summary,quality_flags,version_note,is_synthetic,version_evidence,extraction_ok)
         VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,false,%s,true) RETURNING id
     """, (key,document,version,Jsonb(material),digest,runs[0],summary[:400],
           [f"已跳过 {len(skipped)} 张空表"] if skipped else [],
-          "上次提交版本 "+history[0][0] if history else "首次收录", Jsonb({"workbook":True}))).fetchone()[0]
+          "上次提交版本 "+history[0][0] if history else "首次收录", Jsonb(evidence))).fetchone()[0]
     db.execute("""INSERT INTO campus_workbooks(ticket_id,department,uploaded_by,filename,fingerprint,
                   original,skipped,run_refs) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
                (ticket,college,account,filename,digest,content,skipped,runs))

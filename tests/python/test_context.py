@@ -9,6 +9,7 @@ import campus_context
 import campus_history
 import campus_store
 import identity
+from fixture_session import login as sign_in
 
 
 @unittest.skipUnless(os.getenv("DATABASE_URL"), "requires PostgreSQL")
@@ -18,12 +19,14 @@ class RequestContextTest(unittest.TestCase):
         self.addCleanup(self.db.close)
         self.addCleanup(self.db.rollback)
         for role in ("student", "teacher"):
+            username, password = uuid4().hex, uuid4().hex
             account_id = self.db.execute("""
                 INSERT INTO accounts(login,role,salt,digest) VALUES (%s,%s,%s,%s) RETURNING id
-            """, (str(uuid4()), role, *identity.credential(uuid4().hex))).fetchone()[0]
+            """, (username, role, *identity.credential(password))).fetchone()[0]
             self.db.execute("INSERT INTO identity_spaces(account_id,role,department,position,insights) VALUES (%s,%s,%s,%s,%s)",
                             (account_id, role, "信息学院", "辅导员" if role == "teacher" else "", role == "teacher"))
-            setattr(self, role, {"account_id": account_id, "role": role})
+            setattr(self, role, sign_in(self.db, username, password))
+        self.db.execute("SELECT set_config('ssap.claim','',true)")
 
     def test_issue_then_resolve_returns_bound_scope(self):
         db = self.db
@@ -72,6 +75,7 @@ class RequestContextTest(unittest.TestCase):
         handle = campus_context.issue(db, user=self.teacher, app="teacher_chat")
         self.assertEqual(campus_context.resolve(db, context_id=handle, app="teacher_chat", token_scopes={"机械学院"})["reason"],
                          "department_not_in_token_scope")
+        self.db.execute("SELECT set_config('ssap.claim','',true)")
         handle = campus_context.issue(db, user=self.student, app="student_chat")
         self.assertTrue(campus_context.resolve(db, context_id=handle, app="student_chat", token_scopes={"机械学院"})["valid"])
 

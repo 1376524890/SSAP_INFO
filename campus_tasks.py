@@ -34,11 +34,9 @@ class Directory(BaseModel):
 
 
 ACCESS = """
-    EXISTS (SELECT 1 FROM material_review_grants g JOIN accounts a ON a.id=g.account_id
+    EXISTS (SELECT 1 FROM material_review_grants g JOIN ssap_staff a ON a.id=g.account_id
             JOIN campus_sources s ON s.key=j.source_id
             WHERE a.active AND a.id=j.account_id AND s.active
-            AND (a.role IN ('teacher','admin') OR EXISTS(SELECT 1 FROM identity_spaces m
-                WHERE m.account_id=a.id AND m.role='teacher'))
             AND (g.department='' OR g.department=s.department))
 """
 
@@ -185,7 +183,7 @@ def submit_page(db, job, page, url, title, text, issued, *, content=None):
         try:
             result = campus_intake.submit(db, job['account_id'], source_id=source, version=version,
                 version_explicit=True, document=document, origin=job['origin'], text=body,
-                collected=not job.get('manual_review'), original=original, url=url if original else None)
+                collected=not job.get('manual_review'), background=True, original=original, url=url if original else None)
             ticket = result['ticket_id']
         except HTTPException as exc:
             if exc.status_code != 504 or not isinstance(exc.detail, dict) or not exc.detail.get('ticket_id'):

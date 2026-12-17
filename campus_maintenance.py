@@ -65,7 +65,7 @@ def candidates(db, operation):
             FROM campus_versions v
             WHERE v.state IN ('published','archived','withdrawn') AND v.wall_observation_id IS NULL
               AND NOT EXISTS (SELECT 1 FROM campus_wall_observations w WHERE w.catalog_id=v.id)
-              AND NOT EXISTS (SELECT 1 FROM campus_data_versions d WHERE d.catalog_id=v.id)
+              AND NOT EXISTS (SELECT 1 FROM ssap_catalog_links d WHERE d.catalog_id=v.id)
         )
         SELECT id,state,due,indexed FROM checks WHERE
             (state='published' AND due AND %(op)s<>'cleanup') OR

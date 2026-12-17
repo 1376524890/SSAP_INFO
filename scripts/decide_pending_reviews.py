@@ -149,7 +149,7 @@ def main():
         import campus_dify
         knowledge = campus_dify.configuration()
     with connect() as db:
-        account = db.execute("SELECT id FROM accounts WHERE login=%s AND active", (args.account,)).fetchone()
+        account = db.execute("SELECT id FROM ssap_staff WHERE login=%s AND active", (args.account,)).fetchone()
         if not account:
             raise SystemExit(f"账号 {args.account} 不存在或已停用")
         review.grants(db, account[0])
