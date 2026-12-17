@@ -168,7 +168,8 @@ def event_window(body):
     windows = []
     for raw in body.splitlines():
         line = re.sub(r"[ \t　]", "", raw)
-        label = re.search(r"(?:讲座|讲坛|论坛|报告会?|宣讲会?|会议|活动|培训|比赛|考试|开讲|举办|开幕|演出|答辩)时间[：:为]", line)
+        # 「会期：2026年9月22日」「举行时间：…」 — the labelled event date, not a deadline.
+        label = re.search(r"(?:讲座|讲坛|论坛|报告会?|宣讲会?|会议|研讨会|活动|培训|比赛|考试|开讲|举办|开幕|演出|答辩)时间[：:为]|^(?:会期|考试时间|举行时间|举办时间|活动时间|会议时间|日程)[：:]", line)
         if not label:
             continue
         line = line[label.end():]

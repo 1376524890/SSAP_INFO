@@ -1,12 +1,15 @@
 """Business dates and the deployed Dify graphs for SSAP archival."""
 from datetime import date, datetime, timedelta
 from pathlib import Path
+import json
 import unittest
 import os
 from uuid import uuid4
 
 import yaml
 
+import campus_dify
+from campus_dify import Knowledge
 from campus_freshness import archive_terms, lifecycle
 from campus_store import reference_notice
 from campus_version_governance import comparison
@@ -63,10 +66,25 @@ class ArchiveLifecycle(unittest.TestCase):
             graph = yaml.safe_load(file.read_text(encoding="utf-8"))["workflow"]["graph"]
             self.assertEqual(graph, build())
             nodes = {n["id"]: n["data"] for n in graph["nodes"]}
-            self.assertEqual(nodes["old_authorize_body"]["variables"][0]["value_selector"], ["start", "query"])
-            self.assertFalse(any("dataset:archive" in n.get("dataset_ids", []) for n in nodes.values()))
+            # The fallback retrieves the archive library, then the platform adds its directory matches.
+            self.assertEqual(nodes["old_kr"]["dataset_ids"], ["dataset:archive"])
+            archive_lanes = {k for k, n in nodes.items() if "dataset:archive" in n.get("dataset_ids", [])}
+            self.assertEqual(archive_lanes, {"old_kr", "old_kr_public"} if "old_kr_public" in nodes else {"old_kr"})
             self.assertEqual([(e["source"], e["sourceHandle"]) for e in graph["edges"]
-                              if e["target"] == "old_authorize_body"], [("fallback", "archive")])
+                              if e["target"] == "old_kr"], [("fallback", "archive")])
+            self.assertEqual(nodes["old_authorize_body"]["variables"][0]["value_selector"], ["old_candidates", "candidates"])
+            self.assertEqual(nodes["old_authorize_body"]["variables"][1]["value_selector"], ["start", "query"])
+            self.assertEqual([e["source"] for e in graph["edges"] if e["target"] == "old_authorize_body"], ["old_candidates"])
+            archive_filters = nodes["old_kr"]["metadata_filtering_conditions"]["conditions"]
+            self.assertIn({"name": "publish_status", "comparison_operator": "is", "value": "archived"}, archive_filters)
+            self.assertFalse(any(c["name"].startswith("ssap_") for c in archive_filters), "archived material is found whatever its dates")
+            if "old_kr_public" in nodes:
+                self.assertEqual(nodes["old_kr_public"]["dataset_ids"], ["dataset:archive"])
+                self.assertIn({"name": "department", "comparison_operator": "is", "value": "public"},
+                              nodes["old_kr_public"]["metadata_filtering_conditions"]["conditions"])
+                self.assertEqual([e["source"] for e in graph["edges"] if e["target"] == "old_candidates"], ["old_merge"])
+            else:
+                self.assertEqual([e["source"] for e in graph["edges"] if e["target"] == "old_candidates"], ["old_kr"])
             self.assertIn("reference_notice", nodes["old_normalise"]["code"])
             for node in nodes.values():
                 if node["type"] == "code":
@@ -97,6 +115,71 @@ class ArchiveLifecycle(unittest.TestCase):
         self.assertIn("2024-06-27 10:00", notice)
         self.assertIn("仅供参考", notice)
 
+    def test_seminar_date_in_prose(self):
+        """「会期：2026年9月22日」 carries the event date without a clock time; the notice is current
+        through that day and archived by the next refresh."""
+        from datetime import datetime
+        title = "第九届龙马会计与财务学术研讨会将于2026年9月22日举行"
+        body = title + "\n原文链接：https://www.cufe.edu.cn/info/1187/27746.htm\n发文日期：2026-09-10\n\n会期：2026年9月22日（周二）\n时间 | 9月22日议程\n8:30-9:00 | 签到"
+        first, last = event_window(body)
+        self.assertEqual((first, last), ("2026-09-22", "2026-09-22"))
+        fields = comparison({"document_text": body, "document": "web-74f0097d8e03a943f602038c1bd57e10b299f486d2cf555c"},
+                            {"source": "ie.cufe.edu.cn", "lineage": []})["metadata"]
+        self.assertEqual(fields["effective_on"], "2026-09-10")
+        self.assertEqual(fields["expires_on"], "2026-09-22")
+        exam = "关于2026年12月全国大学英语六级考试安排的通知\n考试时间：2026年12月12日 15:00-17:25"
+        self.assertEqual(event_window(exam)[1], "2026-12-12T17:25:00+08:00")
+
+    def test_validity_review_accepts_only_dates_in_the_text(self):
+        import campus_validity_review as review
+        day = date(2026, 12, 17)
+        body = ("第九届龙马会计与财务学术研讨会\n发文日期：2026-09-10\n会期：2026年9月22日（周二）\n"
+                "报名截止日期：2026年9月15日")
+        rows = [(1051, "第九届龙马会计与财务学术研讨会", "学工数据", body, date(2026, 9, 10), None, None, "published")]
+        proposal = {"items": [{"id": 1051, "end": "2026-09-22", "basis": "会期：2026年9月22日（周二）", "confidence": "high"}]}
+        self.assertEqual([v[1] for v in review.accepted(rows, proposal, day)], [date(2026, 9, 22)])
+        # A date the text does not carry is refused, whatever the model says.
+        proposal["items"][0]["end"] = "2026-09-30"
+        self.assertEqual(review.accepted(rows, proposal, day), [])
+        # So is one before the publishing date or after today.
+        proposal["items"][0]["end"] = "2026-09-10"
+        self.assertTrue(review.accepted(rows, proposal, day))
+        proposal["items"][0]["end"] = "2026-12-31"
+        self.assertEqual(review.accepted(rows, proposal, day), [])
+        # An expiry a reviewer already set is never moved.
+        dated = [(1, "t", "学工数据", body, date(2026, 9, 10), date(2026, 9, 15), None, "published")]
+        proposal["items"][0]["end"] = "2026-09-22"
+        self.assertEqual(review.accepted(dated, proposal, day), [])
+        self.assertEqual(review.evidence("没有日期的一行\n会期：2026年9月22日"), ["会期：2026年9月22日"])
+
+    def test_archive_library_retention(self):
+        import campus_indexing
+        from uuid import uuid4
+        knowledge = campus_dify.Knowledge("http://dify/v1", "k", uuid4(), datasets={"过期资料": uuid4()})
+        archive = campus_indexing.archive_dataset(knowledge)
+        job = dict(state="archived", dataset_id=archive, archived_on=date(2026, 12, 1), active=True, valid=False, category="学工数据")
+        self.assertTrue(campus_indexing.wanted(job, knowledge, date(2026, 12, 31)))
+        self.assertTrue(campus_indexing.wanted(job, knowledge, date(2027, 12, 1)))
+        # One year after archiving the document leaves the library; the directory still knows it.
+        self.assertFalse(campus_indexing.wanted(job, knowledge, date(2027, 12, 2)))
+        # Not in any other library, and a current version is never wanted there.
+        self.assertFalse(campus_indexing.wanted(dict(job, dataset_id=uuid4()), knowledge, date(2026, 12, 31)))
+        self.assertFalse(campus_indexing.wanted(dict(job, archived_on=None), knowledge, date(2026, 12, 31)))
+        self.assertIsNone(campus_indexing.archive_dataset(campus_dify.Knowledge("http://dify/v1", "k", uuid4())))
+
+    def test_validity_review_workflow(self):
+        import yaml
+        graph = yaml.safe_load(Path(build_graphs.__file__).with_name("validity-review.app.yaml").read_text(
+            encoding="utf-8"))["workflow"]["graph"]
+        self.assertEqual(graph, build_graphs.validity_review_graph())
+        nodes = {n["id"]: n["data"] for n in graph["nodes"]}
+        self.assertEqual(nodes["review"]["type"], "llm")
+        namespace = {}
+        exec(nodes["normalise"]["code"], namespace)
+        fenced = namespace["main"]('```json\n{"items":[{"id":1051,"end":"2026-09-22","basis":"会期","confidence":"high"}]}\n```')
+        self.assertEqual(json.loads(fenced["proposal"])["items"][0]["id"], "1051")
+        self.assertEqual(json.loads(namespace["main"]("no json")["proposal"]), {"items": []})
+
 
 @unittest.skipUnless(os.getenv("DATABASE_URL"), "requires PostgreSQL")
 class ArchiveDatabase(unittest.TestCase):
@@ -126,11 +209,13 @@ class ArchiveDatabase(unittest.TestCase):
                 self.assertIn(vid, found)
                 row = campus_store.authorized_candidates(db, scope, [vid], archive=True)[0]
                 self.assertEqual(row["expires_on"], date(2024, 6, 30))
+                archived_on = db.execute("SELECT archived_on FROM campus_versions WHERE id=%s", (vid,)).fetchone()[0]
+                self.assertEqual(archived_on, date(2026, 12, 16), "archiving records the day the archive year starts")
                 db.execute("UPDATE campus_versions SET audience_roles=ARRAY['teacher'] WHERE id=%s", (vid,))
                 self.assertNotIn(vid, campus_store.archive_candidates(db, scope, "行政岗位招聘"))
                 self.assertEqual(campus_store.authorized_candidates(db, scope, [vid], archive=True), [])
                 campus_freshness.refresh(db, date(2034, 6, 15))
-                self.assertEqual(db.execute("SELECT state,archive_terms FROM campus_versions WHERE id=%s",
-                                            (vid,)).fetchone(), ("withdrawn", None))
+                self.assertEqual(db.execute("SELECT state,archive_terms,archived_on FROM campus_versions WHERE id=%s",
+                                            (vid,)).fetchone(), ("withdrawn", None, None))
             finally:
                 db.rollback()

@@ -172,3 +172,22 @@ class ProfileCallback(unittest.TestCase):
             self.assertEqual(client.get(url, params=params, headers=headers).status_code, 403)
         with identity.connect() as db:
             db.execute("DELETE FROM request_contexts WHERE id=%s", (fingerprint,))
+
+
+class TurnDate(unittest.TestCase):
+    def test_every_turn_carries_its_own_date(self):
+        """「今天」 is the date of the latest turn; earlier turns in a long conversation keep theirs."""
+        import json
+        from unittest.mock import MagicMock, patch
+        import campus_store
+
+        db = MagicMock()
+        db.execute.return_value.fetchone.return_value = ("2024", "信息管理与信息系统", "计科2401", "")
+        with patch.object(campus_store, "profile", return_value={"department": "信息学院"}):
+            first = json.loads(profiles.context(db, {"role": "student", "account_id": 1}, "我班最近有什么讲座"))
+        self.assertRegex(first["本轮日期"], r"^\d{4}-\d{2}-\d{2} 星期[一二三四五六日] \d{2}:\d{2}$")
+        self.assertEqual(first["学院或部门"], "信息学院")
+        build = __import__("dify.apps.build_graphs", fromlist=["build_graphs"])
+        for task in (build.STUDENT_AGENT_TASK, build.STAFF_AGENT_TASK):
+            self.assertIn("本轮日期", task)
+            self.assertIn("对话历史里更早的轮次各有自己当时的本轮日期", task)

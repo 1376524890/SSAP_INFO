@@ -164,6 +164,41 @@ docker exec -it ssap_info-app-1 python scripts/auto_approve_reviews.py restore 1
 
 `campus_tasks.create` 在未选来源时调用 `site_source`，而它在账户已有可用来源时直接沿用那个来源，不会按站点另建——所以校官网主站（`https://www.cufe.edu.cn/`，任务 4）的页面登记在信息学院站的来源 `web-ie-cufe-edu-cn` 下。这只影响谁能在该来源下登记和审核，不再影响读者；采集别的站点时仍应在表单里选对来源。
 
+## 5c. 有效期标记、历史资料与过期知识库（2026-12-17 设计，用户口径）
+
+**口径**：`expires_on` 是资料**仍有指导作用的最后一天**，粒度到天。报名/提交/申报的截止日就是它（「16 日前报名」→ 16 号）；有场次的活动（讲座、研讨会、考试、招聘、开会）填举行那天（六级 12 号考 → 12 号，13 号过期）；两者都有时以活动日期为准。当天仍现行，**次日凌晨**归档。规定、指引、介绍、师资书目等长期资料留空（长期有效）。
+
+**存量问题**：此前 1210 张已通过工单里 `expires_on` 和 `usefulness` **一张都没有**——信息 Agent 按 prompt「没有明确依据留空」，而 `event_window()` 只认「讲座时间：」这类带标签的行，`会期：2026年9月22日` 对不上。所以「第九届龙马会计与财务学术研讨会」(版本 1051) `freshness_due=9999-12-31`，永远不会归档。published 669 份里 666 份没有失效日期。
+
+**两套机制，各管一段**：
+
+| 对象 | 做法 |
+|---|---|
+| 新资料 | 信息 Agent 的 prompt（`INFO_AGENT_PROMPT`）和 `INFO_FIELDS.expires_on` 改为上面的口径；`event_window()` 新认「会期/考试时间/举行时间/举办时间/活动时间/会议时间/日程」。`ticket_payload` 本来就读 Agent 的 `expires_on`。只有日期没有钟点的场次，`_apply` 把 `event_cutoff` 定在当天 23:59:59（北京时间），不再定在零点 |
+| 存量资料 | 一次性运维脚本 `scripts/review_validity.py` 调 Dify `validity-review`（智慧学工-资料有效期复核，LLM 节点 + Code 节点整 JSON）。平台只接受**正文里确实出现**的日期（`accepted()` 用 `parse_date` 逐行核对）、不早于发文日期、不晚于今天、且该版本原本没有失效日期。写入 `expires_on`、`deadline_reviewed=true`、`validity_reviewed_on/basis/confidence`，并把索引行标 `validity_tagged=false`。没给出日期的也标 `deadline_reviewed`（`confidence='none'`），否则同一批会反复复核 |
+
+```bash
+docker exec -it ssap_info-app-1 python scripts/review_validity.py status
+docker exec -it ssap_info-app-1 python scripts/review_validity.py run --batch 20            # 只打印
+docker exec -it ssap_info-app-1 python scripts/review_validity.py drain --apply --operator 实际操作人
+```
+
+后台也有一个循环（`campus_validity_review.run`，`demo.py` 启动）每批 20 份清存量，`DIFY_VALIDITY_REVIEW_KEY` 由 `dify_deploy.py` 注入。**夜间整理只读标记，不重跑分析**：`campus_freshness.refresh` 对 `deadline_reviewed=true` 的行跳过正文推导，只按 `expires_on`/`event_cutoff` 判归档。
+
+**状态与去处分三层**（`campus_versions.state`）：
+
+| 状态 | 触发 | 去处 |
+|---|---|---|
+| published | 现行 | 各类别知识库 |
+| **archived**（历史资料） | `expires_on` 次日 / `event_cutoff` 已过 / 时效性标题满 5 年 | 从原库删除，**写入「过期资料」知识库**（manifest 的 `archive` 数据集，`DIFY_DATASETS` 里 `过期资料=<id>`）**保留一年**（`archived_on` 起，当天算），同时进平台目录 `campus_archive`（`archive_terms` 二字索引）。检索工具常规库 0 结果时：`old_kr` 检索过期库 → `old_candidates` → 平台 `dify_retrieval_authorize(archive=True)` 把 Dify 候选 **∪** 目录候选 `archive_candidates()` 一起按 `state='archived'` + 受众校验。引用带 `reference_notice`「已过期，仅供参考」 |
+| withdrawn | 失效满 10 年 | 退出检索，只留审核记录 |
+
+一年到期后 `campus_indexing.wanted()` 返回 False，`synchronize` 删 Dify 文档、删索引行；此后只能从目录按需检索。`archived_on` 由 `_apply` 写入，存量 378 份用 `campus.sql` 从 `campus_audit` 的 `expire` 记录回填（没有记录的取迁移当天）。过期库里的文档 `publish_status='archived'`，检索不带日期条件。
+
+**对话里的「今天」**：`campus_profiles.context()` 每轮把 `本轮日期`（`2026-12-17 星期四 11:54`，北京时间）放进身份 JSON；学生/教师 Agent 的任务写明「今天/最近/本周按它算；历史里更早的轮次各有当时的本轮日期」。Dify 的会话记忆带的是历史轮次自己的日期，多天连续对话不会串。
+
+**改了这些必须 `./start.sh`**：`INFO_AGENT_PROMPT`、`event_window`（嵌在 Code 节点里）、检索工具图、`manifest.yml` 的 datasets（新建过期库）、`campus.sql`（新列）。
+
 ## 6. 验证链路（真实 Dify）
 
 ```bash

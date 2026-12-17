@@ -20,7 +20,8 @@ ARG PIP_INDEX_URL=https://pypi.org/simple
 RUN pip install --no-cache-dir -i "${PIP_INDEX_URL}" -r requirements.txt
 COPY demo.py identity.py campus_*.py campus.sql ./
 COPY scripts/knowledge_seed.py scripts/register_fixtures.py scripts/dify_deploy.py scripts/start_services.py scripts/
-COPY scripts/auto_approve_reviews.py scripts/decide_pending_reviews.py scripts/recategorize_materials.py scripts/
+COPY scripts/auto_approve_reviews.py scripts/decide_pending_reviews.py scripts/recategorize_materials.py \
+     scripts/review_validity.py scripts/
 COPY dify/knowledge/fixtures dify/knowledge/fixtures
 COPY dify/apps dify/apps
 COPY dify/skills dify/skills

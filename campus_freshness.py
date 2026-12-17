@@ -1,6 +1,6 @@
 """Apply age only to dated, short-lived web announcements, never to unknown dates."""
 from calendar import monthrange
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 import re
 import unicodedata
@@ -90,8 +90,17 @@ def _apply(db, rows, day, now, archive_only):
         cutoff = None
         if not reviewed:
             _, last = event_window(body)
-            event = finishes or (datetime.fromisoformat(last) if "T" in last else begins)
-            event_day = event.astimezone(CAMPUS_TIME).date() if event else date.fromisoformat(last) if last else None
+            if finishes:
+                event = finishes
+            elif "T" in last:
+                event = datetime.fromisoformat(last)
+            elif last:
+                # A date without a clock time: the material stays current through that whole day and is
+                # archived by the next night's refresh, not at midnight before the event.
+                event = datetime.combine(date.fromisoformat(last), time(23, 59, 59), tzinfo=CAMPUS_TIME)
+            else:
+                event = None
+            event_day = event.astimezone(CAMPUS_TIME).date() if event else None
             if event_day and event_day >= start and (not end or event_day == end):
                 end, cutoff = event_day, event
         target, due = lifecycle(title, category, issued, end, day, usefulness=usefulness,
@@ -107,8 +116,11 @@ def _apply(db, rows, day, now, archive_only):
         terms = None
         if target == "archived":
             terms = archive_terms(" ".join((title, *keywords, summary[:160])))
-        db.execute("""UPDATE campus_versions SET archive_terms=%s,state=%s,expires_on=%s,freshness_due=%s,event_cutoff=%s
-                      WHERE id=%s""", (terms, target, end, due, cutoff, vid))
+        # archived_on is when the archive library starts counting its year; a row that was archived
+        # before the column existed keeps the day campus.sql backfilled.
+        db.execute("""UPDATE campus_versions SET archive_terms=%s,state=%s,expires_on=%s,freshness_due=%s,event_cutoff=%s,
+                      archived_on=CASE WHEN %s='archived' THEN COALESCE(archived_on,%s) ELSE NULL END
+                      WHERE id=%s""", (terms, target, end, due, cutoff, target, day, vid))
         if target != state:
             db.execute("""UPDATE campus_dify_index SET requested_by=NULL,next_attempt=now()
                           WHERE version_id=%s""", (vid,))

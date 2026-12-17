@@ -682,6 +682,20 @@ CREATE OR REPLACE VIEW campus_archive AS
 CREATE INDEX IF NOT EXISTS campus_current_by_category ON campus_versions(category,effective_on,id)
     WHERE state='published';
 
+-- When a version was archived, so the archive library can drop it after a year. Rows archived before
+-- this column existed take the day of their 'expire' audit record, else today.
+ALTER TABLE campus_versions ADD COLUMN IF NOT EXISTS archived_on date;
+ALTER TABLE campus_versions ADD COLUMN IF NOT EXISTS validity_reviewed_on date;
+ALTER TABLE campus_versions ADD COLUMN IF NOT EXISTS validity_basis text;
+ALTER TABLE campus_versions ADD COLUMN IF NOT EXISTS validity_confidence text;
+UPDATE campus_versions v SET archived_on=COALESCE((
+    SELECT min((a.recorded_at AT TIME ZONE 'Asia/Shanghai')::date) FROM campus_audit a
+    WHERE a.action IN ('expire','archive') AND a.target=v.id::text AND a.operator='freshness'
+), current_date)
+WHERE v.state='archived' AND v.archived_on IS NULL;
+CREATE INDEX IF NOT EXISTS campus_archive_library ON campus_versions(archived_on)
+    WHERE state='archived';
+
 CREATE TABLE IF NOT EXISTS knowledge_schedule (
     singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton),
     frequency text NOT NULL CHECK(frequency IN ('off','daily','weekly')),

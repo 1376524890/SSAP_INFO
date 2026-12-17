@@ -88,11 +88,12 @@ class ManagedDatasetsTest(unittest.TestCase):
         groups = spec["datasets"]
         self.assertEqual(set(groups), set(build_graphs.DATASETS))
         self.assertEqual({group["name"] for group in groups.values()},
-                         {"学工数据", "新闻政策", "通用知识", "学生信息", "校园热点", "教师工作"})
-        self.assertCountEqual([c for group in groups.values() for c in group["categories"]], campus_dify.INDEXABLE)
+                         {"学工数据", "新闻政策", "通用知识", "学生信息", "校园热点", "教师工作", "过期资料"})
+        # Every indexable category is bound to exactly one library; 过期资料 is a place, not a category.
+        self.assertCountEqual([c for group in groups.values() for c in group["categories"] if c != "过期资料"], campus_dify.INDEXABLE)
         for role, graph, keys in [
             ("student", build_graphs.student_retrieval_graph(), {"affairs", "news", "general"}),
-            ("teacher", build_graphs.staff_retrieval_graph(), set(groups)),
+            ("teacher", build_graphs.staff_retrieval_graph(), set(groups) - {"archive"}),
         ]:
             nodes = {n["id"]: n["data"] for n in graph["nodes"]}
             if role == "teacher":
