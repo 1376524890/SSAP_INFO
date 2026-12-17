@@ -259,20 +259,21 @@ def notices(db, args, config):
             # The index loop's own lock: it must not be half way through the version being removed.
             db.execute("SELECT pg_advisory_xact_lock(%s)", (campus_checkpoints.INDEX_LOCK,))
             db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 318622))", (document,))
-            if version_id is not None:
-                if db.execute("""SELECT 1 FROM campus_versions WHERE superseded_by=%s UNION ALL
+            if version_id is not None and db.execute("""SELECT 1 FROM campus_versions WHERE superseded_by=%s UNION ALL
                     SELECT 1 FROM campus_wall_observations WHERE catalog_id=%s UNION ALL
                     SELECT 1 FROM ssap_catalog_links WHERE catalog_id=%s LIMIT 1""", (version_id,) * 3).fetchone():
-                    print(f"工单 {ticket_id} 未移除：版本被其他版本或数据引用")
-                    continue
+                print(f"工单 {ticket_id} 未移除：版本被其他版本或数据引用")
+                continue
+            db.execute("UPDATE web_pages SET ticket=NULL WHERE ticket=%s", (ticket_id,))
+            db.execute("DELETE FROM web_revisions WHERE ticket=%s", (ticket_id,))
+            db.execute("UPDATE chat_archive_receipts SET ticket_id=NULL WHERE ticket_id=%s", (ticket_id,))
+            # The ticket refers to its version and the revision rows to the ticket: in that order.
+            db.execute("DELETE FROM material_review_tickets WHERE id=%s", (ticket_id,))
+            if version_id is not None:
                 if config:
                     campus_indexing.retire(db, config, version_id)
                 db.execute("DELETE FROM campus_dify_index WHERE version_id=%s", (version_id,))
                 db.execute("DELETE FROM campus_versions WHERE id=%s", (version_id,))
-            db.execute("UPDATE web_pages SET ticket=NULL WHERE ticket=%s", (ticket_id,))
-            db.execute("DELETE FROM web_revisions WHERE ticket=%s", (ticket_id,))
-            db.execute("UPDATE chat_archive_receipts SET ticket_id=NULL WHERE ticket_id=%s", (ticket_id,))
-            db.execute("DELETE FROM material_review_tickets WHERE id=%s", (ticket_id,))
             # The document was also queued as a file of its own. Filed already, it stays as it is and
             # the page is not read again (a second copy would only be refused as its duplicate); still
             # queued, it will be filed the same way. Only a page without such a row is read again,
