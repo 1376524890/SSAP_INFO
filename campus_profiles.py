@@ -3,6 +3,7 @@
 import json
 import os
 import re
+from datetime import datetime
 from decimal import Decimal
 from hashlib import sha256
 from uuid import uuid4
@@ -288,8 +289,13 @@ def import_records(ctx, file, preview, confirmation, supplied, recognize):
 
 def context(db, user, question):
     import campus_store
+    from campus_store import CAMPUS_TIME
 
     result = {"角色": user["role"], "学院或部门": campus_store.profile(db, user)["department"]}
+    # The date is this turn's, not the conversation's: a thread continued over several days carries
+    # earlier turns with their own 本轮日期, and 「今天」 in the question means the latest one.
+    now = datetime.now(CAMPUS_TIME)
+    result["本轮日期"] = now.strftime("%Y-%m-%d 星期") + "一二三四五六日"[now.isoweekday() - 1] + now.strftime(" %H:%M")
     if user["role"] == "student":
         row = db.execute(
             """SELECT grade,major,class_name,coalesce(nullif(committee,''),is_committee) FROM campus_profiles

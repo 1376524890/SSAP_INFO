@@ -246,7 +246,7 @@ workflow:
           score_threshold: 0.35
           reranking_enable: true
           reranking_mode: reranking_model
-          reranking_model:
+          reranking_model: &id001
             reranking_provider_name: langgenius/ollama/ollama
             reranking_model_name: bge-reranker-base
           weights: null
@@ -380,10 +380,10 @@ workflow:
       width: 244
       height: 100
       position:
-        x: 2280
+        x: 2600
         y: 300
       positionAbsolute:
-        x: 2280
+        x: 2600
         y: 300
       sourcePosition: right
       targetPosition: left
@@ -394,7 +394,7 @@ workflow:
         desc: ''
         selected: false
         code_language: python3
-        code: "import json\n\nTOOL_NAME = \"ssap_student_material_retrieval\"\n\ndef main(candidates: str, request_context_id: str, run_id: str = \"\", app_id: str = \"\", workflow_id: str = \"\") -> dict:\n    archive = False\n    items = [] if archive else json.loads(candidates or \"[]\")\n    ids = [str(item.get(\"version_id\")) for item in items if isinstance(item, dict) and item.get(\"version_id\")]\n    # Dify Code nodes must return a dict; the HTTP node reads ``body``.\n    return {\"body\": json.dumps({\"request_context_id\": request_context_id or \"\", \"tool_name\": TOOL_NAME,\n                                \"archive\": archive, \"query\": candidates if archive else \"\", \"candidate_version_ids\": ids, \"sys\": {\"workflow_run_id\": run_id or \"\",\n                                \"app_id\": app_id or \"\", \"workflow_id\": workflow_id or \"\"}}, ensure_ascii=False)}\n"
+        code: "import json\n\nTOOL_NAME = \"ssap_student_material_retrieval\"\n\ndef main(candidates: str, request_context_id: str, run_id: str = \"\", app_id: str = \"\", workflow_id: str = \"\", query: str = \"\") -> dict:\n    archive = False\n    items = json.loads(candidates or \"[]\")\n    ids = [str(item.get(\"version_id\")) for item in items if isinstance(item, dict) and item.get(\"version_id\")]\n    # Dify Code nodes must return a dict; the HTTP node reads ``body``. An archive search hands the\n    # platform both what the archive library returned and the question, for its own directory.\n    return {\"body\": json.dumps({\"request_context_id\": request_context_id or \"\", \"tool_name\": TOOL_NAME,\n                                \"archive\": archive, \"query\": query if archive else \"\", \"candidate_version_ids\": ids, \"sys\": {\"workflow_run_id\": run_id or \"\",\n                                \"app_id\": app_id or \"\", \"workflow_id\": workflow_id or \"\"}}, ensure_ascii=False)}\n"
         variables:
         - variable: candidates
           value_selector:
@@ -579,15 +579,90 @@ workflow:
             value: student
         isInIteration: false
         isInLoop: false
+    - id: old_kr
+      type: custom
+      width: 244
+      height: 92
+      position:
+        x: 3120
+        y: 650
+      positionAbsolute:
+        x: 3120
+        y: 650
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: knowledge-retrieval
+        title: 检索过期知识库
+        desc: ''
+        selected: false
+        query_variable_selector:
+        - start
+        - query
+        dataset_ids:
+        - dataset:archive
+        retrieval_mode: multiple
+        multiple_retrieval_config:
+          top_k: 8
+          score_threshold: 0.35
+          reranking_enable: true
+          reranking_mode: reranking_model
+          reranking_model: *id001
+          weights: null
+        metadata_filtering_mode: manual
+        metadata_model_config: null
+        metadata_filtering_conditions:
+          logical_operator: and
+          conditions:
+          - name: publish_status
+            comparison_operator: is
+            value: archived
+          - name: role
+            comparison_operator: is
+            value: student
+        vision:
+          enabled: false
+    - id: old_candidates
+      type: custom
+      width: 244
+      height: 100
+      position:
+        x: 3440
+        y: 650
+      positionAbsolute:
+        x: 3440
+        y: 650
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: code
+        title: 提取过期资料候选
+        desc: ''
+        selected: false
+        code_language: python3
+        code: "import json\n\ndef main(results: list) -> dict:\n    \"\"\"Collect the candidate platform version ids the retrieval actually found.\n\n    Dify 1.20.0 KR result shape: {content, title, metadata: {doc_metadata, score, document_name}}.\n    ``ssap_version_id`` is the platform ``campus_versions.id`` written by campus_indexing.\n    Documents without it (legacy synthetic corpus) are not candidates: they have no\n    platform row and could never pass authorization. Content is not forwarded here;\n    the platform returns the authorized body from PostgreSQL, never from Dify.\n    \"\"\"\n    seen, items = set(), []\n    for r in results or []:\n        if not isinstance(r, dict):\n            continue\n        top = r.get(\"metadata\") if isinstance(r.get(\"metadata\"), dict) else {}\n        meta = top.get(\"doc_metadata\") or r.get(\"doc_metadata\") or {}\n        meta = meta if isinstance(meta, dict) else {}\n        version = str(meta.get(\"ssap_version_id\") or meta.get(\"\
+          version_id\") or \"\").strip()\n        if version.isdigit() and 0 < int(version) <= 2**63 - 1 and version not in seen:\n            seen.add(version)\n            items.append({\"version_id\": version,\n                          \"title\": str(top.get(\"document_name\") or r.get(\"document_name\") or r.get(\"title\") or \"\")[:200],\n                          \"score\": top.get(\"score\") if top.get(\"score\") is not None else r.get(\"score\")})\n    return {\"candidates\": json.dumps(items, ensure_ascii=False), \"count\": len(items)}\n"
+        variables:
+        - variable: results
+          value_selector:
+          - old_kr
+          - result
+        outputs:
+          candidates:
+            type: string
+          count:
+            type: number
     - id: old_authorize_body
       type: custom
       width: 244
       height: 100
       position:
-        x: 3360
+        x: 3680
         y: 650
       positionAbsolute:
-        x: 3360
+        x: 3680
         y: 650
       sourcePosition: right
       targetPosition: left
@@ -598,9 +673,13 @@ workflow:
         desc: ''
         selected: false
         code_language: python3
-        code: "import json\n\nTOOL_NAME = \"ssap_student_material_retrieval\"\n\ndef main(candidates: str, request_context_id: str, run_id: str = \"\", app_id: str = \"\", workflow_id: str = \"\") -> dict:\n    archive = True\n    items = [] if archive else json.loads(candidates or \"[]\")\n    ids = [str(item.get(\"version_id\")) for item in items if isinstance(item, dict) and item.get(\"version_id\")]\n    # Dify Code nodes must return a dict; the HTTP node reads ``body``.\n    return {\"body\": json.dumps({\"request_context_id\": request_context_id or \"\", \"tool_name\": TOOL_NAME,\n                                \"archive\": archive, \"query\": candidates if archive else \"\", \"candidate_version_ids\": ids, \"sys\": {\"workflow_run_id\": run_id or \"\",\n                                \"app_id\": app_id or \"\", \"workflow_id\": workflow_id or \"\"}}, ensure_ascii=False)}\n"
+        code: "import json\n\nTOOL_NAME = \"ssap_student_material_retrieval\"\n\ndef main(candidates: str, request_context_id: str, run_id: str = \"\", app_id: str = \"\", workflow_id: str = \"\", query: str = \"\") -> dict:\n    archive = True\n    items = json.loads(candidates or \"[]\")\n    ids = [str(item.get(\"version_id\")) for item in items if isinstance(item, dict) and item.get(\"version_id\")]\n    # Dify Code nodes must return a dict; the HTTP node reads ``body``. An archive search hands the\n    # platform both what the archive library returned and the question, for its own directory.\n    return {\"body\": json.dumps({\"request_context_id\": request_context_id or \"\", \"tool_name\": TOOL_NAME,\n                                \"archive\": archive, \"query\": query if archive else \"\", \"candidate_version_ids\": ids, \"sys\": {\"workflow_run_id\": run_id or \"\",\n                                \"app_id\": app_id or \"\", \"workflow_id\": workflow_id or \"\"}}, ensure_ascii=False)}\n"
         variables:
         - variable: candidates
+          value_selector:
+          - old_candidates
+          - candidates
+        - variable: query
           value_selector:
           - start
           - query
@@ -906,10 +985,10 @@ workflow:
         isInLoop: false
         sourceType: if-else
         targetType: end
-    - id: fallback-archive-old_authorize_body
+    - id: fallback-archive-old_kr
       source: fallback
       sourceHandle: archive
-      target: old_authorize_body
+      target: old_kr
       targetHandle: target
       type: custom
       zIndex: 0
@@ -917,6 +996,30 @@ workflow:
         isInIteration: false
         isInLoop: false
         sourceType: if-else
+        targetType: knowledge-retrieval
+    - id: old_kr-source-old_candidates
+      source: old_kr
+      sourceHandle: source
+      target: old_candidates
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: knowledge-retrieval
+        targetType: code
+    - id: old_candidates-source-old_authorize_body
+      source: old_candidates
+      sourceHandle: source
+      target: old_authorize_body
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: code
         targetType: code
     - id: old_authorize_body-source-old_authorize
       source: old_authorize_body

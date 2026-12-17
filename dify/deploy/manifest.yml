@@ -14,6 +14,8 @@ datasets:
   records: {name: 学生信息, categories: [学生信息]}
   campus: {name: 校园热点, categories: [校园热点]}
   faculty: {name: 教师工作, categories: [工作资料]}
+  # Archived material stays indexed for one year, then is found only through the platform directory.
+  archive: {name: 过期资料, categories: [过期资料]}
 # Document metadata the retrieval tools filter on. The platform writes these on every
 # indexed version (campus_indexing.synchronize); the deployer makes sure the fields exist.
 metadata_fields:
@@ -88,6 +90,7 @@ agents:
     enable_site: false
 applications:
   knowledge-maintenance: {name: 智慧学工-知识库归档与清理, file: knowledge-maintenance.app.yaml, mode: workflow, agent: null, service_api: true}
+  validity-review: {name: 智慧学工-资料有效期复核, file: validity-review.app.yaml, mode: workflow, agent: null, service_api: true}
   student-retrieval: {name: 智慧学工-学生资料检索工具, file: student-retrieval.app.yaml, mode: workflow, agent: null, service_api: false}
   staff-retrieval: {name: 智慧学工-教师资料检索工具, file: staff-retrieval.app.yaml, mode: workflow, agent: null, service_api: false}
   profile-query: {name: 智慧学工-个人档案查询, file: profile-query.app.yaml, mode: workflow, agent: null, service_api: true}

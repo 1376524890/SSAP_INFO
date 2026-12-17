@@ -36,6 +36,7 @@ from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 import identity
 import campus_admin
 import campus_maintenance
+import campus_validity_review
 import campus_progress
 from fastapi.staticfiles import StaticFiles
 from psycopg.types.json import Jsonb
@@ -74,6 +75,8 @@ async def lifespan(app):
             tasks.create_task(campus_indexing.run(knowledge, stopped))
         tasks.create_task(campus_tasks.run(stopped))
         tasks.create_task(campus_maintenance.run(stopped))
+        if campus_validity_review.configured():
+            tasks.create_task(campus_validity_review.run(stopped))
         if wall_keys:
             tasks.create_task(campus_wall_pipeline.run(wall_keys, stopped))
         try:
@@ -1117,7 +1120,9 @@ def dify_retrieval_authorize(item: AuthorizeRequest, request: Request):
                 AND tool_workflow_run_id=%s AND status='succeeded' AND result_count=0
             """, (context_hash,item.tool_name,run_id)).fetchone():
                 raise HTTPException(403, "常规检索尚未确认无匹配结果")
-            candidates = campus_store.archive_candidates(db, scope, item.query)
+            # The archive library returned what is still indexed; the directory knows the rest. Both
+            # lists go through the same archived-state and audience check below.
+            candidates = list(dict.fromkeys(candidates + campus_store.archive_candidates(db, scope, item.query)))
         rows = campus_store.authorized_candidates(db, scope, candidates, archive=item.archive)
         history = campus_store.replacement_history(db, scope, {row["id"] for row in rows})
         campus_audit.record_completion(db, context_hash=context_hash, tool_name=item.tool_name,
