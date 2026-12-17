@@ -204,7 +204,12 @@ UPDATE material_originals o SET manual_upload=true,upload_department=coalesce(
  FROM material_review_tickets t, campus_access c
  WHERE o.upload_department IS NULL AND o.submitted_url IS NULL AND c.account_id=o.uploaded_by
  AND t.source_id=o.source_id AND o.key=split_part(t.material->>'original_url','/api/materials/originals/',2)
- AND coalesce(nullif(t.material->>'department',''),nullif(c.department,'')) IS NOT NULL;
+ AND coalesce(nullif(t.material->>'department',''),nullif(c.department,'')) IS NOT NULL
+-- A page the directory collector read is filed under the task owner's account with no submitted_url, exactly
+-- like a pasted text. It is not a teacher's upload and keeps the publication scope it already has: on the formal
+-- instance 1243 of the 1256 rows this UPDATE matched were collected pages.
+ AND NOT EXISTS (SELECT FROM web_pages w WHERE w.ticket=t.id)
+ AND NOT EXISTS (SELECT FROM web_revisions r WHERE r.ticket=t.id);
 UPDATE material_review_tickets t SET version_evidence=t.version_evidence ||
  jsonb_build_object('review_department',o.upload_department,'suggested_scope','college',
    'scope_locked',t.material->>'category'='学生信息' OR coalesce(t.material->>'position','')<>''),
@@ -338,10 +343,12 @@ CREATE POLICY ssap_read ON campus_attachments FOR SELECT TO ssap_app USING (
              AND t.version_evidence ? 'review_department')
  OR EXISTS (SELECT FROM campus_versions v JOIN campus_documents d ON d.key=v.document
     JOIN campus_sources s ON s.key=d.source CROSS JOIN ssap_principal() p
-    WHERE v.id=campus_attachments.version_id AND s.active AND v.state='published'
-    AND v.effective_on<=(statement_timestamp() AT TIME ZONE 'Asia/Shanghai')::date
-    AND (v.expires_on IS NULL OR v.expires_on>=(statement_timestamp() AT TIME ZONE 'Asia/Shanghai')::date)
-    AND (v.event_cutoff IS NULL OR v.event_cutoff>statement_timestamp())
+    WHERE v.id=campus_attachments.version_id AND s.active AND v.state IN ('published','archived')
+    -- An archived copy stays readable for its year in the expired library, with its notice, like any other citation.
+    AND (v.state='archived' OR (
+      v.effective_on<=(statement_timestamp() AT TIME ZONE 'Asia/Shanghai')::date
+      AND (v.expires_on IS NULL OR v.expires_on>=(statement_timestamp() AT TIME ZONE 'Asia/Shanghai')::date)
+      AND (v.event_cutoff IS NULL OR v.event_cutoff>statement_timestamp())))
     AND (v.department IN ('',p->>'department') OR v.id IN
         (SELECT version_id FROM ssap_teacher_files() WHERE version_id IS NOT NULL)) AND v.position IN ('',p->>'position')
     AND (p->>'role'='teacher' OR (p->>'role'='student' AND 'student'=ANY(v.audience_roles)
