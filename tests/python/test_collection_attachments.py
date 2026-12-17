@@ -89,7 +89,8 @@ class CollectedText(unittest.TestCase):
         head, mark, tail = intake['document_text'].partition(campus_files.OMISSION)
         # The run reads the start and the end: a change at the end is still seen.
         self.assertEqual((mark, len(tail)), (campus_files.OMISSION, campus_intake.WORKFLOW_TAIL))
-        self.assertTrue(text.startswith(head) and text.endswith(tail) and head.endswith('\n'))
+        self.assertTrue(text.startswith(head) and text.endswith(tail))
+        self.assertEqual(text[len(head)], '\n')   # the start ends at a line end
         # A text that fits goes as it is.
         same = {'document_text': '短文'}
         self.assertIs(campus_intake.workflow_intake(same), same)

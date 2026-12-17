@@ -223,6 +223,49 @@ docker exec -it ssap_info-app-1 python scripts/review_validity.py reopen [--appl
 - 停止接口要的 `task_id` 在流式事件顶层（`workflow_started` 起就有）。手工停一次运行：在 app 容器内用教师 Key 调 stop 接口，`task_id` 取 Dify 库 `workflow_runs.task_id`，`user` 取平台库 `request_contexts.alias`。
 - 授权查数工具的 `metric` 是自由文本参数，模型会猜指标名。参数说明和被拒提示（`AUTHORIZED_DATA_HINT`）里写明合法取值后，同一个问题 7 秒返回且调用合法；**改工具参数说明后要重新渲染 DSL 并 `./start.sh`**。
 
+## 5e. 检索命中片段、内嵌文档页面与大小限制（2026-12-17 实测）
+
+**检索命中片段**。教师问「马艺萌有没有获得奖学金」，检索工具在「学生信息」库的第 1 名就是含这一行的片段（0.946），Agent 却回答「未出现该姓名」：工具只把资料编号交给平台（`RETRIEVAL_CANDIDATES`），平台 `/api/dify/retrieval/authorize` 返回的是每份正文**开头 1500 字**，一份两万多字、几百行的名单只给了前 27 行。现在：
+
+- 工具把每个命中的文本随编号交给平台（`candidates[].texts` → `AUTHORIZE_BODY` 的 `passages`）。
+- `campus_store.excerpt(body, passages)` 先核对片段确实出现在平台自己存的正文里（忽略空白比较，整段对不上时按行定位），再返回**开头 500 字 + 【命中片段】**（命中处按整行、前后各带一行，合计仍不超过 1500 字）；对不上就退回开头 1500 字。Agent 读到的永远是平台正文里的文字。
+- 这一段逻辑在检索工具的 Code 节点里，**改了必须 `python3 dify/apps/render_dsl.py` 并 `./start.sh`**。新旧版本可以交错：旧工具不发 `passages`，新平台退回开头；新工具发 `passages`，旧平台的请求模型忽略它。
+
+**空统计不覆盖答复**。Agent 同时调了授权查数而结果为空时，平台此前按「用了结构化指标就以平台核验的统计为准」把整段答复换成「奖学金记录数。期间未标注，缺少数据或分母。」。现在统计为空且本轮有已授权的资料引用时保留 Agent 的答复，末尾加「（授权查数：X暂无可用的统计数据。）」（`demo.py` 的 `empty_statistic`）。没有资料引用时照旧显示统计文字。
+
+**发布排队**。审核通过到可检索要等 13–20 分钟：索引循环单线程，每轮只做一步，已入库存量资料的定期复查和新资料发布抢同一个循环，而已归档资料（567 行）在排序里与新发布同级、`next_attempt` 更早，排在前面。实测 45 秒 37 轮里 30 轮在复查。`campus_indexing.next_job` 现在：待处理的工作（发布请求、待索引、待清理）排在所有「已就绪、无请求、仍有效」的复查之前，待处理按 `version_id`（到达顺序）取，复查按 `next_attempt`。SQL 里 `CASE` 的两个分支类型要一致（`next_attempt` 是时间、`version_id` 是整数），所以外面包了一层，用 `extract(epoch …)` 比较。
+
+**正文是内嵌文档的页面**。`https://jwc.cufe.edu.cn/info/1076/3806.htm`（本科专业目录）的工单是「暂无摘要、类别未能识别、信息 Agent 达到轮次上限」：网页正文只有 PDF 阅读器的提示，文件在 `showVsbpdfIframe("…pdf")` 里。采集器此前把提示当正文提单，教务处站一次采集就有 14 张这样的工单，8 张被自动通过进了知识库（标题是真的文件名，正文是提示）。
+
+- `campus_crawler.extract` 先从 `script/iframe/object/embed` 里找文档地址（`embedded_files`）；VSB 的 `/system/_content/download.jsp?…wbfileid=…` 不带文件名，也按附件处理（`linked_file`，名字暂用链接文字加 `.bin`）。这个地址带 referer 才给文件；返回 47 字节网页的是文件已不存在。
+- 页面只有阅读器或下载提示（`presents_only_attachments`，空文本不算）且只对应一份文档时，`campus_tasks.file_document` 把页面按这份文档提单：资料编号仍是页面网址，标题和发文日期取自页面，正文开头是「附件：文件名 / 附件地址」，以后同一页面换文件就是新版本。其余附件仍各排一行。正文什么都没有的页面（列表页）不算，照旧「发现 N 份附件」。
+- 下载超过 4 MiB 的附件要按附件取（上限 100 MiB，下载时限 120 秒）；按网页取只有 4 MiB、25 秒。
+
+**存量恢复**（在 app 容器里，默认只打印计划，`--apply --operator <执行人>` 才写入）：
+
+```bash
+python scripts/auto_approve_reviews.py notices     # 移除只有阅读器提示的工单及其入库的版本，页面重新排队
+python scripts/auto_approve_reviews.py retry       # 重新排队「失败 · …」的页面
+```
+
+`retry` 不处理 404、`.rar` 和「下载地址返回网页」。2026-12-17 线上的失败：HTML 页 194 张 422（绝大多数是采购公告里的手机号）、附件 69 份（手机号 34、姓名或证件字段 12、扫描 PDF 7、超过 5 万字 2、超过 100 页 1、超过 20 MiB 3、控制字符 1、文件损坏 3、临时故障 4）。采集页现在把正文里的手机号和证件号遮蔽后入库（`campus_intake.mask_personal`，工单「需核对」里写处数）；带「姓名：」「学号：」的名单仍拒绝。平台在发起整理前先对全文做同一检查。
+
+**大小限制**（用户口径：Dify 侧的限制由平台切分后放宽，平台自己的直接放宽）：
+
+| 限制 | 原来 | 现在 | 做法 |
+|---|---|---|---|
+| 正文长度 | 50,000 字 | 300,000 字 | 5 万字来自 Dify 工作流的输入变量（paragraph，62,000 字符）。平台把全文存在 `material_originals.body_text`，交给工作流的是开头加结尾 4000 字、中间用 `\n……\n` 隔开，序列化后不超过 60,000 字符（`campus_intake.workflow_text`）。两个回调（`/api/dify/ingest/check`、`/tickets`）从 `ssap_upload_scope` 取全文；`check` 给工作流的旧版本正文裁成同样的形状，所以未变化的长资料仍判未变化、结尾改了仍判新版本 |
+| 文件 | 20 MiB | 100 MiB | `campus_files.MAX_FILE`，`campus.sql` 里三处 CHECK（`material_originals`、`campus_attachments`、`chat_attachments`）同步改；`chat_attachments` 的 DO 块必须在它的 `CREATE TABLE` 之后 |
+| PDF 页数 | 100 | 400 | `MAX_PAGES` |
+| 表格 | 2000 行 / 100 列（工作簿路径 20001 行 / 80 列） | 50,000 行 / 256 列 | 文本上限同时起作用 |
+| 成长记录导入 | 1000 行 / 5 MB | 20,000 行 / 100 MiB | `campus_profiles.MAX_RECORDS` |
+
+- 工作流本身没有改（DSL 不变）。`OMISSION` 常量放在 `campus_files.py`：`campus_version_payload.py` 和 `campus_version_governance.py` 的全文会嵌进 Dify 的 Code 节点，改它们要重新渲染 DSL。
+- 扫描件 PDF：`pypdfium2` 渲染页面后用 tesseract 识别（`campus_attachments.ocr_pages`）。有文字层的页仍由 pypdf 取文字（换提取器会让已入库资料被判成修订）。教师上传时单份最多 30 页、90 秒，采集时最多 `MAX_PAGES` 页；没识别的页在正文开头注明。
+- 文件按内容而不是扩展名选解析方式（`campus_files.kind_of`）：`.doc` 实为 HTML、`.xlsx` 实为 docx、`.doc` 实为 RTF 都能读；旧版 Excel、PPT 仍不支持并明确提示。文字里的控制字符去掉而不是拒绝整份文件；python-docx 读不了的表格退回直接读 XML。
+
+**查采集问题的入手点**：`web_pages.stage` 以「失败 · 」开头的行和原因；工单正文 `material->>'body'` 匹配「无法在线浏览」的就是阅读器提示；附件的真实原因要在容器里对单个文件跑 `campus_intake.read_upload` 和 `campus_version_governance.scan` 才看得到（访问日志里只有 422）。
+
 ## 6. 验证链路（真实 Dify）
 
 ```bash

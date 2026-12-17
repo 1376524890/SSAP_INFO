@@ -19,10 +19,10 @@ TESSERACT = ["tesseract", "stdin", "stdout", "-l", "chi_sim+eng", "--psm", "3"]
 def read(filename, content, ocr_pages=30):
     if not 0 < len(content) <= campus_files.MAX_FILE:
         raise ValueError(f"文件须大于 0 且不超过 {campus_files.MAX_FILE // 1024 // 1024} MiB")
+    suffix = PurePath(filename).suffix.lower()
     if suffix not in IMAGE_FORMATS:
         # An upload someone is waiting for: a scanned PDF is read page by page, within a short budget.
         return campus_files.extract(filename, content, ocr_pages=ocr_pages), "document"
-    suffix = PurePath(filename).suffix.lower()
     if not OCR_SLOTS.acquire(blocking=False):
         raise ValueError("图片识别服务正在处理其他文件，请稍后重试")
     try:

@@ -116,8 +116,8 @@ def next_job(db, knowledge):
             SELECT i.*, v.document, v.version, v.category, v.state, v.title, v.body, v.audience_roles, v.department, v.position,
                    v.keywords, v.search_summary, v.effective_on, v.expires_on, v.archived_on, s.active,
                    v.effective_on <= %(day)s AND (v.expires_on IS NULL OR v.expires_on >= %(day)s) AS valid,
-                   COALESCE(t.publication_mode='scheduled' AND v.effective_on>%(day)s AND v.state='pending',false) AS scheduled
-                  , (i.ready AND i.requested_by IS NULL AND s.active
+                   COALESCE(t.publication_mode='scheduled' AND v.effective_on>%(day)s AND v.state='pending',false) AS scheduled,
+                   (i.ready AND i.requested_by IS NULL AND s.active
                      AND v.effective_on<=%(day)s AND (v.expires_on IS NULL OR v.expires_on >= %(day)s)) AS recheck
             FROM campus_dify_index i JOIN campus_versions v ON v.id = i.version_id
             JOIN campus_documents d ON d.key = v.document JOIN campus_sources s ON s.key = d.source
@@ -267,8 +267,6 @@ def synchronize(db, knowledge, job):
             SELECT i.requested_by, i.dataset_id, v.state, v.category, v.effective_on, v.archived_on,
                    v.effective_on <= %(day)s AND (v.expires_on IS NULL OR v.expires_on >= %(day)s) AS valid,
                    COALESCE(t.publication_mode='scheduled' AND v.effective_on>%(day)s AND v.state='pending',false) AS scheduled
-                  , (i.ready AND i.requested_by IS NULL AND s.active
-                     AND v.effective_on<=%(day)s AND (v.expires_on IS NULL OR v.expires_on >= %(day)s)) AS recheck
             FROM campus_dify_index i JOIN campus_versions v ON v.id = i.version_id
             LEFT JOIN material_review_tickets t ON t.version_id=v.id
             WHERE i.dataset_id=%(dataset)s AND i.version_id=%(version_id)s
