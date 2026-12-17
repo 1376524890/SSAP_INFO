@@ -41,6 +41,7 @@ import campus_admin
 import campus_maintenance
 import campus_validity_review
 import campus_progress
+import campus_records
 from fastapi.staticfiles import StaticFiles
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field, HttpUrl, model_validator
@@ -74,6 +75,8 @@ async def lifespan(app):
             tasks.create_task(campus_indexing.run(knowledge, stopped))
         tasks.create_task(campus_tasks.run(stopped))
         tasks.create_task(campus_maintenance.run(stopped))
+        # The unattended record intake: approved materials filed since its cutoff become change lists.
+        tasks.create_task(campus_records.run(stopped))
         if campus_validity_review.configured():
             tasks.create_task(campus_validity_review.run(stopped))
         if wall_keys:
@@ -87,6 +90,7 @@ app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
 
 app.add_middleware(campus_turn_budget.ToolCallbackTally)
 app.include_router(campus_admin.router)
+app.include_router(campus_records.router)
 
 @app.middleware("http")
 async def private_response(request: Request, call_next):
@@ -1060,12 +1064,17 @@ def dify_profile_query(request: Request, request_context_id: str = Query(min_len
 
 
 def ask_profile(request, user, plan):
+    """One records question through the one-time profile handle; None when the named student is not
+    one the teacher may ask about, so the question goes on to the other paths."""
     key = os.getenv("DIFY_PROFILE_QUERY_KEY")
     base = os.getenv("DIFY_CHAT_BASE_URL", "").rstrip("/")
     if not key or not base:
         raise HTTPException(503, "个人档案查询工作流尚未部署")
     with security.connect_as(user) as db:
         locked_session(db, request, user)
+        if plan["target"].get("weak") and not db.execute(
+                "SELECT 1 FROM ssap_students(NULL,%s) LIMIT 1", (plan["target"]["name"],)).fetchone():
+            return None
         handle = campus_context.issue(db, user=user, app=user["role"] + "_chat")
         fingerprint = campus_context.hash_of(handle)
         db.execute("UPDATE request_contexts SET profile_query=%s WHERE id=%s", (Jsonb(plan), fingerprint))
@@ -1863,7 +1872,16 @@ def answer_question(item, request, user):
         raise HTTPException(403, "教师附件须使用对话上传接口")
     plan = campus_profiles.query_plan(user, question, campus_store.today())
     if plan and not (item.attachments or item.attachment_ids or item.analysis):
-        return ask_profile(request, user, plan)
+        # Records answer from PostgreSQL under the caller's grants, not from the knowledge base: a
+        # personal question from the student's record, a list question from the classes the teacher
+        # may list. A name the teacher's students do not confirm is not a records question.
+        if plan.get("kind") == "list":
+            with security.connect_as(user) as db:
+                locked_session(db, request, user)
+                return campus_profiles.list_records(db, campus_store.profile(db, user), plan)
+        answered = ask_profile(request, user, plan)
+        if answered is not None:
+            return answered
     if item.analysis is not None:
         return ask_about_data(item, request, user, question)
     if item.attachment_ids:

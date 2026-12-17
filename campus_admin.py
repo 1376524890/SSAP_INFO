@@ -155,7 +155,10 @@ def update_profile(item: Contact, request: Request, user=current_user):
 
 class ProfileGrant(BaseModel):
     class_name: str = Field(min_length=1, max_length=80, pattern=r"\S")
-    fields: list[Literal["credits","grades","courses","awards","discipline"]] = Field(min_length=1, max_length=5)
+    # Every record kind, the contact details, and (an administrator's decision per teacher) the right
+    # to list the students of the classes the teacher is granted.
+    fields: list[Literal["credits","grades","courses","awards","discipline","competitions","research","student_work",
+                         "practice","hardship","funding","disbursement","contact"]] = Field(min_length=1, max_length=13)
 
 
 class Account(Contact):
@@ -174,6 +177,9 @@ class Account(Contact):
     work: str = Field(default="", max_length=500)
     insights: bool = False
     review: bool | None = None
+    # 「名单查询」: its own permission. With it a teacher may ask which students of the classes whose
+    # records the teacher is granted have something; it grants no record by itself.
+    list_records: bool = False
 
 
 class ImportedAccount(Account):
@@ -231,6 +237,12 @@ def save_account(ctx, item, uid=None):
                 for field in grant.fields:
                     db.execute("""INSERT INTO campus_profile_grants VALUES(%s,%s,%s,%s)
                                   ON CONFLICT DO NOTHING""", (uid, item.department, grant.class_name.strip(), field))
+        db.execute("DELETE FROM campus_profile_grants WHERE teacher_id=%s AND class_name=''", (uid,))
+        if item.list_records:
+            db.execute("""INSERT INTO campus_profile_grants VALUES(%s,%s,'','list') ON CONFLICT DO NOTHING""",
+                       (uid, item.department))
+            audit(ctx, "record-lists-grant", uid)
+        if item.profile_grants is not None or item.list_records:
             audit(ctx, "profile-grants", uid)
     audit(ctx, "save-account", uid)
     if item.role == "admin":
@@ -276,8 +288,10 @@ def accounts(
         a.must_change,a.info,c.department,c.position,c.insights,
         COALESCE((SELECT jsonb_agg(g) FROM (
             SELECT class_name,array_agg(field ORDER BY field) AS fields FROM campus_profile_grants
-            WHERE teacher_id=a.id AND department=c.department GROUP BY class_name
+            WHERE teacher_id=a.id AND department=c.department AND class_name<>'' GROUP BY class_name
         ) g),'[]') AS profile_grants,
+        EXISTS (SELECT 1 FROM campus_profile_grants g WHERE g.teacher_id=a.id AND g.department=c.department
+                AND g.class_name='' AND g.field='list') AS list_records,
         ARRAY(SELECT concat(g.department,' / ',g.position) FROM material_review_grants g
             WHERE g.account_id=a.id) AS grants FROM accounts a LEFT JOIN campus_access c ON c.account_id=a.id
         WHERE concat_ws(' ',a.login,a.name,c.department,c.position) ILIKE %s

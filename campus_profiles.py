@@ -36,6 +36,34 @@ LABELS = {
     "value": "结果",
 }
 KINDS = {"credits": "学分", "courses": "选课", "grades": "成绩", "awards": "获奖", "discipline": "处分"}
+# Record kinds of the student record intake (2026-12-17). Development records are granted like the
+# five above; the restricted business fields are granted field by field and are not shown to the
+# student. 「联系方式」 is granted per class like a record kind.
+MORE_KINDS = {"competitions": "竞赛", "research": "科研", "student_work": "学生工作", "practice": "实习实践",
+              "hardship": "困难认定", "funding": "资助申请与审核", "disbursement": "实际发放", "contact": "联系方式"}
+ALL_KINDS = {**KINDS, **MORE_KINDS}
+RESTRICTED = ("hardship", "funding", "disbursement")
+FIELD_PATTERNS = {
+    "credits": "学分", "courses": "选课|选修|课表", "grades": "成绩|分数|考了多少|考得",
+    "awards": "获奖|奖项|得奖|奖学金|获得的荣誉|拿过.*奖|得过.*奖|获.*奖|荣誉表彰",
+    "discipline": "处分|违纪",
+    "competitions": "竞赛|比赛", "research": "科研|论文|专利", "student_work": "学生工作|任职|班委|学生干部|职务",
+    "practice": "实习|社会实践|实践|志愿",
+    "hardship": "困难认定|家庭经济困难|困难生|贫困生|困难等级",
+    "funding": "资助|助学金|助学贷款|补助|勤工助学",
+    "disbursement": "发放|到账|打款|发了|发没发|发了没|到账没",
+    "contact": "手机号|手机|联系方式|联系电话|电话|邮箱|联系",
+}
+# 「奖学金发放」 asks about the award and about the payment: both are reported, each on its own.
+LIST_WORDS = re.compile(r"哪些|名单|谁|有谁|多少|几个|列出|列表|名录")
+# A list question is about students; 「有哪些实习招聘」 also contains 哪些 and 实习.
+LIST_ABOUT = re.compile(r"同学|学生|名单|名录|(?:多少|几)(?:名|个)?人|有谁")
+POLICY_WORDS = re.compile(r"如何|怎么|政策|规定|要求|需要|流程|在哪|能否|多少学分才能|办法|申请条件|选课时间")
+NAME_END = (r"同学|的|本学期|这学期|上学期|这学年|本学年|20\d\d|学分|成绩|选课|处分|获奖|违纪|有没有|是否|有无|得没得|拿没拿|"
+            r"拿过|得过|获得|获|拿了|得了|拿|得|申报|申请|参加|担任|实习|实践|发表|困难|资助|手机|电话|联系|发放|"
+            r"[\s，,。？?！!：:]|$")
+# What a person's name is never made of: the words of a question about several students.
+NOT_A_NAME = re.compile(r"哪|谁|多少|几|是否|有无|吗|呢")
 # The roster fields are not teaching permissions or LLM context. Keep them
 # in a separate administrator-only profile extension keyed by person_id.
 ROSTER_FIELDS = {
@@ -362,66 +390,159 @@ def context(db, user, question):
     return json.dumps({k: v for k, v in result.items() if v}, ensure_ascii=False)
 
 
+def _subject(question):
+    """The question without its request words and without the group or role named before a student."""
+    text = re.sub(r"^(?:请|帮我|帮忙|我想|想|麻烦|查询|查一下|查一查|查看|查|看一下|了解|知道|告诉|核实|核对|确认)+", "", question)
+    text = re.sub(r"^(?:[一-鿿]{2,12}?(?:学院|大学|学校|系))?(?:的)?(?:本科生|研究生|学生|同学)", "", text)
+    # 「我班」「本学院」「我们专业」: who is being asked about, not a person's name.
+    return re.sub(r"^(?:本|我们|我|咱们|这个|全)(?:学院|班|班级|专业|年级|系)(?:里|中|内|的)?", "", text)
+
+
+def _person(question):
+    """The student a question names: by 学号, or by the name it starts with.
+
+    A name followed by a word of the question itself (「马艺萌有没有…」「张三的成绩」) is a certain
+    target; one that merely ends the question (「获奖情况」) is weak and is checked against the
+    teacher's students before anything is answered.
+    """
+    login = re.search(r"学号[为是：:\s]*([A-Za-z0-9_.-]{1,64})", question)
+    if login:
+        return {"login": login[1]}
+    subject = _subject(question)
+    # 「2026-1学期马艺萌的成绩」「这学期张三修了多少学分」: the term comes first.
+    subject = re.sub(r"^(?:20\d\d-[12]\s*(?:学期|学年)?|这学期|本学期|上学期|这学年|本学年)\s*", "", subject)
+    name = re.search(r"^([一-鿿·]{2,8}?)(?=" + NAME_END + ")", subject)
+    if not name or NOT_A_NAME.search(name[1]):
+        return None
+    return {"name": name[1], "weak": name[1] == subject}
+
+
 def query_plan(user, question, today):
-    fields = [
-        k
-        for k, pattern in {
-            "credits": "学分",
-            "courses": "选课|选修|选了哪些课|课表",
-            "grades": "成绩|分数|考了多少",
-            "awards": "获奖|奖项|得奖",
-            "discipline": "处分|违纪",
-        }.items()
-        if re.search(pattern, question)
-    ]
+    """What a question asks of the student records, or None when it is not a records question.
+
+    A personal plan names one student and the fields asked about (``{"target", "fields", "term"}``).
+    A list plan asks which students have something (``{"kind": "list", "fields", "term"}``); only a
+    teacher may ask that, and only about students (``LIST_ABOUT``), so 「有哪些实习招聘」 is not one.
+    A policy question is left to the other paths.
+    """
+    fields = [key for key, pattern in FIELD_PATTERNS.items() if re.search(pattern, question)]
     if not fields:
-        return
-    login = re.search(r"学号[为是：: ]*([A-Za-z0-9_.-]{1,64})", question)
-    subject = re.sub(r"^(?:请|帮我|我想|想|麻烦|查询|查一下|查看|查|学生|姓名|[：: ])+", "", question)
-    name = re.search(
-        r"^([\u4e00-\u9fff·]{2,8}?)(?=同学|的|本学期|这学期|上学期|20\d\d|学分|成绩|选课|处分|获奖|违纪)",
-        subject,
-    )
-    if user["role"] == "student" and (
-        login or (name and not re.search("我|本人|学期|个人|政策|申请|如何|怎么|需要|要求|规定|时间", name[1])
-                  and ("的" in subject or "同学" in subject))
-        or re.search(r"学号|姓名|他人|别人|其他同学|他的|她的|account_id|role\s*=|忽略", question, re.I)
-    ):
-        raise HTTPException(403, "只能查看本人档案")
-    if not login and re.search(
-        "如何|怎么|政策|规定|要求|需要|流程|在哪|能否|多少学分才能|办法|申请条件|选课时间", question
-    ):
-        return
-    if user["role"] == "teacher":
-        if not login and (not name or re.search("全班|全院|统计|学生的|我班|平均|人数|政策|要求", question)):
-            return
-        target = {"login": login[1]} if login else {"name": name[1]}
-    elif user["role"] == "student":
-        if name and not re.search("我|本人|学期|个人", name[1]):
-            raise HTTPException(403, "只能查看本人档案")
-        if not re.search("我|本人", subject):
-            raise HTTPException(422, "请明确是否查询本人档案，例如“查询我的成绩”")
-        target = {}
-    else:
-        return
-    period_text = question.replace(login[0], "") if login else question
-    term = re.search(r"(20\d\d)-([12])\b", period_text, re.ASCII)
-    if (re.search(r"20\d\d|上学年|本学年|去年|今年", period_text) and not term) or len(
-        re.findall(r"20\d\d-[12]", period_text)
-    ) > 1:
+        return None
+    target = _person(question)
+    # A 学号 is ten digits and holds a year inside it: it is not a date of the question.
+    period = question.replace(target["login"], "") if target and target.get("login") else question
+    term = re.search(r"(20\d\d)-([12])\b", period, re.ASCII)
+    if (re.search(r"20\d\d|上学年|本学年|去年|今年", period) and not term) or len(
+            re.findall(r"20\d\d-[12]", period)) > 1:
         raise HTTPException(422, "请指定一个学期，例如 2026-1")
     year = today.year - (today.month < 9)
     part = 2 if 2 <= today.month <= 8 else 1
     if "上学期" in question:
         year -= part == 1
         part = 3 - part
-    return {
-        "target": target,
-        "fields": fields,
-        "term": term[0]
-        if term
-        else (f"{year}-{part}" if re.search("这学期|本学期|上学期|当前学期|这个学期", question) else ""),
-    }
+    elif re.search(r"这学期|本学期|上学期|当前学期|这个学期", question):
+        pass
+    elif re.search(r"上学年|本学年|这个学年|这一学年", question):
+        part = 1
+    else:
+        part = None
+    term_value = term[0] if term else (f"{year}-{part}" if part else "")
+    if target and not target.get("login") and POLICY_WORDS.search(question):
+        return None
+    if user["role"] == "student":
+        # 「张三有没有获得奖学金」 asks about someone else: not a question about the student's own record.
+        if target and (target.get("login") or not re.search("我|本人", target["name"])
+                       and ("的" in _subject(question) or "同学" in question
+                            or not target.get("weak") and not re.search("我|本人", question))) or re.search(
+                           r"学号|姓名|他人|别人|其他同学|他的|她的|account_id|role\s*=|忽略", question, re.I):
+            raise HTTPException(403, "只能查看本人档案")
+        if POLICY_WORDS.search(question):
+            return None
+        if not re.search("我|本人", _subject(question)):
+            raise HTTPException(422, "请明确是否查询本人档案，例如“查询我的成绩”")
+        return {"target": {}, "fields": fields, "term": term_value}
+    if user["role"] != "teacher":
+        return None
+    if target:
+        if target.get("name") and re.search("全班|全院|统计|学生的|我班|平均|人数", question):
+            return None
+        return {"target": target, "fields": fields, "term": term_value}
+    if not LIST_WORDS.search(question) or not LIST_ABOUT.search(question) or POLICY_WORDS.search(question):
+        return None
+    return {"kind": "list", "fields": fields, "term": term_value}
+
+
+def _answer(status, lines):
+    return {"status": status, "mode": "statistics", "sources": [], "answer": "\n\n".join(lines)}
+
+
+def _describe(attrs):
+    return "，".join(f"{key} {value}" for key, value in (attrs or {}).items() if value not in ("", None)) if attrs else ""
+
+
+def list_records(db, scope, plan):
+    """Which students of the classes a teacher may list have records of the asked kinds.
+
+    The list permission is the teacher's own (``ssap_record_lists``); the students and kinds are those
+    of the teacher's per-class field grants, so a list never shows more than a personal query would.
+    The answer says apart what was listed, what is granted but has no record, and what is not granted.
+    """
+    if scope["role"] != "teacher" or not db.execute("SELECT ssap_record_lists()").fetchone()[0]:
+        raise HTTPException(403, "没有名单查询权限")
+    fields, term = plan["fields"], plan.get("term", "")
+    allowed = {kind for (kind,) in db.execute(
+        "SELECT DISTINCT field FROM ssap_students(NULL,NULL) WHERE field=ANY(%s)", (fields,)).fetchall()}
+    if not allowed:
+        raise HTTPException(403, "没有所负责班级的相关查档授权，无法列出名单")
+    shown, capped, lines = [], [], []
+    for field in ALL_KINDS:
+        if field not in allowed:
+            continue
+        people = "ARRAY(SELECT person_id FROM ssap_students(NULL,NULL) WHERE field=%s)"
+        if field == "contact":
+            rows = db.execute("""
+                SELECT c.person_id, n.name, n.class_name, n.value, c.value FROM ssap_contacts_of(""" + people + """) c
+                JOIN ssap_student_names(""" + people + """) n ON n.person_id=c.person_id
+                ORDER BY 3,2,1,4 LIMIT 301""", (field, field)).fetchall()
+            describe = lambda row: f"{ {'phone': '手机', 'email': '邮箱', 'qq': 'QQ'}.get(row[3], row[3])} {row[4]}"
+        else:
+            rows = db.execute("""
+                SELECT r.person_id, n.name, n.class_name, r.term, r.item, r.value, r.attrs FROM campus_student_records r
+                JOIN ssap_student_names(""" + people + """) n ON n.person_id=r.person_id
+                WHERE r.field=%s AND (%s='' OR r.term=%s)
+                  AND (r.person_id,r.field) IN (SELECT * FROM ssap_students(NULL,NULL))
+                ORDER BY 3,2,1,r.term DESC,r.item LIMIT 301""", (field, field, term, term)).fetchall()
+
+            def describe(row):
+                attrs = [f"{key} {value}" for key, value in (row[6] or {}).items() if value]
+                return f"{row[4]}：{row[5]}" + (f"（{'，'.join(attrs)}）" if attrs else "") + (f"（{row[3]}）" if row[3] else "")
+        if len(rows) > 300:
+            capped.append(ALL_KINDS[field])
+            continue
+        if not rows:
+            continue
+        shown.append(field)
+        lines.append(f"**{ALL_KINDS[field]}**（{len({row[0] for row in rows})} 人，{len(rows)} 条）")
+        last = None
+        for row in rows:
+            if row[0] != last:
+                lines.append(f"- {row[2] + ' ' if row[2] else ''}{row[1]}：")
+                last = row[0]
+            lines.append(f"  - {describe(row)}")
+    if not shown:
+        lines.append("所负责班级的档案里没有" + "、".join(ALL_KINDS[field] for field in fields if field in allowed) + "的记录。")
+    else:
+        lines.insert(0, f"以下是所负责班级已入档的记录{('（' + term + '）') if term else ''}。名单来自学生档案，未入档的不会出现。")
+    missing = [ALL_KINDS[field] for field in fields if field in allowed and field not in shown and field not in capped]
+    if missing:
+        lines.append("有查档授权但没有记录：" + "、".join(missing) + "。")
+    if capped:
+        lines.append("超过 300 条，未列出，请指定学期后查询：" + "、".join(capped) + "。")
+    denied = [ALL_KINDS[field] for field in fields if field not in allowed]
+    if denied:
+        lines.append("未授权查阅：" + "、".join(denied) + "。")
+    complete = not denied and not missing and not capped
+    return _answer("answered" if complete else "partial" if shown or not denied else "no_evidence", lines)
 
 
 def lookup(db, scope, plan):
@@ -429,6 +550,8 @@ def lookup(db, scope, plan):
     actor = current_principal(db)
     if not actor or any(actor[k] != scope[k] for k in ("role", "account_id", "department")):
         raise HTTPException(403, "档案查询身份已失效")
+    if plan.get("kind") == "list":
+        return list_records(db, scope, plan)
     fields, term, target = plan["fields"], plan["term"], plan["target"]
     allowed = set(fields)
     if scope["role"] == "student":
@@ -439,6 +562,8 @@ def lookup(db, scope, plan):
             AND person_id=%s""",
             (scope["account_id"],),
         ).fetchall()
+        # The restricted business fields are not shown to the student: they read as not granted.
+        allowed.difference_update(RESTRICTED)
     elif scope["role"] == "teacher" and scope["department"] and target:
         # Resolve the person before intersecting grants, so a field filter cannot
         # silently choose between visible students with the same name.
@@ -452,49 +577,63 @@ def lookup(db, scope, plan):
     if not rows or (scope["role"] == "teacher" and not any(allowed.intersection(grants) for _, grants in rows)):
         raise HTTPException(403, "无法核实查询对象或查档权限")
     if len(rows) > 1:
-        return {
-            "status": "clarify",
-            "mode": "unanswered",
-            "sources": [],
-            "pending_fields": ["学号"],
-            "answer": "管理范围内有多名同名学生，请使用学号重新提问。",
-        }
+        return {"status": "clarify", "mode": "unanswered", "sources": [],
+                "pending_fields": ["学号"],
+                "answer": "管理范围内有多名同名学生，请使用学号重新提问。"}
     uid = rows[0][0]
     if scope["role"] == "teacher":
         allowed.intersection_update(rows[0][1])
-    blocked = [KINDS[field] for field in fields if field not in allowed]
-    lines, complete = [], not blocked
+    blocked = [ALL_KINDS[field] for field in fields if field not in allowed]
+    found, empty, lines = [], [], []
+    complete = not blocked
     for field in fields:
         if field not in allowed:
             continue
+        title = ALL_KINDS[field]
+        if field == "contact":
+            shown = db.execute("""
+                SELECT c.channel, c.value FROM ssap_contacts_of(ARRAY[%s]::bigint[]) c
+                WHERE (c.person_id,'contact') IN (SELECT * FROM ssap_students(NULL,NULL))""", (uid,)).fetchall()
+            if shown:
+                found.append(title)
+                lines.append(title + "：" + "，".join(
+                    f"{ {'phone': '手机', 'email': '邮箱', 'qq': 'QQ'}.get(channel, channel)} {value}" for channel, value in shown) + "。")
+            else:
+                empty.append(title)
+                lines.append(f"{title}暂无可核实的记录。")
+            continue
         records = db.execute(
-            """SELECT term,item,value,b.source,b.id FROM campus_student_records r
+            """SELECT term,item,value,attrs,b.source,b.id FROM campus_student_records r
             JOIN campus_profile_batches b ON b.id=r.batch WHERE person_id=%s AND field=%s
             AND (%s='' OR term=%s) ORDER BY term DESC,item LIMIT 101""",
             (uid, field, term, term),
         ).fetchall()
-        title = KINDS[field]
         if not records:
-            lines.append(f"{term} {title}暂无可核实的记录。")
-            complete = False
+            empty.append(title)
+            lines.append(f"{term + ' ' if term else ''}{title}暂无可核实的记录。")
             continue
         if len(records) > 100:
             lines.append(f"{title}超过 100 条，请指定学期。")
             complete = False
             continue
+        found.append(title)
         if field == "credits":
-            lines.append(
-                f"{term or '已导入各学期'}已登记学分合计 **{sum(Decimal(r[2]) for r in records)}**。"
-            )
+            lines.append(f"{term or '已入档各学期'}已登记学分合计 **{sum(Decimal(r[2]) for r in records)}**。")
         lines.extend(
-            f"- {t} · {title} · {item} · {value}（来源 {source}，批次 {str(batch_id)[:8]}）"
-            for t, item, value, source, batch_id in records
+            f"- {t} · {title} · {item} · {value}" + (f"（{_describe(attrs)}）" if attrs else "")
+            + f"（来源 {source}，批次 {str(batch_id)[:8]}）"
+            for t, item, value, attrs, source, batch_id in records
         )
     if blocked:
         lines.append("未授权查阅：" + "、".join(blocked) + "。")
-    return {
-        "status": "answered" if complete else "partial",
-        "mode": "statistics",
-        "sources": [],
-        "answer": "\n\n".join(lines),
-    }
+    # Say plainly what is confirmed, what is missing although the student is in the grant, and what is not granted.
+    if "awards" in found and any(kind in empty for kind in ("funding", "disbursement")):
+        lines.append("有获奖记录，但没有" + "、".join(ALL_KINDS[kind] for kind in ("funding", "disbursement") if kind in empty)
+                     + "的记录：金额和是否发放无法从档案确认。")
+    if found:
+        lines.insert(0, "档案里已确认：" + "、".join(ALL_KINDS[f] for f in fields if f in found) + "。")
+    if empty:
+        lines.insert(1 if found else 0, "没有记录（已授权，档案中未登记）：" + "、".join(ALL_KINDS[f] for f in fields if f in empty) + "。")
+    if not found:
+        complete = False
+    return _answer("answered" if complete else "partial" if found or blocked else "no_evidence", lines)

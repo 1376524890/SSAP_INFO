@@ -78,7 +78,10 @@ def verify_runtime(db):
              "accounts", "sessions", "identity_spaces", "campus_access", "request_contexts",
              "campus_roster_profiles", "campus_profile_batches", "campus_profile_changes", "campus_profile_grants",
              "campus_student_records", *["campus_student_" + k for k in
-                                         ("grades", "credits", "courses", "awards", "discipline")]]
+                                         ("grades", "credits", "courses", "awards", "discipline", "competitions", "research",
+                                          "work", "practice", "hardship", "funding", "disbursement")],
+             "campus_record_imports", "campus_record_rows", "campus_record_evidence", "campus_record_changes", "campus_contacts",
+             "campus_record_headers"]
     count = db.execute("""SELECT count(*) FROM pg_class c WHERE relnamespace='public'::regnamespace
         AND relname=ANY(%s) AND relrowsecurity AND relforcerowsecurity AND row_security_active(oid)
         AND NOT pg_has_role(relowner,'MEMBER') AND NOT has_table_privilege(oid,'TRUNCATE')

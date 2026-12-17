@@ -598,6 +598,7 @@ def submit(db, account_id, *, source_id, version, document, origin, upload=None,
             measured = review.RunMetrics.model_validate(timeout.metrics)
             source = review.registered_source(db, source_id, {"*"})
             lookup = review.lookup_versions(db, source_id, document, source, body=body)
+            whole = dict(intake, document_text=body)   # the run read a part; the ticket holds the whole text
             evidence = comparison(whole, lookup)
             submission = review.Submission.model_validate(ticket_payload(
                 whole, ticket_decision(evidence, lookup["today"]), {}, run,
