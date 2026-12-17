@@ -1075,15 +1075,22 @@ def profile_query_graph():
 
 
 def authorized_data_graph(personal=False):
+    # The Agent reads these descriptions when it fills the parameters. On 2026-12-17 it invented
+    # metric names (scholarship_award_count, scholarship_list, …) that the platform refuses and
+    # repeated refused calls hundreds of times, so every value is spelled out here.
     descriptions = {
         "request_context_id": "平台签发的标识，原样传入",
-        "metric": "students, activities, registrations, attendance, attendance_rate, scholarship_records, "
-                  "scholarship_amount, scholarship_approved_records, scholarship_approved_amount, scholarship_students",
+        "metric": "只能原样填写以下之一，没有别的指标：students（学生人数）、activities（活动场次）、"
+                  "registrations（报名人次）、attendance（到场人次）、attendance_rate（到场率）、"
+                  "scholarship_records（奖学金记录数）、scholarship_amount（奖学金记录金额）、"
+                  "scholarship_approved_records（审核通过记录数）、scholarship_approved_amount（审核通过记录金额）、"
+                  "scholarship_students（获奖人数）",
         "months": "YYYY-MM，多个统计月用半角逗号连接。仅明确查无期间奖学金表时可留空",
-        "category": "活动类别或奖学金名称",
-        "review_status": "原表业务审核状态",
-        "major": "专业名称",
-        "group_by": "可选 review_status，奖学金记录数或金额按审核状态分组",
+        "category": "活动类别或奖学金名称，须是已导入表格中的名称",
+        "review_status": "留空，或原表的审核状态之一：草稿、待辅导员审核、待学院审核、待学校审核、审核中、"
+                         "已通过、未通过、已退回",
+        "major": "已导入名册中的专业名称",
+        "group_by": "留空，或填 review_status：奖学金记录数或金额按审核状态分组",
     }
     if personal:
         descriptions = {"request_context_id": "一次性授权查询标识"}

@@ -29,6 +29,7 @@ import campus_history
 import campus_insights
 import campus_store
 import campus_tasks
+import campus_turn_budget
 import campus_wall
 import campus_wall_pipeline
 from fastapi import (Depends, FastAPI, File, Form, HTTPException, Path, Query, Request,
@@ -42,7 +43,7 @@ import campus_progress
 from fastapi.staticfiles import StaticFiles
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field, HttpUrl, model_validator
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 from starlette.concurrency import run_in_threadpool
 
 connect = identity.connect
@@ -83,6 +84,7 @@ async def lifespan(app):
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
+app.add_middleware(campus_turn_budget.ToolCallbackTally)
 app.include_router(campus_admin.router)
 
 @app.middleware("http")
@@ -789,11 +791,14 @@ def ask_via_dify(item, request, user, question):
         agent_status = result.pop("agent_status", None)
         context_hash = result.pop("context_hash", "")
         run = result.pop("run", None) or {}
+        stopped_answer = result["answer"]
         if run.get("usage"):
             campus_admin.record_usage(db, "Dify", user["role"], run["usage"])
         elapsed = result.pop("elapsed", 0.0)
         ttft = result.pop("ttft", None)
         reason = result.pop("reason", "")
+        budget = result.pop("budget", None) or {}
+        stopped = bool(budget.get("rule"))
         dependencies = set(result.pop("version_ids", []))
         locked_session(db, request, user)
         scope = campus_store.profile(db, user)
@@ -826,10 +831,11 @@ def ask_via_dify(item, request, user, question):
         statistical = bool(metrics and statistics_department and user["role"] == "teacher")
         attachment_only = bool(attachments and metrics == ["student_attachment"] and result["status"] == "partial"
                                and not dependencies)
-        if audit.get("succeeded", 0) == 0 or (
+        # A turn the budget stopped keeps its own explanation: it says why there is no answer.
+        if not stopped and (audit.get("succeeded", 0) == 0 or (
                 not dependencies and not statistical and not attachment_only
                 and not (context_hash and any(m.startswith("structured:") for m in metrics))
-                and result["status"] in ("answered", "partial", "conflict")):
+                and result["status"] in ("answered", "partial", "conflict"))):
             dependencies.clear()
             result = {"mode": "unanswered", "status": "no_evidence",
                       "answer": "暂未找到适用的已审核依据，请通过官方办事入口向负责部门确认。"}
@@ -849,12 +855,16 @@ def ask_via_dify(item, request, user, question):
             remote_conv = ""
             result["answer"] = "\n\n".join([*(f"**{notice}**" for notice in notices), result["answer"]])
             result["status"] = "partial"
+        # A turn the budget stopped keeps its own explanation through every fallback above.
+        if stopped:
+            result.update(mode="unavailable", status="unavailable", answer=stopped_answer, route="")
         # Result log per turn: inputs (role, route) + outcome (status, agent node, latency). No question text.
-        logger.info("dify_turn role=%s route=%s status=%s mode=%s agent=%s reason=%s elapsed=%.3f ttft=%s versions=%d tools=%s",
+        logger.info("dify_turn role=%s route=%s status=%s mode=%s agent=%s reason=%s elapsed=%.3f ttft=%s versions=%d tools=%s budget=%s",
                     user["role"], result.get("route", ""), result["status"], result["mode"],
                     json.dumps(agent_status, ensure_ascii=False) if agent_status else None, reason, elapsed,
                     f"{ttft:.3f}" if ttft is not None else None, len(dependencies),
-                    f"{audit.get('started', 0)}/{audit.get('succeeded', 0)}")
+                    f"{audit.get('started', 0)}/{audit.get('succeeded', 0)}",
+                    f"{budget.get('rule')}/{budget.get('callbacks')}/{budget.get('rejected')}" if stopped else "-")
         db.execute("INSERT INTO campus_audit(action, target, operator) VALUES ('dify_turn', %s, %s)",
                    (json.dumps({"role": user["role"], "route": result.get("route", ""), "status": result["status"],
                                 "reason": reason, "elapsed": round(elapsed, 3), "tools": audit.get("started"),
@@ -862,7 +872,8 @@ def ask_via_dify(item, request, user, question):
                                 "workflow_run_id": run.get("workflow_run_id"), "workflow_status": run.get("status"),
                                 "nodes": {key: {"status": value.get("status"), "elapsed_time": value.get("elapsed_time")}
                                           for key, value in (run.get("nodes") or {}).items()},
-                                "agent": agent_status}, ensure_ascii=False), str(user["account_id"])))
+                                "agent": agent_status, **({"budget": budget} if stopped else {})},
+                               ensure_ascii=False), str(user["account_id"])))
         structured_requested = any(value.startswith("structured:") for value in metrics)
         if context_hash and user["role"] == "teacher" and scope.get("insights"):
             for marker in metrics:
@@ -962,6 +973,16 @@ class AuthorizeRequest(BaseModel):
     sys: dict = Field(default_factory=dict)
 
 
+def _accepted_values(field):
+    return [value for value in get_args(AnalysisRequest.model_fields[field].annotation) if value]
+
+
+AUTHORIZED_DATA_HINT = (
+    "参数未被接受，不要改名重试：metric 只能是 " + "、".join(_accepted_values("metric"))
+    + "；months 为 YYYY-MM，多个用逗号分隔；review_status 留空或为 " + "、".join(_accepted_values("review_status"))
+    + "。该工具只返回汇总统计，不提供学生名单或个人获奖情况；参数仍不合适时请直接说明无法统计。")
+
+
 @app.get("/api/dify/authorized-data")
 def dify_authorized_data(request: Request,
                          request_context_id: str = Query(..., min_length=16, max_length=64),
@@ -986,7 +1007,9 @@ def dify_authorized_data(request: Request,
             settings = AnalysisRequest(metric=metric, months=[m.strip() for m in months.split(",") if m.strip()],
                                        category=category, review_status=review_status, major=major)
         except ValidationError:
-            raise HTTPException(422, "请选择受支持的指标、明确统计期间和筛选条件") from None
+            # The Agent reads this text: naming the accepted values ends the guessing that
+            # made it repeat refused calls on 2026-12-17.
+            raise HTTPException(422, AUTHORIZED_DATA_HINT) from None
         db.execute("SET LOCAL statement_timeout = '5s'")
         campus_audit.record_start(db, context_hash=fingerprint, account_id=scope["account_id"],
                                   app="teacher_chat", tool_name="ssap_authorized_data")

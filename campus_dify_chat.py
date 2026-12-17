@@ -30,9 +30,12 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request
 
+from http.client import HTTPException as HTTPProtocolError
 from urllib.request import HTTPRedirectHandler, build_opener
 
 import campus_context
+import campus_turn_budget
+from threading import Thread
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -47,6 +50,10 @@ STATUSES = frozenset(("answered", "clarify", "partial", "conflict", "no_evidence
 UNAVAILABLE_ANSWER = "问答服务暂不可用，请前往官方办事入口。"
 MAX_REPLY = 2 * 1024 * 1024
 TIMEOUT = 180
+# Stopping a runaway run: how long one stop request may take and how often it is repeated.
+STOP_TIMEOUT = 10
+STOP_RETRIES = 3
+STOP_RETRY_PAUSE = 0.5
 # The Code node whose structured outputs the platform trusts (see build_graphs.py).
 FINAL_NODE_TITLE = "最终答复"
 APP_KEYS = {"student_chat": "student", "teacher_chat": "teacher"}
@@ -81,8 +88,57 @@ class DifyChat:
         except (HTTPError, URLError, TimeoutError, OSError):
             logging.getLogger(__name__).warning("Dify 临时对话删除未确认，平台将隔离该对话")
 
+    def stop(self, role, task_id, alias):
+        """Ask Dify to stop one streaming run of this app. True when Dify confirmed it.
+
+        Dify checks that the run belongs to this app's key and to the same ``user``
+        the question was sent under, so nothing else can be stopped this way.
+        """
+        from urllib.parse import quote
+        request = Request(
+            self.url + "/chat-messages/" + quote(task_id, safe="") + "/stop",
+            data=json.dumps({"user": alias}).encode(),
+            headers={"Authorization": f"Bearer {self.key(role)}", "Content-Type": "application/json"},
+            method="POST")
+        try:
+            with opener.open(request, timeout=STOP_TIMEOUT):
+                return True
+        except (HTTPError, URLError, TimeoutError, OSError):
+            return False
+
     def ask(self, role, question, alias, dify_conversation_id="", request_context_id="", profile=""):
-        """One streaming Dify turn. Returns a dict with the merged events and timings."""
+        """One streaming Dify turn. Returns a dict with the merged events and timings.
+
+        While the stream is read, ``campus_turn_budget`` counts the tool callbacks
+        of this turn; a guard thread stops the Dify run when a rule trips, when the
+        turn outlives its time limit, or when the platform has stopped reading.
+        """
+        budget_key = campus_context.hash_of(request_context_id)
+        with campus_turn_budget.track(budget_key) as budget:
+            if not budget_key:
+                return self._ask(role, question, alias, dify_conversation_id, request_context_id, profile, None)
+            guard = Thread(target=_guard, args=(budget, lambda: self._stop_run(role, budget, alias)),
+                           name="chat-turn-budget", daemon=True)
+            guard.start()
+            try:
+                stream = self._ask(role, question, alias, dify_conversation_id, request_context_id, profile, budget)
+            finally:
+                # The reader is gone, normally or not: freeze the counts and let the guard finish its stop.
+                budget.close()
+                guard.join(timeout=STOP_RETRIES * (STOP_TIMEOUT + STOP_RETRY_PAUSE) + 1)
+            stream["budget"] = budget.summary()
+            return stream
+
+    def _stop_run(self, role, budget, alias):
+        for _ in range(STOP_RETRIES):
+            if self.stop(role, budget.task_id, alias):
+                budget.stopped = True
+                if budget.wake:
+                    budget.wake()
+                return
+            time.sleep(STOP_RETRY_PAUSE)
+
+    def _ask(self, role, question, alias, dify_conversation_id, request_context_id, profile, budget):
         request = Request(
             self.url + "/chat-messages",
             data=json.dumps({
@@ -106,6 +162,8 @@ class DifyChat:
             raise ChatError(f"Dify chat-messages: HTTP {code}") from None
         except (URLError, TimeoutError, OSError):
             raise ChatError("Dify chat-messages: 连接失败") from None
+        if budget is not None:
+            budget.wake = lambda: _disconnect(response)
         events, answer_text, total = [], [], 0
         first_token_at = None
         try:
@@ -124,6 +182,10 @@ class DifyChat:
                         event = json.loads(payload)
                     except (ValueError, RecursionError):
                         continue
+                    if budget is not None and not budget.task_id:
+                        task_id = event.get("task_id") if isinstance(event, dict) else None
+                        if isinstance(task_id, str) and 4 <= len(task_id) <= 80:
+                            budget.task_id = task_id
                     kind = event.get("event")
                     campus_progress.event(kind, event.get("data") if isinstance(event.get("data"), dict) else {})
                     if kind == "message" and isinstance(event.get("answer"), str):
@@ -135,9 +197,17 @@ class DifyChat:
                     if kind == "error":
                         raise ChatError("Dify chat-messages: 流式返回错误事件")
         except ChatError:
+            if budget is not None:
+                budget.abandon()
             raise
-        except (URLError, TimeoutError, OSError, ValueError):
-            raise ChatError("Dify chat-messages: 流式读取失败") from None
+        except (URLError, TimeoutError, OSError, ValueError, HTTPProtocolError):
+            if budget is not None and budget.trip:
+                # The guard closed this stream after stopping the run: what was read is what there is.
+                pass
+            else:
+                if budget is not None:
+                    budget.abandon()
+                raise ChatError("Dify chat-messages: 流式读取失败") from None
         elapsed = time.monotonic() - started
         return {
             "events": events,
@@ -145,6 +215,29 @@ class DifyChat:
             "elapsed": elapsed,
             "ttft": (first_token_at - started) if first_token_at is not None else None,
         }
+
+
+def _guard(budget, stop):
+    """Runs beside the stream reader of one turn.
+
+    Whenever a rule has tripped and the run is known, the run is stopped. The
+    last check covers a reader that left on its own (it failed, or a rule tripped
+    as the stream ended).
+    """
+    while not budget.done.wait(0.25):
+        if budget.expire() and budget.pending_stop():
+            stop()
+    if budget.pending_stop():
+        stop()
+
+
+def _disconnect(response):
+    """End a read that waits on a stopped run. Closing the response alone does not wake a blocked read."""
+    import socket
+    try:
+        response.fp.raw._sock.shutdown(socket.SHUT_RDWR)
+    except (AttributeError, OSError, ValueError):
+        pass
 
 
 def configuration():
@@ -362,6 +455,13 @@ def chat(db, request, user, item, dify_conversation_id="", *, ephemeral=False):
                                  campus_profiles.context(db, user, item.text))
     campus_progress.report("正在核验回答和引用来源")
     parsed = parse_stream(stream)
+    budget = stream.get("budget") or {}
+    if budget.get("rule"):
+        # The turn was stopped on purpose; whatever the interrupted stream says is not an answer.
+        parsed.update(status="unavailable", answer=campus_turn_budget.answer(budget),
+                      reason="budget:" + budget["rule"], pending_fields=[], sub_questions=[],
+                      metrics_used=[], version_ids=[])
+        campus_progress.report("本轮问答超出调用上限，已停止")
     if parsed["agent_status"] is not None:
         with connect_as(user) as audit_db:
             audit = campus_audit.summarize(audit_db, context_hash)
@@ -406,5 +506,6 @@ def chat(db, request, user, item, dify_conversation_id="", *, ephemeral=False):
         "run": run,
         "context_hash": context_hash,
         "reason": parsed.get("reason", ""),
+        "budget": budget,
     }
     return result
