@@ -1,0 +1,67 @@
+CLAUDE.md
+  s_2f15acf5069997::t_9eb424ef9ebd97 167-201
+Dockerfile
+  s_2f15acf5069997::t_0e510a88a7c4cb 23-24
+campus.sql
+  s_2f15acf5069997::t_bb806fc78cfa6b 685-698
+campus_freshness.py
+  s_2f15acf5069997::t_1756b9f00b8b72 3,93-103,119-123
+campus_indexing.py
+  s_2f15acf5069997::t_a4a0d62f912005 5,20-23,25-36,38-41,93-105,109,140,142,181-184,241-244,255,262
+campus_profiles.py
+  s_2f15acf5069997::t_eeb54081fd5c28 6,292,295-298
+campus_validity_review.py
+  s_2f15acf5069997::t_3b5829b7bce91f 1-186
+campus_version_payload.py
+  s_2f15acf5069997::t_5e08abf487ebf4 171-172
+compose.yaml
+  s_2f15acf5069997::t_c24b264d7c1053 60
+demo.py
+  s_2f15acf5069997::t_4b92700a2de8e9 39,78-79,1123-1125
+dify/apps/build_graphs.py
+  s_2f15acf5069997::t_75d139017add09 39,378-380,436,438,440-441,443,603-608,658-683,693-696,698,872-874,1603,1627-1633,2045-2101
+dify/apps/ingest-review.app.yaml
+  s_2f15acf5069997::t_42498f41c4ba80 168-185,361,649-651,956-958
+dify/apps/render_dsl.py
+  s_2f15acf5069997::t_b67fcf010211f0 19,26,51
+dify/apps/staff-assistant.app.yaml
+  s_2f15acf5069997::t_8d5549c6b8446e 142
+dify/apps/staff-retrieval.app.yaml
+  s_2f15acf5069997::t_3120132c9f8145 1133,1136,1147,1332-1486,1492,1495,1506,1509-1512,2154,2157,2165-2224
+dify/apps/student-qa.app.yaml
+  s_2f15acf5069997::t_9dc0742846a067 137
+dify/apps/student-retrieval.app.yaml
+  s_2f15acf5069997::t_bbaa2a035b7167 249,383,386,397,582-656,662,665,676,679-682,988,991,999-1022
+dify/apps/validity-review.app.yaml
+  s_2f15acf5069997::t_19dce3fd3c5dd5 1-191
+dify/deploy/manifest.yml
+  s_2f15acf5069997::t_95e19687ce04ed 17-18,93
+docs/knowledge-model.md
+  s_2f15acf5069997::t_7419354897a07c 3-9
+scripts/dify_deploy.py
+  s_2f15acf5069997::t_64ac056b67ccfb 801,838
+scripts/review_validity.py
+  s_2f15acf5069997::t_fced2742446807 1-78
+tests/python/test_archive_lifecycle.py
+  s_2f15acf5069997::t_9c84acff72dc67 4,11-12,69-72,74-87,118-182,212-213,218-219
+tests/python/test_dify_deploy.py
+  s_2f15acf5069997::t_38207df017aa7b 91-93,96
+tests/python/test_profiles.py
+  s_2f15acf5069997::t_f2ccfa27f13cac 175-193
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8-2612161902.154",
+  "base_commit_sha": "b6ac54669d2f429a2a000a73ba7bc9d9cc6d1458ce35c21bf0fa9408b533e302",
+  "prompts": {},
+  "sessions": {
+    "s_2f15acf5069997": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "bb329c94-4479-433b-8baa-a2f0dd47a464",
+        "model": "unknown"
+      },
+      "human_author": "MarkTom <plk161211@163.com>"
+    }
+  }
+}
