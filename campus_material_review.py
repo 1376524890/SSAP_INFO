@@ -121,7 +121,8 @@ class LineageRequest(BaseModel):
     document: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$")
     version: str = Field(min_length=1, max_length=60)
     position: str = Field(default="", max_length=120)
-    document_text: str = Field(min_length=1, max_length=50000)
+    # The run sends the start and the end of a long text, up to what fits its input (about 59,000 characters).
+    document_text: str = Field(min_length=1, max_length=campus_files.MAX_TEXT)
     # The information run reads a long text in part; these tell which stored original and how.
     source_url: str = Field(default="", max_length=400)
     document_truncated: bool = False

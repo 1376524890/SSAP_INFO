@@ -17,6 +17,10 @@ import campus_tasks
 from campus_version_governance import scan
 
 ROOT = 'https://jwc.example.edu.cn/'
+
+
+def text_long():
+    return '\n'.join(f'{number} 2023312{number:03d} 学生{number} 信息学院 奖学金' for number in range(1, 9001))
 DOCUMENT = ROOT + '__local/F/A9/03/18276AFB1332B872C74AEB06874_E6D19062_122CE.pdf'
 VIEWER_PAGE = f'''<html><head><title>中央财经大学本科专业目录-中央财经大学教务处</title></head><body><form>
 <div id="vsb_content"><div class="v_news_content">
@@ -94,6 +98,25 @@ class CollectedText(unittest.TestCase):
         # A text that fits goes as it is.
         same = {'document_text': '短文'}
         self.assertIs(campus_intake.workflow_intake(same), same)
+
+    def test_the_run_callbacks_accept_what_the_run_sends(self):
+        # 2026-12-17, live: a 59,000-character start of a long roster came back 422 from the lineage
+        # callback because its model still capped the text at 50,000; the workflow then stopped.
+        import campus_material_review as review
+        intake = campus_intake.workflow_intake({'source_id': 's', 'document': 'web-' + 'a' * 48, 'version': 'v',
+                                                'source_url': 'https://x/api/materials/originals/k', 'document_text': text_long()})
+        self.assertTrue(intake['document_truncated'])
+        self.assertGreater(len(intake['document_text']), 50000)
+        request = review.LineageRequest.model_validate(intake)
+        self.assertTrue(request.document_truncated)
+        self.assertEqual(request.source_url, intake['source_url'])
+        # The ticket payload names its fields; the two markers are for the callbacks only.
+        ticket = {key: value for key, value in intake.items() if key not in ('document_length', 'document_truncated')}
+        self.assertEqual(review.Submission.model_validate(dict(
+            ticket, title='t', category='学生信息', audience='teacher', effective_on='2026-12-17',
+            run_id='r', keywords=['名册'], summary='摘要', search_summary='检索摘要', extraction_confidence='high',
+            source_verification='登记来源已核对',
+            position='', is_synthetic=False, extraction_ok=True)).document_text, intake['document_text'])
 
     def test_platform_limits_were_raised(self):
         self.assertGreaterEqual(campus_files.MAX_FILE, 100 * 1024 * 1024)
