@@ -50,7 +50,11 @@ def evidence(body):
 
 
 def candidates(db):
-    """Published or archived versions not yet reviewed that carry a full date in their text."""
+    """Published or archived versions not yet reviewed whose text carries a dated line.
+
+    A version with no dated line at all needs no model: there is nothing to read a date from, so it is
+    marked reviewed on the spot and never counted as pending again.
+    """
     rows = db.execute("""
         SELECT v.id, v.title, v.category, v.body, v.effective_on, v.expires_on, v.event_cutoff, v.state
         FROM campus_versions v JOIN campus_documents d ON d.key=v.document
@@ -59,10 +63,15 @@ def candidates(db):
           AND v.wall_observation_id IS NULL
           AND NOT EXISTS (SELECT 1 FROM campus_data_versions t WHERE t.catalog_id=v.id)
           AND NOT EXISTS (SELECT 1 FROM campus_wall_observations w WHERE w.catalog_id=v.id)
-          AND v.body ~ '\\m[0-9]{4}\\M|\\d{4}\\s*(年|[-/.])\\s*\\d{1,2}'
         ORDER BY v.state DESC, v.effective_on DESC, v.id DESC
     """).fetchall()
-    return [row for row in rows if evidence(row[3])]
+    dated, undated = [], []
+    for row in rows:
+        (dated if evidence(row[3]) else undated).append(row)
+    if undated:
+        with db.transaction():
+            apply(db, [], today(), undated)
+    return dated
 
 
 def batch_payload(rows):

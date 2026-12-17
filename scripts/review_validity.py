@@ -25,12 +25,14 @@ from identity import connect
 
 
 def pending(db):
-    return db.execute("""SELECT count(*) FROM campus_versions v JOIN campus_documents d ON d.key=v.document
+    """The same set candidates() would send to the model; versions with no dated line are not counted."""
+    rows = db.execute("""SELECT v.body FROM campus_versions v JOIN campus_documents d ON d.key=v.document
         JOIN campus_sources s ON s.key=d.source
         WHERE v.state IN ('published','archived') AND NOT v.deadline_reviewed AND s.active
           AND v.wall_observation_id IS NULL
           AND NOT EXISTS (SELECT 1 FROM campus_data_versions t WHERE t.catalog_id=v.id)
-          AND NOT EXISTS (SELECT 1 FROM campus_wall_observations w WHERE w.catalog_id=v.id)""").fetchone()[0]
+          AND NOT EXISTS (SELECT 1 FROM campus_wall_observations w WHERE w.catalog_id=v.id)""").fetchall()
+    return sum(1 for (body,) in rows if review.evidence(body))
 
 
 def main():
