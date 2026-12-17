@@ -210,6 +210,19 @@ docker exec -it ssap_info-app-1 python scripts/review_validity.py reopen [--appl
 
 **改了这些必须 `./start.sh`**：`INFO_AGENT_PROMPT`、`event_window`（嵌在 Code 节点里）、检索工具图、`manifest.yml` 的 datasets（新建过期库）、`campus.sql`（新列）。
 
+## 5d. 问答死循环与单轮调用上限（2026-12-17 实测）
+
+**现象**：教师问「本学院有哪些同学得了奖学金」，问答 Agent 自己编了不存在的指标名（`scholarship_award_count` 等）反复调用授权查数，被 422 拒绝后继续。两次运行 446 次 / 202 次调用，1896 万 / 561 万 token，23 分钟 / 10 分钟，都没有答出来。浏览器早就断了，平台线程仍在读流，`dify_turn` 审计行要等运行结束才写入，所以当时能看到的只有日志里一串 `GET /api/dify/authorized-data … 422`。
+
+**同类事故**：12-09 资料入库审核 4 次运行（每次约 2840 万 token）、12-11 校园墙信息整理 2 次（2100–2300 万），分别带来了信息 Agent 和校园墙 Agent 的轮次上限。Dify 1.20.0 的 Agent 节点默认 **500 次模型请求 / 60 分钟**（`dify_agent/runtime/runner.py`），运行时补丁只对 `ssap_material_information` 和 `wall_agent` 设限。**问答 Agent 的硬上限还没加**：加在 `dify/deploy/agent-runtime/patch_runtime.py`，改了这个文件 `./start.sh` 会自动重建镜像并重启 Dify 的 `agent_backend`、`api`、`worker`（`scripts/start_services.py` 按 `fingerprint()` 判断）。
+
+**平台侧**（`campus_turn_budget.py`，阈值可用 `SSAP_CHAT_MAX_*` 调整）：每轮问答统计带本轮 `request_context_id` 的 `/api/dify/` 回调，接受与拒绝都算。同一个被拒调用连续 3 次、连续被拒 12 次、回调共 40 次、用时 180 秒，任一满足即由守护线程调 `POST /v1/chat-messages/{task_id}/stop`（按应用 Key 和本轮匿名用户校验归属，停不了别人的运行）。平台放弃本轮（读超时等）时同样停止。实测触发后 0.3 秒 Dify 侧即 `stopped`，读流随即结束。阈值依据：此前 414 轮真实问答里最重的一轮是 10 次工具调用（13 次回调）、9.2 万 token、113 秒。
+
+- 是否被截断看 `campus_audit` 的 `dify_turn` 行有没有 `budget` 字段（规则、回调数、被拒数、`stopped`）。
+- Agent 节点不在流里发逐次工具事件，平台只能数自己的回调；不经过平台工具的循环只受 180 秒时限约束。Dify 停止接口不可用时退回 Dify 默认的 500 轮 / 60 分钟——这是还没加运行时硬上限的残余风险。
+- 停止接口要的 `task_id` 在流式事件顶层（`workflow_started` 起就有）。手工停一次运行：在 app 容器内用教师 Key 调 stop 接口，`task_id` 取 Dify 库 `workflow_runs.task_id`，`user` 取平台库 `request_contexts.alias`。
+- 授权查数工具的 `metric` 是自由文本参数，模型会猜指标名。参数说明和被拒提示（`AUTHORIZED_DATA_HINT`）里写明合法取值后，同一个问题 7 秒返回且调用合法；**改工具参数说明后要重新渲染 DSL 并 `./start.sh`**。
+
 ## 6. 验证链路（真实 Dify）
 
 ```bash
