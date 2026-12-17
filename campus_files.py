@@ -136,7 +136,10 @@ def docx_xml_text(content):
 
 def pdf_pages(data, content, ocr_pages):
     """Text of every page, in order; a page without a text layer is read by OCR within a budget."""
+    import logging
     from pypdf import PdfReader
+    # Many campus PDFs carry whitespace pypdf reports for every object; not worth a log line each.
+    logging.getLogger("pypdf").setLevel(logging.ERROR)
     try:
         pdf = PdfReader(data, strict=True)
     except Exception:
@@ -160,8 +163,9 @@ def pdf_pages(data, content, ocr_pages):
             raise ValueError("没有提取到正文；扫描 PDF 或图片请先 OCR")
         read, unread = {}, blank
         if ocr_pages > 0:
-            from campus_attachments import ocr_pages
-            read, unread = ocr_pages(content, blank, ocr_pages, seconds=90)
+            # Not the parameter's name: an import of the same name replaced it on 2026-12-17.
+            from campus_attachments import ocr_pages as scan_pages
+            read, unread = scan_pages(content, blank, ocr_pages, seconds=90)
             pages.update(read)
         left = [number for number in unread if number not in read]
         note = "扫描页为图片文字识别，请核对原件。" + (f"第 {left[0]} 页起共 {len(left)} 页未识别。" if left else "")
@@ -175,6 +179,8 @@ def extract(filename, content, *, ocr_pages=0):
     """The text of one file. ``ocr_pages`` is how many scanned PDF pages may be read by OCR here."""
     if not 0 < len(content) <= MAX_FILE:
         raise ValueError(f"文件须大于 0 且不超过 {MAX_FILE // 1024 // 1024} MiB")
+    if not content.replace(b"\x00", b"").strip():
+        raise ValueError("文件没有内容，站点没有给出文件")
     kind, filename = kind_of(filename, content)
     data = io.BytesIO(content)
     if kind in OOXML:

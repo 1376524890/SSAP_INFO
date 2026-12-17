@@ -181,3 +181,42 @@ class HitPassage(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+def scanned_pdf():
+    """A one-page PDF that is only a picture of words."""
+    from PIL import Image, ImageDraw, ImageFont
+    page = Image.new("RGB", (1654, 1100), "white")
+    ImageDraw.Draw(page).text((80, 300), "SSAP NOTICE 2026", font=ImageFont.load_default(size=72), fill="black")
+    data = BytesIO()
+    page.save(data, format="PDF", resolution=150.0)
+    return data.getvalue()
+
+
+class ScannedFiles(unittest.TestCase):
+    def test_a_scanned_pdf_is_read_by_ocr_and_says_so(self):
+        # 2026-12-17: the first version imported ocr_pages under the parameter's own name, so every
+        # scanned PDF failed with a type error behind 「无法提取文件正文」.
+        text = campus_files.extract("作息时间.pdf", scanned_pdf(), ocr_pages=5)
+        self.assertTrue(text.startswith("扫描页为图片文字识别，请核对原件。"))
+        self.assertTrue(any(word in text.upper() for word in ("SSAP", "NOTICE", "2026")), text)
+
+    def test_without_an_ocr_budget_a_scanned_pdf_has_no_text(self):
+        with self.assertRaisesRegex(ValueError, "没有提取到正文"):
+            campus_files.extract("作息时间.pdf", scanned_pdf(), ocr_pages=0)
+
+    def test_an_empty_download_says_so(self):
+        with self.assertRaisesRegex(ValueError, "站点没有给出文件"):
+            campus_files.extract("附件.doc", b"\r\n")
+
+    def test_only_a_page_that_says_nothing_but_a_notice_is_a_notice_ticket(self):
+        import importlib.util
+        from pathlib import Path
+        spec = importlib.util.spec_from_file_location("auto_approve_reviews", Path(__file__).resolve().parents[2] / "scripts" / "auto_approve_reviews.py")
+        script = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(script)
+        notice = "中央财经大学本科专业目录\n原文链接：https://jwc.edu.cn/info/1076/3806.htm\n发文日期：2023-09-06\n\n如果您无法在线浏览此 PDF 文件，则可以\n下载此 PDF 文件"
+        article = "课程建设再添新绩\n原文链接：https://jwc.edu.cn/info/1112/7365.htm\n发文日期：2025-12-27\n\n近日，教育部正式公布第三批名单。\n下载此 PDF 文件"
+        self.assertTrue(crawler.presents_only_attachments(script.notice_text(notice)))
+        # A real article that merely links a PDF was matched by the words alone on 2026-12-17.
+        self.assertFalse(crawler.presents_only_attachments(script.notice_text(article)))

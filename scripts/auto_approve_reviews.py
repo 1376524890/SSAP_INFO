@@ -38,6 +38,7 @@ from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import campus_checkpoints  # noqa: E402
+import campus_crawler as crawler  # noqa: E402
 import campus_dify  # noqa: E402
 import campus_indexing  # noqa: E402
 import campus_operations as operations  # noqa: E402
@@ -221,16 +222,26 @@ def wake(db, job):
                  WHERE id=%s AND state IN ('done','partial','failed')""", (job,))
 
 
+def notice_text(body):
+    """What the crawler read as a page's article text: the three header lines come first."""
+    lines = (body or "").split("\n", 3)
+    return lines[3] if len(lines) == 4 and lines[1].startswith("原文链接：") else "x"
+
+
 def notices(db, args, config):
     """Pages whose ticket holds only a viewer's notice for a document. The ticket goes, with the
     version it put into the library, and the page is read again: the crawler now files the page as
     the document it presents (campus_tasks.file_document), under the page's own address."""
     only = only_ids(args.only_ids)
-    rows = [row for row in db.execute("""
-        SELECT t.id,t.status,t.auto_approved,t.version_id,t.document,p.id,p.job,p.url,t.material->>'title'
+    found = db.execute("""
+        SELECT t.id,t.status,t.auto_approved,t.version_id,t.document,p.id,p.job,p.url,t.material->>'title',t.material->>'body'
         FROM material_review_tickets t JOIN web_pages p ON p.ticket=t.id
-        WHERE t.material->>'body' ~ %s ORDER BY t.id""", (NOTICE,)).fetchall() if not only or row[0] in only]
-    for ticket_id, status, auto, version_id, _, page_id, job_id, url, title in rows:
+        WHERE t.material->>'body' ~ %s ORDER BY t.id""", (NOTICE,)).fetchall()
+    rows = [row for row in found if not only or row[0] in only]
+    # The same words occur in a real article that links a PDF: only a page that says nothing but a
+    # viewer's or a download's instruction qualifies (campus_crawler.presents_only_attachments).
+    rows = [row for row in rows if crawler.presents_only_attachments(notice_text(row[9]))]
+    for ticket_id, status, auto, version_id, _, page_id, job_id, url, title, _ in rows:
         waiting, filed = db.execute("""SELECT count(*) FILTER (WHERE ticket IS NULL),count(*)
             FROM web_pages WHERE parent_url=%s AND attachment_name<>''""", (url,)).fetchone()
         print(f"{ticket_id:>4} {status:<8} {'自动' if auto else '人工'} 版本 {version_id or '-':>5}  网页 {page_id}"
@@ -239,7 +250,7 @@ def notices(db, args, config):
         print(f"将移除 {len(rows)} 张工单及其版本，网页重新采集。未写入。加 --apply --operator <执行人> 执行。")
         return
     removed = 0
-    for ticket_id, status, auto, version_id, document, page_id, job_id, url, title in rows:
+    for ticket_id, status, auto, version_id, document, page_id, job_id, url, title, _ in rows:
         with db.transaction():
             # The index loop's own lock: it must not be half way through the version being removed.
             db.execute("SELECT pg_advisory_xact_lock(%s)", (campus_checkpoints.INDEX_LOCK,))

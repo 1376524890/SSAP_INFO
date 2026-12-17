@@ -253,7 +253,8 @@ python scripts/auto_approve_reviews.py notices     # 移除只有阅读器提示
 python scripts/auto_approve_reviews.py retry       # 重新排队「失败 · …」的页面
 ```
 
-`retry` 不处理 404、`.rar` 和「下载地址返回网页」。2026-12-17 线上的失败：HTML 页 194 张 422（绝大多数是采购公告里的手机号）、附件 69 份（手机号 34、姓名或证件字段 12、扫描 PDF 7、超过 5 万字 2、超过 100 页 1、超过 20 MiB 3、控制字符 1、文件损坏 3、临时故障 4）。采集页现在把正文里的手机号和证件号遮蔽后入库（`campus_intake.mask_personal`，工单「需核对」里写处数）；带「姓名：」「学号：」的名单仍拒绝。平台在发起整理前先对全文做同一检查。
+`retry` 不处理 404、`.rar` 和「下载地址返回网页」。2026-12-17 线上的失败：HTML 页 194 张 422（绝大多数是采购公告里的手机号）、附件 69 份（手机号 34、姓名或证件字段 12、扫描 PDF 7、超过 5 万字 2、超过 100 页 1、超过 20 MiB 3、控制字符 1、文件损坏 3、临时故障 4）。采集页现在把正文里的手机号和证件号遮蔽后入库（`campus_intake.mask_personal`，工单「需核对」里写处数）；带「姓名：」「学号：」的名单仍拒绝。平台在发起整理前先对全文做同一检查。采集失败的原因现在写进 `web_pages.stage`（如「失败 · 正文或整理结果不符合要求：正文疑似含个人信息」）；此前只有状态码，要在容器里对单个文件跑一遍才知道。
+`notices` 只挑「去掉三行抬头后全是阅读器或下载提示」的工单（`campus_crawler.presents_only_attachments`）。只按关键词匹配会误伤正文里提到「下载此 PDF 文件」的正常新闻。
 
 **大小限制**（用户口径：Dify 侧的限制由平台切分后放宽，平台自己的直接放宽）：
 
@@ -266,7 +267,7 @@ python scripts/auto_approve_reviews.py retry       # 重新排队「失败 · �
 | 成长记录导入 | 1000 行 / 5 MB | 20,000 行 / 100 MiB | `campus_profiles.MAX_RECORDS` |
 
 - 工作流本身没有改（DSL 不变）。`OMISSION` 常量放在 `campus_files.py`：`campus_version_payload.py` 和 `campus_version_governance.py` 的全文会嵌进 Dify 的 Code 节点，改它们要重新渲染 DSL。
-- 扫描件 PDF：`pypdfium2` 渲染页面后用 tesseract 识别（`campus_attachments.ocr_pages`）。有文字层的页仍由 pypdf 取文字（换提取器会让已入库资料被判成修订）。教师上传时单份最多 30 页、90 秒，采集时最多 `MAX_PAGES` 页；没识别的页在正文开头注明。
+- 扫描件 PDF：`pypdfium2` 渲染页面后用 tesseract 识别（`campus_attachments.ocr_pages`）。有文字层的页仍由 pypdf 取文字（换提取器会让已入库资料被判成修订）。教师上传时单份最多 30 页、90 秒，采集时最多 `MAX_PAGES` 页；没识别的页在正文开头注明。教务处的作息时间表、校历就是扫描件。`pdf_pages` 里用别名导入 `ocr_pages`：`from campus_attachments import ocr_pages` 会把同名参数覆盖成函数，第一版因此让所有扫描件报「无法提取文件正文」，而单元测试没有扫描件样本，直到线上四个页面失败才发现（现在 `tests/python/test_collection_attachments.py` 用 PIL 生成一页图片 PDF 跑真实 tesseract）。
 - 文件按内容而不是扩展名选解析方式（`campus_files.kind_of`）：`.doc` 实为 HTML、`.xlsx` 实为 docx、`.doc` 实为 RTF 都能读；旧版 Excel、PPT 仍不支持并明确提示。文字里的控制字符去掉而不是拒绝整份文件；python-docx 读不了的表格退回直接读 XML。
 
 **查采集问题的入手点**：`web_pages.stage` 以「失败 · 」开头的行和原因；工单正文 `material->>'body'` 匹配「无法在线浏览」的就是阅读器提示；附件的真实原因要在容器里对单个文件跑 `campus_intake.read_upload` 和 `campus_version_governance.scan` 才看得到（访问日志里只有 422）。

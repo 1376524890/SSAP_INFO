@@ -355,6 +355,10 @@ def step():
             if isinstance(exc, HTTPException):
                 reason = {403:'权限已变化', 409:'资料重复或版本冲突', 422:'正文或整理结果不符合要求',
                           503:'资料整理服务不可用'}.get(code, f'整理请求异常 {code}')
+                # Why, in the platform's own words: the access log only shows the status code.
+                detail = exc.detail.get('message', '') if isinstance(exc.detail, dict) else ''
+                if detail and code in (409, 422):
+                    reason = (reason + '：' + str(detail))[:80]
             elif isinstance(exc, httpx.HTTPStatusError):
                 reason = f'网站返回 {code}'
             else:

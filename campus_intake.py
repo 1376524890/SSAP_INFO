@@ -578,10 +578,9 @@ def submit(db, account_id, *, source_id, version, document, origin, upload=None,
         "document_text": body,
         "is_synthetic": False,
     }
-    whole = dict(intake, document_text=body)
     intake = workflow_intake(intake)
-    if intake is not whole:
-        notes.append(f"正文共 {len(body):,} 字，超过信息整理单次读取的长度，摘要、字段和差异按开头部分整理")
+    if intake.get("document_truncated"):
+        notes.append(f"正文共 {len(intake['document_length']):,} 字，超过信息整理单次读取的长度，摘要、字段和差异按开头和结尾部分整理")
 
     def file():
         """Run the information workflow once: its ticket, whether this run created it, its run and metrics."""
