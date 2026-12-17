@@ -40,6 +40,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import campus_checkpoints  # noqa: E402
 import campus_crawler as crawler  # noqa: E402
 import campus_dify  # noqa: E402
+from campus_files import FORMATS  # noqa: E402
 import campus_indexing  # noqa: E402
 import campus_operations as operations  # noqa: E402
 import campus_material_review as review  # noqa: E402

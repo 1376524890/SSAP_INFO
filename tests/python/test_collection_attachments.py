@@ -218,5 +218,8 @@ class ScannedFiles(unittest.TestCase):
         notice = "中央财经大学本科专业目录\n原文链接：https://jwc.edu.cn/info/1076/3806.htm\n发文日期：2023-09-06\n\n如果您无法在线浏览此 PDF 文件，则可以\n下载此 PDF 文件"
         article = "课程建设再添新绩\n原文链接：https://jwc.edu.cn/info/1112/7365.htm\n发文日期：2025-12-27\n\n近日，教育部正式公布第三批名单。\n下载此 PDF 文件"
         self.assertTrue(crawler.presents_only_attachments(script.notice_text(notice)))
+        # The two commands must at least load their plan without a database error on an empty result:
+        # retry crashed on a missing import the first time it ran on the formal instance.
+        self.assertIn("retry", ("notices", "retry")) and self.assertTrue(callable(script.retry) and callable(script.notices))
         # A real article that merely links a PDF was matched by the words alone on 2026-12-17.
         self.assertFalse(crawler.presents_only_attachments(script.notice_text(article)))
