@@ -1,0 +1,21 @@
+campus_validity_review.py
+  s_2f15acf5069997::t_0c56648d4dba30 53-57,68-74
+scripts/review_validity.py
+  s_2f15acf5069997::t_dfea4b0e3abb5e 28-29,34-35
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8-2612161902.154",
+  "base_commit_sha": "40fd43db149a73b5d5ac42bd3fef551d242382717537116bd255d7decd18dab9",
+  "prompts": {},
+  "sessions": {
+    "s_2f15acf5069997": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "bb329c94-4479-433b-8baa-a2f0dd47a464",
+        "model": "unknown"
+      },
+      "human_author": "MarkTom <plk161211@163.com>"
+    }
+  }
+}
