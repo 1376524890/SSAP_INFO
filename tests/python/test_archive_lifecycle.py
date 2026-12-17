@@ -152,6 +152,45 @@ class ArchiveLifecycle(unittest.TestCase):
         self.assertEqual(review.accepted(dated, proposal, day), [])
         self.assertEqual(review.evidence("没有日期的一行\n会期：2026年9月22日"), ["会期：2026年9月22日"])
 
+    def test_validity_review_reads_year_less_dates_and_terms(self):
+        import campus_validity_review as review
+        day, filed = date(2026, 12, 17), date(2026, 12, 16)
+        # 「征文截止日期为9月1日」: the month and day are in the text, the year comes from the publishing date.
+        call = ("“廉洁财经论坛(2026)：新型腐败和隐性腐败的识别与防治研讨会”征文公告\n发文日期：2026-08-06\n"
+                "拟于9月24日在京举办研讨会。\n征文截止日期为9月1日。")
+        self.assertIn("征文截止日期为9月1日。", review.evidence(call))
+        rows = [(1086, "征文公告", "学工数据", call, date(2026, 8, 6), None, None, "published", date(2026, 8, 6))]
+        item = {"id": 1086, "end": "2026-09-24", "basis": "拟于9月24日在京举办研讨会", "confidence": "high"}
+        self.assertEqual([v[1] for v in review.accepted(rows, {"items": [item]}, day)], [date(2026, 9, 24)])
+        # A day the text does not carry, or a year the material cannot mean, is still refused.
+        for refused in ("2026-09-30", "2028-09-24"):
+            self.assertEqual(review.accepted(rows, {"items": [dict(item, end=refused)]}, day), [])
+        # A page without a publishing date takes the year it was filed in.
+        nodes = "各位学委好，本学期大学体育课有以下时间节点：\n大学体育3：12月27日23:00截止"
+        rows = [(1536, "体育课时间节点", "学工数据", nodes, date(1, 1, 1), None, None, "published", filed)]
+        item = {"id": 1536, "end": "2026-12-27", "basis": "大学体育3：12月27日23:00截止", "confidence": "high"}
+        self.assertEqual([v[1] for v in review.accepted(rows, {"items": [item]}, day)], [date(2026, 12, 27)])
+        # No date, but one school year: 2027届 files in December 2026 and ends with that class in June 2027.
+        title = "关于做好2027届本科生毕业实习工作的通知（信息学院转发23级学习委员通知）"
+        rows = [(1542, title, "学工数据", "通知正文", date(1, 1, 1), None, None, "published", filed)]
+        item = {"id": 1542, "end": "", "scope": "year", "confidence": "medium"}
+        self.assertEqual([v[1] for v in review.accepted(rows, {"items": [item]}, day)], [date(2027, 6, 30)])
+        rows = [(9, "本学年评奖评优工作安排", "学工数据", "请各班按时提交材料。", date(1, 1, 1), None, None, "published",
+                 date(2026, 3, 5))]
+        self.assertEqual([v[1] for v in review.accepted(rows, {"items": [dict(item, id=9)]}, day)], [date(2026, 6, 30)])
+        # One term: the autumn term filed in December runs into the make-up exams of March.
+        rows = [(1524, "信息学院本学期期末考试随堂考试安排通知（学委转发）", "学工数据", "请按时参加考试。",
+                 date(1, 1, 1), None, None, "published", filed)]
+        self.assertEqual([v[1] for v in review.accepted(rows, {"items": [dict(item, id=1524, scope="term")]}, day)],
+                         [date(2027, 3, 31)])
+        rows = [(8, "本学期体测安排", "学工数据", "请按时参加。", date(1, 1, 1), None, None, "published", filed.replace(month=4))]
+        self.assertEqual([v[1] for v in review.accepted(rows, {"items": [dict(item, id=8, scope="term")]}, day)],
+                         [date(2026, 8, 31)])
+        # The word itself must be in the material, or the scope is refused whatever the model says.
+        rows = [(7, "图书馆开放时间", "办事指引", "每周一至周五 8:00-22:00。", date(1, 1, 1), None, None, "published", filed)]
+        self.assertEqual(review.accepted(rows, {"items": [dict(item, id=7, scope="year")]}, day), [])
+        self.assertEqual(review.accepted(rows, {"items": [dict(item, id=7, scope="term")]}, day), [])
+
     def test_archive_library_retention(self):
         import campus_indexing
         from uuid import uuid4

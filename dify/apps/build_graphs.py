@@ -2052,9 +2052,15 @@ VALIDITY_INSTRUCTIONS = (
     "跨天活动用正文写明的结束日期；截止日和活动日期都有时以活动日期为准。"
     "规定办法、办事指引、机构与学院介绍、师资书目、课程介绍等日常办理或长期参考的材料没有最后一天，end 留空。"
     "新闻报道和已举行活动的报道，end 是报道所述活动的举行日期。"
-    "end 必须是该材料正文里确实出现的日期，照抄正文写法；正文没有写明的不填。"
-    "basis 摘自正文中给出该日期的那一行，不超过四十字。confidence 为 high、medium 或 low。"
-    '只输出 JSON 对象 {"items":[{"id":材料编号,"end":"YYYY-MM-DD 或空","basis":"依据","confidence":"high"}]}，'
+    "end 必须是该材料正文里确实出现的日期：写明年月日的照抄正文写法；只写了月日、没有写年份的"
+    "（如「征文截止日期为9月1日」），年份取 effective_on 那一年，effective_on 为 0001-01-01 时取 filed_on 那一年；"
+    "按发文时间应在下一年的取下一年。正文没有写明的不填。"
+    "没有明确日期、只在一段时间内适用的通知，按适用期间判断并填 scope，此时 end 留空："
+    "只适用于本学期的（选课、考试安排、本学期课程事项等），scope 为 term；"
+    "适用于本学年或某一届在读期间的（如 2027 届毕业生的实习、论文、就业事项），scope 为 year。"
+    "有明确日期的以日期为准，scope 留空；长期参考的材料 scope 也留空。"
+    "basis 摘自正文中给出该日期或期间的那一行，不超过四十字。confidence 为 high、medium 或 low。"
+    '只输出 JSON 对象 {"items":[{"id":材料编号,"end":"YYYY-MM-DD 或空","scope":"term、year 或空","basis":"依据","confidence":"high"}]}，'
     "items 与材料一一对应，不要解释或代码围栏。"
 )
 
@@ -2075,6 +2081,7 @@ def main(text: str) -> dict:
         except Exception:
             items = []
     clean = [{"id": str(item.get("id", ""))[:32], "end": str(item.get("end") or "")[:10],
+              "scope": str(item.get("scope") or "")[:5] if str(item.get("scope") or "") in ("term", "year") else "",
               "basis": str(item.get("basis") or "")[:120],
               "confidence": str(item.get("confidence") or "low")[:7]}
              for item in items if isinstance(item, dict)]
