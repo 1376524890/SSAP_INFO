@@ -10,18 +10,17 @@ import campus_analysis
 import campus_context
 import campus_store
 import identity
+from fixture_session import login as sign_in
 
 
 @unittest.skipUnless(os.getenv("DATABASE_URL") and os.getenv("SSAP_TEST_DATA_TOKEN"), "needs running platform and test credential")
 class AuthorizedDataLiveTest(unittest.TestCase):
     def test_two_periods_major_scope_and_small_sample(self):
         with identity.connect() as db:
-            account = db.execute("SELECT id FROM accounts WHERE login='teacher01'").fetchone()[0]
-            student = db.execute("SELECT id FROM accounts WHERE login='student01'").fetchone()[0]
-            user = {"account_id": account, "role": "teacher"}
+            user = sign_in(db, "teacher01", os.environ["TEACHER_DEMO_PASSWORD"])
             scope = campus_store.profile(db, user, insights=True)
             handle = campus_context.issue(db, user=user, app="teacher_chat")
-            wrong_role = campus_context.issue(db, user={"account_id": student, "role": "student"}, app="student_chat")
+            wrong_role = campus_context.issue(db, user=sign_in(db, "student01", os.environ["STUDENT_DEMO_PASSWORD"]), app="student_chat")
             fields = {"student_id": "学号", "major": "专业"}
             versions = []
             for period, count in (("2097-03", 6), ("2097-04", 2)):
@@ -34,7 +33,7 @@ class AuthorizedDataLiveTest(unittest.TestCase):
         def query(token=os.environ["SSAP_TEST_DATA_TOKEN"], **overrides):
             parameters = dict(request_context_id=handle, metric="students", months="2097-03,2097-04", major="软件工程")
             parameters.update(overrides)
-            request = Request("http://localhost:8080/api/dify/authorized-data?" + urlencode(parameters),
+            request = Request(os.getenv("SSAP_TEST_ORIGIN", "http://localhost:8080") + "/api/dify/authorized-data?" + urlencode(parameters),
                               headers={"Authorization": "Bearer " + token})
             with urlopen(request, timeout=10) as response:
                 return json.load(response)

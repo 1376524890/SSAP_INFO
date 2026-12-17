@@ -113,7 +113,7 @@ def restore(db, knowledge, checkpoint_id, operator, *, only=None):
         if db.execute("""
             SELECT 1 FROM campus_versions WHERE superseded_by=%s
             UNION ALL SELECT 1 FROM campus_wall_observations WHERE catalog_id=%s
-            UNION ALL SELECT 1 FROM campus_data_versions WHERE catalog_id=%s LIMIT 1
+            UNION ALL SELECT 1 FROM ssap_catalog_links WHERE catalog_id=%s LIMIT 1
         """, (version_id, version_id, version_id)).fetchone():
             outcomes.append({"id": ticket_id, "title": title, "undone": False, "reason": "被其他版本或数据引用"})
             continue

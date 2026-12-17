@@ -70,7 +70,7 @@ def refresh(db, day, *, version_id=None, force=False, archive_only=False):
           AND (v.state IN ('published','archived') OR (v.state='pending' AND EXISTS
              (SELECT 1 FROM material_review_tickets t WHERE t.version_id=v.id AND t.status='approved')))
           AND v.wall_observation_id IS NULL
-          AND NOT EXISTS (SELECT 1 FROM campus_data_versions d WHERE d.catalog_id=v.id)
+          AND NOT EXISTS (SELECT 1 FROM ssap_catalog_links d WHERE d.catalog_id=v.id)
           AND NOT EXISTS (SELECT 1 FROM campus_wall_observations w WHERE w.catalog_id=v.id)
         ORDER BY v.id FOR UPDATE OF v SKIP LOCKED
         """, (version_id, version_id, force, day, now))

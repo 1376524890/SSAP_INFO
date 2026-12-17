@@ -23,7 +23,7 @@ const projectTitle = '智慧学工项目开发说明'
 function command(module, argumentsList, json) {
   const python = process.env.SSAP_TEST_PYTHON
   const executable = python || 'docker'
-  const args = python ? [module, ...argumentsList] : ['compose', 'exec', '-T', 'app', 'python', module, ...argumentsList]
+  const args = python ? [module, ...argumentsList] : ['compose', 'run', '--rm', '--no-deps', '-T', '-e', 'DATABASE_URL=postgresql://demo@db/demo', 'migrate', 'python', module, ...argumentsList]
   return execFileSync(executable, args, {
     encoding: 'utf8', input: json === undefined ? undefined : JSON.stringify(json),
   })

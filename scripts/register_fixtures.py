@@ -254,7 +254,7 @@ def prepare_student_smoke():
 def verify_student_audit(after):
     with connect() as db:
         rows = db.execute("""
-            SELECT a.target::jsonb FROM campus_audit a JOIN accounts u ON a.operator=u.id::text
+            SELECT a.target::jsonb FROM campus_audit a JOIN ssap_demo u ON a.operator=u.id::text
             WHERE a.id > %s AND a.action='dify_turn' AND u.login='student01' ORDER BY a.id
         """, (after,)).fetchall()
     if len(rows) != 1:

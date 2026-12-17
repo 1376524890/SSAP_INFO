@@ -30,7 +30,7 @@ def pending(db):
         JOIN campus_sources s ON s.key=d.source
         WHERE v.state IN ('published','archived') AND NOT v.deadline_reviewed AND s.active
           AND v.wall_observation_id IS NULL
-          AND NOT EXISTS (SELECT 1 FROM campus_data_versions t WHERE t.catalog_id=v.id)
+          AND NOT EXISTS (SELECT 1 FROM ssap_catalog_links t WHERE t.catalog_id=v.id)
           AND NOT EXISTS (SELECT 1 FROM campus_wall_observations w WHERE w.catalog_id=v.id)""").fetchall()
     return sum(1 for (body,) in rows if review.evidence(body))
 

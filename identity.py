@@ -7,6 +7,7 @@ import os
 import secrets
 
 import psycopg
+import campus_security as security
 from fastapi import Depends, HTTPException, Request, Response
 
 HOME = {"student": "/", "teacher": "/staff/", "admin": "/admin/"}
@@ -59,7 +60,9 @@ def initialize(db):
                        (login, role, *credential(password)))
 
 def authenticate(db, login, password):
-    row = db.execute("SELECT id,role,active,salt,digest FROM accounts WHERE login=%s FOR SHARE", (login,)).fetchone()
+    security._sign(db, "login", login)
+    db.execute("SELECT ssap_login_lock()")
+    row = db.execute("SELECT id,role,active,salt,digest FROM accounts WHERE login=%s", (login,)).fetchone()
     digest = password_hash(password, bytes(row[3]) if row else bytes(16))
     if not row or not hmac.compare_digest(digest, bytes(row[4])) or not row[2]:
         raise HTTPException(401, "账号或密码错误，或账号已停用")
@@ -70,7 +73,10 @@ def session_digest(request):
 
 def issue_session(db, account_id, request, response, role=None):
     token = secrets.token_urlsafe(32)
-    db.execute("DELETE FROM sessions WHERE expires <= now() OR digest=%s", (session_digest(request),))
+    security.bind_session(db, session_digest(request), restricted=True)
+    db.execute("DELETE FROM sessions WHERE digest=%s", (session_digest(request),))
+    digest = hashlib.sha256(token.encode()).digest()
+    security._sign(db, "issue", f"{account_id}:{role}:{digest.hex()}")
     db.execute("INSERT INTO sessions(digest,account_id,expires,active_role) VALUES(%s,%s,now()+%s * interval '1 hour',%s)",
                (hashlib.sha256(token.encode()).digest(), account_id, HOURS, role))
     response.set_cookie(COOKIE, token, max_age=HOURS*3600, httponly=True, samesite="strict",
@@ -79,18 +85,20 @@ def issue_session(db, account_id, request, response, role=None):
 def session_user(db, request, *, lock=False, restricted=False):
     if COOKIE not in request.cookies:
         return None
+    digest = session_digest(request)
+    security.bind_session(db, digest, restricted=restricted)
+    if lock:
+        db.execute("SELECT ssap_lock_session()")
     row = db.execute("""SELECT a.id,a.login,COALESCE(s.active_role,a.role) AS role,a.must_change
                           FROM sessions s JOIN accounts a ON a.id=s.account_id
-                         WHERE s.digest=%s AND s.expires>now() AND a.active
-                           AND (s.active_role IS NULL OR s.active_role=a.role OR EXISTS (
-                               SELECT 1 FROM identity_spaces m WHERE m.account_id=a.id AND m.role=s.active_role))"""
-                     + (" FOR SHARE OF a,s" if lock else ""), (session_digest(request),)).fetchone()
+                         WHERE s.digest=%s AND s.expires>statement_timestamp() AND a.active AND a.id=ssap_session_uid()""",
+                     (digest,)).fetchone()
     if row and row[3]:
         if not restricted:
             return None
-        return {"account_id": row[0], "login": row[1], "role": row[2], "home": "/password", "must_change": True}
+        return security.Principal({"account_id": row[0], "login": row[1], "role": row[2], "home": "/password", "must_change": True}, digest)
     if row:
-        return {"account_id": row[0], "login": row[1], "role": row[2], "home": HOME[row[2]]}
+        return security.Principal({"account_id": row[0], "login": row[1], "role": row[2], "home": HOME[row[2]]}, digest)
     return None
 
 

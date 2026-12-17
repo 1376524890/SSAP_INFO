@@ -34,11 +34,9 @@ class Directory(BaseModel):
 
 
 ACCESS = """
-    EXISTS (SELECT 1 FROM material_review_grants g JOIN accounts a ON a.id=g.account_id
+    EXISTS (SELECT 1 FROM material_review_grants g JOIN ssap_staff a ON a.id=g.account_id
             JOIN campus_sources s ON s.key=j.source_id
             WHERE a.active AND a.id=j.account_id AND s.active
-            AND (a.role IN ('teacher','admin') OR EXISTS(SELECT 1 FROM identity_spaces m
-                WHERE m.account_id=a.id AND m.role='teacher'))
             AND (g.department='' OR g.department=s.department))
 """
 

@@ -107,9 +107,8 @@ class Observation(BaseModel):
 
 def receive(db, observation):
     if observation.scope != SCHOOL and not db.execute("""
-        SELECT 1 FROM identity_spaces WHERE department=%s
-        UNION ALL SELECT 1 FROM campus_access WHERE department=%s LIMIT 1
-    """, (observation.scope, observation.scope)).fetchone():
+        SELECT 1 FROM ssap_departments WHERE department=%s LIMIT 1
+    """, (observation.scope,)).fetchone():
         raise HTTPException(404, "校园墙数据范围不存在")
     data = observation.model_dump(mode="json")
     digest = sha256(json.dumps(data, ensure_ascii=False, sort_keys=True).encode()).hexdigest()

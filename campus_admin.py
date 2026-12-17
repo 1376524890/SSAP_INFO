@@ -22,6 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 import campus_ai_billing
 import campus_profiles
+import campus_security as security
 from campus_ai_billing import BEIJING, PROVIDERS
 import campus_analysis
 import campus_material_review
@@ -71,7 +72,7 @@ current_user = Depends(identity.current)
 def authorized(request: Request, user=admin_user):
     if request.method != "GET":
         campus_material_review.check_origin(request)
-    with identity.connect() as db:
+    with security.connect_as(user) as db:
         if identity.session_user(db, request, lock=True) != user:
             raise HTTPException(401, "登录已失效")
         yield db, user
@@ -103,21 +104,18 @@ def password(
     ):
         raise HTTPException(422, "新密码不能使用原密码或账号")
     with identity.connect() as db:
+        if identity.session_user(db, request, restricted=True, lock=True) != user:
+            raise HTTPException(401, "请重新登录")
         uid = user["account_id"]
         salt, digest = db.execute(
-            "SELECT salt,digest FROM accounts WHERE id=%s FOR UPDATE", (uid,)
+            "SELECT salt,digest FROM accounts WHERE id=%s", (uid,)
         ).fetchone()
-        if identity.session_user(db, request, restricted=True) != user:
-            raise HTTPException(401, "请重新登录")
         if not hmac.compare_digest(
             identity.password_hash(item.current, bytes(salt)), bytes(digest)
         ):
             raise HTTPException(403, "当前密码错误")
-        db.execute(
-            "UPDATE accounts SET salt=%s,digest=%s,must_change=false WHERE id=%s",
-            (*identity.credential(item.password), uid),
-        )
-        db.execute("DELETE FROM sessions WHERE account_id=%s", (uid,))
+        security._sign(db, "password", user.digest.hex())
+        db.execute("SELECT ssap_change_password(%s,%s)", identity.credential(item.password))
         audit((db, user), "change-password", uid)
     response.delete_cookie(identity.COOKIE)
     return {"home": "/login"}
@@ -133,7 +131,7 @@ class Contact(BaseModel):
 def profile(user=current_user):
     if not user:
         raise HTTPException(401, "请登录")
-    with identity.connect() as db:
+    with security.connect_as(user) as db:
         return (
             db.cursor(row_factory=dict_row)
             .execute(
@@ -148,11 +146,8 @@ def update_profile(item: Contact, request: Request, user=current_user):
     campus_material_review.check_origin(request)
     if not user:
         raise HTTPException(401, "请登录")
-    with identity.connect() as db:
-        db.execute(
-            "UPDATE accounts SET info=info || %s WHERE id=%s",
-            (Jsonb(item.model_dump()), user["account_id"]),
-        )
+    with security.connect_as(user) as db:
+        db.execute("SELECT ssap_contact(%s,%s)", (item.phone, item.email))
         audit((db, user), "edit-contact", user["account_id"])
     return {"saved": True}
 

@@ -119,7 +119,7 @@ def _checked_threads(db, user, ids, profile, *, titles=False):
           )) AND (NOT (t.answer ? 'analysis') OR EXISTS (
               SELECT 1 FROM campus_analysis_results r WHERE r.id::text=t.answer->'analysis'->>'id'
                 AND r.account_id=c.account_id AND r.department=%s
-                AND NOT EXISTS (SELECT 1 FROM campus_data_versions v WHERE v.id=ANY(r.version_ids) AND v.revoked)
+                AND NOT EXISTS (SELECT 1 FROM ssap_catalog_links v WHERE v.id=ANY(r.version_ids) AND v.revoked)
           )) as data_visible
         FROM conversations c CROSS JOIN LATERAL (
             SELECT * FROM conversation_turns WHERE conversation_id=c.id ORDER BY id LIMIT %s

@@ -50,6 +50,9 @@ def main():
         [*compose, "config", "--quiet"],
         "Compose 配置无效。请检查 .env 和 compose.yaml。",
     )
+    run([*compose, "up", "-d", "--wait", "db"], "数据库未就绪")
+    run([*compose, "run", "--rm", "--build", "--no-deps", "-T", "migrate"],
+        "数据库迁移或行级权限检查失败，停止启动。")
     variables = subprocess.check_output([*compose, "config", "--environment"], cwd=ROOT, text=True)
     config = next((line.partition("=")[2] for line in variables.splitlines()
                    if line.startswith("DIFY_DEPLOY_CONFIG=")), "")

@@ -26,14 +26,22 @@ jobs:
           set -euo pipefail
           gh api "repos/$GITHUB_REPOSITORY/tarball/$GITHUB_SHA" | tar -xz --strip-components=1
       - run: ./start.sh
+      - name: Verify PostgreSQL RLS with the runtime account
+        run: |
+          docker compose run --rm --no-deps -T -v "$PWD/tests:/app/tests:ro" \
+            -e PYTHONPATH=. -e SSAP_ISOLATED_TEST=yes -e SSAP_OWNER_NAME=demo \
+            -e DIFY_INSIGHTS_TOKENS -e SSAP_TEST_DATA_TOKEN migrate python tests/rls_live.py
       - run: npm install --no-save @playwright/test@1.56.1
       - run: google-chrome --version
       - name: Check generated Dify Code nodes
         run: |
           docker compose cp tests app:/app/tests
           docker compose exec -T app python dify/apps/render_dsl.py --check authorized-data staff-assistant student-qa conversation-title batch-review ingest-review table-schema wall-information wall-analysis
-          docker compose exec -T -e PYTHONPATH=. app python tests/check_conversation_titles.py
-          docker compose exec -T -e SSAP_TEST_DATA_TOKEN app python -m unittest discover -s tests/python
+          # Legacy fixtures issue DDL and write credentials directly. Keep their connection out of app.
+          docker compose run --rm --no-deps -T -v "$PWD/tests:/app/tests:ro" \
+            -e DATABASE_URL=postgresql://demo@db/demo -e PYTHONPATH=. -e SSAP_TEST_DATA_TOKEN \
+            -e SSAP_TEST_ORIGIN=http://app:8080 migrate sh -ec \
+            'python tests/check_conversation_titles.py && python -m unittest discover -s tests/python'
       - name: Run campus browser tests
         run: |
           set -a

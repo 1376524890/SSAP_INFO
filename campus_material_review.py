@@ -334,7 +334,7 @@ class RuntimeReceipt(BaseModel):
 
 
 def grants(db, account_id):
-    if not db.execute("SELECT 1 FROM material_review_grants WHERE account_id=%s FOR SHARE", (account_id,)).fetchone():
+    if not db.execute("SELECT 1 WHERE ssap_review_lock(%s)", (account_id,)).fetchone():
         raise HTTPException(403, "当前账号没有资料审核权限")
 
 
@@ -452,10 +452,9 @@ def reader_college(db, account_id, values):
     if values["department"]:
         return values["department"]
     row = db.execute("""
-        SELECT department FROM campus_access WHERE account_id=%s AND department<>''
-        UNION ALL SELECT department FROM identity_spaces WHERE account_id=%s AND department<>''
+        SELECT department FROM ssap_staff_departments WHERE account_id=%s AND department<>''
         ORDER BY 1 LIMIT 1
-    """, (account_id, account_id)).fetchone()
+    """, (account_id,)).fetchone()
     return row[0] if row else ""
 
 

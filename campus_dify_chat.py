@@ -341,7 +341,7 @@ def _platform_version_id(value):
 
 def chat(db, request, user, item, dify_conversation_id="", *, ephemeral=False):
     """One Dify turn. Returns (result, dify_conversation_id). Caller enforces permissions."""
-    from identity import connect
+    from campus_security import connect_as
     from campus_history import provider_user  # psycopg-dependent; keep module importable without it
     import campus_audit
     import campus_profiles
@@ -352,7 +352,7 @@ def chat(db, request, user, item, dify_conversation_id="", *, ephemeral=False):
     # Short-lived handle bound to this account / app / conversation; tools resolve it on the platform.
     # The workflow callback uses another database connection while this chat
     # transaction is open. Commit the handle before sending it to Dify.
-    with connect() as context_db:
+    with connect_as(user) as context_db:
         context_id = campus_context.issue(context_db, user=user, app=app, conversation_id=item.conversation_id or "",
                                           dify_conversation_id=dify_conversation_id, alias=alias)
     context_hash = campus_context.hash_of(context_id)
@@ -363,7 +363,7 @@ def chat(db, request, user, item, dify_conversation_id="", *, ephemeral=False):
     campus_progress.report("正在核验回答和引用来源")
     parsed = parse_stream(stream)
     if parsed["agent_status"] is not None:
-        with connect() as audit_db:
+        with connect_as(user) as audit_db:
             audit = campus_audit.summarize(audit_db, context_hash)
             parsed["agent_status"] = tool_evidence(parsed["agent_status"], campus_context.uses(audit_db, context_id), audit)
     new_conv = ""
@@ -383,7 +383,7 @@ def chat(db, request, user, item, dify_conversation_id="", *, ephemeral=False):
     # Link the tool invocations the platform recorded to the real Chatflow run id
     # the stream carried. The tool workflow's own run id is whatever sys.* exposed.
     if run.get("workflow_run_id"):
-        with connect() as audit_db:
+        with connect_as(user) as audit_db:
             audit_db.execute("""
                 UPDATE dify_tool_invocations SET parent_workflow_run_id=%s
                 WHERE request_context_hash=%s AND parent_workflow_run_id=''

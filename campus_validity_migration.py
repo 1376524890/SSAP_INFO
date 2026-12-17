@@ -8,8 +8,8 @@ from psycopg.rows import dict_row
 import campus_dify
 from campus_dify import DIFY_ERRORS, EFFECTIVE_DAY, EXPIRES_DAY, INDEX_LOCK, VERSION_ID_METADATA, KnowledgeError
 from campus_indexing import synchronize, update_index, version_metadata, version_retrievable
-from campus_store import initialize, today
-from identity import connect, initialize as initialize_identity
+from campus_store import today
+from identity import connect
 
 READY = "SSAP_VALIDITY_READY"
 # Waiting for the index lock, and the floor for the check itself. The check then gets
@@ -141,8 +141,6 @@ def main():
                 raise SystemExit("无法取得索引任务锁，现有索引仍可继续使用")
             sleep(1)
         with db.transaction():
-            initialize_identity(db)
-            initialize(db)
             migrate_requests(db, knowledge)
         # Verifying every published version costs three real retrievals each, half an hour on a
         # workspace of a few hundred versions. The operator asked for a plain start; set

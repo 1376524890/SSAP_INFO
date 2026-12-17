@@ -54,7 +54,7 @@ ACCESS_SQL = """((%(role)s = 'teacher' AND (v.audience_roles && ARRAY['teacher',
           AND (v.department = '' OR v.department = %(department)s)
           AND (v.position = '' OR v.position = %(position)s)
           AND (%(insights)s OR (v.wall_observation_id IS NULL AND
-              NOT EXISTS (SELECT 1 FROM campus_data_versions t WHERE t.catalog_id=v.id)
+              NOT EXISTS (SELECT 1 FROM ssap_catalog_links t WHERE t.catalog_id=v.id)
               AND NOT EXISTS (SELECT 1 FROM campus_wall_observations w WHERE w.catalog_id=v.id)
           ))"""
 

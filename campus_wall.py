@@ -54,9 +54,8 @@ class Batch(BaseModel):
 
 def receive(db, batch):
     existing_department = db.execute("""
-        SELECT 1 FROM identity_spaces WHERE department=%s
-        UNION ALL SELECT 1 FROM campus_access WHERE department=%s LIMIT 1
-    """, (batch.department, batch.department)).fetchone()
+        SELECT 1 FROM ssap_departments WHERE department=%s LIMIT 1
+    """, (batch.department,)).fetchone()
     if not existing_department:
         raise HTTPException(404, "学院不存在")
     counts = Counter()
