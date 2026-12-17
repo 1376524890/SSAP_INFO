@@ -161,6 +161,12 @@ class Security(unittest.TestCase):
             self.assertEqual(db.execute("SELECT person_id,field FROM campus_student_records").fetchall(),
                              [(self.users[self.a]["account_id"], "grades")])
             self.assertIn("数学", self.ask(db, teacher, "学号" + self.a + "的成绩")["answer"])
+            mixed = self.ask(db, teacher, "学号" + self.a + "的成绩和处分")
+            self.assertEqual(mixed["status"], "partial")
+            self.assertIn("数学", mixed["answer"])
+            self.assertIn("未授权查阅：处分。", mixed["answer"])
+            self.assertEqual(mixed["answer"].count("数学"), 1)
+            self.assertNotIn("处分暂无", mixed["answer"])
             for target, kind in [(self.b, "成绩"), (self.c, "成绩"), (self.a, "处分")]:
                 with self.assertRaises(HTTPException):
                     self.ask(db, teacher, "学号" + target + "的" + kind)
@@ -172,7 +178,7 @@ class Security(unittest.TestCase):
                              [(self.users[self.c]["account_id"], "credits")])
 
     def test_callback(self):
-        for login, text in [(self.a, "我的成绩"), (self.t, "学号" + self.a + "的成绩")]:
+        for login, text in [(self.a, "我的成绩"), (self.t, "学号" + self.a + "的成绩和处分")]:
             actor = self.users[login]
             with security.connect_as(actor) as db:
                 handle = campus_context.issue(db, user=actor, app=actor["role"] + "_chat")
@@ -347,6 +353,29 @@ class Security(unittest.TestCase):
             self.fail("旧身份仍有效")
         client.post("/api/logout").raise_for_status()
         self.assertEqual(client.get("/api/profile").status_code, 401)
+
+    def test_partial_profile_same_name(self):
+        teacher = self.users[self.t]
+        with security.connect_as(self.manager) as admin:
+            second = admin.execute("SELECT id FROM accounts WHERE login=%s", (self.b,)).fetchone()[0]
+            admin.execute("UPDATE accounts SET name='张甲' WHERE id=%s", (second,))
+            admin.execute("INSERT INTO campus_profile_grants VALUES(%s,%s,'二班','credits')",
+                          (teacher["account_id"], self.dep))
+        try:
+            with security.connect_as(teacher) as db:
+                answer = profiles.lookup(db, security.current_principal(db),
+                                         {"target": {"name": "张甲"}, "fields": ["grades", "discipline"], "term": ""})
+                self.assertEqual(answer["status"], "clarify")
+                self.assertEqual(answer["pending_fields"], ["学号"])
+                self.assertNotIn("数学", answer["answer"])
+                by_login = self.ask(db, teacher, "学号" + self.a + "的成绩和处分")
+                self.assertEqual(by_login["status"], "partial")
+                self.assertIn("未授权查阅：处分。", by_login["answer"])
+        finally:
+            with security.connect_as(self.manager) as admin:
+                admin.execute("DELETE FROM campus_profile_grants WHERE teacher_id=%s AND class_name='二班'",
+                              (teacher["account_id"],))
+                admin.execute("UPDATE accounts SET name='李乙' WHERE id=%s", (second,))
 
     def test_plans(self):
         import statistics

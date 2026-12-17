@@ -382,6 +382,7 @@ def lookup(db, scope, plan):
     if not actor or any(actor[k] != scope[k] for k in ("role", "account_id", "department")):
         raise HTTPException(403, "档案查询身份已失效")
     fields, term, target = plan["fields"], plan["term"], plan["target"]
+    allowed = set(fields)
     if scope["role"] == "student":
         if target:
             raise HTTPException(403, "只能查看本人档案")
@@ -391,15 +392,16 @@ def lookup(db, scope, plan):
             (scope["account_id"],),
         ).fetchall()
     elif scope["role"] == "teacher" and scope["department"] and target:
+        # Resolve the person before intersecting grants, so a field filter cannot
+        # silently choose between visible students with the same name.
         rows = db.execute(
-            """SELECT person_id FROM ssap_students(%s,%s)
-               WHERE field=ANY(%s) AND ssap_uid()=%s AND ssap_principal()->>'department'=%s
-               GROUP BY person_id HAVING count(*)=%s LIMIT 2""",
-            (target.get("login"), target.get("name"), fields, scope["account_id"], scope["department"], len(fields)),
+            """SELECT person_id, array_agg(DISTINCT field) FROM ssap_students(%s,%s)
+               GROUP BY person_id ORDER BY bool_or(field=ANY(%s)) DESC, person_id LIMIT 2""",
+            (target.get("login"), target.get("name"), fields),
         ).fetchall()
     else:
         rows = []
-    if not rows:
+    if not rows or (scope["role"] == "teacher" and not any(allowed.intersection(grants) for _, grants in rows)):
         raise HTTPException(403, "无法核实查询对象或查档权限")
     if len(rows) > 1:
         return {
@@ -410,8 +412,13 @@ def lookup(db, scope, plan):
             "answer": "管理范围内有多名同名学生，请使用学号重新提问。",
         }
     uid = rows[0][0]
-    lines, complete = [], True
+    if scope["role"] == "teacher":
+        allowed.intersection_update(rows[0][1])
+    blocked = [KINDS[field] for field in fields if field not in allowed]
+    lines, complete = [], not blocked
     for field in fields:
+        if field not in allowed:
+            continue
         records = db.execute(
             """SELECT term,item,value,b.source,b.id FROM campus_student_records r
             JOIN campus_profile_batches b ON b.id=r.batch WHERE person_id=%s AND field=%s
@@ -435,6 +442,8 @@ def lookup(db, scope, plan):
             f"- {t} · {title} · {item} · {value}（来源 {source}，批次 {str(batch_id)[:8]}）"
             for t, item, value, source, batch_id in records
         )
+    if blocked:
+        lines.append("未授权查阅：" + "、".join(blocked) + "。")
     return {
         "status": "answered" if complete else "partial",
         "mode": "statistics",
