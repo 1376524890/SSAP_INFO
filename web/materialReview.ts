@@ -21,6 +21,9 @@ export interface ReviewRow {
 
 export type MaterialRelation = 'new_material' | 'new_version' | 'duplicate' | 'supersede_pending'
 export interface VersionEvidence {
+  suggested_scope?: 'school' | 'college'
+  scope_locked?: boolean
+  review_department?: string
   relation: MaterialRelation
   relation_confidence: 'high' | 'medium' | 'low'
   relation_reason?: string
@@ -34,6 +37,7 @@ export interface VersionEvidence {
            number: number | null; hash_equal: boolean; matched_fields: string[]; changed_fields: string[]}[]
 }
 export interface ReviewUpdate {
+  publication_scope?: 'school' | 'college'
   publication_mode: 'immediate' | 'scheduled'
   expected_current_version: string
   relation?: Exclude<MaterialRelation, 'duplicate'>

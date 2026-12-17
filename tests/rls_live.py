@@ -185,6 +185,101 @@ class Security(unittest.TestCase):
             self.assertEqual(list(response.json()), ["receipt"])
             self.assertEqual(self.service.get("/api/dify/profile-query", **kwargs).status_code, 403)
 
+    def test_college_review(self):
+        import campus_workbook as workbook
+        import campus_workbook_intake as intake
+        import campus_operations as operations
+        import campus_material_review as review
+        import campus_store
+
+        def teacher(department, granted=True):
+            login = uuid4().hex
+            self.admin.post("/api/admin/accounts", json=dict(role="teacher", name="复核教师", login=login,
+                department=department, insights=granted, review=granted)).raise_for_status()
+            return client_for(login, login)
+
+        sender, colleague, outside = teacher(self.dep), teacher(self.dep), teacher("商学院")
+        actor = session(sender)
+        source = "school-" + uuid4().hex
+        with security.connect_as(self.manager) as db:
+            operations.register(db, operations.Source(key=source, name="学校", kind="官方数据", owner="教务处",
+                homepage="https://example.edu/", department="", cadence="按需"))
+        self.assertIn(source, [s["source_id"] for s in sender.get("/api/staff/material-sources").json()["items"]])
+        content = "学号,姓名,班级\n20260001,张甲,一班\n".encode()
+        sheets, skipped = workbook.parse("名册.csv", content)
+        with security.connect_as(actor) as db:
+            scope = campus_store.profile(db, actor, insights=True)
+            descriptor = dict(headers=sheets[0]["headers"], kind="general", purpose="班级名册",
+                              count=1, links=[], statistics=False)
+            ticket = intake.file_ticket(db, scope, source, "名册.csv", content, "roster-" + uuid4().hex,
+                                        "1", sheets, skipped, [descriptor], [self.id()])
+        path = "/api/staff/material-reviews/" + ticket["ticket_id"]
+        self.assertEqual(colleague.get(path + "/workbook").content, content)
+        self.assertEqual(outside.get(path + "/workbook").status_code, 404)
+        with security.connect_as(session(outside)) as db:
+            self.assertIsNone(db.execute("SELECT original FROM campus_workbooks WHERE ticket_id=%s",
+                                         (ticket["ticket_id"],)).fetchone())
+        decision = dict(expected_revision=1, decision="approved", publication_scope="school")
+        self.assertEqual(colleague.post(path + "/decision", json=decision).status_code, 403)
+        with security.connect_as(actor) as db:
+            key = uuid4().hex
+            title = "关于全校图书馆暑期开放安排的通知"
+            body = title + "。暑期图书馆每日九点开放，读者凭校园卡入馆。周末各阅览室正常开放，请遵守阅览室管理规定。"
+            db.execute("""INSERT INTO material_originals(key,source_id,uploaded_by,filename,content,
+                          upload_department,manual_upload) VALUES(%s,%s,ssap_uid(),'通知.txt',%s,%s,true)""",
+                       (key, source, body.encode(), self.dep))
+            item = review.Submission(source_id=source, document="notice-" + key, version="1", run_id=key,
+                source_url="http://localhost/api/materials/originals/" + key, document_text=body, title=title,
+                category="新闻", audience="all", effective_on=campus_store.today(), summary=title,
+                search_summary=title, keywords=["图书馆"], extraction_confidence="high", source_verification="教务处")
+            receipt = review.submit(db, item, {""})
+        path = "/api/staff/material-reviews/" + receipt["ticket_id"]
+        self.assertEqual(outside.get(path).status_code, 404)
+        with security.connect_as(session(outside)) as other:
+            self.assertIsNone(other.execute("SELECT content FROM material_originals WHERE key=%s", (key,)).fetchone())
+        ordinary = teacher(self.dep, False)
+        other = teacher("商学院", False)
+        third = teacher("法学院", False)
+        download = "/api/staff/files/" + receipt["ticket_id"]
+        listing = "/api/staff/files?search=图书馆"
+        self.assertEqual(ordinary.get("/api/staff/files/" + ticket["ticket_id"]).status_code, 404)
+        self.assertEqual(ordinary.get(download).content, body.encode())
+        self.assertEqual(ordinary.get("/api/materials/originals/" + key).content, body.encode())
+        ordinary.get("/api/staff/material-catalog").raise_for_status()
+        self.assertEqual(ordinary.get(listing).json()[0]["id"], receipt["ticket_id"])
+        self.assertIn(ordinary.get(path).status_code, (403,404))
+        self.assertEqual(other.get(download).status_code, 404)
+        self.assertEqual(other.get(listing).json(), [])
+        for _ in range(2):
+            shared = outside.post("/api/staff/materials/submit", data={"version":"1"},
+                                  files={"file":("异名.txt",body.encode())})
+            self.assertEqual(shared.status_code, 200, shared.text)
+            self.assertTrue(shared.json()["shared"])
+            self.assertEqual(shared.json()["ticket_id"], receipt["ticket_id"])
+        self.assertEqual(other.get(download).content, body.encode())
+        self.assertEqual(len(other.get(listing).json()), 1)
+        self.assertEqual(outside.get(path).status_code, 404)
+        self.assertEqual(third.get(download).status_code, 404)
+        with security.connect_as(session(third)) as db:
+            for payload in [content, body.encode()+b"!"]:
+                self.assertIsNone(db.execute("SELECT * FROM ssap_match_upload(%s,%s)",
+                                             (payload,payload==content)).fetchone())
+        self.assertEqual(colleague.get(path).json()["version_evidence"]["suggested_scope"], "school")
+        self.assertEqual(colleague.get("/api/materials/originals/" + key).content, body.encode())
+        response = colleague.post(path + "/decision", json=decision)
+        self.assertEqual(response.status_code, 200, response.text)
+        with security.connect_as(self.manager) as db:
+            vid, dept = db.execute("SELECT id,department FROM campus_versions WHERE document=%s",
+                                   (item.document,)).fetchone()
+            self.assertEqual(dept, "")
+            self.assertTrue(operations.activate_version(db, item.document, vid))
+        self.assertEqual(outside.get(f"/api/citations/{vid}").content, body.encode())
+        self.assertEqual(third.get(download).content, body.encode())
+        with security.connect_as(self.manager) as db:
+            db.execute("DELETE FROM material_review_grants WHERE account_id=%s", (session(colleague)["account_id"],))
+        self.assertEqual(colleague.get(download).content, body.encode())
+        self.assertIn(colleague.get(path).status_code, (403,404))
+
     def test_enforcement(self):
         with identity.connect() as db:
             security.verify_runtime(db)

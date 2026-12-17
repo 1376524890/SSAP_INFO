@@ -7,7 +7,7 @@ import { api, ApiError } from './api'
 
 const props = withDefaults(defineProps<{canImportTables?:boolean}>(), {canImportTables:true})
 interface Source { source_id: string; name: string; department: string; homepage: string }
-interface Receipt { collection_id?:number; attachment_count?:number; ticket_id?: string; created: boolean; run_id: string; document: string; version: string; characters: number; suggestion?: string }
+interface Receipt { shared?:boolean; collection_id?:number; attachment_count?:number; ticket_id?: string; created: boolean; run_id: string; document: string; version: string; characters: number; suggestion?: string }
 interface SourceList { items: Source[]; departments: string[]; intake_configured: boolean; next_version: string }
 interface SourceDraft { key: string; name: string; owner: string; homepage: string; department: string }
 
@@ -37,7 +37,7 @@ const mixed = computed(() => !directory.value)
 const files = ref<File[]>([])
 const links = computed(() => [...new Set(url.value.split(/\r?\n/).map(line => line.trim()).filter(Boolean))])
 const table = (file: File) => /\.(csv|xlsx)$/i.test(file.name)
-type Entry = {label:string; file?:File; text?:string; url?:string; status:string; collection?:number; ticket?:string; failed?:boolean}
+type Entry = {label:string; file?:File; text?:string; url?:string; status:string; collection?:number; ticket?:string; shared?:string; failed?:boolean}
 const results = ref<Entry[]>([])
 const batch = ref<{summary:string; review:string}>()
 const batchError = ref('')
@@ -229,6 +229,12 @@ async function submitEntry(item: Entry) {
   if (item.url) body.set('url', item.url)
   try {
     const result = await api<Receipt>('/api/staff/materials/submit', {method:'POST', body})
+    if (result.shared) {
+      item.shared = result.ticket_id
+      item.ticket = undefined
+      item.status = result.suggestion || '文件已共享至本学院'
+      return
+    }
     item.ticket = result.ticket_id
     item.collection = result.collection_id
     const progress = result.collection_id ? '已登记 '+result.attachment_count+' 份附件' : ''
@@ -383,6 +389,7 @@ onBeforeUnmount(() => controller.abort())
       <div v-for="(item,i) in results" :key="i" class="batch-item">
         <div><strong>{{ i + 1 }}. {{ item.label }}</strong><p :class="item.failed ? 'review-message' : 'submit-hint'">{{ item.status }}</p></div>
         <a v-if="item.collection" :href="tasksUrl + item.collection">查看附件进度</a>
+        <a v-if="item.shared" :href="'/api/staff/files/' + item.shared" download>下载共享原件</a>
         <a v-if="item.ticket" :href="reviewUrl + encodeURIComponent(item.ticket)">审核工单 {{ item.ticket }}</a>
       </div>
       <p v-if="summarizing">正在归纳已生成工单的资料…</p>

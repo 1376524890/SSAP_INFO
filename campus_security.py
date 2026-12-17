@@ -74,7 +74,7 @@ def verify_runtime(db):
         FROM pg_roles r WHERE rolname=current_user""").fetchone()
     if not ok or not ok[0]:
         raise RuntimeError("应用必须使用无特权的独立 ssap_app 账号")
-    names = ["campus_data_versions", "campus_workbooks", "campus_workbook_sheets", "material_review_grants",
+    names = ["material_originals", "campus_attachments", "campus_data_versions", "campus_workbooks", "campus_workbook_sheets", "material_review_grants",
              "accounts", "sessions", "identity_spaces", "campus_access", "request_contexts",
              "campus_profile_batches", "campus_profile_changes", "campus_profile_grants",
              "campus_student_records", *["campus_student_" + k for k in

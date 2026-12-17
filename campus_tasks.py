@@ -183,7 +183,7 @@ def submit_page(db, job, page, url, title, text, issued, *, content=None):
         try:
             result = campus_intake.submit(db, job['account_id'], source_id=source, version=version,
                 version_explicit=True, document=document, origin=job['origin'], text=body,
-                collected=not job.get('manual_review'), original=original, url=url if original else None)
+                collected=not job.get('manual_review'), background=True, original=original, url=url if original else None)
             ticket = result['ticket_id']
         except HTTPException as exc:
             if exc.status_code != 504 or not isinstance(exc.detail, dict) or not exc.detail.get('ticket_id'):

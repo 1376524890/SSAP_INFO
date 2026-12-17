@@ -487,6 +487,10 @@ def material_original(request: Request, key: str = Path(pattern=r"^[a-z0-9][a-z0
     with security.connect_as(user) as db:
         locked_session(db, request, user)
         scope = campus_store.profile(db, user)
+        if user["role"] == "teacher":
+            file = db.execute("SELECT ticket_id FROM ssap_teacher_files() WHERE original_key=%s", (key,)).fetchone()
+            if file:
+                return teacher_file(db, file[0])
         row = db.execute("SELECT filename,content,source_id,uploaded_by FROM material_originals WHERE key=%s",
                          (key,)).fetchone()
         if not row:
@@ -501,17 +505,11 @@ def material_original(request: Request, key: str = Path(pattern=r"^[a-z0-9][a-z0
                                  (user["account_id"],)).fetchone()
         if not visible and user["role"] == "teacher":
             visible = db.execute("""
-                SELECT 1 FROM campus_sources s JOIN material_review_grants g ON g.account_id=%s
-                WHERE s.key=%s AND s.active
-                  AND (s.department = '' OR s.department = %s)
-                  AND (g.department = '' OR g.department = s.department)
-                  AND (%s = %s OR EXISTS (
-                      SELECT 1 FROM material_review_tickets t WHERE t.source_id=s.key
-                        AND right(t.material->>'original_url', length(%s))=%s
-                        AND (g.department = '' OR g.department = t.material->>'department')
-                  ))
-            """, (user["account_id"], source_id, scope["department"], uploader,
-                  user["account_id"], url_suffix, url_suffix)).fetchone()
+                SELECT 1 FROM material_review_tickets t JOIN campus_sources s ON s.key=t.source_id
+                WHERE s.key=%(source)s AND s.active
+                  AND right(t.material->>'original_url', length(%(suffix)s))=%(suffix)s
+                  AND """ + material_review.VISIBLE,
+                dict(account=user["account_id"], source=source_id, suffix=url_suffix)).fetchone()
         if not visible:
             raise HTTPException(404, "原始文件不可查看")
     return Response(content, media_type="application/octet-stream", headers={
@@ -1252,6 +1250,34 @@ def legacy_dify_ingest_review():
     raise HTTPException(410, "请在智慧学工工作资料库处理审核工单")
 
 
+@app.get("/api/staff/files")
+def staff_files(search: str = Query("", max_length=120), user=Depends(teacher)):
+    with security.connect_as(user) as db:
+        rows = db.execute("""SELECT ticket_id,filename,title,status,school FROM ssap_teacher_files()
+                             WHERE strpos(lower(filename || ' ' || title),lower(%s))>0
+                             ORDER BY ticket_id DESC""", (search.strip(),))
+        return [dict(id=str(key), filename=name, title=title, status=status, school=school)
+                for key, name, title, status, school in rows]
+
+
+def teacher_file(db, ticket_id, workbook=None):
+    row = db.execute("""SELECT filename,body FROM ssap_teacher_files(%s)
+                        WHERE %s::boolean IS NULL OR workbook=%s""", (ticket_id, workbook, workbook)).fetchone()
+    if not row:
+        raise HTTPException(404, "文件不存在或不可见")
+    db.execute("INSERT INTO campus_audit(action,target,operator) VALUES ('teacher-file-read',%s,ssap_uid()::text)",
+               (str(ticket_id),))
+    return Response(bytes(row[1]), media_type="application/octet-stream", headers={
+        "Content-Disposition": "attachment; filename*=UTF-8''" + quote(row[0], safe=""),
+        "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
+
+
+@app.get("/api/staff/files/{ticket_id}")
+def download_teacher_file(ticket_id: int = Path(ge=1, le=material_review.MAX_ID), user=Depends(teacher)):
+    with security.connect_as(user) as db:
+        return teacher_file(db, ticket_id)
+
+
 @app.get("/api/staff/material-catalog")
 def material_catalog(request: Request, user=Depends(teacher)):
     with security.connect_as(user) as db:
@@ -1273,7 +1299,8 @@ def material_catalog(request: Request, user=Depends(teacher)):
             LEFT JOIN campus_data_versions d ON d.catalog_id=v.id
             LEFT JOIN campus_dify_index i ON i.version_id=v.id
                 AND i.dataset_id=(%(targets)s::jsonb->>v.category)::uuid
-            WHERE (v.department='' OR v.department=%(department)s)
+            WHERE (v.department='' OR v.department=%(department)s OR
+               (%(role)s='teacher' AND v.id IN (SELECT version_id FROM ssap_teacher_files() WHERE version_id IS NOT NULL)))
               AND v.audience_roles && ARRAY['teacher','student']::text[] AND (v.position='' OR v.position=%(position)s)
               AND (%(insights)s OR (v.wall_observation_id IS NULL AND d.id IS NULL AND NOT EXISTS (
                    SELECT 1 FROM campus_wall_observations w WHERE w.catalog_id=v.id)))
@@ -1311,6 +1338,8 @@ def review_workbook(request: Request, ticket_id: int = Path(ge=1, le=material_re
                     user=Depends(staff_member)):
     with security.connect_as(user) as db:
         locked_session(db, request, user)
+        if user["role"] == "teacher":
+            return teacher_file(db, ticket_id, workbook=True)
         scope = campus_store.profile(db, user, insights=True)
         row = db.execute("""
             SELECT w.filename,w.original FROM campus_workbooks w JOIN material_review_tickets t ON t.id=w.ticket_id
@@ -1348,7 +1377,7 @@ def staff_material_sources(request: Request, document: str = Query(default="", m
                 SELECT s.key, s.name, s.department, s.homepage FROM campus_sources s
                 WHERE s.active AND s.kind NOT IN ('校园墙','匿名问卷','匿名反馈')
                   AND EXISTS (SELECT 1 FROM material_review_grants g WHERE g.account_id=%s
-                              AND (g.department='' OR g.department=s.department))
+                              AND (s.department='' OR g.department='' OR g.department=s.department))
                 ORDER BY s.department, s.name
             """, (user["account_id"],)).fetchall()
         # Departments this teacher may review, for registering a source from the same form.
@@ -1562,6 +1591,9 @@ def staff_material_submit(request: Request,
         filename, content = read_table_upload(file)
         with security.connect_as(user) as db:
             locked_session(db, request, user)
+            repeat = campus_intake.match_upload(db, content, workbook=True)
+            if repeat:
+                return repeat
             scope = campus_store.profile(db, user, insights=True)
             college = scope["department"]
             source_id, _ = workbooks.source_for(db, scope, source_id)
@@ -1582,11 +1614,21 @@ def staff_material_submit(request: Request,
             scope = campus_store.profile(db, user, insights=True)
             if scope["department"] != college:
                 raise HTTPException(409, "学院权限已变化，请重新提交")
+            repeat = campus_intake.match_upload(db, content, workbook=True)
+            if repeat:
+                return repeat
             return workbooks.file_ticket(db, scope, source_id, filename, content, document,
                                          version if version_explicit == "true" else "",
                                          sheets, skipped, descriptors, runs)
     with security.connect_as(user) as db:
         locked_session(db, request, user)
+        if file and user["role"] == "teacher":
+            content = file.file.read(campus_intake.MAX_FILE + 1)
+            file.file.seek(0)
+            if 0 < len(content) <= campus_intake.MAX_FILE:
+                repeat = campus_intake.match_upload(db, content, session_lock=True)
+                if repeat:
+                    return repeat
         material_review.grants(db, user["account_id"])
         if not (file is not None or url.strip() or text.strip()):
             raise HTTPException(422, "请上传附件、粘贴正文或提供资料网址")
@@ -1594,7 +1636,7 @@ def staff_material_submit(request: Request,
             row = db.execute("""
                 SELECT 1 FROM campus_sources s WHERE s.key=%s AND s.active
                   AND EXISTS (SELECT 1 FROM material_review_grants g WHERE g.account_id=%s
-                              AND (g.department='' OR g.department=s.department))
+                              AND (s.department='' OR g.department='' OR g.department=s.department))
             """, (source_id, user["account_id"])).fetchone()
             if not row:
                 raise HTTPException(404, "资料来源不可用或不在您的审核范围内")

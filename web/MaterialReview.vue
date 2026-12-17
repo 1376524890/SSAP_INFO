@@ -42,6 +42,7 @@ const correctedDocument = ref('')
 const mode = ref<ReviewUpdate['publication_mode']>('immediate')
 const confirmed = ref(false)
 const effectiveOn = ref('')
+const publicationScope = ref<'college' | 'school'>('college')
 const category = ref('')
 const audience = ref<ReviewUpdate['audience']>()
 const teacherOnly = computed(() => ['学生信息', '工作资料'].includes(category.value))
@@ -210,6 +211,7 @@ async function open(id: string) {
     const data = await getReview(id, controller.signal)
     if (!controller.signal.aborted) {
       ticket.value = data
+      publicationScope.value = data.version_evidence?.suggested_scope ?? 'college'
       if (data.extraction_ok === false) {
         effectiveOn.value = data.effective_on === LONG_EFFECTIVE ? '' : data.effective_on || ''
         category.value = data.category
@@ -243,6 +245,9 @@ async function submit() {
   try {
     const update: ReviewUpdate = {publication_mode: isFuture.value ? mode.value : 'immediate',
       expected_current_version: current.current_version?.id ?? ''}
+    if (current.version_evidence?.review_department && !current.version_evidence.scope_locked) {
+      update.publication_scope = category.value === '学生信息' ? 'college' : publicationScope.value
+    }
     if (relation.value) {
       update.relation = relation.value
       if (correctedDocument.value.trim()) update.corrected_document = correctedDocument.value.trim()
@@ -405,6 +410,15 @@ onBeforeUnmount(() => { queueRequest?.abort(); detailRequest?.abort(); writeRequ
           <fieldset :disabled="busy || refreshRequired">
             <legend>审核决定</legend>
             <div class="review-decisions"><label v-for="choice in actions" :key="choice.id"><input v-model="action" type="radio" name="decision" :value="choice.id"> {{ choice.title }}</label></div>
+            <label v-if="action === 'approved' && ticket.version_evidence?.review_department">
+              文档发布范围
+              <select v-model="publicationScope" v-if="!ticket.version_evidence.scope_locked && category !== '学生信息'">
+                <option value="college">{{ ticket.department }}</option>
+                <option value="school">全校</option>
+              </select>
+              <strong v-else>{{ ticket.department }}</strong>
+              <span v-if="!ticket.version_evidence.scope_locked && publicationScope === 'school' && category !== '学生信息'">发布后全校教师均可下载原件</span>
+            </label>
             <template v-if="action === 'approved' && !ticket.workbook">
               <div class="review-fields">
                 <label>修正资料关系

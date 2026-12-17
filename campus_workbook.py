@@ -38,6 +38,16 @@ def clean(value):
     return value
 
 
+def has_hidden_sheets(filename, content):
+    if filename.lower().endswith(".csv"):
+        return False
+    book = load_workbook(BytesIO(content), read_only=True, keep_links=False)
+    try:
+        return any(sheet.sheet_state != "visible" for sheet in book.worksheets)
+    finally:
+        book.close()
+
+
 def visible(filename, content):
     if not 0 < len(content) <= MAX_FILE:
         raise ValueError("表格为空或超过文件大小限制")
