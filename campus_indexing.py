@@ -103,12 +103,22 @@ def next_job(db, knowledge):
               AND NOT EXISTS (SELECT 1 FROM campus_dify_index i WHERE i.dataset_id=%s AND i.version_id=v.id)
             ON CONFLICT DO NOTHING
         """, (archive, today() - timedelta(days=ARCHIVE_RETENTION_DAYS), archive))
+    # One worker, one step per round. Work that is waiting comes before the periodic re-check of
+    # material that is already indexed and valid: a publication request, a row still being indexed,
+    # and anything to retire (expired, inactive source, archive past its year). Re-checks used to
+    # rank with new publications whenever the version was archived (567 such rows on 2026-12-17),
+    # and took 30 of 37 rounds, so an approved page waited 20 minutes to become searchable.
+    # Waiting work goes in arrival order (versions are numbered as they arrive); a job in one of its
+    # short waits is skipped and the next one is taken. Re-checks keep their oldest-due order.
     with db.cursor(row_factory=dict_row) as cursor:
         return cursor.execute("""
+            SELECT * FROM (
             SELECT i.*, v.document, v.version, v.category, v.state, v.title, v.body, v.audience_roles, v.department, v.position,
                    v.keywords, v.search_summary, v.effective_on, v.expires_on, v.archived_on, s.active,
                    v.effective_on <= %(day)s AND (v.expires_on IS NULL OR v.expires_on >= %(day)s) AS valid,
                    COALESCE(t.publication_mode='scheduled' AND v.effective_on>%(day)s AND v.state='pending',false) AS scheduled
+                  , (i.ready AND i.requested_by IS NULL AND s.active
+                     AND v.effective_on<=%(day)s AND (v.expires_on IS NULL OR v.expires_on >= %(day)s)) AS recheck
             FROM campus_dify_index i JOIN campus_versions v ON v.id = i.version_id
             JOIN campus_documents d ON d.key = v.document JOIN campus_sources s ON s.key = d.source
             LEFT JOIN material_review_tickets t ON t.version_id=v.id
@@ -121,9 +131,11 @@ def next_job(db, knowledge):
                       WHERE w.catalog_id=i.version_id AND w.index_timed_out_at IS NOT NULL
                   )
               )
-            ORDER BY (i.ready AND i.requested_by IS NULL AND s.active AND v.state = 'published'
-                      AND (v.expires_on IS NULL OR v.expires_on >= %(day)s)),
-                     i.next_attempt, i.version_id LIMIT 1
+            ) j
+            ORDER BY j.recheck,
+                     CASE WHEN j.recheck THEN extract(epoch FROM j.next_attempt) ELSE -1 END,
+                     CASE WHEN j.recheck THEN -1 ELSE j.version_id END,
+                     j.version_id LIMIT 1
         """, {"day": today(), "datasets": [str(d) for d in datasets]}).fetchone()
 
 
@@ -255,6 +267,8 @@ def synchronize(db, knowledge, job):
             SELECT i.requested_by, i.dataset_id, v.state, v.category, v.effective_on, v.archived_on,
                    v.effective_on <= %(day)s AND (v.expires_on IS NULL OR v.expires_on >= %(day)s) AS valid,
                    COALESCE(t.publication_mode='scheduled' AND v.effective_on>%(day)s AND v.state='pending',false) AS scheduled
+                  , (i.ready AND i.requested_by IS NULL AND s.active
+                     AND v.effective_on<=%(day)s AND (v.expires_on IS NULL OR v.expires_on >= %(day)s)) AS recheck
             FROM campus_dify_index i JOIN campus_versions v ON v.id = i.version_id
             LEFT JOIN material_review_tickets t ON t.version_id=v.id
             WHERE i.dataset_id=%(dataset)s AND i.version_id=%(version_id)s

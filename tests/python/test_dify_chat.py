@@ -319,8 +319,11 @@ class GraphCodeNodeTest(unittest.TestCase):
             {"content": "dup", "metadata": {"doc_metadata": {"ssap_version_id": "21"}}},
         ]
         picked = ns["main"](results)
-        self.assertEqual([item["version_id"] for item in json.loads(picked["candidates"])], ["21", "31"])
+        candidates = json.loads(picked["candidates"])
+        self.assertEqual([item["version_id"] for item in candidates], ["21", "31"])
         self.assertEqual(picked["count"], 2)
+        # The passage each hit matched travels with its version, several hits of one version together.
+        self.assertEqual([item["texts"] for item in candidates], [["x", "dup"], ["y"]])
         # The authorise body carries the handle, the logical tool name and whatever sys.* exists.
         ns2 = {}
         exec(compile(code["authorize_body"], "authorize_body", "exec"), ns2)
@@ -328,6 +331,7 @@ class GraphCodeNodeTest(unittest.TestCase):
         self.assertEqual(body["request_context_id"], "ctx-123")
         self.assertEqual(body["tool_name"], "ssap_student_material_retrieval")
         self.assertEqual(body["candidate_version_ids"], ["21", "31"])
+        self.assertEqual(body["passages"], [{"version_id": "21", "texts": ["x", "dup"]}, {"version_id": "31", "texts": ["y"]}])
         self.assertEqual(body["sys"], {"workflow_run_id": "run-9", "app_id": "app-1", "workflow_id": "wf-1"})
         # The tool output is exactly what the platform authorized; rejected ids are listed, not shown.
         ns3 = {}

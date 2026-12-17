@@ -6,6 +6,7 @@ import re
 from contextlib import asynccontextmanager
 from hashlib import sha256
 from secrets import compare_digest
+from typing import Annotated
 from uuid import UUID, uuid4
 from urllib.parse import quote, unquote
 
@@ -253,11 +254,11 @@ async def read_staff_attachment(request: Request, user=Depends(teacher)):
         raise HTTPException(415, "附件须以二进制上传。")
     length = request.headers.get("content-length")
     if length and (not length.isdecimal() or len(length) > 9 or int(length) > STAFF_ATTACHMENT_LIMIT):
-        raise HTTPException(413, "单份附件最大 20 MiB。")
+        raise HTTPException(413, f"单份附件最大 {campus_files.MAX_FILE // 1024 // 1024} MiB。")
     content = bytearray()
     async for chunk in request.stream():
         if len(content) + len(chunk) > STAFF_ATTACHMENT_LIMIT:
-            raise HTTPException(413, "单份附件最大 20 MiB。")
+            raise HTTPException(413, f"单份附件最大 {campus_files.MAX_FILE // 1024 // 1024} MiB。")
         content.extend(chunk)
     try:
         result = await run_in_threadpool(campus_files.extract, filename, bytes(content))
@@ -282,7 +283,7 @@ async def read_student_attachment(request: Request, user=Depends(student)):
     content = bytearray()
     async for chunk in request.stream():
         if len(content) + len(chunk) > campus_files.MAX_FILE:
-            raise HTTPException(413, "单份附件最大 20 MiB")
+            raise HTTPException(413, f"单份附件最大 {campus_files.MAX_FILE // 1024 // 1024} MiB")
         content.extend(chunk)
     try:
         text, kind = await run_in_threadpool(campus_attachments.read, filename, bytes(content))
@@ -320,7 +321,7 @@ def upload_chat_attachment(request: Request, file: UploadFile = File(), conversa
             else:
                 material_review.grants(db, user["account_id"])
         if len(content) > campus_files.MAX_FILE:
-            raise HTTPException(413, "单份附件最大 20 MiB")
+            raise HTTPException(413, f"单份附件最大 {campus_files.MAX_FILE // 1024 // 1024} MiB")
         try:
             body, kind = campus_attachments.read(filename, content)
         except ValueError as error:
@@ -555,7 +556,7 @@ def read_table_upload(file):
         raise HTTPException(422, "文件名称无效")
     content = file.file.read(campus_files.MAX_FILE + 1)
     if len(content) > campus_files.MAX_FILE:
-        raise HTTPException(413, "单份文件最大 20 MiB")
+        raise HTTPException(413, f"单份文件最大 {campus_files.MAX_FILE // 1024 // 1024} MiB")
     return filename, content
 
 
@@ -875,6 +876,10 @@ def ask_via_dify(item, request, user, question):
                                 "agent": agent_status, **({"budget": budget} if stopped else {})},
                                ensure_ascii=False), str(user["account_id"])))
         structured_requested = any(value.startswith("structured:") for value in metrics)
+        # A statistic that found nothing does not overrule material the platform authorized in this
+        # turn: the Agent's answer and its citations stay, with a note naming the empty statistic
+        # (2026-12-17: a personal question lost its explanation to 「奖学金记录数。期间未标注，缺少数据或分母。」).
+        empty_statistic = ""
         if context_hash and user["role"] == "teacher" and scope.get("insights"):
             for marker in metrics:
                 matched = re.fullmatch(r"structured:([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})", marker)
@@ -883,6 +888,9 @@ def ask_via_dify(item, request, user, question):
                     AND account_id=%s AND department=%s
                 """, (UUID(matched[1]), context_hash, scope["account_id"], scope["department"])).fetchone():
                     verified = campus_analysis.result(db, scope, matched[1])
+                    if verified["coverage"] == 0 and dependencies:
+                        empty_statistic = verified["label"]
+                        break
                     result.update(mode="statistics", status="answered" if verified["coverage"] == len(verified["periods"])
                                   else "partial" if verified["coverage"] else "no_evidence",
                                   analysis=verified, answer=campus_analysis.describe_result(verified))
@@ -895,9 +903,11 @@ def ask_via_dify(item, request, user, question):
                     statistics_department = scope["department"]
                     remote_conv = ""
                     break
-        if structured_requested and "analysis" not in result:
+        if structured_requested and "analysis" not in result and not (empty_statistic and dependencies):
             result = dict(unavailable, sources=[])
             remote_conv = ""
+        elif empty_statistic and dependencies:
+            result["answer"] += f"\n\n（授权查数：{empty_statistic}暂无可用的统计数据。）"
         if attachment_only and result["status"] == "partial":
             result["answer"] = "以下内容来自本轮附件，知识库尚未核实。\n\n" + result["answer"]
         if attachments:
@@ -964,12 +974,19 @@ MAX_CANDIDATES = 20
 MAX_EXCERPT = campus_store.MAX_EXCERPT
 
 
+class Passage(BaseModel):
+    """Where the index's hit sat: a hint the platform verifies against its own body before use."""
+    version_id: str = Field(pattern=r"^[1-9][0-9]{0,18}$")
+    texts: list[Annotated[str, Field(max_length=2000)]] = Field(default_factory=list, max_length=4)
+
+
 class AuthorizeRequest(BaseModel):
     archive: bool = False
     query: str = Field(default="", max_length=600)
     request_context_id: str = Field(min_length=16, max_length=64)
     tool_name: str = Field(min_length=1, max_length=120)
     candidate_version_ids: list[str] = Field(default_factory=list, max_length=MAX_CANDIDATES)
+    passages: list[Passage] = Field(default_factory=list, max_length=MAX_CANDIDATES)
     sys: dict = Field(default_factory=dict)
 
 
@@ -1113,7 +1130,9 @@ def dify_retrieval_authorize(item: AuthorizeRequest, request: Request):
     identifiers its workflow could read. The platform re-checks each candidate
     against the same visibility rule used for citations (published, in effect,
     source active, audience, department, position), records the invocation as
-    started → succeeded, and returns only the authorized bodies.
+    started → succeeded, and returns only the authorized bodies: the start of each
+    material and, when the tool also sends ``passages`` (where the index's hits sat),
+    that passage where it occurs in the body.
 
     A second call from the same empty regular retrieval may search the historical
     directory. This call ignores supplied version ids and enforces the same permissions.
@@ -1146,6 +1165,11 @@ def dify_retrieval_authorize(item: AuthorizeRequest, request: Request):
         history = campus_store.replacement_history(db, scope, {row["id"] for row in rows})
         campus_audit.record_completion(db, context_hash=context_hash, tool_name=item.tool_name,
                                        result_count=len(rows), version_ids=[row["id"] for row in rows], sys=item.sys)
+        # The index's own hits, grouped by version. A passage is used only for a row authorized below,
+        # and only where it occurs in that row's body: the Agent reads the platform's text, never the index's.
+        hits = {}
+        for passage in item.passages:
+            hits.setdefault(passage.version_id, []).extend(text for text in passage.texts if text.strip())
         return {"authorized": [{
             "version_id": row["id"], "title": row["title"], "category": row["category"],
             "department": row["department"] if "department" in row else scope["department"],
@@ -1153,7 +1177,8 @@ def dify_retrieval_authorize(item: AuthorizeRequest, request: Request):
             "publisher": row["publisher"], "audience": row["audience"], "version": row["version"],
             "effective_on": row["effective_on"], "expires_on": row["expires_on"],
             "reference_notice": campus_store.reference_notice(row),
-            "superseded_versions": history.get(row["id"], []), "body": row["body"][:MAX_EXCERPT],
+            "superseded_versions": history.get(row["id"], []),
+            "body": campus_store.excerpt(row["body"], hits.get(str(row["id"]), ())),
         } for row in rows], "rejected": sorted(set(candidates) - {row["id"] for row in rows})}
 
 
@@ -1244,8 +1269,7 @@ def dify_ingest_compare_candidates(item: material_review.LineageRequest, request
     scopes = ingest_scopes(request)
     with connect() as db:
         source = material_review.registered_source(db, item.source_id, scopes)
-        return material_review.lookup_versions(db, item.source_id, item.document, source,
-                                               position=item.position, body=item.document_text)
+        return material_review.lineage_for_run(db, item.source_id, item.document, source, item)
 
 
 @app.post("/api/dify/ingest/tickets")
@@ -1599,7 +1623,7 @@ def staff_material_submit(request: Request,
                           document: str = Form("", pattern=r"^$|^[a-z0-9][a-z0-9_-]{0,63}$"),
                           version_explicit: str = Form(default="", pattern=r"^$|^(true|false)$"),
                           url: str = Form(default="", max_length=2000),
-                          text: str = Form(default="", max_length=50000),
+                          text: str = Form(default="", max_length=campus_files.MAX_TEXT),
                           file: UploadFile | None = File(default=None), user=Depends(staff_member)):
     """Submit material to the deployed information Agent for teacher review.
 

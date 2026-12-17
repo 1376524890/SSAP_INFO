@@ -25,17 +25,23 @@ import httpx
 import campus_crawler
 import campus_dify
 import campus_material_review as review
-from campus_version_governance import comparison, ticket_decision
+from campus_version_governance import SENSITIVE, comparison, scan, ticket_decision
 from campus_version_payload import ticket_payload
 
-from campus_files import MAX_FILE, extract
+from campus_files import MAX_FILE, MAX_TEXT, OMISSION, extract
 from campus_attachments import read as read_attachment
 
 MAX_URL_BYTES = 8 * 1024 * 1024
 
 logger = logging.getLogger(__name__)
 MAX_REPLY = 12 * 1024 * 1024
-MAX_TEXT = 50000
+# What one information run may read. The workflow takes the material as one paragraph variable
+# capped at 62,000 characters on Dify's side, so a longer text reaches the Agent as its start.
+# The platform keeps the whole text with the original (material_originals.body_text) and hands it
+# back at the workflow's two callbacks: a long document is filed whole, not cut to what fits.
+WORKFLOW_INPUT = 60000
+# The run also reads the last part of a long text, so a change at its end is still a new version.
+WORKFLOW_TAIL = 4000
 RUN_TIMEOUT = 110
 STOP_TIMEOUT = 4
 WORKFLOW_USER = "ssap-material-submit"
@@ -326,16 +332,69 @@ async def stream_workflow(intake, *, service_url=None, api_key=None, schema_only
             raise IntakeUnavailable("资料整理服务连接失败或返回格式无效") from error
 
 
-def read_upload(upload):
-    """The uploaded file's name, bytes and extracted text, within the platform's own limits."""
+def mask_personal(body):
+    """Bare phone and identity numbers on a page read from a public site (2026-12-17: more than
+    200 tender notices were refused for a contact number). The page stays filable and the number
+    does not: enough is kept to see that there was one. A field that names a person (姓名：…,
+    学号：…) is left as it is, so a roster is still refused."""
+    phones = identities = 0
+
+    def phone(match):
+        nonlocal phones
+        phones += 1
+        return match[0][:3] + "****" + match[0][7:]
+
+    def identity(match):
+        nonlocal identities
+        identities += 1
+        return match[0][:3] + "*" * (len(match[0]) - 5) + match[0][-2:]
+
+    body = SENSITIVE["个人手机号码"].sub(phone, body)
+    return SENSITIVE["身份证号码"].sub(identity, body), phones, identities
+
+
+def workflow_text(text, part):
+    """``text`` as one information run reads it: whole when it fits, else its start and its end with
+    an omission mark between. ``part`` is the rest of the intake, which counts towards the limit."""
+    if len(json.dumps(dict(part, document_text=text), ensure_ascii=False)) <= WORKFLOW_INPUT:
+        return text
+    tail = text[-WORKFLOW_TAIL:]
+    low, high = 0, max(len(text) - WORKFLOW_TAIL - len(OMISSION), 1)
+    while low < high:
+        middle = (low + high + 1) // 2
+        if len(json.dumps(dict(part, document_text=text[:middle] + OMISSION + tail), ensure_ascii=False)) <= WORKFLOW_INPUT:
+            low = middle
+        else:
+            high = middle - 1
+    end = text.rfind("\n", 0, low)
+    head = text[:end if end > low * 0.8 else low]
+    return head + OMISSION + tail
+
+
+def workflow_intake(intake):
+    """The intake of one information run: the same material, with a long text read in part."""
+    part = {key: value for key, value in intake.items() if key != "document_text"}
+    text = workflow_text(intake["document_text"], dict(part, document_length=len(intake["document_text"]),
+                                                        document_truncated=True))
+    if text == intake["document_text"]:
+        return intake
+    return dict(part, document_text=text, document_length=len(intake["document_text"]), document_truncated=True)
+
+
+def read_upload(upload, ocr_pages=30):
+    """The uploaded file's name, bytes and extracted text, within the platform's own limits.
+
+    ``ocr_pages`` is how many scanned pages may be read by OCR: few while a teacher waits for the
+    request, as many as the file has when the collector reads it.
+    """
     filename = upload.filename or "material.txt"
     content = upload.file.read(MAX_FILE + 1)
     if not content:
         raise HTTPException(422, "上传的文件为空")
     if len(content) > MAX_FILE:
-        raise HTTPException(413, "文件不能超过 20 MiB")
+        raise HTTPException(413, f"文件不能超过 {MAX_FILE // 1024 // 1024} MiB")
     try:
-        text, kind = read_attachment(filename, content)
+        text, kind = read_attachment(filename, content, ocr_pages)
         if kind == "ocr":
             text = "图片文字识别，请审核核对原件。\n" + text
     except ValueError as error:
@@ -419,7 +478,7 @@ def read_url(url, *, attachments=None):
         text = content.decode("utf-8-sig")
     else:
         try:
-            text = extract(filename, content)
+            text = extract(filename, content, ocr_pages=30)
         except ValueError as error:
             raise HTTPException(422, str(error)) from error
     return filename, content, (text or "").strip()[:MAX_TEXT]
@@ -455,6 +514,17 @@ def submit(db, account_id, *, source_id, version, document, origin, upload=None,
     if not (body or "").strip():
         raise HTTPException(422, "未能取得资料正文，请补充正文或改用其他提交方式")
     body = body.strip()[:MAX_TEXT]
+    notes = []
+    if collected:
+        body, phones, identities = mask_personal(body)
+        if phones or identities:
+            notes.append("已遮蔽正文中的" + "和".join(name for name, count in (("手机号", phones), ("证件号", identities)) if count)
+                         + f"共 {phones + identities} 处")
+    # The same check the workflow makes, on the whole text and before a run is started: a long
+    # material reaches the Agent only in part, and a refused one costs no run.
+    hits, unreadable = scan(body)
+    if hits or unreadable:
+        raise review.intake_error(422, "material_rejected", unreadable or "正文疑似含个人信息", "请按提示修改资料")
     if not collected and not background:
         duplicate = match_upload(db, content, session_lock=True)
         if duplicate:
@@ -491,9 +561,9 @@ def submit(db, account_id, *, source_id, version, document, origin, upload=None,
     key = f"{document}-{secrets.token_hex(6)}"
     db.execute("""
         INSERT INTO material_originals(key, source_id, uploaded_by, filename, content, submitted_url,
-                                       upload_department, manual_upload)
-        VALUES (%s,%s,%s,%s,%s,%s,ssap_principal()->>'department',%s)
-    """, (key, source_id, account_id, filename, content, url or None, not collected and not background))
+                                       upload_department, manual_upload, body_text)
+        VALUES (%s,%s,%s,%s,%s,%s,ssap_principal()->>'department',%s,%s)
+    """, (key, source_id, account_id, filename, content, url or None, not collected and not background, body))
     # The workflow calls back into the platform on its own connection, so the original must be
     # committed before the run: submit() looks it up to accept the link.
     db.commit()
@@ -508,6 +578,10 @@ def submit(db, account_id, *, source_id, version, document, origin, upload=None,
         "document_text": body,
         "is_synthetic": False,
     }
+    whole = dict(intake, document_text=body)
+    intake = workflow_intake(intake)
+    if intake is not whole:
+        notes.append(f"正文共 {len(body):,} 字，超过信息整理单次读取的长度，摘要、字段和差异按开头部分整理")
 
     def file():
         """Run the information workflow once: its ticket, whether this run created it, its run and metrics."""
@@ -525,9 +599,9 @@ def submit(db, account_id, *, source_id, version, document, origin, upload=None,
             measured = review.RunMetrics.model_validate(timeout.metrics)
             source = review.registered_source(db, source_id, {"*"})
             lookup = review.lookup_versions(db, source_id, document, source, body=body)
-            evidence = comparison(intake, lookup)
+            evidence = comparison(whole, lookup)
             submission = review.Submission.model_validate(ticket_payload(
-                intake, ticket_decision(evidence, lookup["today"]), {}, run,
+                whole, ticket_decision(evidence, lookup["today"]), {}, run,
                 failure="信息 Agent 运行超时，请核对并补充资料字段",
             ))
             receipt = review.submit(db, submission, {"*"})
@@ -556,8 +630,10 @@ def submit(db, account_id, *, source_id, version, document, origin, upload=None,
             db.commit()
             continue
         break
+    for note in notes:
+        review.flag(db, ticket_id, note)
+    db.commit()
     if timed_out or metrics.timed_out:
-        db.commit()
         raise HTTPException(504, {"code": "workflow_timeout", "message": "资料整理运行超时，已保留审核工单",
                                   "suggestion": "请打开工单核对并补充资料。需要重新整理时可稍后重试。",
                                   "ticket_id": ticket_id})

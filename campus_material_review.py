@@ -11,10 +11,12 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, HttpUrl, ValidationError
 
+import campus_files
 from campus_dify import review_index_category
 import campus_operations as operations
 import campus_freshness
 from campus_version_governance import comparison, normalize, similarity
+from campus_files import OMISSION
 from campus_version_payload import WORK_INFORMATION, work_information
 from campus_store import today
 
@@ -50,7 +52,7 @@ class Submission(BaseModel):
     version: str = Field(min_length=1, max_length=60)
     run_id: str = Field(min_length=1, max_length=128)
     source_url: HttpUrl
-    document_text: str = Field(min_length=1, max_length=50000)
+    document_text: str = Field(min_length=1, max_length=campus_files.MAX_TEXT)
     title: str = Field(min_length=1, max_length=180)
     category: CATEGORIES
     audience: Literal["student", "teacher", "all"]
@@ -120,6 +122,41 @@ class LineageRequest(BaseModel):
     version: str = Field(min_length=1, max_length=60)
     position: str = Field(default="", max_length=120)
     document_text: str = Field(min_length=1, max_length=50000)
+    # The information run reads a long text in part; these tell which stored original and how.
+    source_url: str = Field(default="", max_length=400)
+    document_truncated: bool = False
+
+
+def stored_text(db, source_id, source_url):
+    """The whole text kept with an original the platform serves itself, or None."""
+    if not str(source_url or "").startswith(tuple(
+            scheme + "://" for scheme in ("http", "https"))) or UPLOADED_ORIGINAL_ROUTE not in str(source_url):
+        return None
+    key = urlsplit(str(source_url)).path.rsplit("/", 1)[-1]
+    row = db.execute("SELECT body_text FROM ssap_upload_scope WHERE key=%s AND source_id=%s",
+                     (key, source_id)).fetchone()
+    return row[0] if row and row[0] else None
+
+
+def lineage_for_run(db, source_id, document, source, item):
+    """What the workflow's comparison step is told about a material's earlier versions.
+
+    A long material reaches the run only in part. Candidates are found and scored against the whole
+    text, and the bodies the run sees are cut to the same length, so an unchanged material still
+    compares as unchanged."""
+    whole = stored_text(db, source_id, item.source_url) or item.document_text
+    lookup = lookup_versions(db, source_id, document, source, position=item.position, body=whole)
+    if getattr(item, "document_truncated", False) and OMISSION in item.document_text:
+        head, _, tail = item.document_text.partition(OMISSION)
+
+        def as_run_read(body):
+            body = body or ""
+            return body[:len(head)] + OMISSION + body[-len(tail):] if len(body) > len(head) + len(tail) else body
+
+        for name in ("lineage", "candidates"):
+            lookup[name] = [dict(row, body=as_run_read(row["body"])) for row in lookup[name]]
+        lookup["truncated"] = True
+    return lookup
 
 
 def matching_documents(db, source_id, document, position, body, threshold):
@@ -198,6 +235,10 @@ def check_origin(request: Request):
 
 
 def submit(db, item, scopes):
+    # The run read the start of a long text; the material is filed whole, from the platform's own copy.
+    whole = stored_text(db, item.source_id, str(item.source_url))
+    if whole and whole != item.document_text:
+        item = item.model_copy(update={"document_text": whole})
     # Serialize submissions and approvals for the same document, including its first version.
     db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 318622))", (item.document,))
     source = registered_source(db, item.source_id, scopes, lock=True)

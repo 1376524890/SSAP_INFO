@@ -14,3 +14,5 @@ beautifulsoup4==4.13.4
 cryptography==46.0.5
 libarchive-c==5.3
 striprtf==0.0.29
+pypdfium2==5.15.2
+pillow==13.0.0

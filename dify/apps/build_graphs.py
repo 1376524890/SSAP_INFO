@@ -402,15 +402,16 @@ STUDENT_AGENT_TASK = (
 RETRIEVAL_CANDIDATES = r'''import json
 
 def main(results: list) -> dict:
-    """Collect the candidate platform version ids the retrieval actually found.
+    """Collect the candidate platform version ids the retrieval actually found, with the passages it matched.
 
     Dify 1.20.0 KR result shape: {content, title, metadata: {doc_metadata, score, document_name}}.
     ``ssap_version_id`` is the platform ``campus_versions.id`` written by campus_indexing.
     Documents without it (legacy synthetic corpus) are not candidates: they have no
-    platform row and could never pass authorization. Content is not forwarded here;
-    the platform returns the authorized body from PostgreSQL, never from Dify.
+    platform row and could never pass authorization. The matched text travels only as a
+    hint: the platform returns the authorized body from PostgreSQL, never from Dify, and
+    keeps a passage only where it occurs in that body.
     """
-    seen, items = set(), []
+    seen, items = {}, []
     for r in results or []:
         if not isinstance(r, dict):
             continue
@@ -418,11 +419,18 @@ def main(results: list) -> dict:
         meta = top.get("doc_metadata") or r.get("doc_metadata") or {}
         meta = meta if isinstance(meta, dict) else {}
         version = str(meta.get("ssap_version_id") or meta.get("version_id") or "").strip()
-        if version.isdigit() and 0 < int(version) <= 2**63 - 1 and version not in seen:
-            seen.add(version)
-            items.append({"version_id": version,
-                          "title": str(top.get("document_name") or r.get("document_name") or r.get("title") or "")[:200],
-                          "score": top.get("score") if top.get("score") is not None else r.get("score")})
+        if not (version.isdigit() and 0 < int(version) <= 2**63 - 1):
+            continue
+        item = seen.get(version)
+        if item is None:
+            item = {"version_id": version,
+                    "title": str(top.get("document_name") or r.get("document_name") or r.get("title") or "")[:200],
+                    "score": top.get("score") if top.get("score") is not None else r.get("score"), "texts": []}
+            seen[version] = item
+            items.append(item)
+        text = str(r.get("content") or "").strip()[:1200]
+        if text and len(item["texts"]) < 2:
+            item["texts"].append(text)
     return {"candidates": json.dumps(items, ensure_ascii=False), "count": len(items)}
 '''
 
@@ -437,15 +445,19 @@ def main(candidates: str, request_context_id: str, run_id: str = "", app_id: str
     archive = __ARCHIVE__
     items = json.loads(candidates or "[]")
     ids = [str(item.get("version_id")) for item in items if isinstance(item, dict) and item.get("version_id")]
+    passages = [{"version_id": str(item.get("version_id")), "texts": [str(t)[:1200] for t in item.get("texts") or []]}
+                for item in items if isinstance(item, dict) and item.get("version_id") and item.get("texts")]
     # Dify Code nodes must return a dict; the HTTP node reads ``body``. An archive search hands the
     # platform both what the archive library returned and the question, for its own directory.
     return {"body": json.dumps({"request_context_id": request_context_id or "", "tool_name": TOOL_NAME,
-                                "archive": archive, "query": query if archive else "", "candidate_version_ids": ids, "sys": {"workflow_run_id": run_id or "",
+                                "archive": archive, "query": query if archive else "", "candidate_version_ids": ids, "passages": passages, "sys": {"workflow_run_id": run_id or "",
                                 "app_id": app_id or "", "workflow_id": workflow_id or ""}}, ensure_ascii=False)}
 '''
 
 # Build the tool's JSON output from what the platform authorized. Items the platform
 # rejected are dropped, never shown to the Agent; the Agent only ever sees authorized text.
+# ``content`` is the start of the material and, when the platform confirmed where the index's
+# hit sits in it, a 【命中片段】 section with that passage (still at most 1500 characters).
 RETRIEVAL_OUTPUT = r'''import json
 
 TOOL_NAME = "__TOOL_NAME__"

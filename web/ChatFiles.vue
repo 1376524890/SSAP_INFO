@@ -38,8 +38,8 @@ function choose(event: Event) {
   const target = event.target as HTMLInputElement
   for (const file of Array.from(target.files ?? [])) {
     if (queued.value.length + files.value.length >= 3) { error.value = '每个对话最多三份有效附件'; break }
-    if (file.size < 1 || file.size > 20 * 1024 * 1024) {
-      error.value = '每份附件须大于零且不超过 20 MiB'
+    if (file.size < 1 || file.size > 100 * 1024 * 1024) {
+      error.value = '每份附件须大于零且不超过 100 MiB'
       continue
     }
     queued.value.push({file, archive:false})
@@ -113,7 +113,7 @@ defineExpose({open: () => picker.value?.click(), clear, ids, blocked, refresh})
       </li>
     </ul>
     <button v-if="files.length" class="link-button" type="button" @click="refresh">刷新附件状态</button>
-    <small>每份最多 20 MiB，对话材料保留 24 小时。待审材料可用于当前对话，审核发布后才成为正式资料。</small>
+    <small>每份最多 100 MiB，对话材料保留 24 小时。待审材料可用于当前对话，审核发布后才成为正式资料。</small>
   </div>
 </template>
 

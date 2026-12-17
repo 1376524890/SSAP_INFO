@@ -12,7 +12,7 @@ from psycopg.types.json import Jsonb
 import campus_dify
 from campus_insights import reports
 from campus_store import TOPICS, today
-from campus_files import MAX_BATCH, MAX_FILE, extract
+from campus_files import MAX_BATCH, MAX_FILE, MAX_TEXT, extract
 from pathlib import Path
 from identity import connect
 
@@ -44,7 +44,7 @@ class Material(BaseModel):
     position: str = ""
     original_url: HttpUrl | None = None
     official_url: HttpUrl | None = None
-    body: str = Field(min_length=1, max_length=50000)
+    body: str = Field(min_length=1, max_length=MAX_TEXT)
     effective_on: date
     expires_on: date | None = None
     activity_at: AwareDatetime | None = None

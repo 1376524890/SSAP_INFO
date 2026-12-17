@@ -13,6 +13,7 @@ from fastapi import HTTPException
 from psycopg.types.json import Jsonb
 
 import campus_analysis
+import campus_files
 import campus_intake
 import campus_operations
 
@@ -36,6 +37,8 @@ LABELS = {
 }
 KINDS = {"credits": "学分", "courses": "选课", "grades": "成绩", "awards": "获奖", "discipline": "处分"}
 COLUMNS = {"login": "学号", "term": "学期", "field": "类别", "item": "项目", "value": "结果"}
+# One growth-record workbook: raised from 1,000 rows and 5 MB on 2026-12-17.
+MAX_RECORDS = 20000
 
 
 def receipt(raw, rows, mapping):
@@ -198,8 +201,8 @@ def parse_records(filename, raw, mapping):
         for n, line in enumerate(lines, 2):
             if not any(v is not None and str(v).strip() for v in line):
                 continue
-            if len(seen) >= 1000 or max(indexes) >= len(line) or not isinstance(line[indexes[0]], str):
-                raise ValueError(f"第 {n} 行请检查文本学号和列数，每批最多 1000 条")
+            if len(seen) >= MAX_RECORDS or max(indexes) >= len(line) or not isinstance(line[indexes[0]], str):
+                raise ValueError(f"第 {n} 行请检查文本学号和列数，每批最多 {MAX_RECORDS:,} 条")
             login, term, kind, item, value = [
                 str(line[i]).strip() if line[i] is not None else "" for i in indexes
             ]
@@ -226,9 +229,9 @@ def parse_records(filename, raw, mapping):
 
 def import_records(ctx, file, preview, confirmation, supplied, recognize):
     db = ctx[0]
-    raw = file.file.read(5_000_001)
-    if len(raw) > 5_000_000:
-        raise HTTPException(413, "文件超过 5 MB")
+    raw = file.file.read(campus_files.MAX_FILE + 1)
+    if len(raw) > campus_files.MAX_FILE:
+        raise HTTPException(413, f"文件不能超过 {campus_files.MAX_FILE // 1024 // 1024} MiB")
     try:
         mapping = record_mapping(file.filename, raw, supplied, recognize)
         records = list(parse_records(file.filename, raw, mapping))

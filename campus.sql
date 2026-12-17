@@ -315,6 +315,9 @@ CREATE TABLE IF NOT EXISTS material_originals (
 );
 
 ALTER TABLE material_originals ADD COLUMN IF NOT EXISTS submitted_url text;
+-- The whole text of the original as the platform read it. The information workflow reads only the
+-- start of a long text (campus_intake.WORKFLOW_INPUT); its two callbacks take the whole text from here.
+ALTER TABLE material_originals ADD COLUMN IF NOT EXISTS body_text text;
 
 -- A recorded state of the libraries to return to. One is written before the platform approves
 -- tickets by itself in bulk, and whenever a directory collection is registered. versions lists
@@ -444,23 +447,24 @@ CREATE INDEX IF NOT EXISTS campus_wall_observations_due ON campus_wall_observati
 CREATE UNIQUE INDEX IF NOT EXISTS campus_wall_catalog_id ON campus_wall_observations(catalog_id)
     WHERE catalog_id IS NOT NULL;
 
+-- A stored file may be 100 MiB (2026-12-17, the owner's request; it was 20 MiB).
 DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='campus_attachments'::regclass
-        AND conname='campus_attachments_content_check' AND strpos(pg_get_constraintdef(oid),'20971520')=0) THEN
+        AND conname='campus_attachments_content_check' AND strpos(pg_get_constraintdef(oid),'104857600')=0) THEN
         ALTER TABLE campus_attachments DROP CONSTRAINT campus_attachments_content_check;
         ALTER TABLE campus_attachments ADD CONSTRAINT campus_attachments_content_check
-            CHECK (octet_length(content) BETWEEN 1 AND 20971520);
+            CHECK (octet_length(content) BETWEEN 1 AND 104857600);
     END IF;
 END $$;
 
 DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='material_originals'::regclass
-        AND conname='material_originals_content_check' AND strpos(pg_get_constraintdef(oid),'20971520')=0) THEN
+        AND conname='material_originals_content_check' AND strpos(pg_get_constraintdef(oid),'104857600')=0) THEN
         ALTER TABLE material_originals DROP CONSTRAINT material_originals_content_check;
         ALTER TABLE material_originals ADD CONSTRAINT material_originals_content_check
-            CHECK (octet_length(content) BETWEEN 1 AND 20971520);
+            CHECK (octet_length(content) BETWEEN 1 AND 104857600);
     END IF;
 END $$;
 
@@ -481,6 +485,15 @@ ALTER TABLE chat_attachments ADD COLUMN IF NOT EXISTS archive_requested boolean 
 ALTER TABLE chat_attachments ADD COLUMN IF NOT EXISTS data_version_id bigint REFERENCES campus_data_versions(id);
 CREATE INDEX IF NOT EXISTS chat_attachments_conversation ON chat_attachments(conversation_id, expires_at);
 CREATE INDEX IF NOT EXISTS chat_attachments_expiry ON chat_attachments(expires_at);
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='chat_attachments'::regclass
+        AND conname='chat_attachments_original_check' AND strpos(pg_get_constraintdef(oid),'104857600')=0) THEN
+        ALTER TABLE chat_attachments DROP CONSTRAINT chat_attachments_original_check;
+        ALTER TABLE chat_attachments ADD CONSTRAINT chat_attachments_original_check
+            CHECK (original IS NULL OR octet_length(original) BETWEEN 1 AND 104857600);
+    END IF;
+END $$;
 
 CREATE TABLE IF NOT EXISTS chat_archive_receipts (
     account_id bigint NOT NULL REFERENCES accounts(id),

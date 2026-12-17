@@ -313,7 +313,7 @@ onBeforeUnmount(() => controller.abort())
             <span>{{ table(entry) ? '表格' : '附件' }} · {{ entry.name }} · {{ size(entry.size) }}</span>
             <button type="button" class="link-button" :disabled="busy" @click="files.splice(i,1)">移除</button>
           </div>
-          <label>资料正文<textarea v-model="pasted" rows="5" maxlength="50000" :disabled="busy" placeholder="粘贴正文，建议保留资料标题和日期"></textarea></label>
+          <label>资料正文<textarea v-model="pasted" rows="5" maxlength="300000" :disabled="busy" placeholder="粘贴正文，建议保留资料标题和日期"></textarea></label>
           <label>资料网址<textarea v-model="url" rows="3" :disabled="busy" placeholder="每行一个 http 或 https 网址，重复网址自动合并"></textarea></label>
         </template>
         <template v-else>

@@ -252,7 +252,7 @@ GRANT SELECT,INSERT ON campus_audit TO ssap_app;
 
 -- The Dify callback resolves submission metadata only. It cannot retrieve the file.
 CREATE OR REPLACE VIEW ssap_upload_scope WITH (security_barrier=true) AS
- SELECT key,source_id,upload_department,manual_upload FROM material_originals;
+ SELECT key,source_id,upload_department,manual_upload,body_text FROM material_originals;
 GRANT SELECT ON ssap_upload_scope TO ssap_app;
 GRANT SELECT,INSERT ON material_originals TO ssap_app;
 CREATE POLICY ssap_insert ON material_originals FOR INSERT TO ssap_app

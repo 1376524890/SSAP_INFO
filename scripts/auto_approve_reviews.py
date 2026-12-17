@@ -20,6 +20,8 @@ Usage (inside the app container)::
     python scripts/auto_approve_reviews.py reopen 207 --apply --operator actual-operator
     python scripts/auto_approve_reviews.py reclassify --apply         # operations pages the rule files as 工作资料
     python scripts/auto_approve_reviews.py school-wide --apply        # filed material is for the whole school
+    python scripts/auto_approve_reviews.py notices                    # tickets that hold only a document viewer's notice
+    python scripts/auto_approve_reviews.py retry                      # pages a collection gave up on
     python scripts/auto_approve_reviews.py checkpoints                # checkpoints, and what was approved since
     python scripts/auto_approve_reviews.py restore 3                  # what rolling back to checkpoint 3 does
     python scripts/auto_approve_reviews.py restore 3 --apply --operator actual-operator
@@ -30,12 +32,15 @@ category: approving them would publish them where students search.
 import argparse
 import logging
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from urllib.parse import unquote, urlsplit
 from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import campus_checkpoints  # noqa: E402
 import campus_dify  # noqa: E402
+import campus_indexing  # noqa: E402
+import campus_operations as operations  # noqa: E402
 import campus_material_review as review  # noqa: E402
 import campus_tasks  # noqa: E402
 from identity import connect  # noqa: E402
@@ -200,6 +205,112 @@ def reopen(db, args):
     print(f"已恢复 {len(tickets)} 张自动拒绝的工单。")
 
 
+# What a page says when it only presents a document through a viewer. Such a notice was filed as if
+# it were the document (2026-12-17); the crawler now files the document itself.
+NOTICE = r"(无法在线浏览|下载此 PDF 文件|安装后即可在线浏览)"
+# Why a collection gave up on a page, and whether reading it again can mend it. A dead link (404) and
+# a site that answers a download with a page are left alone.
+AGAIN = ("正文或整理结果不符合要求", "资料整理服务不可用", "连接网站或解析网页失败", "资料重复或版本冲突")
+AS_FILE = ("网页超出读取限制", "仅支持 HTML 网页")
+DOWNLOAD = "/system/_content/download.jsp"
+
+
+def wake(db, job):
+    """A finished collection reads its pages again; a running one never stopped doing so."""
+    db.execute("""UPDATE web_collections SET state='queued',next_run=now(),message=''
+                 WHERE id=%s AND state IN ('done','partial','failed')""", (job,))
+
+
+def notices(db, args, config):
+    """Pages whose ticket holds only a viewer's notice for a document. The ticket goes, with the
+    version it put into the library, and the page is read again: the crawler now files the page as
+    the document it presents (campus_tasks.file_document), under the page's own address."""
+    only = only_ids(args.only_ids)
+    rows = [row for row in db.execute("""
+        SELECT t.id,t.status,t.auto_approved,t.version_id,t.document,p.id,p.job,p.url,t.material->>'title'
+        FROM material_review_tickets t JOIN web_pages p ON p.ticket=t.id
+        WHERE t.material->>'body' ~ %s ORDER BY t.id""", (NOTICE,)).fetchall() if not only or row[0] in only]
+    for ticket_id, status, auto, version_id, _, page_id, job_id, url, title in rows:
+        waiting, filed = db.execute("""SELECT count(*) FILTER (WHERE ticket IS NULL),count(*)
+            FROM web_pages WHERE parent_url=%s AND attachment_name<>''""", (url,)).fetchone()
+        print(f"{ticket_id:>4} {status:<8} {'自动' if auto else '人工'} 版本 {version_id or '-':>5}  网页 {page_id}"
+              f"（任务 {job_id}）  附件行 {waiting} 待读 / {filed - waiting} 已提单  {title[:34]}")
+    if not args.apply:
+        print(f"将移除 {len(rows)} 张工单及其版本，网页重新采集。未写入。加 --apply --operator <执行人> 执行。")
+        return
+    removed = 0
+    for ticket_id, status, auto, version_id, document, page_id, job_id, url, title in rows:
+        with db.transaction():
+            # The index loop's own lock: it must not be half way through the version being removed.
+            db.execute("SELECT pg_advisory_xact_lock(%s)", (campus_checkpoints.INDEX_LOCK,))
+            db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 318622))", (document,))
+            if version_id is not None:
+                if db.execute("""SELECT 1 FROM campus_versions WHERE superseded_by=%s UNION ALL
+                    SELECT 1 FROM campus_wall_observations WHERE catalog_id=%s UNION ALL
+                    SELECT 1 FROM ssap_catalog_links WHERE catalog_id=%s LIMIT 1""", (version_id,) * 3).fetchone():
+                    print(f"工单 {ticket_id} 未移除：版本被其他版本或数据引用")
+                    continue
+                if config:
+                    campus_indexing.retire(db, config, version_id)
+                db.execute("DELETE FROM campus_dify_index WHERE version_id=%s", (version_id,))
+                db.execute("DELETE FROM campus_versions WHERE id=%s", (version_id,))
+            db.execute("UPDATE web_pages SET ticket=NULL WHERE ticket=%s", (ticket_id,))
+            db.execute("DELETE FROM web_revisions WHERE ticket=%s", (ticket_id,))
+            db.execute("UPDATE chat_archive_receipts SET ticket_id=NULL WHERE ticket_id=%s", (ticket_id,))
+            db.execute("DELETE FROM material_review_tickets WHERE id=%s", (ticket_id,))
+            # The document was also queued as a file of its own; it is filed with the page now.
+            db.execute("""DELETE FROM web_pages WHERE parent_url=%s AND attachment_name<>''
+                          AND ticket IS NULL AND checked IS NULL""", (url,))
+            db.execute("UPDATE web_pages SET stage='queued',checked=NULL,ticket=NULL WHERE id=%s", (page_id,))
+            operations.audit(db, "material-review-remove", str(ticket_id), args.operator)
+            wake(db, job_id)
+        removed += 1
+        print(f"已移除工单 {ticket_id}，网页 {page_id} 重新采集")
+    print(f"已移除 {removed} 张工单。")
+
+
+def retry(db, args):
+    """Pages a collection gave up on are read again: refused for a phone number, a scanned or long
+    PDF, a download address without a file name, a run that did not finish. Dead links and sites that
+    answer a download with a page are listed and left."""
+    rows = db.execute("""
+        SELECT p.id,p.job,j.root,j.state,p.stage,p.url,p.attachment_name,p.title FROM web_pages p
+        JOIN web_collections j ON j.id=p.job WHERE p.stage LIKE '失败 · %' ORDER BY p.job,p.id""").fetchall()
+    again, convert, kept, jobs = [], [], [], {}
+    for page_id, job_id, root, state, stage, url, name, title in rows:
+        reason = stage.split(" · ", 1)[1]
+        address = urlsplit(url).path
+        file_address = DOWNLOAD in address or PurePosixPath(unquote(address)).suffix.lower() in FORMATS
+        if reason in AGAIN or reason in AS_FILE and file_address:
+            jobs.setdefault(job_id, [root, state])
+            (convert if file_address and not name else again).append((page_id, job_id, url, root, name or title))
+        else:
+            kept.append((page_id, job_id, reason, name or title))
+    print(f"重新读取 {len(again)} 页；按附件重新读取 {len(convert)} 页；不处理 {len(kept)} 页。")
+    for page_id, job_id, url, root, name in convert:
+        print(f"  转为附件 {page_id:>5}（任务 {job_id}）{name[:30]}  {url[:90]}")
+    left = {}
+    for page_id, job_id, reason, name in kept:
+        left.setdefault(reason, []).append((page_id, job_id, name))
+    for reason, items in left.items():
+        print(f"  不处理 {len(items)} 页：{reason}，如 网页 {items[0][0]}（任务 {items[0][1]}）{items[0][2][:30]}")
+    print("  任务：" + "，".join(f"{job}（{state}）{sum(1 for p in again + convert if p[1] == job)} 页" for job, (_, state) in jobs.items()))
+    if not args.apply:
+        print("未写入。加 --apply --operator <执行人> 执行。")
+        return
+    for page_id, *_ in again:
+        db.execute("UPDATE web_pages SET stage='queued',checked=NULL WHERE id=%s", (page_id,))
+    for page_id, job_id, url, root, name in convert:
+        # The site's download address carries no file name: a placeholder until the bytes say what it is.
+        label = name if PurePosixPath(unquote(urlsplit(url).path)).suffix.lower() in FORMATS else "附件.bin"
+        db.execute("""UPDATE web_pages SET attachment_name=%s,title=%s,stage='queued',checked=NULL,
+                      parent_url=coalesce(nullif(parent_url,''),%s) WHERE id=%s""", (label, label, root, page_id))
+    for job in jobs:
+        wake(db, job)
+    db.commit()
+    print(f"已重新排队 {len(again) + len(convert)} 页。")
+
+
 def libraries(knowledge, checkpoint):
     """Each library's size in Dify beside what the checkpoint recorded."""
     for dataset, (recorded, live) in campus_checkpoints.libraries(knowledge, checkpoint).items():
@@ -257,7 +368,7 @@ def main():
     logging.basicConfig(level=logging.WARNING)
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("reclassify", "school-wide", "refile", "reopen", "plan", "apply"):
+    for name in ("reclassify", "school-wide", "refile", "reopen", "notices", "retry", "plan", "apply"):
         command = commands.add_parser(name)
         if name in ("reclassify", "plan", "apply"):
             command.add_argument("--source", help="only tickets of this registered source")
@@ -265,7 +376,7 @@ def main():
             command.add_argument("--only-ids", default="", help="comma-separated ticket ids; others are left alone")
         if name not in ("plan", "apply"):
             command.add_argument("--apply", action="store_true", help="write; default only prints the plan")
-        if name == "reopen":
+        if name in ("reopen", "notices", "retry"):
             command.add_argument("--operator", default="", help="执行人的校内审计标识")
         if name == "apply":
             command.add_argument("--account", default="teacher01", help="login recorded as having taken the checkpoint")
@@ -279,7 +390,7 @@ def main():
     command.add_argument("--operator", default="", help="执行人的校内审计标识")
     args = parser.parse_args()
     config = campus_dify.configuration()
-    if args.command in ("restore", "reopen") and args.apply and not args.operator:
+    if args.command in ("restore", "reopen", "notices", "retry") and args.apply and not args.operator:
         raise SystemExit("写入需要 --operator（审计标识）。")
     if args.command == "restore" and args.apply and not config:
         raise SystemExit("回滚需要 Dify 知识库配置（移除文档）。")
@@ -287,6 +398,7 @@ def main():
         {"reclassify": lambda: reclassify(db, args), "school-wide": lambda: school_wide(db, args),
          "plan": lambda: plan(db, args, config), "apply": lambda: apply(db, args, config),
          "refile": lambda: refile(db, args), "reopen": lambda: reopen(db, args),
+         "notices": lambda: notices(db, args, config), "retry": lambda: retry(db, args),
          "checkpoints": lambda: checkpoints(db, config), "restore": lambda: restore(db, args, config)}[args.command]()
 
 
