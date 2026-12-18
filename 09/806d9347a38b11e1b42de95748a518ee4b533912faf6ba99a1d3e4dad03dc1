@@ -1,0 +1,27 @@
+campus_profiles.py
+  s_a0038d0a5b631b::t_0556d1f3a5a3d6 505,515,520-548
+demo.py
+  s_a0038d0a5b631b::t_3adfa0abdf70da 1920-1922
+dify/apps/build_graphs.py
+  s_a0038d0a5b631b::t_454406e9c5d9af 2126-2127,2135,2157-2158
+dify/apps/question-router.app.yaml
+  s_a0038d0a5b631b::t_91901d39406146 101-102,111,134
+tests/python/test_records.py
+  s_a0038d0a5b631b::t_8cd385aba5df84 302,304-305,312,320
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8-2612172125.163",
+  "base_commit_sha": "09806d9347a38b11e1b42de95748a518ee4b533912faf6ba99a1d3e4dad03dc1",
+  "prompts": {},
+  "sessions": {
+    "s_a0038d0a5b631b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2c81bf9e-97da-4ee3-b5ec-7829b7ca4b00",
+        "model": "unknown"
+      },
+      "human_author": "MarkTom <plk161211@163.com>"
+    }
+  }
+}
