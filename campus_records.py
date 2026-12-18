@@ -37,6 +37,7 @@ from pydantic import BaseModel, Field
 import campus_admin
 import campus_dify
 import campus_indexing
+import campus_unplaced
 import campus_operations as operations
 import campus_profiles
 import campus_store
@@ -468,6 +469,35 @@ def moment(value, data_date, day=None):
         return datetime(year, month, day_, hour, minute, tzinfo=campus_store.CAMPUS_TIME).isoformat()
     except ValueError:
         return None
+
+
+def headers_of(raw, filename, sheet):
+    """The header row of one sheet of a workbook, for the queue."""
+    try:
+        for title, grid in sheets(filename, raw):
+            if title == sheet:
+                return [text(h).splitlines()[0][:64] for h in (grid[0] if grid else []) if text(h)]
+    except (ValueError, OSError, KeyError, TypeError):
+        pass
+    return []
+
+
+def unknown_columns(grid, columns, limit=12):
+    """Headers of a record sheet that no role was given to (neither item, value, attribute nor 学号/姓名/
+    学期), with the first few values under each: what the queue is asked about."""
+    taken = {columns.get(key) for key in ("login", "name", "term", "item", "value")} | set(columns.get("attrs", {}).values())
+    taken |= {index for index in (columns.get("channels") or {}).values()} if isinstance(columns.get("channels"), dict) else set()
+    headers, start = columns["headers"], grid.index(columns["headers"])
+    found = []
+    for index, header in enumerate(headers):
+        if index in taken or not text(header) or locate([header], LOGIN + NAME + TERM) is not None:
+            continue
+        values = [text(row[index]) for row in grid[start + 1:start + 40] if index < len(row) and text(row[index])][:3]
+        if values:
+            found.append({"header": text(header).splitlines()[0][:64], "values": [v[:60] for v in values]})
+        if len(found) >= limit:
+            break
+    return found
 
 
 def rows_of_sheet(grid, kind, columns, data_date):
@@ -963,7 +993,8 @@ def read_sheets(raw, filename, data_date, kind="", sheet="", *, extra=None, agen
             if not rows:
                 unread.append(f"「{title}」没有数据行")
                 continue
-            yield found, rows, title, mapping
+            unknown = unknown_columns(grid, columns)
+            yield found, rows, title, mapping, unknown
     except HTTPException:
         raise
     except (ValueError, KeyError, OSError, TypeError) as error:
@@ -974,7 +1005,7 @@ def parse_workbook(raw, filename, data_date, kind="", sheet="", *, extra=None, a
     """The first sheet (or the named one) that reads as one kind of records: ``(kind, rows, sheet,
     mapping)``, or a 422 that names every sheet that did not read and why."""
     unread = []
-    for found, rows, title, mapping in read_sheets(raw, filename, data_date, kind, sheet, extra=extra, agent=agent, unread=unread):
+    for found, rows, title, mapping, _unknown in read_sheets(raw, filename, data_date, kind, sheet, extra=extra, agent=agent, unread=unread):
         return found, rows, title, mapping
     if agent is None:
         raise HTTPException(422, "没有可识别的记录表：" + "；".join(unread) if unread else "文件里没有可读取的工作表")
@@ -1068,8 +1099,17 @@ def intake_workbook(file: UploadFile, data_date: str = "", kind: str = Query("",
     name = file.filename or "资料.xlsx"
     department = campus_store.profile(db, user)["department"]
     unread, lists = [], []
-    for found, rows, title, mapping in read_sheets(raw, name, day, kind, sheet, extra=learned(db), agent=agent_schema,
-                                                    unread=unread):
+    college = campus_store.profile(db, user)["department"]
+    for found, rows, title, mapping, unknown in read_sheets(raw, name, day, kind, sheet, extra=learned(db), agent=agent_schema,
+                                                            unread=unread):
+        # Columns nobody gave a role to are not dropped silently: the queue asks the Agent what they are.
+        for column in unknown:
+            campus_unplaced.register(db, origin="record_column", filename=name, department=college, locator=f"工作表「{title}」",
+                                     evidence=f"{column['header']}：" + " | ".join(column["values"]),
+                                     seen={"headers": headers_of(raw, name, title) or [column["header"]], "sheet": title, "kind": found},
+                                     reason=f"表里有一列「{column['header']}」没有任何角色（不是项目、结果、属性、学号、姓名、学期）",
+                                     operator=user["login"])
+
         if len(lists) >= MAX_SHEETS:
             unread.insert(0, f"一次最多读取 {MAX_SHEETS} 个工作表，其余的没有读取")
             break
@@ -1082,8 +1122,14 @@ def intake_workbook(file: UploadFile, data_date: str = "", kind: str = Query("",
                                    operator=user["login"])
         campus_admin.audit(ctx, "record-intake-stage", import_id)
         lists.append(detail(db, import_id) | {"created": created})
+    for reason in unread:
+        title_ = reason.split("」", 1)[0].lstrip("「")
+        campus_unplaced.register(db, origin="record_sheet", filename=name, department=college, locator=f"工作表「{title_}」",
+                                 evidence=reason, seen={"headers": headers_of(raw, name, title_)},
+                                 reason="这一页读不出记录表：" + reason.split("」", 1)[-1].lstrip("：: "), operator=user["login"])
     if not lists:
-        raise HTTPException(422, "没能识别这份表的类别和表头（" + "；".join(unread)[:200] + "），请核对表头：第一行应含「学号」和记录列（如获奖名称、课程、成绩、金额）")
+        # Nothing could be read here: the workbook is on the queue, and the page says so instead of refusing it.
+        raise HTTPException(422, "已登记为待归置，Agent 处理中：" + "；".join(unread)[:200])
     first, *rest = lists
     waiting = lambda head: sum(head["counts"].get(name, 0) for name in ("new", "update", "conflict", "same", "unmatched", "invalid"))
     return first | {"others": [{"id": head["id"], "sheet": head["source"].get("sheet"), "kind": head["kinds"][0] if head["kinds"] else "",

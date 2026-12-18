@@ -42,6 +42,7 @@ import campus_maintenance
 import campus_validity_review
 import campus_progress
 import campus_records
+import campus_unplaced
 from fastapi.staticfiles import StaticFiles
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field, HttpUrl, model_validator
@@ -77,6 +78,8 @@ async def lifespan(app):
         tasks.create_task(campus_maintenance.run(stopped))
         # The unattended record intake: approved materials filed since its cutoff become change lists.
         tasks.create_task(campus_records.run(stopped))
+        # What no entry could place is registered; the Agent says what it is, a person decides.
+        tasks.create_task(campus_unplaced.run(stopped))
         if campus_validity_review.configured():
             tasks.create_task(campus_validity_review.run(stopped))
         if wall_keys:
@@ -90,6 +93,8 @@ app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
 
 app.add_middleware(campus_turn_budget.ToolCallbackTally)
 app.include_router(campus_admin.router)
+app.include_router(campus_unplaced.admin_router)
+app.include_router(campus_unplaced.staff_router)
 app.include_router(campus_records.router)
 
 @app.middleware("http")

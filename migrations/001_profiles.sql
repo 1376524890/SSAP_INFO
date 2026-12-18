@@ -125,7 +125,7 @@ BEGIN
    'campus_student_competitions','campus_student_research','campus_student_work','campus_student_practice',
    'campus_student_hardship','campus_student_funding','campus_student_disbursement',
    'campus_record_imports','campus_record_rows','campus_record_evidence','campus_record_changes','campus_contacts',
-   'campus_record_headers','campus_student_activities']
+   'campus_record_headers','campus_student_activities','intake_unplaced']
  LOOP
    EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY',t);
    EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY',t);
@@ -196,6 +196,67 @@ CREATE POLICY ssap_write ON request_contexts FOR UPDATE TO ssap_app USING (
 CREATE POLICY ssap_remove ON request_contexts FOR DELETE TO ssap_app USING (
  session_hash=decode((SELECT ssap_claim('session')),'hex'));
 
+-- The unplaced queue: an administrator reads all of it; a teacher the items of their own college. Both
+-- may decide for what they can see; the writes go through the two functions below, as the owner, which
+-- check the caller's college themselves (the collection loop holds no session and only registers).
+CREATE POLICY ssap_read ON intake_unplaced FOR SELECT TO ssap_app USING (
+ (SELECT ssap_admin()) OR ((SELECT ssap_principal()->>'role'='teacher') AND department IN ('', (SELECT ssap_principal()->>'department'))));
+GRANT SELECT ON intake_unplaced TO ssap_app;
+CREATE OR REPLACE FUNCTION ssap_unplaced_register(item jsonb) RETURNS bigint LANGUAGE plpgsql SECURITY DEFINER
+SET search_path=pg_catalog,public,pg_temp AS $$
+DECLARE actor jsonb := ssap_principal(); key bigint; department text;
+BEGIN
+ IF actor IS NULL OR ssap_uid() IS NULL THEN
+  IF item->>'operator' IS DISTINCT FROM 'collection' THEN RAISE EXCEPTION '请重新登录'; END IF;   -- the collection loop
+  department := coalesce(item->>'department','');
+ ELSE
+  IF coalesce(actor->>'role','') NOT IN ('teacher','admin') THEN RAISE EXCEPTION '需要教师或管理权限'; END IF;
+  IF actor->>'role'='teacher' THEN
+   department := actor->>'department';
+   IF coalesce(department,'')='' THEN RAISE EXCEPTION '当前账号没有所属学院'; END IF;
+  ELSE department := coalesce(item->>'department',''); END IF;
+ END IF;
+ INSERT INTO intake_unplaced(origin, department, filename, ticket_id, job_id, locator, evidence, seen, reason, fingerprint)
+ VALUES (item->>'origin', department, left(coalesce(item->>'filename',''),300), nullif(item->>'ticket_id','')::bigint,
+  nullif(item->>'job_id','')::bigint, left(coalesce(item->>'locator',''),200), left(coalesce(item->>'evidence',''),4000),
+  coalesce(item->'seen','{}'::jsonb), left(coalesce(item->>'reason',''),500), coalesce(item->>'fingerprint',''))
+ ON CONFLICT (fingerprint) DO NOTHING RETURNING id INTO key;
+ IF key IS NOT NULL THEN
+  INSERT INTO campus_audit(action,target,operator) VALUES ('unplaced-registered', (item->>'origin')||':'||key, coalesce(item->>'operator','system'));
+ END IF;
+ RETURN key;
+END $$;
+CREATE OR REPLACE FUNCTION ssap_unplaced_decide(wanted bigint[], action text, decision_note text) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER
+SET search_path=pg_catalog,public,pg_temp AS $$
+DECLARE actor jsonb := ssap_principal(); who_id bigint := ssap_uid(); r intake_unplaced%ROWTYPE;
+ n integer := 0; learned integer := 0; left_ bigint[] := '{}'; import_id uuid; created_ boolean; kind_ text; msg text;
+BEGIN
+ IF actor IS NULL OR who_id IS NULL THEN RAISE EXCEPTION '请重新登录'; END IF;
+ IF coalesce(actor->>'role','') NOT IN ('teacher','admin') THEN RAISE EXCEPTION '需要教师或管理权限'; END IF;
+ IF action NOT IN ('accept','dismiss','reask') THEN RAISE EXCEPTION '未知操作'; END IF;
+ FOR r IN SELECT * FROM intake_unplaced WHERE id = ANY(wanted) AND state='pending' ORDER BY id FOR UPDATE LOOP
+  IF actor->>'role'='teacher' AND r.department<>coalesce(actor->>'department','') THEN
+   RAISE EXCEPTION '只能处理本学院的待归置内容（#%）', r.id; END IF;
+  IF action='dismiss' THEN
+   UPDATE intake_unplaced SET state='dismissed', decided_by=who_id, decided_at=now(), note=coalesce(decision_note,'') WHERE id=r.id; n := n + 1;
+  ELSIF action='reask' THEN
+   UPDATE intake_unplaced SET suggestion='{}'::jsonb WHERE id=r.id;
+  ELSIF r.origin='record_column' AND coalesce(r.suggestion->>'kind','')<>'' AND coalesce(r.suggestion->>'header','')<>'' THEN
+   INSERT INTO campus_record_headers(kind, role, header) VALUES (r.suggestion->>'kind', coalesce(r.suggestion->>'role','attrs'), left(r.suggestion->>'header',80))
+    ON CONFLICT DO NOTHING;
+   UPDATE intake_unplaced SET state='accepted', decided_by=who_id, decided_at=now(), intake_unplaced.note='已记下这一列的表头词，下次同类表格直接识别' WHERE id=r.id;
+   learned := learned + 1; n := n + 1;
+  ELSE
+   left_ := array_append(left_, r.id);
+   UPDATE intake_unplaced SET intake_unplaced.note='平台无法自动归置：' || coalesce(r.suggestion->>'reason','Agent 没有给出可执行的建议') || '；请人工处理' WHERE id=r.id;
+   n := n + 1;
+  END IF;
+ END LOOP;
+ INSERT INTO campus_audit(action,target,operator) VALUES ('unplaced-decide', action||':'||n||'/'||learned, actor->>'login');
+ RETURN jsonb_build_object('decided', n, 'placed', learned, 'left', left_);
+END $$;
+REVOKE ALL ON FUNCTION ssap_unplaced_register(jsonb),ssap_unplaced_decide(bigint[],text,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION ssap_unplaced_register(jsonb),ssap_unplaced_decide(bigint[],text,text) TO ssap_app;
 GRANT SELECT ON campus_profiles,ssap_staff,ssap_departments,ssap_demo,ssap_staff_scope,identity_spaces TO ssap_app;
 GRANT SELECT,INSERT,UPDATE ON accounts,campus_access,campus_roster_profiles,campus_student_records TO ssap_app;
 GRANT SELECT,INSERT,DELETE ON campus_profile_grants TO ssap_app;
