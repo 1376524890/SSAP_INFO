@@ -15,7 +15,8 @@ FIELDS = {
     "competitions": "竞赛", "awards": "荣誉", "student_work": "学生工作", "practice": "实践",
 }
 INTENT = re.compile(r"成长画像|个人画像|学生画像|发展画像|成长轨迹|成长历程|成长分析|综合画像|成长情况|发展轨迹|成长变化|成长事件关联|能力形成过程|成长经历关联")
-# Only these descriptors can cross the workflow boundary. No free text from uploaded files.
+# Fixed words a record is tagged with (材料关键词). Honours cross by their recorded name and level; no other
+# free text from uploaded files crosses the workflow boundary.
 TAGS = {
     "awards": ("全面发展奖学金", "德育优秀奖学金", "国家奖学金", "一等奖学金", "二等奖学金", "三等奖学金", "优秀学生干部"),
     "research": ("论文", "课题", "专利", "立项", "结题", "初稿", "发表"),
@@ -25,9 +26,9 @@ TAGS = {
 }
 DESCRIPTORS = {
     "角色": ("队长", "队员", "负责人", "成员", "项目负责人", "团队成员"),
-    "类型": ("论文", "期刊论文", "会议论文", "课题", "专利", "发明专利", "软件著作权"),
+    "类型": ("论文", "期刊论文", "会议论文", "课题", "专利", "发明专利", "软件著作权", "创新训练", "创业训练", "创业实践"),
     "课程性质": ("必修", "选修", "专业必修", "专业选修", "公共必修"),
-    "级别": ("国家级", "省级", "市级", "校级", "院级"),
+    "级别": ("国家级", "省级", "市级", "北京市级", "校级", "院级"),
     "获奖等级": ("一等奖", "二等奖", "三等奖", "特等奖", "优秀奖"),
     "评价": ("优秀", "良好", "合格", "通过"),
 }
@@ -151,10 +152,12 @@ def collect(db, uid, allowed, focus, role, chart_only):
                                            "60至不足80": sum(60 <= x < 80 for x in scores),
                                            "80及以上": sum(x >= 80 for x in scores)}
         if field == "awards":
+            # Every honour by the name and level the reviewed list records (the owner's word, 2026-12-19: 画像应有尽有).
+            # Seven fixed names written before the real lists arrived had left 127 of 203 honours as a bare count.
             fact["荣誉明细"] = [
-                {"名称": row["item"], "等级": row["value"] if row["value"] in TAGS[field] else "获奖",
+                {"名称": row["item"], "等级": row["value"],
                  "发放说明": "明确不发放" if row["payment"] == "不发放奖学金" else "未确认"}
-                for row in rows if row["item"] in TAGS[field]]
+                for row in rows]
         if field == "awards" and any(r["payment"] == "不发放奖学金" for r in rows):
             fact["含明确不发放的荣誉"] = True
         facts.append(fact)

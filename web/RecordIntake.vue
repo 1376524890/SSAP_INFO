@@ -225,7 +225,7 @@ onMounted(() => { void perform(() => loadList()) })
     <h2 id="intake-title">学生档案入库</h2>
     <p class="intake-lead">表格或已审核资料 → 识别类型、按学号匹配、与已有记录对比 → 确认后写入学生档案。每行保留原文证据，每次更正保留旧值。</p>
     <form class="fields" aria-label="从表格生成变更清单" @submit.prevent="perform(stageWorkbook)">
-      <label>表格文件（xlsx / csv）<FilePicker label="选择表格文件" accept=".xlsx,.csv" :name="file?.name" :disabled="busy" @change="choose" /></label>
+      <label>表格文件（xlsx / xls / csv）<FilePicker label="选择表格文件" accept=".xlsx,.xls,.csv" :name="file?.name" :disabled="busy" @change="choose" /></label>
       <label>资料日期<input type="date" v-model="dataDate" required :disabled="busy" /></label>
       <label>资料类型<select v-model="kind" :disabled="busy">
         <option value="">自动识别</option><option v-for="(label, key) in KINDS" :key="key" :value="key">{{ label }}</option>

@@ -4,8 +4,10 @@ import io
 import json
 import re
 import subprocess
+from datetime import datetime, time
 from html.parser import HTMLParser
 from pathlib import Path
+from typing import NamedTuple
 from zipfile import BadZipFile, ZipFile
 
 # What one file may hold. These are the platform's own limits; the owner had them raised on
@@ -22,10 +24,12 @@ MAX_OFFICE = 512 * 1024 * 1024
 # What an information run sees between the start and the end of a text it reads in part
 # (campus_intake.workflow_text); the material itself is always filed whole.
 OMISSION = "\n……\n"
-FORMATS = {".txt", ".md", ".csv", ".json", ".docx", ".doc", ".dot", ".dotx", ".rtf", ".xlsx", ".pptx", ".pdf"}
+FORMATS = {".txt", ".md", ".csv", ".json", ".docx", ".doc", ".dot", ".dotx", ".rtf", ".xlsx", ".xls", ".pptx", ".pdf"}
 OOXML = {".docx", ".dotx", ".xlsx", ".pptx"}
 OLE = bytes.fromhex("D0CF11E0A1B11AE1")
-OLE_PARTS = ((b"W\x00o\x00r\x00k\x00b\x00o\x00o\x00k", "Excel"), (b"P\x00o\x00w\x00e\x00r\x00P\x00o\x00i\x00n\x00t", "PowerPoint"))
+# Streams an OLE2 compound document names in UTF-16: Excel 97-2003 says 「Workbook」 (BIFF5, 「Book」).
+OLE_PARTS = ((b"W\x00o\x00r\x00k\x00b\x00o\x00o\x00k", "Excel"), (b"B\x00o\x00o\x00k\x00", "Excel"),
+             (b"P\x00o\x00w\x00e\x00r\x00P\x00o\x00i\x00n\x00t", "PowerPoint"))
 CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 
@@ -54,6 +58,65 @@ def office_part(content):
         if any(name.startswith(folder) for name in names):
             return kind
     return ""
+
+
+def xls_cell(book, cell):
+    """A cell of an Excel 97-2003 workbook as openpyxl gives one: text, an int for a whole number, a
+    datetime for a date, a bool; nothing for an empty or an error cell."""
+    import xlrd
+    if cell.ctype in (xlrd.XL_CELL_EMPTY, xlrd.XL_CELL_BLANK, xlrd.XL_CELL_ERROR):
+        return None
+    if cell.ctype == xlrd.XL_CELL_DATE:
+        try:
+            return xlrd.xldate_as_datetime(cell.value, book.datemode)
+        except ValueError:   # xlrd's own XLDateError: a number formatted as a date but out of range
+            return cell.value
+    if cell.ctype == xlrd.XL_CELL_BOOLEAN:
+        return bool(cell.value)
+    if cell.ctype == xlrd.XL_CELL_NUMBER and cell.value.is_integer():
+        return int(cell.value)
+    return cell.value
+
+
+class XlsSheet(NamedTuple):
+    title: str
+    rows: list
+    merged: list      # xlrd's (first row, end row, first column, end column), ends exclusive
+    visible: bool
+
+
+def xls_sheets(content, *, rows=True):
+    """Sheets of an Excel 97-2003 workbook, read with xlrd. ``rows`` are lists of cell values as
+    openpyxl gives them, padded to the sheet's width; only the first ``MAX_ROWS + 1`` rows are read,
+    so a caller can tell a sheet is too long without holding all of it. ``rows=False`` names the
+    sheets alone. A file xlrd cannot open is said so in the platform's words."""
+    import xlrd
+    try:
+        # xlrd names merged cells only when it is asked for the workbook's formatting.
+        book = xlrd.open_workbook(file_contents=content, on_demand=True, formatting_info=True)
+    except Exception as error:  # noqa: BLE001 - xlrd's own errors and its compound-document reader's alike
+        raise ValueError("无法读取旧版 Excel 文件，请检查是否加密或损坏") from error
+    try:
+        for name in book.sheet_names():
+            sheet = book.sheet_by_name(name)
+            values = []
+            if rows:
+                def line(number):
+                    row = sheet.row(number)
+                    return [xls_cell(book, cell) for cell in row] + [None] * (sheet.ncols - len(row))
+                values = [line(number) for number in range(min(sheet.nrows, MAX_ROWS + 1))]
+            yield XlsSheet(sheet.name, values, list(sheet.merged_cells), sheet.visibility == 0)
+    except Exception as error:  # noqa: BLE001
+        raise ValueError("无法读取旧版 Excel 文件，请检查是否加密或损坏") from error
+    finally:
+        book.release_resources()
+
+
+def xls_text(cell):
+    """A cell of an Excel 97-2003 workbook as text: a date is ISO, as a person reads it in the sheet."""
+    if isinstance(cell, datetime):
+        return cell.date().isoformat() if cell.time() == time() else cell.isoformat(sep=" ")
+    return str(cell)
 
 
 class PageText(HTMLParser):
@@ -100,9 +163,9 @@ def kind_of(filename, content):
         actual = ".rtf"
     elif content.startswith(OLE):
         other = next((name for marker, name in OLE_PARTS if content.find(marker + b"\x00") >= 0), "")
-        if other:
+        if other == "PowerPoint":
             raise ValueError(f"文件实际是旧版 {other} 文件，请另存为新版格式后上传")
-        actual = ".doc"
+        actual = ".xls" if other else ".doc"
     elif re.match(rb"^(?:<!doctype|<html|<head|<body|<meta|<\?xml|<p[ >]|<div|<span|<table)", head) or (
             named not in FORMATS and b"<" in head and b">" in head and re.search(rb"</?(?:p|div|span|br|td|tr|table|li)\b", head)):
         actual = ".html"
@@ -110,7 +173,14 @@ def kind_of(filename, content):
         actual = named
     if actual not in FORMATS | {".html"}:
         raise ValueError(f"不支持的文件类型：{named or '未知'}")
-    return actual, str(Path(filename).with_suffix(actual)) if actual != named else filename
+    if actual == named:
+        return actual, filename
+    # 「附件.xls.bin」 is the crawler's placeholder for a link whose words carried a suffix it did not
+    # know yet: the words are the name, not a second suffix (2026-12-19: 「….xls.xls」).
+    stem = Path(filename).stem
+    if named == ".bin" and stem.lower().endswith(actual):
+        return actual, stem
+    return actual, str(Path(filename).with_suffix(actual))
 
 
 def docx_text(data):
@@ -235,6 +305,16 @@ def extract(filename, content, *, ocr_pages=0):
                             yield " | ".join("" if cell is None else str(cell) for cell in row)
             finally:
                 book.close()
+        elif kind == ".xls":
+            for title, rows, _, visible in xls_sheets(content):
+                if not visible:
+                    continue
+                yield f"工作表：{title}"
+                for i, row in enumerate(rows, 1):
+                    if i > MAX_ROWS:
+                        raise ValueError(f"工作表超过 {MAX_ROWS:,} 行或 {MAX_COLUMNS} 列")
+                    if any(cell is not None for cell in row):
+                        yield " | ".join("" if cell is None else xls_text(cell) for cell in row)
         else:
             from pptx import Presentation
             for i, slide in enumerate(Presentation(data).slides, 1):

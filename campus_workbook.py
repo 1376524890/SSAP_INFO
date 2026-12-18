@@ -12,7 +12,7 @@ from openpyxl import load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
 from pydantic import BaseModel, ConfigDict, Field
 
-from campus_files import MAX_COLUMNS, MAX_FILE, MAX_ROWS, check_office_size
+from campus_files import MAX_COLUMNS, MAX_FILE, MAX_ROWS, OLE, check_office_size, xls_sheets
 
 
 class Classification(BaseModel):
@@ -41,6 +41,8 @@ def clean(value):
 def has_hidden_sheets(filename, content):
     if filename.lower().endswith(".csv"):
         return False
+    if content.startswith(OLE):
+        return any(not sheet.visible for sheet in xls_sheets(content, rows=False))
     book = load_workbook(BytesIO(content), read_only=True, keep_links=False)
     try:
         return any(sheet.sheet_state != "visible" for sheet in book.worksheets)
@@ -53,6 +55,12 @@ def visible(filename, content):
         raise ValueError("表格为空或超过文件大小限制")
     if filename.lower().endswith(".csv"):
         yield "CSV", csv.reader(StringIO(content.decode("utf-8-sig"), newline=""), strict=True)
+        return
+    if content.startswith(OLE):
+        # Excel 97-2003 has no formulas to hand over, only the values a person sees; errors are empty cells.
+        for sheet in xls_sheets(content):
+            if sheet.visible:
+                yield sheet.title, iter(sheet.rows)
         return
     stream = BytesIO(content)
     check_office_size(stream)

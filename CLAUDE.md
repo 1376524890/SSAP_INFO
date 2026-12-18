@@ -268,7 +268,7 @@ python scripts/auto_approve_reviews.py retry       # 重新排队「失败 · �
 
 - 工作流本身没有改（DSL 不变）。`OMISSION` 常量放在 `campus_files.py`：`campus_version_payload.py` 和 `campus_version_governance.py` 的全文会嵌进 Dify 的 Code 节点，改它们要重新渲染 DSL。
 - 扫描件 PDF：`pypdfium2` 渲染页面后用 tesseract 识别（`campus_attachments.ocr_pages`）。有文字层的页仍由 pypdf 取文字（换提取器会让已入库资料被判成修订）。教师上传时单份最多 30 页、90 秒，采集时最多 `MAX_PAGES` 页；没识别的页在正文开头注明。教务处的作息时间表、校历就是扫描件。`pdf_pages` 里用别名导入 `ocr_pages`：`from campus_attachments import ocr_pages` 会把同名参数覆盖成函数，第一版因此让所有扫描件报「无法提取文件正文」，而单元测试没有扫描件样本，直到线上四个页面失败才发现（现在 `tests/python/test_collection_attachments.py` 用 PIL 生成一页图片 PDF 跑真实 tesseract）。
-- 文件按内容而不是扩展名选解析方式（`campus_files.kind_of`）：`.doc` 实为 HTML、`.xlsx` 实为 docx、`.doc` 实为 RTF 都能读；旧版 Excel、PPT 仍不支持并明确提示。文字里的控制字符去掉而不是拒绝整份文件；python-docx 读不了的表格退回直接读 XML。
+- 文件按内容而不是扩展名选解析方式（`campus_files.kind_of`）：`.doc` 实为 HTML、`.xlsx` 实为 docx、`.doc` 实为 RTF 都能读；旧版 PPT 仍不支持并明确提示。**旧版 Excel（`.xls`，Excel 97-2003）2026-12-19 起能读**（xlrd，`campus_files.xls_sheets`）：资料正文、档案入库的清单、教师上传表格、上传页的表格分类都认；**账号名册导入、对话里的表格分析仍只收 xlsx/csv**。读法与 xlsx 一致（可见工作表、整数的学号不带 `.0`、合并单元格在档案清单里补齐）。起因：教务处站 54 份、学生处站 6 份 `.xls` 附件被拒为「文件实际是旧版 Excel 文件」，名单（拟转专业学名单、大创项目表）因此不在库里；`auto_approve_reviews.py retry` 现在会重读这类失败。拿这 60 份真实文件核对过：52 份读出正文，8 份是全校总课表、选课手册，超过 30 万字符的平台上限。文字里的控制字符去掉而不是拒绝整份文件；python-docx 读不了的表格退回直接读 XML。
 
 **查采集问题的入手点**：`web_pages.stage` 以「失败 · 」开头的行和原因；工单正文 `material->>'body'` 匹配「无法在线浏览」的就是阅读器提示；附件的真实原因要在容器里对单个文件跑 `campus_intake.read_upload` 和 `campus_version_governance.scan` 才看得到（访问日志里只有 422）。
 

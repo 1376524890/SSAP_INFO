@@ -138,10 +138,14 @@ class FileKinds(unittest.TestCase):
         self.assertEqual(campus_files.kind_of('roster.docx', book.getvalue()), ('.xlsx', 'roster.xlsx'))
         self.assertIn('关于开展2026年度工作的通知', campus_files.extract('notice.doc', html))
 
-    def test_a_number_that_is_neither_word_nor_excel_is_said_so(self):
-        legacy = bytes.fromhex('D0CF11E0A1B11AE1') + b'W\x00o\x00r\x00k\x00b\x00o\x00o\x00k\x00' + b'\x00' * 64
-        with self.assertRaisesRegex(ValueError, '旧版 Excel'):
-            campus_files.kind_of('table.xlsx', legacy)
+    def test_an_excel_97_file_is_read_and_a_powerpoint_97_file_is_said_so(self):
+        excel = bytes.fromhex('D0CF11E0A1B11AE1') + b'W\x00o\x00r\x00k\x00b\x00o\x00o\x00k\x00' + b'\x00' * 64
+        show = bytes.fromhex('D0CF11E0A1B11AE1') + b'P\x00o\x00w\x00e\x00r\x00P\x00o\x00i\x00n\x00t\x00' + b'\x00' * 64
+        self.assertEqual(campus_files.kind_of('table.xlsx', excel), ('.xls', 'table.xls'))
+        with self.assertRaisesRegex(ValueError, '旧版 PowerPoint'):
+            campus_files.kind_of('slides.ppt', show)
+        with self.assertRaisesRegex(ValueError, '无法读取旧版 Excel'):
+            campus_files.extract('broken.xls', excel)
 
     def test_device_codes_in_a_text_do_not_refuse_the_file(self):
         # PDF text layers often carry codes for characters a font did not map; they are dropped.

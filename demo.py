@@ -1668,7 +1668,7 @@ def staff_material_submit(request: Request,
     of that in the review ticket. Nothing is published here.
     """
     material_review.check_origin(request)
-    if file and (file.filename or "").lower().endswith((".xlsx", ".csv")):
+    if file and (file.filename or "").lower().endswith((".xlsx", ".xls", ".csv")):
         if text.strip() or url.strip():
             raise HTTPException(422, "每项资料只能包含一个来源")
         filename, content = read_table_upload(file)
@@ -1680,7 +1680,7 @@ def staff_material_submit(request: Request,
             scope = campus_store.profile(db, user, insights=True)
             college = scope["department"]
             source_id, _ = workbooks.source_for(db, scope, source_id)
-            base_name = re.sub(r"\s*[（(]\d+[）)](?=\.(?:csv|xlsx)$)", "", filename, flags=re.I)
+            base_name = re.sub(r"\s*[（(]\d+[）)](?=\.(?:csv|xlsx|xls)$)", "", filename, flags=re.I)
             identity_key = "\n".join((college, source_id, base_name))
             document = document or "workbook-" + sha256(identity_key.encode()).hexdigest()[:32]
             repeat = workbooks.duplicate(db, college, source_id, sha256(content).hexdigest(), document)

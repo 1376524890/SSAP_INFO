@@ -36,7 +36,7 @@ const tasksUrl = management ? '/admin/?view=tasks&selected=' : '/staff/materials
 const mixed = computed(() => !directory.value)
 const files = ref<File[]>([])
 const links = computed(() => [...new Set(url.value.split(/\r?\n/).map(line => line.trim()).filter(Boolean))])
-const table = (file: File) => /\.(csv|xlsx)$/i.test(file.name)
+const table = (file: File) => /\.(csv|xlsx|xls)$/i.test(file.name)
 type Entry = {label:string; file?:File; text?:string; url?:string; status:string; collection?:number; ticket?:string; shared?:string; failed?:boolean}
 const results = ref<Entry[]>([])
 const batch = ref<{summary:string; review:string}>()
@@ -108,7 +108,7 @@ async function routeTables() {
   routing.value = true
   try {
     for (const file of files.value) {
-      if (routed.value[file.name] || !/\.(xlsx|xlsm|csv)$/i.test(file.name)) continue
+      if (routed.value[file.name] || !/\.(xlsx|xlsm|xls|csv)$/i.test(file.name)) continue
       const body = new FormData()
       body.set('file', file)
       try { routed.value[file.name] = await api<Routed>('/api/staff/materials/route', {method:'POST', body}) }
@@ -384,7 +384,7 @@ onBeforeUnmount(() => controller.abort())
           <p class="submit-hint">支持 ZIP、RAR、7Z、Word、PDF 等资料。压缩包自动展开，按文件逐项审核。每份资料单独查重并核对版本。网页中的同站文档附件将单独采集。<span v-if="canImportTables">Excel 和 CSV 先识别：账号名册进账号导入（教师只能导本学院学生），记录表进档案入库，其余按知识资料整理并在审核工单中确认入库。</span></p>
           <label>文档附件与表格
             <FilePicker multiple label="选择资料文件" :name="files.length ? '已选 ' + files.length + ' 个文件' : ''"
-              :accept="canImportTables ? accept + ',.xlsx,.csv' : accept" :disabled="busy || unpacking" @change="addFiles" />
+              :accept="canImportTables ? accept + ',.xlsx,.xls,.csv' : accept" :disabled="busy || unpacking" @change="addFiles" />
           </label>
           <p v-if="unpacking || routing" role="status">{{ unpacking ? '正在展开压缩包并检查文件…' : '正在识别表格是账号名册、记录表还是知识资料…' }}</p>
           <p v-if="note" class="submit-note" role="status">{{ note }}</p>

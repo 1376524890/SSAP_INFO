@@ -239,7 +239,8 @@ class OtherShapesOfTheSameTable(unittest.TestCase):
         for name in ("名单.xls", "名单.pdf", "名单"):
             with self.assertRaises(HTTPException) as refused:
                 records.parse_workbook(b"not a spreadsheet", name, DAY)
-            self.assertIn("另存为", refused.exception.detail) if name.endswith("xls") else self.assertIn("只支持", refused.exception.detail)
+            # An Excel 97-2003 workbook has been read since 2026-12-19; bytes that are no workbook are said so.
+            self.assertIn("无法读取旧版 Excel" if name.endswith("xls") else "只支持", refused.exception.detail)
         with self.assertRaises(HTTPException):
             records.parse_workbook(b"", "x.xlsx", DAY)
 

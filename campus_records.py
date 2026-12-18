@@ -25,6 +25,7 @@ import os
 import re
 import unicodedata
 from datetime import date, datetime, timedelta
+from functools import lru_cache
 from hashlib import sha256
 from io import BytesIO, StringIO
 from uuid import UUID
@@ -37,6 +38,7 @@ from pydantic import BaseModel, Field
 import campus_admin
 import campus_growth_links
 import campus_dify
+import campus_files
 import campus_indexing
 import campus_unplaced
 import campus_operations as operations
@@ -59,7 +61,10 @@ MAX_AGENT_ASKS = 5   # sheets of one workbook the information Agent is asked abo
 CHANNELS = {"phone": ("手机号", "手机", "联系电话", "电话", "联系方式", "移动电话", "学生电话"),
             "email": ("邮箱", "电子邮箱", "电子邮件", "email"), "qq": ("qq", "qq号", "qq号码")}
 LOGIN = ("学号", "学生学号", "学生编号", "学籍号")
+# A project list names the student by their part in the project, and often puts the name before the number.
+LOGIN_ROLE = ("负责人学号", "项目负责人学号", "主持人学号", "组长学号", "队长学号")
 NAME = ("姓名", "学生姓名", "名字")
+NAME_ROLE = ("主持人", "负责人", "项目负责人", "组长", "队长")
 TERM = ("学年", "学期", "获奖学年", "获奖年度", "认定学年", "认定年度", "评定年度", "年度", "起止时间")
 NOISE = ("", "无", "-", "—", "/", "否", "不填写", "0")
 # Columns that say where a student belongs; a row without 学号 is matched inside them.
@@ -85,7 +90,8 @@ HEADER_WORDS = {    "awards": {"by": ("获奖名称", "奖项名称", "获奖等
                  "value": (("岗位", "职务"), "参加", False)},
 }
 BY = {"funding": ("审核", "申请", "资助", "助学金", "贷款", "补助"), "disbursement": ("发放", "实发", "到账", "打款"),
-       "research": ("成果", "论文", "专利", "课题", "期刊", "科研"), "competitions": ("竞赛", "比赛", "赛事"),
+       "research": ("成果", "论文", "专利", "课题", "期刊", "科研", "项目级别", "项目类别", "项目类型", "立项", "结项", "定级", "依托单位"),
+       "competitions": ("竞赛", "比赛", "赛事"),
        "awards": ("奖", "荣誉", "表彰"), "practice": ("实习", "实践", "志愿"), "student_work": ("职务", "任职", "岗位", "干部", "班委"),
        "hardship": ("困难",), "activities": ("考场", "重修", "讲座", "安排", "日程", "考试") }
 ROW_COLUMNS = ("id", "row_no", "locator", "evidence", "person_id", "login", "name_in_source", "field", "term", "item", "value",
@@ -99,7 +105,7 @@ def normal(value):
     return re.sub(r"[\s（）()【】\[\]：:·*＊_\-—–~～/\\、，,。.]+", "", str(value or "")).lower()
 
 
-LOGIN_WORDS = {normal(word) for word in LOGIN}
+LOGIN_WORDS = {normal(word) for word in LOGIN + LOGIN_ROLE}
 
 # For every kind: which column names the item (project, course, award ...), which the result, and
 # which become attributes of the record. ``required`` kinds have no record without the result.
@@ -122,7 +128,11 @@ SPECS = {
                      "attrs": {"获奖等级": ("获奖等级", "奖项等级", "奖项", "名次", "获奖名次"), "级别": ("竞赛级别", "赛事级别", "级别"),
                                "日期": ("获奖时间", "获奖日期", "比赛时间", "比赛日期"), "角色": ("担任角色", "角色")}},
     "research": {"item": ("成果名称", "论文题目", "论文名称", "专利名称", "课题名称", "项目名称", "成果"), "default": "成果",
-                 "attrs": {"类型": ("成果类型", "成果类别", "类型"), "发表期刊": ("期刊名称", "发表期刊", "期刊", "出版社"),
+                 # A 大创 project list (2026-12-19): the level it was rated at, or its 结项 result, is the record's value.
+                 "value": ("结项成绩", "结项结果", "验收结果", "验收成绩", "结项状态", "项目状态", "定级", "项目级别", "级别"),
+                 "attrs": {"类型": ("成果类型", "成果类别", "类型", "项目类别", "项目类型"), "级别": ("项目级别", "级别", "定级"),
+                           "评价": ("结项成绩", "结项结果", "验收结果", "验收成绩", "结项状态"), "依托单位": ("依托单位", "所在单位"),
+                           "发表期刊": ("期刊名称", "发表期刊", "期刊", "出版社"),
                            "日期": ("发表时间", "发表日期", "授权日期", "发表年月"), "排名": ("作者排序", "排名")}},
     "student_work": {"item": ("职务", "岗位", "任职", "担任职务", "职务名称", "岗位名称"), "default": "任职",
                      "attrs": {"组织": ("组织", "部门", "单位", "所在组织", "社团", "任职单位"),
@@ -238,8 +248,22 @@ def sheets(filename, content):
         yield "CSV", [[cell if cell is not None else "" for cell in row]
                       for row in csv.reader(StringIO(decoded, newline=""), dialect, strict=True)]
         return
+    if suffix == "xls" or suffix in ("xlsx", "xlsm", "xlsb") and content.startswith(campus_files.OLE):
+        # Excel 97-2003: the same grid as the .xlsx reader makes, a merged cell filled in from its first cell.
+        for sheet in campus_files.xls_sheets(content):
+            if not sheet.visible or len(sheet.rows) > MAX_ROWS:
+                continue
+            grid = [list(row) for row in sheet.rows]
+            for first, end, left, right in sheet.merged:
+                anchor = grid[first][left] if first < len(grid) and left < len(grid[first]) else None
+                for r in range(first, min(end, len(grid))):
+                    for c in range(left, min(right, len(grid[r]))):
+                        if (r, c) != (first, left) and grid[r][c] is None:
+                            grid[r][c] = anchor
+            yield sheet.title, grid
+        return
     if suffix not in ("xlsx", "xlsm", "xlsb"):
-        raise ValueError("旧版 Excel 或其他格式请先另存为 .xlsx" if suffix in ("xls", "et", "numbers", "wk1") else "只支持 .xlsx、.xlsm、.csv")
+        raise ValueError("只支持 .xlsx、.xls、.xlsm、.csv")
     from openpyxl import load_workbook
     book = load_workbook(BytesIO(content), read_only=False, data_only=True, keep_links=False)
     try:
@@ -310,6 +334,16 @@ def learned(db):
     return extra
 
 
+def login_column(headers):
+    """Where a sheet names the student's number: a 学号 column, else the 主持人 / 负责人's of a project."""
+    return locate(headers, LOGIN) if locate(headers, LOGIN) is not None else locate(headers, LOGIN_ROLE)
+
+
+def name_column(headers):
+    """Where a sheet names the student: a 姓名 column, else the 主持人 / 负责人 of a project."""
+    return locate(headers, NAME) if locate(headers, NAME) is not None else locate(headers, NAME_ROLE)
+
+
 def identify(grid, extra=None):
     """What kind of records a sheet holds and which columns carry what.
 
@@ -319,18 +353,18 @@ def identify(grid, extra=None):
     """
     headers = login = None
     for row in grid[:12]:
-        if locate(row, LOGIN) is not None:
-            headers, login = row, locate(row, LOGIN)
+        if login_column(row) is not None:
+            headers, login = row, login_column(row)
             break
     if headers is None:
         # A list published without 学号 (a notice on the web site) is matched by 姓名 instead.
         for row in grid[:12]:
-            if locate(row, NAME) is not None:
+            if name_column(row) is not None:
                 headers, login = row, None
                 break
     if headers is None:
         return None, "表头里没有「学号」或「姓名」列，无法关联学生"
-    columns = {"login": login, "name": locate(headers, NAME), "headers": headers, "term": locate(headers, TERM)}
+    columns = {"login": login, "name": name_column(headers), "headers": headers, "term": locate(headers, TERM)}
     scores = {}
     for kind, spec in SPECS.items():
         more = (extra or {}).get(kind) or {}
@@ -378,10 +412,11 @@ def forced_columns(grid, kind, mapping=None):
         def either(role, words):
             return placed(role) if placed(role) is not None else locate(row, words)
 
-        login = either("login", LOGIN)
+        login = placed("login") if placed("login") is not None else login_column(row)
         if login is None:
             continue
-        name, headers = either("name", NAME), row
+        name = placed("name") if placed("name") is not None else name_column(row)
+        headers = row
         if kind == "contact":
             channels = {channel: placed(channel) for channel in CHANNELS}
             if not any(column is not None for column in channels.values()):
@@ -408,7 +443,10 @@ TYPE_WORDS = {
     "credits": ("学分记录", "课程名称", "学分", "学期", {"课程编号": "课程号"}),
     "courses": ("选课记录", "课程名称", "选课类别", "学期", {"学分": "学分", "课程编号": "课程号"}),
     "competitions": ("竞赛记录", "竞赛、比赛、赛事名称", "获奖等级、名次", "学年、学期", {"级别": "国家级、省级等", "日期": "获奖或比赛时间", "角色": "担任角色"}),
-    "research": ("科研记录", "论文、专利、课题、项目的名称", "成果类型", "发表或立项时间", {"发表期刊": "期刊、出版社", "排名": "作者排序", "类型": "成果类型"}),
+    "research": ("科研记录（论文、专利、课题，以及大创等创新训练、创业训练、创业实践项目）", "论文、专利、课题、项目的名称",
+                 "结项成绩、验收结果，或项目的定级、级别（没有可空）", "发表、立项或结项时间",
+                 {"类型": "成果类型、项目类别", "级别": "项目级别、定级", "评价": "结项成绩、验收结果", "依托单位": "依托单位、所在单位",
+                  "发表期刊": "期刊、出版社", "排名": "作者排序"}),
     "student_work": ("学生工作任职记录", "职务、岗位", "", "任职学期或时间", {"组织": "单位、部门、社团", "任职时间": "任职时间", "离任时间": "离任时间"}),
     "practice": ("实习实践记录", "实习单位、实践项目", "岗位、角色", "起止时间", {"岗位": "岗位", "开始时间": "开始日期", "结束时间": "结束日期", "时长": "学时、天数", "评价": "考核结果"}),
     "hardship": ("困难认定记录", "认定项目（没有可空）", "困难等级、认定等级", "学年、认定年度", {"认定类别": "困难类型", "认定日期": "认定日期"}),
@@ -504,11 +542,13 @@ def unknown_columns(grid, columns, limit=12):
     return found
 
 
-def rows_of_sheet(grid, kind, columns, data_date):
+def rows_of_sheet(grid, kind, columns, data_date, where="工作表", term="", lines_at=None):
     """One record per data row of a sheet: 学号, name, kind, term, item, value, attributes, and the
-    row itself as evidence."""
+    row itself as evidence. A table inside a document's text is read the same way (spread_table):
+    ``where`` names the place, ``lines_at`` the line of each row, ``term`` the term the document's
+    own title or date gives when a row carries none."""
     headers, start = columns["headers"], grid.index(columns["headers"])
-    default_term = term_by_month(data_date.year, data_date.month)
+    default_term = term or term_by_month(data_date.year, data_date.month)
     rows = []
     for number, row in enumerate(grid[start + 1:], start + 2):
         if not any(text(cell) for cell in row):
@@ -520,7 +560,8 @@ def rows_of_sheet(grid, kind, columns, data_date):
             if index is not None and index < len(row) else ""
         evidence = " | ".join(f"{text(header).splitlines()[0] if text(header) else '第 ' + str(index + 1) + ' 列'} {cell(index)}"
                               for index, header in enumerate(headers) if cell(index))[:2000]
-        entry = {"locator": f"工作表第 {number} 行", "evidence": evidence, "name": cell(columns.get("name"))[:80],
+        entry = {"locator": f"{where}第 {lines_at[number - 2] if lines_at and number - 2 < len(lines_at) else number} 行",
+                 "evidence": evidence, "name": cell(columns.get("name"))[:80],
                  # What the row says about the student's place, for matching a row that has no 学号.
                  "scope": {label: cell(locate(headers, names))[:40] for label, names in SCOPE_COLUMNS.items()
                            if locate(headers, names) is not None and cell(locate(headers, names))}}
@@ -547,6 +588,9 @@ def rows_of_sheet(grid, kind, columns, data_date):
             continue
         attrs = {key: cell(index)[:120] for key, index in columns["attrs"].items()
                  if index is not None and cell(index) and cell(index) not in NOISE}
+        if kind == "research" and "角色" not in attrs and columns["login"] is not None \
+                and re.search("负责人|主持人", text(headers[columns["login"]])):
+            attrs["角色"] = "项目负责人"   # the list names the student as the project's own 主持人 / 负责人
         if "成长事件编号" in attrs or "前序事件编号" in attrs:
             attrs["_explicit_term"] = bool(re.fullmatch(r"20\d{2}-[12]", cell(columns.get("term")).strip()))
         item, value = cell(columns.get("item")).replace("\n", " ")[:300], cell(columns.get("value"))
@@ -585,6 +629,112 @@ TITLE_TERM = re.compile(r"(20\d\d\s*[-–—~至到]\s*20\d\d\s*学?\s*年|20\d\
 
 def _header_of(names, words):
     return next((name for name in names if any(word in name for word in words)), None)
+
+
+CELL = re.compile(r"\s*\|\s*")
+NUMBER = re.compile(r"\d{8,14}[0-9Xx]?")
+PERSON = re.compile(r"[一-鿿·•]{2,12}|[A-Za-z][A-Za-z .'-]{1,30}")
+
+
+def _spread(tokens, columns, join_last):
+    """Tokens of a row that a PDF broke at spaces, over the columns they belong to: one each when they
+    line up; otherwise from the far end towards the student's name, what is left over joining the cell
+    next to it (a project's name has spaces, a 学院 has not). ``columns`` are header indexes."""
+    if not columns or len(tokens) < len(columns):
+        return dict(zip(columns, tokens))
+    if len(tokens) == len(columns):
+        return dict(zip(columns, tokens))
+    if join_last:
+        return dict(zip(columns[:-1], tokens[:len(columns) - 1])) | {columns[-1]: "".join(tokens[len(columns) - 1:])}
+    extra = len(tokens) - len(columns) + 1
+    return {columns[0]: "".join(tokens[:extra])} | dict(zip(columns[1:], tokens[extra:]))
+
+
+@lru_cache(maxsize=512)
+def _named_by_agent(headers):
+    """The information Agent's answer for one set of header names, asked once however many lists share it
+    (a site publishes the same table every day)."""
+    return agent_schema(list(headers))
+
+
+def spread_table(lines, data_date, extra=None):
+    """A table inside a document's text, read the way a workbook's sheet is: the cells of each row
+    under their headers, then the kind and the columns by the known words (identify), else named by
+    the information Agent, who is shown the header names alone (agent_schema). For the text of a
+    workbook (cells between ``|``) and for a list read from a PDF that names the student before the
+    学号 (项目名称 主持人 主持人学号 …: the 学号 itself says where the row's cells are).
+    Returns ``(kind, rows, mapping)``, the mapping when the Agent named the columns, or ``(None, [], None)``.
+    """
+    header_at = headers = None
+    for number, line in enumerate(lines[:400]):
+        if "|" in line:
+            cells = [cell.strip() for cell in CELL.split(line)]
+            if len(cells) >= 3 and (login_column(cells) is not None or name_column(cells) is not None):
+                header_at, headers = number, cells
+                break
+        tokens = line.split()
+        name_at, login_at = name_column(tokens), login_column(tokens)
+        if len(tokens) >= 3 and name_at is not None and login_at is not None and name_at < login_at:
+            header_at, headers = number, tokens
+            break
+    if header_at is None:
+        return None, [], None
+    grid, places = [list(headers)], []
+    bars = "|" in lines[header_at]
+    name_at, login_at = name_column(headers), login_column(headers)
+    for number in range(header_at + 1, len(lines)):
+        line = lines[number]
+        if bars:
+            if "|" not in line:
+                continue
+            cells = [cell.strip() for cell in CELL.split(line)]
+            if not any(cells) or abs(len(cells) - len(headers)) > 2:
+                continue
+            grid.append((cells + [""] * len(headers))[:len(headers)])
+        else:
+            if "学号" in line:
+                continue
+            tokens = line.split()
+            at = next((index for index, token in enumerate(tokens)
+                       if NUMBER.fullmatch(token) and index >= 2 and PERSON.fullmatch(tokens[index - 1])), None)
+            if at is None:
+                continue
+            serial = headers[0] == "序号" and tokens[0].isdigit()
+            cells = [""] * len(headers)
+            if serial:
+                cells[0] = tokens[0]
+            cells[name_at], cells[login_at] = tokens[at - 1], tokens[at]
+            for index, value in _spread(tokens[1:at - 1] if serial else tokens[:at - 1],
+                                        list(range(1 if serial else 0, name_at)), True).items():
+                cells[index] = value
+            for index, value in _spread(tokens[at + 1:], list(range(login_at + 1, len(headers))), False).items():
+                cells[index] = value
+            grid.append(cells)
+        places.append(number + 1)
+    if len(grid) < 2:
+        return None, [], None
+    found, columns, mapping = identify(grid, extra) + (None,)
+    if not found:
+        guessed = _named_by_agent(tuple(headers))
+        if guessed:
+            named, placed = forced_columns(grid, guessed[0], guessed[1])
+            if named:
+                found, columns, mapping = named, placed, guessed[1]
+    if not found:
+        return None, [], None
+    # The term the document itself gives: its title's year or school year, else the day it was issued.
+    default_term = term_by_month(data_date.year, data_date.month)
+    for line in lines[:header_at][::-1]:
+        dated = TITLE_TERM.search(line) or re.search(r"(?:19|20)\d\d\s*年", line)
+        if dated:
+            default_term = term_of(dated[0], default_term)
+            break
+    else:
+        issued = next((day for day in (re.search(r"发文日期[：:]\s*(20\d\d)-(\d{1,2})-\d{1,2}", line)
+                                       for line in lines[:header_at]) if day), None)
+        if issued:
+            default_term = term_by_month(int(issued[1]), int(issued[2]))
+    return found, rows_of_sheet(grid, found, columns, data_date, where="正文", term=default_term, lines_at=places), mapping
 
 
 def table_rows(body, data_date):
@@ -737,9 +887,8 @@ def classify_upload(raw, filename):
     belongs: an account roster to the account import (it never goes to the knowledge library), a table of
     records to the record intake, the rest on to the review queue. Reads only; asks no model."""
     name = (filename or "").lower()
-    if not name.endswith((".xlsx", ".xlsm", ".csv")):
-        return {"kind": "material", "sheets": [], "roster": None, "records": [],
-                "reason": "旧版 Excel 请先另存为 .xlsx" if name.endswith(".xls") else ""}
+    if not name.endswith((".xlsx", ".xlsm", ".xls", ".csv")):
+        return {"kind": "material", "sheets": [], "roster": None, "records": [], "reason": ""}
     try:
         book = list(sheets(filename, raw))
     except (ValueError, OSError, KeyError, TypeError) as error:
@@ -1035,7 +1184,15 @@ def stage_material(db, ticket_id, data_date, kind="", sheet="", *, account_id, o
             origin.update(kind=found, header_mapping=mapping)
         note += f"的工作表「{title_}」"
     else:
-        found, rows = table_rows(body, data_date)
+        # A table laid out in cells (the text of a workbook), or one that names the student before the 学号,
+        # is read as a sheet is, the information Agent naming what the known words did not (and the
+        # platform learning it); the rest keeps the reader for a list whose 学号 comes first.
+        found, rows, mapping = spread_table((body or "").splitlines(), data_date, learned(db))
+        if found:
+            if mapping:
+                origin.update(kind=found, header_mapping=mapping)
+        else:
+            found, rows = table_rows(body, data_date)
         usable = [row for row in rows if row["state"] != "invalid"]
         if not found or len(usable) < 3:
             # Not a table the program can read. Nothing is guessed and no line of a student's record
