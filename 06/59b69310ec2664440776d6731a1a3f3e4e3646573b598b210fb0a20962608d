@@ -1,0 +1,37 @@
+CLAUDE.md
+  s_a0038d0a5b631b::t_58423a0e6dd9ec 288-289
+campus_admin.py
+  s_a0038d0a5b631b::t_8e4386ddbe4869 157-161,234-238,240-242,245-246,352-353
+campus_profiles.py
+  s_a0038d0a5b631b::t_5aa80b95f76d66 609
+docs/account-profiles.md
+  s_a0038d0a5b631b::t_621ed501fa1984 7
+docs/rls-security.md
+  s_a0038d0a5b631b::t_dbbccbbab06972 15
+docs/student-records.md
+  s_a0038d0a5b631b::t_f5cda884b7246b 71
+migrations/001_profiles.sql
+  s_a0038d0a5b631b::t_37cdd30a85b019 61-63,67-82,420-422,455-457
+tests/python/test_profiles.py
+  s_a0038d0a5b631b::t_8a8563235a69df 202-203,207
+tests/rls_live.py
+  s_a0038d0a5b631b::t_b7f53803aa2c14 160-162,164-172,174,177,179-198,201-203,205,508-509,665-667,672,674,679-680,694,697-700,712-714
+web/Admin.vue
+  s_a0038d0a5b631b::t_462c12a56d05b2 125,362,691,693,695-696,702
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8-2612172125.163",
+  "base_commit_sha": "0659b69310ec2664440776d6731a1a3f3e4e3646573b598b210fb0a20962608d",
+  "prompts": {},
+  "sessions": {
+    "s_a0038d0a5b631b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2c81bf9e-97da-4ee3-b5ec-7829b7ca4b00",
+        "model": "unknown"
+      },
+      "human_author": "MarkTom <plk161211@163.com>"
+    }
+  }
+}
