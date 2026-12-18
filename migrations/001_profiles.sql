@@ -442,11 +442,11 @@ BEGIN
  IF coalesce(department,'')='' THEN RAISE EXCEPTION '请指定学院'; END IF;
  IF jsonb_typeof(rows)<>'array' OR jsonb_array_length(rows)=0 THEN RAISE EXCEPTION '没有可导入的记录'; END IF;
  IF jsonb_array_length(rows)>5000 THEN RAISE EXCEPTION '账号表最多 5000 条记录，请拆分后重试'; END IF;
- FOREACH r IN ARRAY (SELECT value FROM jsonb_array_elements(rows)) LOOP
+ FOR r IN SELECT value FROM jsonb_array_elements(rows) LOOP
   IF r->>'role' IS DISTINCT FROM 'student' THEN RAISE EXCEPTION '教师只能导入学生账号（%）', r->>'login'; END IF;
   IF coalesce(r->>'login','')='' OR coalesce(r->>'name','')='' THEN RAISE EXCEPTION '每一行都需要学号和姓名'; END IF;
   IF r->>'login' = ANY(seen) THEN RAISE EXCEPTION '% 在这份表里出现了两次', r->>'login'; END IF;
-  seen := seen || r->>'login';
+  seen := array_append(seen, r->>'login');
   SELECT * INTO a FROM accounts ar WHERE ar.login=r->>'login' FOR UPDATE;
   known := FOUND;
   SELECT ac.department INTO c FROM campus_access ac WHERE ac.account_id=a.id;
@@ -456,12 +456,12 @@ BEGIN
    IF coalesce(c,'')<>'' AND c<>department THEN RAISE EXCEPTION '% 已属于%，教师只能导入本学院学生', r->>'login', c; END IF;
   END IF;
   SELECT coalesce(jsonb_object_agg(key, value), '{}'::jsonb) INTO changes FROM jsonb_each(coalesce(r->'info','{}'::jsonb))
-   WHERE value<>''::jsonb AND (NOT known OR (a.info->key) IS DISTINCT FROM value);
+   WHERE value IS DISTINCT FROM '""'::jsonb AND value IS DISTINCT FROM 'null'::jsonb AND (NOT known OR (a.info->>key) IS DISTINCT FROM (value#>>'{}'));
   IF NOT known OR coalesce(a.name,'')='' THEN changes := changes || jsonb_build_object('name', r->>'name'); END IF;
   IF NOT known OR coalesce(c,'')='' THEN changes := changes || jsonb_build_object('department', department); END IF;
   SELECT details INTO stored_roster FROM campus_roster_profiles WHERE person_id=a.id;
   SELECT coalesce(jsonb_object_agg(key, value), '{}'::jsonb) INTO roster_changes FROM jsonb_each(coalesce(r->'roster','{}'::jsonb))
-   WHERE value<>''::jsonb AND (NOT known OR coalesce(stored_roster->>key,'') IS DISTINCT FROM value);
+   WHERE value IS DISTINCT FROM '""'::jsonb AND value IS DISTINCT FROM 'null'::jsonb AND (NOT known OR coalesce(stored_roster->>key,'') IS DISTINCT FROM (value#>>'{}'));
   IF NOT known OR changes<>'{}'::jsonb OR roster_changes<>'{}'::jsonb THEN
    n := n + 1;
    uid := a.id;
@@ -471,8 +471,9 @@ BEGIN
      INSERT INTO campus_profile_batches(id, source, operator_login) VALUES (batch_, left(filename,200), coalesce(actor->>'login','roster'));
     END IF;
     IF NOT known THEN
-     INSERT INTO accounts(login, role, salt, digest, must_change, name)
-     VALUES (r->>'login', 'student', decode(r->>'salt','hex'), decode(r->>'digest','hex'), true, r->>'name') RETURNING id INTO uid;
+     INSERT INTO accounts(login, role, salt, digest, must_change, name, info)
+     VALUES (r->>'login', 'student', decode(r->>'salt','hex'), decode(r->>'digest','hex'), true, r->>'name',
+             changes - 'name' - 'department') RETURNING id INTO uid;
      INSERT INTO campus_access(account_id, department) VALUES (uid, department);
     ELSE
      UPDATE accounts SET name = CASE WHEN changes ? 'name' THEN changes->>'name' ELSE name END,
@@ -492,10 +493,10 @@ BEGIN
      'action', CASE WHEN known THEN '更新' ELSE '新建' END,
      'changes', (SELECT coalesce(jsonb_agg(txt), '[]'::jsonb) FROM (
         SELECT key || ' ' || coalesce(a.info->>key,'空') || ' → ' || (changes->>key) AS txt FROM jsonb_each(changes)
-         WHERE key NOT IN ('name','department') AND (changes->>key) IS NOT NULL
-        UNION ALL SELECT CASE WHEN changes ? 'name' THEN '姓名 空 → ' || (changes->>'name') END
-        UNION ALL SELECT CASE WHEN changes ? 'department' THEN '学院 空 → ' || department END
-        UNION ALL SELECT key || ' ' || coalesce(stored_roster->>key,'空') || ' → ' || (roster_changes->>key) FROM jsonb_each(roster_changes)) t));
+         WHERE key NOT IN ('name','department') AND value IS DISTINCT FROM '""'::jsonb AND value IS DISTINCT FROM 'null'::jsonb
+        UNION ALL SELECT '姓名 空 → ' || (changes->>'name') WHERE changes ? 'name'
+        UNION ALL SELECT '学院 空 → ' || department WHERE changes ? 'department'
+        UNION ALL SELECT key || ' ' || coalesce(stored_roster->>key,'空') || ' → ' || (roster_changes->>key) FROM jsonb_each(roster_changes) WHERE value IS DISTINCT FROM '""'::jsonb) t));
   ELSE
    result := result || jsonb_build_object('login', r->>'login', 'name', r->>'name', 'department', department, 'action', '无变化', 'changes', '[]'::jsonb);
   END IF;
