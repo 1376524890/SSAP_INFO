@@ -52,6 +52,8 @@ STATES = {"new": "新增", "same": "已有相同记录，补充证据", "update"
           "conflict": "同日资料与已有记录不一致", "unmatched": "学号未匹配", "invalid": "内容无法识别",
           "applied": "已写入档案", "skipped": "已跳过"}
 MAX_ROWS = 50000
+MAX_SHEETS = 20      # change lists made from one workbook
+MAX_AGENT_ASKS = 5   # sheets of one workbook the information Agent is asked about
 CHANNELS = {"phone": ("手机号", "手机", "联系电话", "电话", "联系方式", "移动电话", "学生电话"),
             "email": ("邮箱", "电子邮箱", "电子邮件", "email"), "qq": ("qq", "qq号", "qq号码")}
 LOGIN = ("学号", "学生学号", "学生编号", "学籍号")
@@ -732,7 +734,7 @@ def listing(db, status="", offset=0, limit=50):
                (SELECT jsonb_object_agg(state, n) FROM (SELECT state, count(*) AS n FROM campus_record_rows r
                          WHERE r.import_id=i.id GROUP BY state) s),
                (SELECT count(*) FROM campus_student_records r WHERE r.import_id=i.id),
-               t.version_id, v.state, x.ready
+               t.version_id, v.state, x.ready, i.source->>'sheet'
         FROM campus_record_imports i
         LEFT JOIN material_review_tickets t ON t.id=(i.source->>'ticket_id')::bigint
         LEFT JOIN campus_versions v ON v.id=t.version_id
@@ -741,7 +743,8 @@ def listing(db, status="", offset=0, limit=50):
     return [{"id": row[0], "kind": row[1], "filename": row[2], "data_date": row[3], "automatic": row[4], "status": row[5],
              "created_at": row[6], "title": row[7], "counts": row[8] or {}, "written": row[9],
              "waiting": sum((row[8] or {}).get(name, 0) for name in ("new", "update", "conflict", "same", "unmatched", "invalid")),
-             "material": None if row[10] is None else {"version_id": row[10], "state": row[11], "indexed": row[12]}}
+             "material": None if row[10] is None else {"version_id": row[10], "state": row[11], "indexed": row[12]},
+             "sheet": row[13]}
             for row in rows]
 
 
@@ -774,22 +777,26 @@ def withdraw(db, knowledge, version_id, operator):
     return bool(changed)
 
 
-def parse_workbook(raw, filename, data_date, kind="", sheet="", *, extra=None, agent=None):
-    """The first sheet (or the named one) that reads as one kind of records: ``(kind, rows, sheet,
-    mapping)``. The mapping is not None when the header's words came from the information Agent."""
+def read_sheets(raw, filename, data_date, kind="", sheet="", *, extra=None, agent=None, unread=None):
+    """One result per sheet that reads as a kind of records, in the workbook's order: ``(kind, rows,
+    title, mapping)``. The mapping is not None when the header's words came from the information Agent,
+    who is asked about at most ``MAX_AGENT_ASKS`` sheets of one workbook. A sheet that does not read is
+    named with its reason in ``unread`` and yields nothing."""
     if not 0 < len(raw) <= MAX_FILE:
         raise HTTPException(413, f"文件不能超过 {MAX_FILE // 1024 // 1024} MiB")
-    seen = []
+    unread = [] if unread is None else unread
+    asked = 0
     try:
         for title, grid in sheets(filename, raw):
             if sheet and title != sheet:
                 continue
             found, columns, mapping = identify(grid, extra) + (None,)
             why = columns if not found else ""
-            if not found and agent is not None:
+            if not found and agent is not None and asked < MAX_AGENT_ASKS:
                 # The known words did not recognise it: the information Agent names the kind and the columns.
                 for row in grid[:12]:
                     if any(normal(cell) in LOGIN_WORDS for cell in row):
+                        asked += 1
                         guessed = agent(list(row))
                         if guessed:
                             # Only headers that are really on the sheet are kept from the mapping.
@@ -805,22 +812,31 @@ def parse_workbook(raw, filename, data_date, kind="", sheet="", *, extra=None, a
             if not found and kind in SPECS and kind != "contact":
                 found, columns = forced_columns(grid, kind)
             if not found:
-                seen.append(f"「{title}」{why or columns}")
+                unread.append(f"「{title}」{why or columns}")
                 continue
             if kind and kind != found:
-                seen.append(f"「{title}」识别为{KINDS[found]}，与指定的{KINDS.get(kind, kind)}不符")
+                unread.append(f"「{title}」识别为{KINDS[found]}，与指定的{KINDS.get(kind, kind)}不符")
                 continue
             rows = rows_of_sheet(grid, found, columns, data_date)
-            if rows:
-                return found, rows, title, mapping
-            seen.append(f"「{title}」没有数据行")
+            if not rows:
+                unread.append(f"「{title}」没有数据行")
+                continue
+            yield found, rows, title, mapping
     except HTTPException:
         raise
     except (ValueError, KeyError, OSError, TypeError) as error:
         raise HTTPException(422, f"文件无法读取：{error}") from None
+
+
+def parse_workbook(raw, filename, data_date, kind="", sheet="", *, extra=None, agent=None):
+    """The first sheet (or the named one) that reads as one kind of records: ``(kind, rows, sheet,
+    mapping)``, or a 422 that names every sheet that did not read and why."""
+    unread = []
+    for found, rows, title, mapping in read_sheets(raw, filename, data_date, kind, sheet, extra=extra, agent=agent, unread=unread):
+        return found, rows, title, mapping
     if agent is None:
-        raise HTTPException(422, "没有可识别的记录表：" + "；".join(seen) if seen else "文件里没有可读取的工作表")
-    raise HTTPException(422, "没能识别这份表的类别和表头（" + "；".join(seen)[:200] + "），请核对表头：第一行应含「学号」和记录列（如获奖名称、课程、成绩、金额）")
+        raise HTTPException(422, "没有可识别的记录表：" + "；".join(unread) if unread else "文件里没有可读取的工作表")
+    raise HTTPException(422, "没能识别这份表的类别和表头（" + "；".join(unread)[:200] + "），请核对表头：第一行应含「学号」和记录列（如获奖名称、课程、成绩、金额）")
 
 
 def stage_material(db, ticket_id, data_date, kind="", sheet="", *, account_id, operator, automatic=False):
@@ -899,23 +915,38 @@ def imports(status: str = Query("", pattern=r"^(pending|applied|dismissed)?$"), 
 def intake_workbook(file: UploadFile, data_date: str = "", kind: str = Query("", pattern=r"^(|[a-z_]+)$"),
                     sheet: str = Query("", max_length=80), ctx=campus_admin.admin_context):
     """Stage a workbook: what it holds, which students match, what would change. Nothing is written to a
-    record until the list is confirmed."""
+    record until the list is confirmed. Every sheet that reads as one kind of records gets a change list
+    of its own; the answer is the first list, with the others (``others``) and the sheets that did not
+    read (``unread``) named beside it."""
     db, user = ctx
     raw = file.file.read(MAX_FILE + 1)
     if not raw:
         raise HTTPException(422, "文件为空")
     day = _date(data_date, today())
-    found, rows, title, mapping = parse_workbook(raw, file.filename or "资料.xlsx", day, kind, sheet,
-                                                 extra=learned(db), agent=agent_schema)
-    import_id, created = stage(db, kind=found, filename=(file.filename or "资料")[:300], marks=rows, data_date=day,
-                               department=campus_store.profile(db, user)["department"], created_by=user["account_id"],
-                               source={"title": (file.filename or "资料")[:200], "sheet": title, "kind": found,
-                                       **({"header_mapping": mapping} if mapping else {})},
-                               note=f"工作表「{title}」，识别为{KINDS[found]}" + ("，表头由信息 Agent 判定" if mapping else
-                                                                              "，由管理员指定类型" if kind else ""),
-                               operator=user["login"])
-    campus_admin.audit(ctx, "record-intake-stage", import_id)
-    return detail(db, import_id) | {"created": created}
+    name = file.filename or "资料.xlsx"
+    department = campus_store.profile(db, user)["department"]
+    unread, lists = [], []
+    for found, rows, title, mapping in read_sheets(raw, name, day, kind, sheet, extra=learned(db), agent=agent_schema,
+                                                    unread=unread):
+        if len(lists) >= MAX_SHEETS:
+            unread.insert(0, f"一次最多读取 {MAX_SHEETS} 个工作表，其余的没有读取")
+            break
+        import_id, created = stage(db, kind=found, filename=(file.filename or "资料")[:300], marks=rows, data_date=day,
+                                   department=department, created_by=user["account_id"],
+                                   source={"title": (file.filename or "资料")[:200], "sheet": title, "kind": found,
+                                           **({"header_mapping": mapping} if mapping else {})},
+                                   note=f"工作表「{title}」，识别为{KINDS[found]}" + ("，表头由信息 Agent 判定" if mapping else
+                                                                                          "，由管理员指定类型" if kind else ""),
+                                   operator=user["login"])
+        campus_admin.audit(ctx, "record-intake-stage", import_id)
+        lists.append(detail(db, import_id) | {"created": created})
+    if not lists:
+        raise HTTPException(422, "没能识别这份表的类别和表头（" + "；".join(unread)[:200] + "），请核对表头：第一行应含「学号」和记录列（如获奖名称、课程、成绩、金额）")
+    first, *rest = lists
+    waiting = lambda head: sum(head["counts"].get(name, 0) for name in ("new", "update", "conflict", "same", "unmatched", "invalid"))
+    return first | {"others": [{"id": head["id"], "sheet": head["source"].get("sheet"), "kind": head["kinds"][0] if head["kinds"] else "",
+                                "created": head["created"], "waiting": waiting(head)} for head in rest],
+                    "unread": unread}
 
 
 @router.post("/material")

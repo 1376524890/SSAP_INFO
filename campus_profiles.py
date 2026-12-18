@@ -35,6 +35,9 @@ LABELS = {
     "item": "项目",
     "value": "结果",
 }
+ROLE_LABELS = {"student": "学生", "teacher": "教师", "admin": "管理员"}
+# What the single-account form and the roster both may fill in; these live in accounts.info.
+PROFILE_FIELDS = ("grade", "major", "class_name", "work", "is_committee", "committee", "staff_title", "phone", "email")
 KINDS = {"credits": "学分", "courses": "选课", "grades": "成绩", "awards": "获奖", "discipline": "处分"}
 # Record kinds of the student record intake (2026-12-17). Development records are granted like the
 # five above; the restricted business fields are granted field by field and are not shown to the
@@ -143,7 +146,7 @@ def import_accounts(ctx, records, columns, raw, filename, preview, confirmation,
     db = ctx[0]
     current = db.execute(
         """
-        SELECT a.login,a.id,a.role,a.name,c.department,a.info,coalesce(p.details,'{}'::jsonb) FROM accounts a
+        SELECT a.login,a.id,a.role,a.name,coalesce(c.department,''),a.info,coalesce(p.details,'{}'::jsonb) FROM accounts a
         LEFT JOIN campus_access c ON c.account_id=a.id
         LEFT JOIN campus_roster_profiles p ON p.person_id=a.id
         WHERE a.login=ANY(%s) ORDER BY a.id FOR UPDATE OF a
@@ -154,16 +157,30 @@ def import_accounts(ctx, records, columns, raw, filename, preview, confirmation,
     rows, updates, roster_updates = [], [], []
     for r in records:
         data = existing.get(r.login)
-        if data and tuple(data[1:4]) != (r.role, r.name, r.department):
-            raise HTTPException(409, f"{r.login} 身份、姓名或所属单位冲突，请核对账号后单独修改")
+        changes = {}
+        if data:
+            _, role, name, department = data[:4]
+            # A login is one person. A row that names another role, another person or another college is
+            # refused as a whole; what the account never had (the name or the college of an account created
+            # ahead of the roster) is filled in here, so the account is completed and not created twice.
+            if role != r.role:
+                raise HTTPException(409, f"{r.login} 已是{ROLE_LABELS[role]}账号，不能用{ROLE_LABELS[r.role]}身份重复建立，请核对学号或工号")
+            if name and name != r.name:
+                raise HTTPException(409, f"{r.login} 已登记为「{name}」，与本行的「{r.name}」不一致，请核对账号后单独修改")
+            if department and department != r.department:
+                raise HTTPException(409, f"{r.login} 已属于{department}，与本行的{r.department}不一致；学院变化请在账号编辑页修改")
+            if not name:
+                changes["name"] = r.name
+            if not department:
+                changes["department"] = r.department
         info, stored_roster = data[-2:] if data else ({}, {})
         roster_changes = {k: v for k, v in r.roster.items() if stored_roster.get(k) != v}
         roster_updates.append(roster_changes)
-        changes = {
+        changes.update({
             k: v
             for k, v in r.model_dump(include=set(columns.values()) - {"login", "name", "department"}).items()
             if v and info.get(k) != v
-        }
+        })
         updates.append(changes)
         if changes.get("is_committee") in ("否", "不是", "0", "无") and info.get("committee"):
             changes["committee"] = ""
@@ -211,10 +228,20 @@ def import_accounts(ctx, records, columns, raw, filename, preview, confirmation,
     if any(row["action"] != "无变化" for row in rows):
         key = batch(ctx, filename)
         for r, changes, roster_changes in zip(records, updates, roster_updates):
+            completed = {}
             if r.login in existing:
                 if not changes and not roster_changes:
                     continue
                 uid = existing[r.login][0]
+                # The name and the college are columns of their own, not keys of `info`.
+                completed = {k: changes.pop(k) for k in ("name", "department") if k in changes}
+                if "name" in completed:
+                    db.execute("UPDATE accounts SET name=%s WHERE id=%s AND coalesce(name,'')=''",
+                               (completed["name"], uid))
+                if "department" in completed:
+                    db.execute("""INSERT INTO campus_access(account_id,department) VALUES(%s,%s)
+                                  ON CONFLICT(account_id) DO UPDATE SET department=excluded.department
+                                  WHERE campus_access.department=''""", (uid, completed["department"]))
                 if changes:
                     db.execute("UPDATE accounts SET info=info || %s WHERE id=%s", (Jsonb(changes), uid))
             else:
@@ -228,7 +255,7 @@ def import_accounts(ctx, records, columns, raw, filename, preview, confirmation,
                     (uid, Jsonb(roster_changes)),
                 )
             db.execute("INSERT INTO campus_profile_changes VALUES(%s,%s,%s)",
-                       (key, uid, list(changes) + list(roster_changes)))
+                       (key, uid, [*changes, *completed, *roster_changes]))
     catalog(ctx, {r.department for r in records if r.role == "student"})
     return {"count": len(rows)}
 

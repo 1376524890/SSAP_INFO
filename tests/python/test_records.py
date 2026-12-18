@@ -235,6 +235,35 @@ class OtherShapesOfTheSameTable(unittest.TestCase):
         with self.assertRaises(HTTPException):
             records.parse_workbook(b"", "x.xlsx", DAY)
 
+    def test_every_sheet_that_reads_becomes_its_own_list(self):
+        """One workbook may hold a sheet of awards and a sheet of grades behind a cover sheet: each sheet
+        that reads is a list of its own, and the one that does not is named with the reason."""
+        volume = Workbook()
+        volume.active.title = "个人信息"
+        for row in (["姓名", "性别", "民族"], ["张甲", "男", "汉族"]):
+            volume.active.append(row)
+        for title, rows in (("获奖名单", [["学号", "姓名", "奖项名称"], ["2023000001", "张甲", "国家奖学金"]]),
+                            ("成绩", [["学号", "姓名", "课程名称", "成绩"], ["2023000001", "张甲", "高数", "90"]])):
+            sheet = volume.create_sheet(title)
+            for row in rows:
+                sheet.append(row)
+        stream = BytesIO()
+        volume.save(stream)
+        raw = stream.getvalue()
+        unread = []
+        self.assertEqual([(kind, title) for kind, _, title, _ in records.read_sheets(raw, "个人信息.xlsx", DAY, unread=unread)],
+                         [("awards", "获奖名单"), ("grades", "成绩")])
+        self.assertEqual(len(unread), 1)
+        self.assertIn("「个人信息」", unread[0])
+        self.assertIn("学号", unread[0])
+        # Asked for one kind or one sheet, the others are left alone; nothing that reads is a 422 that names every sheet.
+        self.assertEqual(records.parse_workbook(raw, "个人信息.xlsx", DAY)[2], "获奖名单")
+        self.assertEqual(records.parse_workbook(raw, "个人信息.xlsx", DAY, sheet="成绩")[0], "grades")
+        self.assertEqual(records.parse_workbook(raw, "个人信息.xlsx", DAY, kind="grades")[0], "grades")
+        with self.assertRaises(HTTPException) as refused:
+            records.parse_workbook(raw, "个人信息.xlsx", DAY, kind="awards", sheet="成绩")
+        self.assertIn("与指定的获奖不符", refused.exception.detail)
+
     def test_more_synonyms_can_be_configured(self):
         header = ["学号", "姓名", "奖励项目", "授予层次"]
         with unittest.mock.patch.dict(os.environ, {"SSAP_RECORD_HEADERS": '{"awards": {"item": ["奖励项目"], "attrs": {"级别": ["授予层次"]}}}'}):

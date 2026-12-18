@@ -272,6 +272,17 @@ python scripts/auto_approve_reviews.py retry       # 重新排队「失败 · �
 
 **查采集问题的入手点**：`web_pages.stage` 以「失败 · 」开头的行和原因；工单正文 `material->>'body'` 匹配「无法在线浏览」的就是阅读器提示；附件的真实原因要在容器里对单个文件跑 `campus_intake.read_upload` 和 `campus_version_governance.scan` 才看得到（访问日志里只有 422）。
 
+## 5f. 学生档案入库、账号去重与隔离测试（2026-12-18 实测）
+
+**账号按学号或工号去重，不重复建立**（`campus_admin.append_account`、`campus_profiles.import_accounts`）。登录名是一个人：单个添加遇到已有账号时，身份一致且姓名、学院不与已登记的矛盾，就把账号里还空着的字段补上（姓名、学院是独立的列，不在 `info` 里），已有的值保留并在答复里列成「已有值保留」；身份、姓名、学院任一矛盾返回 409，不写入。名册导入同理，另外同一张表里同一学号的多行合成一条（互补的字段各自补上，同一字段两种写法拒绝并给出两个行号；后一行空着的姓名、学院继承前一行）。`student01` 这类演示账号没有姓名和学院，名册第一次导入时由名册补全——旧规则把「已有姓名为空」也当成冲突，整批 409。
+
+- **补上学院或班级会让该账号的会话失效**（`ssap_scope` 的快照含 `department` 和 `class_name`，`ssap_principal()` 要求快照与当前一致）。这是既有设计，防止换单位、换班后沿用旧授权；写测试时不要指望补全班级后原会话还能用。
+- **档案入库一个工作簿的每个可读工作表各成一份清单**（`campus_records.read_sheets`，一次最多 20 个；信息 Agent 最多被问 5 个工作表的表头），读不出的工作表连同原因放在 `unread` 里返回。`parse_workbook` 是取第一个的包装，`tests/python/test_records.py` 用它。
+- **读不成文本表格的文档不再交给信息 Agent**。`agent_rows` 与从未部署过的「档案提取」工作流已删：学生记录的正文不送模型，无人值守的循环遇到这类文档写一条 `record-intake-skipped` 后不再读。此前工作区里的未提交改动删了函数却留着调用点，`NameError` 会让循环每 30 秒报一次。
+- **线上镜像 `pr55-f371681` 带着一处回归**：资料整理运行超时时保留工单的路径引用了已删除的变量（`campus_intake.submit` 的 `whole`，PR #55 CI 的 2 个 error 就是它）。修复在 `feat/student-record-intake`，部署该分支即消除。
+
+**不构建镜像、不起第二套栈跑 CI 的 Python 检查**：`tests/isolated/run.sh [镜像]` 把工作区挂进已有镜像（依赖和已构建的前端都在里面），起一次性网络和 PostgreSQL，按 CI 顺序跑迁移、`render_dsl --check`、`compileall`、`check_docs`、`tests/rls_live.py`、容器内起应用后的 `tests/python`，退出时删掉容器和网络。`tests/isolated/keep.sh up|run|down` 是同一环境的常驻版本，供反复迭代（源码树用 rsync 同步到 `~/ssap-qa-work/record-intake-src`）。踩过的坑：`pg_isready -U demo` 走 unix socket，在入口脚本的初始化阶段就返回就绪，要加 `-h 127.0.0.1` 等 TCP；`SSAP_MIGRATION_URL=postgresql://demo@db/demo` 依赖 `PGPASSWORD`；`DOCKER="sudo -n docker"` 要拆成数组再展开；`tests/python` 用 `unittest discover -s tests/python` 跑（`fixture_session` 在那个目录里），且像 CI 一样用 `DATABASE_URL=postgresql://demo@db/demo` 的所有者连接。RLS 套件里 `/api/questions` 对他人档案的 403 不依赖 Dify。cyber1080 根分区 98%（2026-12-18，1.9G 可用），再构建镜像前先看 `docker system df`。
+
 ## 6. 验证链路（真实 Dify）
 
 ```bash

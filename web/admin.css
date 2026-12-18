@@ -354,6 +354,7 @@
 }
 .management .account-import::backdrop { background: #12264078; }
 .management .import-fields { margin: 16px 0 0; }
+.management .import-unread { display: block; margin-top: 4px; color: #8a5a0b; }
 .management .import-preview-scroll { max-height: 36dvh; }
 .management .import-preview-scroll td:last-child { min-width: 76px; }
 .management .import-actions { justify-content: flex-end; margin-bottom: 0; }

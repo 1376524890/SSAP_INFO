@@ -23,7 +23,7 @@ interface Library { version_id: number; state: string; indexed: boolean | null }
 interface Summary {
   id: string; kind: 'workbook' | 'document'; filename: string; title?: string | null; data_date: string
   automatic: boolean; status: string; created_at: string; counts: Record<string, number>
-  waiting: number; written: number; material: Library | null
+  waiting: number; written: number; material: Library | null; sheet?: string | null
 }
 interface Row {
   id: number; row_no: number; locator: string; evidence: string; person_id: number | null; login: string
@@ -33,9 +33,14 @@ interface Row {
 }
 interface Detail {
   id: string; kind: string; filename: string; title?: string | null; data_date: string; automatic: boolean
-  status: string; note: string; source: object; counts: Record<string, number>; kinds: string[]; written: number
+  status: string; note: string; source: { sheet?: string; [name: string]: unknown }; counts: Record<string, number>; kinds: string[]; written: number
   material?: { status: string; title: string; version_id: number; state: string; category: string; indexed: boolean | null; workbook: boolean }
   rows: Row[]
+}
+interface Staged extends Detail {
+  created: boolean
+  others?: { id: string; sheet?: string | null; kind: string; created: boolean; waiting: number }[]
+  unread?: string[]
 }
 interface Change {
   id: number; field: string; term: string; item: string; action: 'insert' | 'update'; action_label: string
@@ -148,10 +153,19 @@ function setFilter(state: string) {
 function choose(event: Event) {
   file.value = (event.target as HTMLInputElement).files?.[0]
 }
-async function staged(value: Detail & { created: boolean }) {
+async function staged(value: Staged) {
   accept(value)
   await loadList()
-  message.value = value.created ? '已生成变更清单，请核对后写入' : '这份文件之前已生成过变更清单'
+  const unread = value.unread?.length ? '；未读取：' + value.unread.join('、') : ''
+  const one = (sheet: string | null | undefined, created: boolean, count: number) =>
+    `「${sheet || '工作表'}」${created ? count + ' 行待核对' : '此前已生成过'}`
+  if (value.others?.length) {
+    // One workbook may hold a sheet of awards and a sheet of grades: each is its own change list.
+    message.value = `已生成 ${value.others.length + 1} 份变更清单，每份分别确认后写入：`
+      + [one(value.source.sheet, value.created, waiting.value), ...value.others.map(list => one(list.sheet, list.created, list.waiting))].join('、') + unread
+  } else {
+    message.value = (value.created ? '已生成变更清单，请核对后写入' : '这份文件之前已生成过变更清单') + unread
+  }
 }
 async function stageWorkbook() {
   if (!file.value) return
@@ -159,7 +173,7 @@ async function stageWorkbook() {
   body.append('file', file.value)
   const query = new URLSearchParams({ data_date: dataDate.value })
   if (kind.value) query.set('kind', kind.value)
-  await staged(await api<Detail & { created: boolean }>(base + '/workbook?' + query, { method: 'POST', body }))
+  await staged(await api<Staged>(base + '/workbook?' + query, { method: 'POST', body }))
 }
 async function stageMaterial() {
   await staged(await api<Detail & { created: boolean }>(base + '/material', { method: 'POST', headers: JSON_HEADERS,
@@ -237,7 +251,7 @@ onMounted(() => { void perform(() => loadList()) })
         <tbody>
           <tr v-for="row in imports" :key="row.id" class="clickable" :aria-current="detail?.id === row.id ? 'true' : undefined" @click="select(row)">
             <td><button type="button" class="material-title" :disabled="busy" @click.stop="select(row)">{{ row.title || row.filename }}</button>
-              <small>{{ row.title ? row.filename + ' · ' : '' }}{{ row.kind === 'workbook' ? '表格' : '文档' }} · {{ dateTime(row.created_at) }}</small></td>
+              <small>{{ row.title ? row.filename + ' · ' : '' }}{{ row.sheet ? '工作表「' + row.sheet + '」 · ' : '' }}{{ row.kind === 'workbook' ? '表格' : '文档' }} · {{ dateTime(row.created_at) }}</small></td>
             <td>{{ row.data_date }}</td>
             <td>{{ origin(row.automatic) }}</td>
             <td><div class="intake-chips">

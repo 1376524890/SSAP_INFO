@@ -206,7 +206,7 @@ def save_account(ctx, item, uid=None):
             (item.login, item.role, item.name, *identity.credential(initial), info),
         ).fetchone()
         if not row:
-            raise HTTPException(409, f"账号 {item.login} 已存在")
+            return append_account(ctx, item)
         uid = row[0]
     else:
         if not db.execute(
@@ -251,6 +251,62 @@ def save_account(ctx, item, uid=None):
             (uid,),
         )
     return dict(result, id=uid)
+
+
+NOT_COMMITTEE = ("否", "不是", "0", "无")
+
+
+def append_account(ctx, item):
+    """The login already has an account, so none is created. When it is the same person (the same role,
+    and a name and a college that do not contradict what is on record), the fields the account lacks are
+    filled in from the form and the ones already set are left as they are. The administrator is told
+    both. The password and every grant stay untouched; a session ends only when the college or the
+    class is filled in, as with any change of them (both are part of what a session was granted for)."""
+    db = ctx[0]
+    uid, role, name, active, info, department = db.execute(
+        """SELECT a.id,a.role,a.name,a.active,a.info,coalesce(c.department,'') FROM accounts a
+           LEFT JOIN campus_access c ON c.account_id=a.id WHERE a.login=%s""", (item.login,)
+    ).fetchone()
+    if "admin" in (role, item.role):
+        raise HTTPException(409, f"账号 {item.login} 已存在")
+    if role != item.role:
+        raise HTTPException(409, f"账号 {item.login} 已存在，身份是{campus_profiles.ROLE_LABELS[role]}，"
+                                 f"不能用{campus_profiles.ROLE_LABELS[item.role]}身份重复建立")
+    if name and name != item.name:
+        raise HTTPException(409, f"账号 {item.login} 已登记为「{name}」，与填写的「{item.name}」不一致，未建立新账号")
+    if department and department != item.department:
+        raise HTTPException(409, f"账号 {item.login} 已属于{department}，与填写的{item.department}不一致，未建立新账号；"
+                                 "学院变化请编辑该账号")
+    labels = campus_profiles.LABELS
+    incoming = item.model_dump(include=set(campus_profiles.PROFILE_FIELDS))
+    appended = {key: value for key, value in incoming.items() if value and not info.get(key)}
+    kept = [labels[key] for key, value in incoming.items() if value and info.get(key) and info[key] != value]
+    # Saying 「否」 to 班委 on a form that cannot see the registered 职务 does not erase that 职务.
+    if item.is_committee in NOT_COMMITTEE and info.get("committee") and not info.get("is_committee"):
+        appended.pop("is_committee", None)
+        kept.append(f"{labels['is_committee']}（已登记{labels['committee']}「{info['committee']}」）")
+    if not name:
+        db.execute("UPDATE accounts SET name=%s WHERE id=%s AND coalesce(name,'')=''", (item.name, uid))
+        appended["name"] = item.name
+    if not department:
+        db.execute("""INSERT INTO campus_access(account_id,department) VALUES(%s,%s)
+                      ON CONFLICT(account_id) DO UPDATE SET department=excluded.department
+                      WHERE campus_access.department=''""", (uid, item.department))
+        appended["department"] = item.department
+    filled = {key: value for key, value in appended.items() if key in campus_profiles.PROFILE_FIELDS}
+    if filled:
+        db.execute("UPDATE accounts SET info=info || %s WHERE id=%s", (Jsonb(filled), uid))
+    audit(ctx, "append-account", f"{uid}:{len(appended)}")
+    result = {"id": uid, "existing": True, "appended": [labels[key] for key in appended], "kept": kept}
+    notes = []
+    if not active:
+        notes.append("该账号已停用，需要登录时请在账号列表中启用")
+    if role == "teacher" and (item.position or item.insights or item.review is not None or item.profile_grants
+                              or item.list_records):
+        notes.append("权限与授权未改动，需要时请编辑该账号")
+    if notes:
+        result["note"] = "；".join(notes)
+    return result
 
 
 ACCOUNT_SORT = {
@@ -389,7 +445,14 @@ def roster_cell(key, cell, line):
     return str(value).strip()
 
 
-def parse_account_workbook(raw: bytes, default_department: str, columns=None):
+def parse_account_workbook(raw: bytes, default_department: str, columns=None, meta=None):
+    """The roster rows of a workbook: one account per 学号 or 工号.
+
+    The first visible sheet is read. ``meta``, when given, receives its title and the other visible
+    sheets, which are not read (a sheet of records belongs to the record intake). A student named on a
+    second line of the sheet is one account still: each line fills what the other left empty, and a
+    field the two lines disagree on is refused, since neither can be preferred.
+    """
     if len(raw) > campus_profiles.IMPORT_MAX_BYTES:
         raise HTTPException(413, "文件超过 20 MiB")
     book = None
@@ -401,6 +464,9 @@ def parse_account_workbook(raw: bytes, default_department: str, columns=None):
         sheet = next((tab for tab in book.worksheets if tab.sheet_state == "visible"), None)
         if sheet is None:
             raise HTTPException(422, "没有可导入的可见工作表")
+        if meta is not None:
+            meta["sheet"] = sheet.title
+            meta["unread"] = [tab.title for tab in book.worksheets if tab.sheet_state == "visible" and tab is not sheet]
         # Dimensions emitted by some Excel exporters are stale. Read actual cells
         # and reject an over-limit row rather than truncating it to max_col.
         sheet.reset_dimensions()
@@ -431,7 +497,7 @@ def parse_account_workbook(raw: bytes, default_department: str, columns=None):
         relevant = [k for k in mapped if k]
         if len(relevant) != len(set(relevant)):
             raise HTTPException(422, "识别到重复字段，请保留一列姓名和一列学号或工号")
-        records, seen = [], set()
+        records, earlier = [], {}
         for n, row in enumerate(rows, line + 1):
             if n > limit + ACCOUNT_HEADER_ROWS:
                 raise HTTPException(422, f"账号表最多 {limit} 条记录，请拆分后重试")
@@ -453,6 +519,12 @@ def parse_account_workbook(raw: bytes, default_department: str, columns=None):
                 else:
                     fields[key] = value
             fields["department"] = fields.get("department") or default_department
+            # A second line of a student named above may leave the name or the college to that first line.
+            known = earlier.get((fields.get("login") or "").strip())
+            if known and not fields.get("name"):
+                fields["name"] = records[known[1]].name
+            if known and not fields.get("department"):
+                fields["department"] = records[known[1]].department
             if not all(fields.get(k) for k in ("login", "name", "department")):
                 raise HTTPException(422, f"第 {n} 行缺少姓名、账号或学院；未提供学院时请填写默认学院")
             try:
@@ -463,9 +535,30 @@ def parse_account_workbook(raw: bytes, default_department: str, columns=None):
                 raise HTTPException(422, f"第 {n} 行班委身份与职务冲突")
             if role == "student" and item.staff_title:
                 raise HTTPException(422, f"第 {n} 行学生账号不能配置教师岗位")
-            if item.login in seen:
-                raise HTTPException(422, f"第 {n} 行账号与本文件前面的记录重复")
-            seen.add(item.login)
+            if item.login in earlier:
+                at, index = earlier[item.login]
+                first = records[index]
+                if first.name != item.name:
+                    raise HTTPException(422, f"第 {n} 行与第 {at} 行学号相同但姓名不同（{first.name}、{item.name}），请核对")
+                merged = first.model_dump(exclude={"roster"})
+                for key, value in item.model_dump(exclude={"roster"}).items():
+                    if not value:
+                        continue
+                    if merged.get(key) and merged[key] != value:
+                        raise HTTPException(422, f"第 {n} 行与第 {at} 行学号相同但「{campus_profiles.LABELS.get(key, key)}」不同"
+                                                f"（{merged[key]}、{value}），请核对后保留一行")
+                    merged[key] = value
+                for key, value in item.roster.items():
+                    if first.roster.get(key) and first.roster.get(key) != value:
+                        raise HTTPException(422, f"第 {n} 行与第 {at} 行学号相同但「{campus_profiles.ROSTER_FIELDS[key]}」不同"
+                                                f"（{first.roster[key]}、{value}），请核对后保留一行")
+                    first.roster[key] = value
+                item = ImportedAccount.model_validate({**merged, "roster": first.roster})
+                if item.is_committee in ("否","不是","0","无") and item.committee:
+                    raise HTTPException(422, f"第 {n} 行班委身份与职务冲突")
+                records[index] = item
+                continue
+            earlier[item.login] = (n, len(records))
             records.append(item)
         if not records:
             raise HTTPException(422, "请提供至少一条记录")
@@ -483,10 +576,14 @@ def import_accounts(
     default_department: str = Query("", max_length=120), ctx=admin_context, confirmation: str = "",
 ):
     columns = {}
+    meta = {}
     raw = file.file.read(campus_profiles.IMPORT_MAX_BYTES + 1)
-    records = parse_account_workbook(raw, default_department.strip(), columns)
-    return campus_profiles.import_accounts(ctx, records, columns, raw, file.filename, preview,
-                                           confirmation, save_account)
+    records = parse_account_workbook(raw, default_department.strip(), columns, meta)
+    result = campus_profiles.import_accounts(ctx, records, columns, raw, file.filename, preview,
+                                             confirmation, save_account)
+    if preview:
+        result.update(sheet=meta["sheet"], unread=meta["unread"])
+    return result
 
 
 @router.post("/admin/records")

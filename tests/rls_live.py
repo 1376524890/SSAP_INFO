@@ -310,6 +310,92 @@ class Security(unittest.TestCase):
                 self.assertIsNone(db.execute("SELECT details FROM campus_roster_profiles").fetchone())
         self.assertNotIn(qq, client.get("/api/profile").text)
 
+    def test_an_account_is_never_created_twice(self):
+        """The single form and the roster both meet a 学号 that already has an account. No second account
+        is made: what the account lacks is filled in, what disagrees is refused, and only the student
+        themself reads what was added."""
+        login = self.a[:-1] + "d"
+        upload(self.admin, "import", [["学号", "姓名", "学院"], [login, "赵六", self.dep]])
+        own = client_for(login, login)
+        uid = session(own)["account_id"]
+        with security.connect_as(self.manager) as admin:
+            before = admin.execute("SELECT count(*) FROM accounts").fetchone()[0]
+            digest = admin.execute("SELECT digest FROM accounts WHERE id=%s", (uid,)).fetchone()[0]
+        form = dict(role="student", name="赵六", login=login, department=self.dep, grade="2024", major="信息安全",
+                    phone="13800000009")
+        response = self.admin.post("/api/admin/accounts", json=form)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual((response.json()["existing"], response.json()["id"]), (True, uid))
+        self.assertEqual(sorted(response.json()["appended"]), sorted(["年级", "专业", "电话"]))
+        self.assertEqual(response.json()["kept"], [])
+        # The same form again adds nothing and says so; what the account now holds is the student's own to read.
+        again = self.admin.post("/api/admin/accounts", json=form).json()
+        self.assertEqual((again["appended"], again["kept"]), ([], []))
+        profile = own.get("/api/profile").json()
+        self.assertEqual((profile["name"], profile["info"]["major"], profile["info"]["phone"]),
+                         ("赵六", "信息安全", "13800000009"))
+        # A value that is already set is kept, not replaced. A class of its own ends the session, as any
+        # change of class does: the class is part of what a session was granted for.
+        result = self.admin.post("/api/admin/accounts", json=dict(form, major="计算机", class_name="信息安全2401",
+                                                                   work="班级学习委员")).json()
+        self.assertEqual((result["appended"], result["kept"]), (["班级", "学生工作"], ["专业"]))
+        self.assertEqual(own.get("/api/profile").status_code, 401)
+        with security.connect_as(self.manager) as admin:
+            self.assertEqual(admin.execute("SELECT count(*) FROM accounts").fetchone()[0], before)
+            info = admin.execute("SELECT info FROM accounts WHERE id=%s", (uid,)).fetchone()[0]
+            self.assertEqual((info["grade"], info["major"], info["phone"], info["class_name"], info["work"]),
+                             ("2024", "信息安全", "13800000009", "信息安全2401", "班级学习委员"))
+            self.assertEqual(admin.execute("SELECT digest FROM accounts WHERE id=%s", (uid,)).fetchone()[0], digest)
+        # Another person, another college or another identity under the same 学号 is refused; nothing changes.
+        for wrong, word in ((dict(form, name="李乙"), "已登记为"), (dict(form, department="商学院"), "已属于"),
+                            (dict(form, role="teacher"), "已存在，身份是学生")):
+            refused = self.admin.post("/api/admin/accounts", json=wrong)
+            self.assertEqual((refused.status_code, word in refused.json()["detail"]), (409, True), refused.text)
+        # Another student reads none of it, by the page, by SQL under their own session, or by asking.
+        self.assertNotIn("13800000009", self.clients[self.b].get("/api/profile").text)
+        with security.connect_as(self.users[self.b]) as db:
+            self.assertIsNone(db.execute("SELECT info FROM accounts WHERE login=%s", (login,)).fetchone())
+            self.assertEqual(db.execute("SELECT count(*) FROM campus_student_records WHERE person_id=%s",
+                                        (uid,)).fetchone()[0], 0)
+        self.assertEqual(self.clients[self.b].post("/api/questions", json={"text": "我想查赵六的班级和电话"}).status_code, 403)
+        # The roster: an account made before its owner's name and college were known is completed, a student
+        # named on two lines is one account, and the sheet that is not a roster is named, not read.
+        book = Workbook()
+        book.active.title = "个人信息"
+        for row in (["学号", "姓名", "学院", "年级", "手机号", "班级"],
+                    ["student01", "演示学生", self.dep, None, "13800000001", None],
+                    ["student01", "演示学生", None, "2026", None, "演示班"]):
+            book.active.append(row)
+        book.create_sheet("获奖记录").append(["学号", "姓名", "奖项名称"])
+        stream = BytesIO()
+        book.save(stream)
+        preview = self.admin.post("/api/admin/import", params={"preview": "true"},
+                                  files={"file": ("个人信息.xlsx", stream.getvalue())})
+        self.assertEqual(preview.status_code, 200, preview.text)
+        self.assertEqual((preview.json()["count"], preview.json()["sheet"], preview.json()["unread"]), (1, "个人信息", ["获奖记录"]))
+        self.assertEqual((preview.json()["rows"][0]["action"], preview.json()["rows"][0]["login"]), ("更新", "student01"))
+        with security.connect_as(self.manager) as admin:
+            before = admin.execute("SELECT count(*) FROM accounts").fetchone()[0]
+        done = self.admin.post("/api/admin/import", params={"preview": "false", "confirmation": preview.json()["confirmation"]},
+                               files={"file": ("个人信息.xlsx", stream.getvalue())})
+        self.assertEqual(done.status_code, 200, done.text)
+        row = self.admin.get("/api/admin/accounts?q=student01").json()
+        self.assertEqual([(person["name"], person["department"]) for person in row], [("演示学生", self.dep)])
+        with security.connect_as(self.manager) as admin:
+            self.assertEqual(admin.execute("SELECT count(*) FROM accounts").fetchone()[0], before)
+            info = admin.execute("SELECT info FROM accounts WHERE login='student01'").fetchone()[0]
+            self.assertEqual((info["grade"], info["phone"], info["class_name"]), ("2026", "13800000001", "演示班"))
+        # Two lines that disagree are refused with the line numbers.
+        book = Workbook()
+        for row in (["学号", "姓名", "年级"], [login, "赵六", "2024"], [login, "赵六", "2025"]):
+            book.active.append(row)
+        stream = BytesIO()
+        book.save(stream)
+        refused = self.admin.post("/api/admin/import", params={"preview": "true", "default_department": self.dep},
+                                  files={"file": ("两行.xlsx", stream.getvalue())})
+        self.assertEqual(refused.status_code, 422)
+        self.assertIn("「年级」不同", refused.json()["detail"])
+
     def test_enforcement(self):
         with identity.connect() as db:
             security.verify_runtime(db)
@@ -608,6 +694,37 @@ class Security(unittest.TestCase):
         response = self.admin.post(f"{root}/{awards['id']}/rows/{lost['id']}", json={"action": "match", "login": self.b})
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(apply(awards)["result"]["applied"], 1)
+
+        # 5. 一个工作簿里的几张记录表各自成一份清单：读不出的一页如实说明，不影响其余；重传不重复。
+        volume = Workbook()
+        volume.active.title = "说明"
+        volume.active.append(["本工作簿含获奖与成绩两张表"])
+        for title, rows in (("获奖", [["学号", "姓名", "奖项名称"], [self.a, "张甲", "光华奖学金"]]),
+                            ("成绩", [["学号", "姓名", "课程名称", "成绩"], [self.a, "张甲", "线性代数", "95"]])):
+            sheet = volume.create_sheet(title)
+            for row in rows:
+                sheet.append(row)
+        stream = BytesIO()
+        volume.save(stream)
+        response = self.admin.post(root + "/workbook", params={"data_date": "2026-10-01"},
+                                   files={"file": ("合订本.xlsx", stream.getvalue())})
+        self.assertEqual(response.status_code, 200, response.text)
+        bound = response.json()
+        self.assertEqual((bound["kinds"], bound["source"]["sheet"]), (["awards"], "获奖"))
+        self.assertEqual([(other["kind"], other["sheet"], other["created"], other["waiting"]) for other in bound["others"]],
+                         [("grades", "成绩", True, 1)])
+        self.assertEqual(len(bound["unread"]), 1)
+        self.assertIn("「说明」", bound["unread"][0])
+        self.assertCountEqual([row["sheet"] for row in self.admin.get(root).json() if row["filename"] == "合订本.xlsx"],
+                              ["获奖", "成绩"])
+        response = self.admin.post(root + "/workbook", params={"data_date": "2026-10-01"},
+                                   files={"file": ("合订本.xlsx", stream.getvalue())})
+        self.assertEqual((response.json()["created"], [other["created"] for other in response.json()["others"]]), (False, [False]))
+        second = self.admin.get(f"{root}/{bound['others'][0]['id']}").json()
+        self.assertEqual(second["counts"], {"new": 1})
+        self.assertEqual(apply(second)["result"]["applied"], 1)
+        self.assertEqual(one("SELECT value FROM campus_student_records WHERE person_id=%s AND field='grades' AND item='线性代数'",
+                             a["account_id"]), ("95",))
 
         # The unattended run may stage a list without a session and apply only what its rules allow.
         with psycopg.connect(os.environ["DATABASE_URL"]) as unbound:

@@ -209,6 +209,7 @@ const profileFields = {
   disbursement: '实际发放', contact: '联系方式',
 }
 type ImportPreview = { count: number; columns: string[]; confirmation: string; mapping?: Record<string,string>
+  sheet?: string; unread?: string[]
   rows: (Pick<Person, 'name' | 'login' | 'role' | 'department'> & {action:string;changes:string[]})[] }
 const importPreview = ref<ImportPreview>()
 function addAccount() {
@@ -332,11 +333,20 @@ function search(n = 0) {
   void run(load)
 }
 function send(path: string, body: unknown = {}, method = 'POST') {
-  return api<{ temporary?: string; message?: string }>(base + path, {
+  return api<{ temporary?: string; message?: string; existing?: boolean; appended?: string[]; kept?: string[]; note?: string }>(base + path, {
     method,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   })
+}
+function existingMessage(result: { appended?: string[]; kept?: string[]; note?: string }) {
+  const appended = result.appended || [],
+    kept = result.kept || []
+  return (
+    (appended.length ? '该账号已存在，未重复建立；已补充：' + appended.join('、') : '该账号已存在，信息已齐全，未重复建立') +
+    (kept.length ? '；已有值保留：' + kept.join('、') + '（如需修改请编辑该账号）' : '') +
+    (result.note ? '；' + result.note : '')
+  )
 }
 function edit(row?: Person) {
   form.value = blank()
@@ -367,7 +377,11 @@ function save() {
     const id = editing.value
     const result = await send(id ? 'accounts/' + id : 'accounts', form.value, id ? 'PUT' : 'POST')
     editor.value = false
-    message.value = result.temporary ? '请立即保存一次性初始密码 ' + result.temporary : '账号已保存'
+    message.value = result.temporary
+      ? '请立即保存一次性初始密码 ' + result.temporary
+      : result.existing
+        ? existingMessage(result)
+        : '账号已保存'
     await load()
   })
 }
@@ -610,7 +624,7 @@ onMounted(() => {
             <div class="chart-heading">
               <div><h2 id="account-import-title">Excel 导入预览</h2>
                 <p v-if="recordMode">表头为学号、学期、类别、项目、结果。学号使用文本，学期如 2026-1。类别支持学分、选课、成绩、获奖、处分。学分按课程分别填写，禁止同时填写合计。</p>
-                <p v-else>自动识别姓名和学号或工号。每批最多 5,000 条、128 列，文件不超过 20 MiB。空白字段保留原值，重导保留密码及授权。</p>
+                <p v-else>自动识别姓名和学号或工号。每批最多 5,000 条、128 列，文件不超过 20 MiB。已有账号按学号或工号去重，不重复建立，只更新有变化的字段；同一文件里同一学号的多行合并。空白字段保留原值，重导保留密码及授权。</p>
               </div>
               <button type="button" aria-label="关闭导入预览" :disabled="importBusy" @click="importDialog?.close()">关闭</button>
             </div>
@@ -623,7 +637,7 @@ onMounted(() => {
             <p v-if="importError" class="feedback failed" role="alert">{{ importError }}</p>
             <p v-if="importBusy" role="status">正在处理表格…</p>
             <template v-if="importPreview">
-              <p>识别到 {{ importPreview.count }} 条记录，尚未写入。<span v-if="importPreview.count > importPreview.rows.length">下方展示前 {{ importPreview.rows.length }} 条，确认后导入全部。</span></p>
+              <p>识别到 {{ importPreview.count }} 条记录，尚未写入。<span v-if="importPreview.count > importPreview.rows.length">下方展示前 {{ importPreview.rows.length }} 条，确认后导入全部。</span><span v-if="importPreview.sheet">读取的是工作表「{{ importPreview.sheet }}」。</span><span v-if="importPreview.unread?.length" class="import-unread">未读取：{{ importPreview.unread.join('、') }}——账号只从第一个工作表导入，记录类工作表请到「档案入库」上传。</span></p>
               <p>{{ importPreview.columns.join(' · ') }}</p>
               <div class="scroll import-preview-scroll" tabindex="0" aria-label="滚动查看导入预览">
                 <table><thead><tr><th>姓名</th><th>学号 / 工号</th><th>身份</th><th>学院</th><th>处理</th><th>变更内容</th></tr></thead>
