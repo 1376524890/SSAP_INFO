@@ -182,7 +182,8 @@ class Profiles(unittest.TestCase):
         answer = ask(self.student, "我这学期修了多少学分")
         self.assertIn("3.5", answer["answer"])
         self.assertNotIn("体育", answer["answer"])
-        self.assertIn("暂无可核实", ask(self.student, "我的处分记录")["answer"])
+        self.assertIn("档案里已确认：学分。", answer["answer"])
+        self.assertIn("没有记录（已授权，档案中未登记）：处分。", ask(self.student, "我的处分记录")["answer"])
         with self.assertRaises(HTTPException):
             ask(self.student, "查询学号12345的成绩")
         staff = admin.Account(

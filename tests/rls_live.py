@@ -654,6 +654,7 @@ class Security(unittest.TestCase):
             both = self.ask(db, teacher, "张甲得过哪些奖学金和竞赛奖")
             self.assertIn("未授权查阅：竞赛。", both["answer"])
             self.assertIn("数学", both["answer"])
+            self.assertIn("档案里已确认：获奖。", both["answer"])
         with security.connect_as(a) as db:
             self.assertIn("未授权查阅：困难认定。", self.ask(db, a, "我的困难认定")["answer"])
         with security.connect_as(self.users[self.u]) as db:
@@ -672,11 +673,23 @@ class Security(unittest.TestCase):
         done = apply(awards)
         self.assertEqual((done["result"]["applied"], done["result"]["skipped"]), (2, 0))   # the unmatched row is not even sent
         self.assertEqual(done["status"], "applied")
+        # Granted for awards and for funding, with an award but no funding on record: said in three parts.
+        with security.connect_as(admin_user) as admin:
+            for kind in ("awards", "funding"):
+                admin.execute("INSERT INTO campus_profile_grants VALUES(%s,%s,'二班',%s) ON CONFLICT DO NOTHING",
+                              (teacher["account_id"], self.dep, kind))
         with security.connect_as(teacher) as db:
             self.assertIn("涌金留学奖励基金", self.ask(db, teacher, "张甲获得过哪些奖学金")["answer"])
             with self.assertRaises(HTTPException) as denied:
                 profiles.list_records(db, campus_store.profile(db, teacher), {"kind": "list", "fields": ["awards"], "term": ""})
             self.assertEqual(denied.exception.status_code, 403)
+            both = self.ask(db, teacher, "李乙有没有获得奖学金和助学金")
+            for expected in ("档案里已确认：获奖。", "学术科研与创新优秀奖学金",
+                             "没有记录（已授权，档案中未登记）：资助申请与审核。",
+                             "有获奖记录，但没有资助申请与审核的记录：金额和是否发放无法从档案确认。"):
+                self.assertIn(expected, both["answer"])
+        with security.connect_as(admin_user) as admin:   # the list below is asked for the first class only
+            admin.execute("DELETE FROM campus_profile_grants WHERE teacher_id=%s AND class_name='二班'", (teacher["account_id"],))
         self.assertEqual(self.clients[self.t].post("/api/questions", json={"text": "本班有哪些同学获得奖学金"}).status_code, 403)
         with security.connect_as(admin_user) as admin:
             admin.execute("INSERT INTO campus_profile_grants VALUES(%s,%s,'','list') ON CONFLICT DO NOTHING",
@@ -687,7 +700,8 @@ class Security(unittest.TestCase):
         self.assertIn("涌金留学奖励基金", listed["answer"])
         self.assertNotIn("李乙", listed["answer"])
         with security.connect_as(a) as db:
-            self.assertEqual(self.ask(db, a, "我有没有获得奖学金")["status"], "answered")
+            own = self.ask(db, a, "我有没有获得奖学金")
+            self.assertEqual((own["status"], "档案里已确认：获奖。" in own["answer"]), ("answered", True))
         self.assertEqual(self.clients[self.a].post("/api/questions", json={"text": "张三有没有获得奖学金"}).status_code, 403)
         # The row nobody matched is settled by a person, then written.
         lost = next(row for row in rows_of(awards, "unmatched"))

@@ -611,7 +611,7 @@ def lookup(db, scope, plan):
     if scope["role"] == "teacher":
         allowed.intersection_update(rows[0][1])
     blocked = [ALL_KINDS[field] for field in fields if field not in allowed]
-    found, empty, lines = [], [], []
+    found, empty, lines = [], [], []   # field keys: the summary lines below name them through ALL_KINDS
     complete = not blocked
     for field in fields:
         if field not in allowed:
@@ -622,11 +622,11 @@ def lookup(db, scope, plan):
                 SELECT c.channel, c.value FROM ssap_contacts_of(ARRAY[%s]::bigint[]) c
                 WHERE (c.person_id,'contact') IN (SELECT * FROM ssap_students(NULL,NULL))""", (uid,)).fetchall()
             if shown:
-                found.append(title)
+                found.append(field)
                 lines.append(title + "：" + "，".join(
                     f"{ {'phone': '手机', 'email': '邮箱', 'qq': 'QQ'}.get(channel, channel)} {value}" for channel, value in shown) + "。")
             else:
-                empty.append(title)
+                empty.append(field)
                 lines.append(f"{title}暂无可核实的记录。")
             continue
         records = db.execute(
@@ -636,14 +636,14 @@ def lookup(db, scope, plan):
             (uid, field, term, term),
         ).fetchall()
         if not records:
-            empty.append(title)
+            empty.append(field)
             lines.append(f"{term + ' ' if term else ''}{title}暂无可核实的记录。")
             continue
         if len(records) > 100:
             lines.append(f"{title}超过 100 条，请指定学期。")
             complete = False
             continue
-        found.append(title)
+        found.append(field)
         if field == "credits":
             lines.append(f"{term or '已入档各学期'}已登记学分合计 **{sum(Decimal(r[2]) for r in records)}**。")
         lines.extend(
