@@ -683,6 +683,10 @@ class Security(unittest.TestCase):
             with self.assertRaises(HTTPException) as denied:
                 profiles.list_records(db, campus_store.profile(db, teacher), {"kind": "list", "fields": ["awards"], "term": ""})
             self.assertEqual(denied.exception.status_code, 403)
+            # 「已通过的奖学金金额有多少」 asks for a figure, not for a student called 已通过: the
+            # question goes past the records to the statistics path instead of being refused.
+            figure = self.clients[self.t].post("/api/questions", json={"text": "已通过的奖学金金额有多少？"})
+            self.assertNotIn("无法核实查询对象或查档权限", figure.text)
             both = self.ask(db, teacher, "李乙有没有获得奖学金和助学金")
             for expected in ("档案里已确认：获奖。", "学术科研与创新优秀奖学金",
                              "没有记录（已授权，档案中未登记）：资助申请与审核。",

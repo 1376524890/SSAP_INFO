@@ -1066,15 +1066,21 @@ def dify_profile_query(request: Request, request_context_id: str = Query(min_len
 def ask_profile(request, user, plan):
     """One records question through the one-time profile handle; None when the named student is not
     one the teacher may ask about, so the question goes on to the other paths."""
+    target = plan["target"]
+    if target.get("name") and not target.get("login"):
+        with security.connect_as(user) as db:
+            locked_session(db, request, user)
+            # 「已通过的奖学金金额有多少」 asks for a figure, not for a student called 已通过: a name that
+            # none of the teacher's granted students bears is not a records question. A 学号 is always
+            # taken as named, and the lookup then says whether it may be read.
+            if not db.execute("SELECT 1 FROM ssap_students(NULL,%s) LIMIT 1", (target["name"],)).fetchone():
+                return None
     key = os.getenv("DIFY_PROFILE_QUERY_KEY")
     base = os.getenv("DIFY_CHAT_BASE_URL", "").rstrip("/")
     if not key or not base:
         raise HTTPException(503, "个人档案查询工作流尚未部署")
     with security.connect_as(user) as db:
         locked_session(db, request, user)
-        if plan["target"].get("weak") and not db.execute(
-                "SELECT 1 FROM ssap_students(NULL,%s) LIMIT 1", (plan["target"]["name"],)).fetchone():
-            return None
         handle = campus_context.issue(db, user=user, app=user["role"] + "_chat")
         fingerprint = campus_context.hash_of(handle)
         db.execute("UPDATE request_contexts SET profile_query=%s WHERE id=%s", (Jsonb(plan), fingerprint))
