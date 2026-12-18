@@ -133,6 +133,7 @@ async function checkedResponse(path: string, init?: RequestInit) {
 export async function askWithProgress(progress: (message: string) => void, init: RequestInit): Promise<Answer> {
   const headers = new Headers(init.headers)
   headers.set('Accept', 'application/x-ndjson')
+  headers.set('X-SSAP-Portrait', 'inline-v2')
   const response = await checkedResponse('/api/questions', {...init, headers})
   if (response.headers.get('content-type')?.includes('application/json')) return response.json()
   if (!response.body) throw new Error('未收到问答服务响应')

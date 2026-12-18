@@ -126,9 +126,9 @@ async function send() {
         <p class="question">{{ turn.question }}</p>
         <div class="card answer-card" :class="{ notice: ['unanswered', 'unavailable'].includes(turn.answer.mode) || turn.answer.status === 'conflict' }">
           <h2>{{ turn.answer.portrait ? '我的成长记录' : outcomeLabel(turn.answer) }}</h2>
-          <AnswerText :text="turn.answer.answer" />
           <PortraitCharts v-if="turn.answer.portrait?.evidence.length" :groups="turn.answer.portrait.evidence"
             :links="turn.answer.portrait.links" :issues="turn.answer.portrait.issues" />
+          <AnswerText :text="turn.answer.answer" />
           <p v-if="turn.answer.attachment_names?.length">本轮附件 {{ turn.answer.attachment_names.join('、') }}</p>
           <section v-for="(conflict, index) in turn.answer.conflicts" :key="index" class="answer-conflict">
             <h3>{{ conflict.field }}</h3>

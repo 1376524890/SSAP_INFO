@@ -15,6 +15,30 @@ const categories = computed(() => [...new Set(props.groups.map(g => g.category))
 const count = computed(() => props.groups.reduce((n,g) => n + g.rows.length, 0))
 const highlights = computed(() => props.groups.filter(g => g.category==='荣誉').flatMap(g =>
   g.rows.map(row => ({group:g, row}))).reverse().slice(0,4))
+const awardColors = ['#245ba7','#168478','#8759ac','#c37b24','#667993']
+const awards = computed(() => {
+  const counts = new Map<string,number>()
+  const awardTerms = new Set<string>()
+  for (const group of props.groups) {
+    if (group.category !== '荣誉') continue
+    awardTerms.add(group.term)
+    for (const row of group.rows) counts.set(row.item, (counts.get(row.item) ?? 0)+1)
+  }
+  const entries = Array.from(counts, ([name,n]) => ({name,n})).sort((a,b)=>b.n-a.n)
+  const total = entries.reduce((sum,entry)=>sum+entry.n,0)
+  if (entries.length>5) {
+    const rest = entries.splice(4)
+    entries.push({name:'其他荣誉',n:rest.reduce((sum,e)=>sum+e.n,0)})
+  }
+  let offset=0
+  const segments=entries.map(({name,n},i)=>{
+    const length=100*n/total
+    const segment={name,n,length,offset,color:awardColors[i]}
+    offset+=length
+    return segment
+  })
+  return {total,segments,term:awardTerms.size===1 ? [...awardTerms][0] : ''}
+})
 const groupsByCategory = computed(() => categories.value.map(category => {
   const groups = props.groups.filter(g => g.category===category)
   return {category, groups, total:groups.reduce((n,g) => n+g.rows.length,0)}
@@ -44,6 +68,23 @@ function reveal(group:Group) {
 <template>
   <section class="growth" aria-label="成长图表与依据">
     <header><h3>档案记录分布</h3><span>{{ count }} 条记录 · {{ categories.length }} 个领域 · {{ terms.length }} 个明确学期</span></header>
+    <figure v-if="awards.total" class="award-chart" aria-label="荣誉分布图">
+      <svg viewBox="0 0 148 148" role="img" :aria-label="'按奖项名称统计，共 '+awards.total+' 条荣誉记录'">
+        <g transform="rotate(-90 74 74)" fill="none" stroke-width="16">
+          <circle v-for="part in awards.segments" :key="part.offset" cx="74" cy="74" r="61" pathLength="100"
+            :stroke="part.color" :stroke-dasharray="(part.length - (awards.segments.length>1 ? Math.min(0.8, part.length/5) : 0))+' 100'"
+            :stroke-dashoffset="-part.offset"><title>{{ part.name }} · {{ part.n }} 条</title></circle>
+        </g>
+        <text x="74" y="78" text-anchor="middle" fill="#143d69" font-size="32" font-weight="650">{{ awards.total }}</text>
+        <text x="74" y="99" text-anchor="middle" fill="#53697f" font-size="13">荣誉记录</text>
+      </svg>
+      <figcaption>
+        <h4>荣誉分布<span v-if="awards.term"> · {{ awards.term }}</span></h4>
+        <div v-for="part in awards.segments" :key="part.offset" class="award-key">
+          <i :style="{backgroundColor:part.color}"></i><span>{{ part.name }}</span><b>{{ part.n }} 条</b>
+        </div>
+      </figcaption>
+    </figure>
     <section v-if="links?.length || issues?.length" class="relationships">
       <h4>成长经历之间的联系</h4>
       <article v-for="(link,i) in links" :key="i">
@@ -106,7 +147,14 @@ function reveal(group:Group) {
   </section>
 </template>
 <style scoped>
-.growth { margin-top:18px; border-top:1px solid var(--border); padding-top:14px; overflow-wrap:anywhere; font-size:.86rem; min-width:0 }
+.award-chart { margin:12px 0; padding:14px; border:1px solid var(--border); border-radius:12px; background:var(--surface); display:flex; align-items:center; flex-wrap:wrap; justify-content:center; gap:12px 22px }
+.award-chart svg { flex:0 1 148px; width:148px; max-width:100%; height:auto }
+.award-chart figcaption { flex:1 1 205px; min-width:0 }
+.award-chart h4 { margin:0 0 10px }
+.award-key { display:grid; grid-template-columns:10px minmax(0,1fr) auto; align-items:center; gap:8px; padding:5px 0 }
+.award-key i { width:10px; height:10px; border-radius:3px }
+.award-key b { font-variant-numeric:tabular-nums }
+.growth { margin:8px 0 18px; border-bottom:1px solid var(--border); padding-bottom:12px; overflow-wrap:anywhere; font-size:.86rem; min-width:0 }
 header,.points { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px }
 header { justify-content:space-between }
 h3,h4 { font-size:.94rem; margin:0; color:var(--navy) }

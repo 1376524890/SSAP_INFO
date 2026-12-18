@@ -41,7 +41,7 @@ TOPICS = {"grades":"成绩|分数", "credits":"学分", "courses":"选课|课程
 
 def plan(question, role):
     match = INTENT.search(question)
-    chart = CHART.search(question)
+    chart = CHART.search(question) or re.search(r"(?:获奖|奖学金|荣誉)(?:分布图|环形图|饼图)", question)
     wanted = [key for key, pattern in TOPICS.items() if re.search(pattern, question)]
     association = len(wanted) >= 2 and re.search(r"关系|联系|关联|因果|影响|带来|导致|有帮助|如何应用", question)
     if association and not match:

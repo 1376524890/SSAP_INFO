@@ -1982,7 +1982,12 @@ def answer_question(item, request, user):
             locked_session(db, request, user)
             if campus_profiles.lookup(db, campus_store.profile(db, user), rule) != snapshot:
                 raise HTTPException(409, "档案或查阅权限已变化，请重新查询。")
-        return campus_portrait.render(snapshot, proposal)
+        result = campus_portrait.render(snapshot, proposal)
+        if (snapshot["evidence"] and "application/x-ndjson" in request.headers.get("accept", "")
+                and not request.headers.get("X-SSAP-Portrait")):
+            result["answer"] = ("**成长图表已生成。请刷新当前页面后重新提问，以加载新版图表。**\n\n"
+                                + result["answer"])
+        return result
     if rule and rule.get("full_profile") and not attached and item.analysis is None:
         # An explicit dossier request has one authoritative source. A name miss or a
         # clarification must never trigger a search of unrelated knowledge bases.

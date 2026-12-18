@@ -198,6 +198,25 @@ class Security(unittest.TestCase):
                     self.ask(db, student, question)
                 self.assertEqual(blocked.exception.status_code, 403)
 
+    def test_award_chart_stream(self):
+        import asyncio
+        import campus_portrait
+        import campus_progress
+
+        async def packets(snapshot):
+            return [json.loads(line) async for line in campus_progress.events(
+                campus_portrait.render, snapshot, campus_portrait.analyse(snapshot))]
+
+        for login, question in ((self.t, "张甲的荣誉分布图"), (self.a, "我的奖学金环形图")):
+            user = self.users[login]
+            with security.connect_as(user) as db:
+                snapshot = self.ask(db, user, question)
+            answer = asyncio.run(packets(snapshot))[-1]["answer"]
+            evidence = answer["portrait"]["evidence"]
+            self.assertEqual(evidence, snapshot["evidence"])
+            self.assertEqual([group["category"] for group in evidence], ["荣誉"])
+            self.assertTrue(evidence[0]["rows"])
+
     def test_complete_profile(self):
         teacher = self.users[self.t]
         with security.connect_as(teacher) as db:
