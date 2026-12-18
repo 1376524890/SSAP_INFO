@@ -1,0 +1,21 @@
+tests/python/test_records.py
+  s_a0038d0a5b631b::t_debe0160812897 322-324
+campus_profiles.py
+  s_a0038d0a5b631b::t_0eddec90379dc5 505,515,523-528,530-544,595-614,726-735
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8-2612172125.163",
+  "base_commit_sha": "fca6a9a827793eadbf90ec1d586878db37854bcc99075bf9a05f7f208fcd31dc",
+  "prompts": {},
+  "sessions": {
+    "s_a0038d0a5b631b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2c81bf9e-97da-4ee3-b5ec-7829b7ca4b00",
+        "model": "unknown"
+      },
+      "human_author": "MarkTom <plk161211@163.com>"
+    }
+  }
+}
