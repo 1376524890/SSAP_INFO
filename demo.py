@@ -1971,20 +1971,23 @@ def answer_question(item, request, user):
                 checked.append("学生档案" + ("（含活动安排）" if "activities" in plan.get("fields", []) else ""))
         if item.analysis is not None:
             return ask_about_data(item, request, user, question)
-        # Complete: everything asked was answered, or nothing was on record for a question about records
-        # alone (the library holds no personal facts, so reading it would only cost time). A question that
-        # also asked about arrangements, or got only part of what it asked, goes on to the library.
-        signals = combined["library"] or combined["statistics"] or "activities" in (plan or {}).get("fields", [])
-        complete = bool(parts) and all(part.get("status") == "answered" or (part.get("status") == "no_evidence" and not signals)
-                                       for _, part in parts)
-        if attached or combined["library"] or combined["statistics"] or not complete:
-            parts.append(("知识库", ask_via_dify(item, request, user, question)))
-            checked.append("知识库")
-        elif parts[0][1].get("status") == "no_evidence":
-            skipped.append("知识库（档案里没有相关记录，知识库不含个人事实）")
+        if not parts and not dify_ready:
+            pass   # nothing from the records and no library to read: the paths below (figures by keyword, table metrics)
         else:
-            skipped.append("知识库（学生档案已完整回答）")
-        return compose_answer(parts, checked, skipped)
+            # Complete: everything asked was answered, or nothing was on record for a question about records
+            # alone (the library holds no personal facts, so reading it would only cost time). A question that
+            # also asked about arrangements, or got only part of what it asked, goes on to the library.
+            signals = combined["library"] or combined["statistics"] or "activities" in (plan or {}).get("fields", [])
+            complete = bool(parts) and all(part.get("status") == "answered" or (part.get("status") == "no_evidence" and not signals)
+                                           for _, part in parts)
+            if attached or combined["library"] or combined["statistics"] or not complete:
+                parts.append(("知识库", ask_via_dify(item, request, user, question)))
+                checked.append("知识库")
+            elif parts[0][1].get("status") == "no_evidence":
+                skipped.append("知识库（档案里没有相关记录，知识库不含个人事实）")
+            else:
+                skipped.append("知识库（学生档案已完整回答）")
+            return compose_answer(parts, checked, skipped)
     if item.analysis is not None:
         return ask_about_data(item, request, user, question)
     if item.attachment_ids:
