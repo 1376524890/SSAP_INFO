@@ -6,6 +6,7 @@ import re
 from contextlib import asynccontextmanager
 from hashlib import sha256
 from secrets import compare_digest
+from typing import Annotated
 from uuid import UUID, uuid4
 from urllib.parse import quote, unquote
 
@@ -29,6 +30,7 @@ import campus_history
 import campus_insights
 import campus_store
 import campus_tasks
+import campus_turn_budget
 import campus_wall
 import campus_wall_pipeline
 from fastapi import (Depends, FastAPI, File, Form, HTTPException, Path, Query, Request,
@@ -39,10 +41,11 @@ import campus_admin
 import campus_maintenance
 import campus_validity_review
 import campus_progress
+import campus_records
 from fastapi.staticfiles import StaticFiles
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field, HttpUrl, model_validator
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 from starlette.concurrency import run_in_threadpool
 
 connect = identity.connect
@@ -72,6 +75,8 @@ async def lifespan(app):
             tasks.create_task(campus_indexing.run(knowledge, stopped))
         tasks.create_task(campus_tasks.run(stopped))
         tasks.create_task(campus_maintenance.run(stopped))
+        # The unattended record intake: approved materials filed since its cutoff become change lists.
+        tasks.create_task(campus_records.run(stopped))
         if campus_validity_review.configured():
             tasks.create_task(campus_validity_review.run(stopped))
         if wall_keys:
@@ -83,7 +88,9 @@ async def lifespan(app):
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
+app.add_middleware(campus_turn_budget.ToolCallbackTally)
 app.include_router(campus_admin.router)
+app.include_router(campus_records.router)
 
 @app.middleware("http")
 async def private_response(request: Request, call_next):
@@ -251,11 +258,11 @@ async def read_staff_attachment(request: Request, user=Depends(teacher)):
         raise HTTPException(415, "附件须以二进制上传。")
     length = request.headers.get("content-length")
     if length and (not length.isdecimal() or len(length) > 9 or int(length) > STAFF_ATTACHMENT_LIMIT):
-        raise HTTPException(413, "单份附件最大 20 MiB。")
+        raise HTTPException(413, f"单份附件最大 {campus_files.MAX_FILE // 1024 // 1024} MiB。")
     content = bytearray()
     async for chunk in request.stream():
         if len(content) + len(chunk) > STAFF_ATTACHMENT_LIMIT:
-            raise HTTPException(413, "单份附件最大 20 MiB。")
+            raise HTTPException(413, f"单份附件最大 {campus_files.MAX_FILE // 1024 // 1024} MiB。")
         content.extend(chunk)
     try:
         result = await run_in_threadpool(campus_files.extract, filename, bytes(content))
@@ -280,7 +287,7 @@ async def read_student_attachment(request: Request, user=Depends(student)):
     content = bytearray()
     async for chunk in request.stream():
         if len(content) + len(chunk) > campus_files.MAX_FILE:
-            raise HTTPException(413, "单份附件最大 20 MiB")
+            raise HTTPException(413, f"单份附件最大 {campus_files.MAX_FILE // 1024 // 1024} MiB")
         content.extend(chunk)
     try:
         text, kind = await run_in_threadpool(campus_attachments.read, filename, bytes(content))
@@ -318,7 +325,7 @@ def upload_chat_attachment(request: Request, file: UploadFile = File(), conversa
             else:
                 material_review.grants(db, user["account_id"])
         if len(content) > campus_files.MAX_FILE:
-            raise HTTPException(413, "单份附件最大 20 MiB")
+            raise HTTPException(413, f"单份附件最大 {campus_files.MAX_FILE // 1024 // 1024} MiB")
         try:
             body, kind = campus_attachments.read(filename, content)
         except ValueError as error:
@@ -553,7 +560,7 @@ def read_table_upload(file):
         raise HTTPException(422, "文件名称无效")
     content = file.file.read(campus_files.MAX_FILE + 1)
     if len(content) > campus_files.MAX_FILE:
-        raise HTTPException(413, "单份文件最大 20 MiB")
+        raise HTTPException(413, f"单份文件最大 {campus_files.MAX_FILE // 1024 // 1024} MiB")
     return filename, content
 
 
@@ -789,11 +796,15 @@ def ask_via_dify(item, request, user, question):
         agent_status = result.pop("agent_status", None)
         context_hash = result.pop("context_hash", "")
         run = result.pop("run", None) or {}
+        stopped_answer = result["answer"]
         if run.get("usage"):
-            campus_admin.record_usage(db, "Dify", user["role"], run["usage"])
+            campus_admin.record_usage(db, "Dify", user["role"], run["usage"], account=user, kind="chat",
+                                      app=user["role"] + "_chat")
         elapsed = result.pop("elapsed", 0.0)
         ttft = result.pop("ttft", None)
         reason = result.pop("reason", "")
+        budget = result.pop("budget", None) or {}
+        stopped = bool(budget.get("rule"))
         dependencies = set(result.pop("version_ids", []))
         locked_session(db, request, user)
         scope = campus_store.profile(db, user)
@@ -826,10 +837,11 @@ def ask_via_dify(item, request, user, question):
         statistical = bool(metrics and statistics_department and user["role"] == "teacher")
         attachment_only = bool(attachments and metrics == ["student_attachment"] and result["status"] == "partial"
                                and not dependencies)
-        if audit.get("succeeded", 0) == 0 or (
+        # A turn the budget stopped keeps its own explanation: it says why there is no answer.
+        if not stopped and (audit.get("succeeded", 0) == 0 or (
                 not dependencies and not statistical and not attachment_only
                 and not (context_hash and any(m.startswith("structured:") for m in metrics))
-                and result["status"] in ("answered", "partial", "conflict")):
+                and result["status"] in ("answered", "partial", "conflict"))):
             dependencies.clear()
             result = {"mode": "unanswered", "status": "no_evidence",
                       "answer": "暂未找到适用的已审核依据，请通过官方办事入口向负责部门确认。"}
@@ -849,12 +861,16 @@ def ask_via_dify(item, request, user, question):
             remote_conv = ""
             result["answer"] = "\n\n".join([*(f"**{notice}**" for notice in notices), result["answer"]])
             result["status"] = "partial"
+        # A turn the budget stopped keeps its own explanation through every fallback above.
+        if stopped:
+            result.update(mode="unavailable", status="unavailable", answer=stopped_answer, route="")
         # Result log per turn: inputs (role, route) + outcome (status, agent node, latency). No question text.
-        logger.info("dify_turn role=%s route=%s status=%s mode=%s agent=%s reason=%s elapsed=%.3f ttft=%s versions=%d tools=%s",
+        logger.info("dify_turn role=%s route=%s status=%s mode=%s agent=%s reason=%s elapsed=%.3f ttft=%s versions=%d tools=%s budget=%s",
                     user["role"], result.get("route", ""), result["status"], result["mode"],
                     json.dumps(agent_status, ensure_ascii=False) if agent_status else None, reason, elapsed,
                     f"{ttft:.3f}" if ttft is not None else None, len(dependencies),
-                    f"{audit.get('started', 0)}/{audit.get('succeeded', 0)}")
+                    f"{audit.get('started', 0)}/{audit.get('succeeded', 0)}",
+                    f"{budget.get('rule')}/{budget.get('callbacks')}/{budget.get('rejected')}" if stopped else "-")
         db.execute("INSERT INTO campus_audit(action, target, operator) VALUES ('dify_turn', %s, %s)",
                    (json.dumps({"role": user["role"], "route": result.get("route", ""), "status": result["status"],
                                 "reason": reason, "elapsed": round(elapsed, 3), "tools": audit.get("started"),
@@ -862,8 +878,13 @@ def ask_via_dify(item, request, user, question):
                                 "workflow_run_id": run.get("workflow_run_id"), "workflow_status": run.get("status"),
                                 "nodes": {key: {"status": value.get("status"), "elapsed_time": value.get("elapsed_time")}
                                           for key, value in (run.get("nodes") or {}).items()},
-                                "agent": agent_status}, ensure_ascii=False), str(user["account_id"])))
+                                "agent": agent_status, **({"budget": budget} if stopped else {})},
+                               ensure_ascii=False), str(user["account_id"])))
         structured_requested = any(value.startswith("structured:") for value in metrics)
+        # A statistic that found nothing does not overrule material the platform authorized in this
+        # turn: the Agent's answer and its citations stay, with a note naming the empty statistic
+        # (2026-12-17: a personal question lost its explanation to 「奖学金记录数。期间未标注，缺少数据或分母。」).
+        empty_statistic = ""
         if context_hash and user["role"] == "teacher" and scope.get("insights"):
             for marker in metrics:
                 matched = re.fullmatch(r"structured:([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})", marker)
@@ -872,6 +893,9 @@ def ask_via_dify(item, request, user, question):
                     AND account_id=%s AND department=%s
                 """, (UUID(matched[1]), context_hash, scope["account_id"], scope["department"])).fetchone():
                     verified = campus_analysis.result(db, scope, matched[1])
+                    if verified["coverage"] == 0 and dependencies:
+                        empty_statistic = verified["label"]
+                        break
                     result.update(mode="statistics", status="answered" if verified["coverage"] == len(verified["periods"])
                                   else "partial" if verified["coverage"] else "no_evidence",
                                   analysis=verified, answer=campus_analysis.describe_result(verified))
@@ -884,9 +908,11 @@ def ask_via_dify(item, request, user, question):
                     statistics_department = scope["department"]
                     remote_conv = ""
                     break
-        if structured_requested and "analysis" not in result:
+        if structured_requested and "analysis" not in result and not (empty_statistic and dependencies):
             result = dict(unavailable, sources=[])
             remote_conv = ""
+        elif empty_statistic and dependencies:
+            result["answer"] += f"\n\n（授权查数：{empty_statistic}暂无可用的统计数据。）"
         if attachment_only and result["status"] == "partial":
             result["answer"] = "以下内容来自本轮附件，知识库尚未核实。\n\n" + result["answer"]
         if attachments:
@@ -953,13 +979,30 @@ MAX_CANDIDATES = 20
 MAX_EXCERPT = campus_store.MAX_EXCERPT
 
 
+class Passage(BaseModel):
+    """Where the index's hit sat: a hint the platform verifies against its own body before use."""
+    version_id: str = Field(pattern=r"^[1-9][0-9]{0,18}$")
+    texts: list[Annotated[str, Field(max_length=2000)]] = Field(default_factory=list, max_length=4)
+
+
 class AuthorizeRequest(BaseModel):
     archive: bool = False
     query: str = Field(default="", max_length=600)
     request_context_id: str = Field(min_length=16, max_length=64)
     tool_name: str = Field(min_length=1, max_length=120)
     candidate_version_ids: list[str] = Field(default_factory=list, max_length=MAX_CANDIDATES)
+    passages: list[Passage] = Field(default_factory=list, max_length=MAX_CANDIDATES)
     sys: dict = Field(default_factory=dict)
+
+
+def _accepted_values(field):
+    return [value for value in get_args(AnalysisRequest.model_fields[field].annotation) if value]
+
+
+AUTHORIZED_DATA_HINT = (
+    "参数未被接受，不要改名重试：metric 只能是 " + "、".join(_accepted_values("metric"))
+    + "；months 为 YYYY-MM，多个用逗号分隔；review_status 留空或为 " + "、".join(_accepted_values("review_status"))
+    + "。该工具只返回汇总统计，不提供学生名单或个人获奖情况；参数仍不合适时请直接说明无法统计。")
 
 
 @app.get("/api/dify/authorized-data")
@@ -986,7 +1029,9 @@ def dify_authorized_data(request: Request,
             settings = AnalysisRequest(metric=metric, months=[m.strip() for m in months.split(",") if m.strip()],
                                        category=category, review_status=review_status, major=major)
         except ValidationError:
-            raise HTTPException(422, "请选择受支持的指标、明确统计期间和筛选条件") from None
+            # The Agent reads this text: naming the accepted values ends the guessing that
+            # made it repeat refused calls on 2026-12-17.
+            raise HTTPException(422, AUTHORIZED_DATA_HINT) from None
         db.execute("SET LOCAL statement_timeout = '5s'")
         campus_audit.record_start(db, context_hash=fingerprint, account_id=scope["account_id"],
                                   app="teacher_chat", tool_name="ssap_authorized_data")
@@ -1020,6 +1065,21 @@ def dify_profile_query(request: Request, request_context_id: str = Query(min_len
 
 
 def ask_profile(request, user, plan):
+    """One records question through the one-time profile handle; None when the named student is not
+    one the teacher may ask about, so the question goes on to the other paths."""
+    target = plan["target"]
+    if user["role"] != "student" and not (target.get("name") or target.get("login")):
+        return None   # a teacher or an administrator has no record of their own to read here
+    if target.get("name") and not target.get("login"):
+        with security.connect_as(user) as db:
+            locked_session(db, request, user)
+            # 「已通过的奖学金金额有多少」 asks for a figure, not for a student called 已通过: a name that
+            # none of the teacher's granted students bears is not a records question. A 学号 is always
+            # taken as named, and the lookup then says whether it may be read.
+            if not db.execute("SELECT 1 FROM ssap_students(NULL,%s) LIMIT 1", (target["name"],)).fetchone():
+                return None
+    if plan.get("term_error"):
+        raise HTTPException(422, plan["term_error"])
     key = os.getenv("DIFY_PROFILE_QUERY_KEY")
     base = os.getenv("DIFY_CHAT_BASE_URL", "").rstrip("/")
     if not key or not base:
@@ -1090,7 +1150,9 @@ def dify_retrieval_authorize(item: AuthorizeRequest, request: Request):
     identifiers its workflow could read. The platform re-checks each candidate
     against the same visibility rule used for citations (published, in effect,
     source active, audience, department, position), records the invocation as
-    started → succeeded, and returns only the authorized bodies.
+    started → succeeded, and returns only the authorized bodies: the start of each
+    material and, when the tool also sends ``passages`` (where the index's hits sat),
+    that passage where it occurs in the body.
 
     A second call from the same empty regular retrieval may search the historical
     directory. This call ignores supplied version ids and enforces the same permissions.
@@ -1123,6 +1185,11 @@ def dify_retrieval_authorize(item: AuthorizeRequest, request: Request):
         history = campus_store.replacement_history(db, scope, {row["id"] for row in rows})
         campus_audit.record_completion(db, context_hash=context_hash, tool_name=item.tool_name,
                                        result_count=len(rows), version_ids=[row["id"] for row in rows], sys=item.sys)
+        # The index's own hits, grouped by version. A passage is used only for a row authorized below,
+        # and only where it occurs in that row's body: the Agent reads the platform's text, never the index's.
+        hits = {}
+        for passage in item.passages:
+            hits.setdefault(passage.version_id, []).extend(text for text in passage.texts if text.strip())
         return {"authorized": [{
             "version_id": row["id"], "title": row["title"], "category": row["category"],
             "department": row["department"] if "department" in row else scope["department"],
@@ -1130,7 +1197,8 @@ def dify_retrieval_authorize(item: AuthorizeRequest, request: Request):
             "publisher": row["publisher"], "audience": row["audience"], "version": row["version"],
             "effective_on": row["effective_on"], "expires_on": row["expires_on"],
             "reference_notice": campus_store.reference_notice(row),
-            "superseded_versions": history.get(row["id"], []), "body": row["body"][:MAX_EXCERPT],
+            "superseded_versions": history.get(row["id"], []),
+            "body": campus_store.excerpt(row["body"], hits.get(str(row["id"]), ())),
         } for row in rows], "rejected": sorted(set(candidates) - {row["id"] for row in rows})}
 
 
@@ -1221,8 +1289,7 @@ def dify_ingest_compare_candidates(item: material_review.LineageRequest, request
     scopes = ingest_scopes(request)
     with connect() as db:
         source = material_review.registered_source(db, item.source_id, scopes)
-        return material_review.lookup_versions(db, item.source_id, item.document, source,
-                                               position=item.position, body=item.document_text)
+        return material_review.lineage_for_run(db, item.source_id, item.document, source, item)
 
 
 @app.post("/api/dify/ingest/tickets")
@@ -1552,6 +1619,16 @@ def review_batch(item: BatchReview, request: Request, user=Depends(staff_member)
     return dict(result, run_id=run_id)
 
 
+@app.post("/api/staff/materials/route")
+def route_upload(file: UploadFile = File(), user=Depends(staff_member)):
+    """What each sheet of an uploaded table is (account roster, records, or plain material), so the one
+    upload entry can send it where it belongs. Reads the file only: no database, no model."""
+    raw = file.file.read(campus_files.MAX_FILE + 1)
+    if len(raw) > campus_files.MAX_FILE:
+        raise HTTPException(413, f"文件不能超过 {campus_files.MAX_FILE // 1024 // 1024} MiB")
+    return campus_records.classify_upload(raw, file.filename or "")
+
+
 @app.post("/api/staff/materials/unpack")
 def unpack_materials(request: Request, file: UploadFile = File(), limit: int = Form(40, ge=1, le=40),
                      user=Depends(staff_member)):
@@ -1576,7 +1653,7 @@ def staff_material_submit(request: Request,
                           document: str = Form("", pattern=r"^$|^[a-z0-9][a-z0-9_-]{0,63}$"),
                           version_explicit: str = Form(default="", pattern=r"^$|^(true|false)$"),
                           url: str = Form(default="", max_length=2000),
-                          text: str = Form(default="", max_length=50000),
+                          text: str = Form(default="", max_length=campus_files.MAX_TEXT),
                           file: UploadFile | None = File(default=None), user=Depends(staff_member)):
     """Submit material to the deployed information Agent for teacher review.
 
@@ -1805,6 +1882,56 @@ def ask(item: Question, request: Request, user=Depends(signed_in)):
     return answer_question(item, request, user)
 
 
+LIBRARY_WORDS = re.compile(r"如何|怎么|规定|政策|要求|流程|需要注意|安排|时间|地点|什么时候|在哪|申请|办理|材料|条件|截止|区别|影响")
+
+
+# When only the router saw who is asked about, every field the caller may read is read; the ones without a
+# record are not mentioned (campus_profiles.lookup, quiet).
+STRUCTURED_DEFAULT = [key for key in campus_profiles.ALL_KINDS
+                      if key not in campus_profiles.RESTRICTED and key not in ("contact",)]
+
+
+def combined_plan(user, question, rule, semantic):
+    """规则计划与语义计划的并集。规则定下的对象、字段和类别一定保留，语义计划只增不减：它认出的对象和
+    字段并进来，它认为还要读知识库或统计的也并进来。只有语义计划认出对象时，把该人所有可读字段查一遍。
+    Returns ``{"plan", "library", "statistics"}``; ``plan`` is a personal plan, a list plan, or None."""
+    target = semantic.get("target") or {}
+    library = bool(semantic.get("library")) or bool(LIBRARY_WORDS.search(question))
+    statistics = bool(semantic.get("statistics"))
+    if rule is not None and rule.get("kind") == "list":
+        return {"plan": rule, "library": library, "statistics": statistics}
+    plan = dict(rule) if rule is not None else None
+    if plan is None and target.get("kind") in ("self", "name", "login"):
+        if target["kind"] == "login" and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", target.get("login") or ""):
+            plan = {"target": {"login": target["login"]}, "fields": list(semantic.get("fields") or []), "term": ""}
+        elif target["kind"] == "name" and target.get("name"):
+            plan = {"target": {"name": target["name"], "weak": False}, "fields": list(semantic.get("fields") or []), "term": ""}
+        elif target["kind"] == "self" and user["role"] == "student":
+            plan = {"target": {}, "fields": list(semantic.get("fields") or []), "term": ""}
+        if plan is not None:
+            if user["role"] == "student" and plan["target"]:
+                raise HTTPException(403, "只能查看本人档案")
+            plan["fields"] = plan["fields"] or list(STRUCTURED_DEFAULT)
+            plan["quiet"] = True
+    if plan is not None:
+        for key in [*(semantic.get("fields") or []), *(["activities"] if semantic.get("activities") else [])]:
+            if key not in plan["fields"]:
+                plan["fields"].append(key)
+    return {"plan": plan, "library": library, "statistics": statistics}
+
+
+def compose_answer(parts, checked, skipped):
+    """The parts of one answer, each under its own heading, and a last line saying which sources were read
+    and which were not, so that a missing one can be seen and said."""
+    last = parts[-1][1]
+    states = {part.get("status") for _, part in parts}
+    status = "answered" if states <= {"answered"} else "partial" if states & {"answered", "partial"} else last.get("status")
+    answer = (last.get("answer") or "").rstrip() if len(parts) == 1 else "\n\n".join(
+        f"【{name}】\n{(part.get('answer') or '').rstrip()}" for name, part in parts)
+    note = "已查：" + "、".join(checked) + "。" + ("未查：" + "、".join(skipped) + "。" if skipped else "")
+    return {**last, "status": status, "answer": answer + "\n\n---\n" + note}
+
+
 def answer_question(item, request, user):
     campus_progress.report("正在检查提问与访问权限")
     question = item.text.strip()
@@ -1814,9 +1941,53 @@ def answer_question(item, request, user):
         raise HTTPException(422, "问题使用了平台保留标记")
     if item.attachments and user["role"] != "student":
         raise HTTPException(403, "教师附件须使用对话上传接口")
-    plan = campus_profiles.query_plan(user, question, campus_store.today())
-    if plan and not (item.attachments or item.attachment_ids or item.analysis):
-        return ask_profile(request, user, plan)
+    # Who may be asked about is decided here, by rule, before anything reaches a model; those refusals stand.
+    rule = campus_profiles.query_plan(user, question, campus_store.today())
+    attached = bool(item.attachments or item.attachment_ids)
+    # What the question needs is judged by the router from the question text; it only adds to the rule.
+    semantic = {} if attached or item.analysis is not None else campus_profiles.semantic_plan(question)
+    combined = combined_plan(user, question, rule, semantic)
+    plan = combined["plan"]
+    chat = request.app.state.dify_chat
+    dify_ready = bool(chat and chat.keys.get(user["role"]))
+    if plan is not None or (semantic and dify_ready):
+        # 按需多路: the records answer from PostgreSQL under the caller's grants, a list from the classes the
+        # teacher may list, and the library when the question also asks about rules or arrangements, when a
+        # figure is wanted, or when the records did not answer it completely. Each part keeps to its own
+        # permissions; the answer says which sources were read.
+        parts, checked, skipped = [], [], []
+        if plan is not None and not attached:
+            if plan.get("kind") == "list":
+                with security.connect_as(user) as db:
+                    locked_session(db, request, user)
+                    parts.append(("学生档案（名单）", campus_profiles.list_records(db, campus_store.profile(db, user), plan)))
+            else:
+                answered = ask_profile(request, user, plan)
+                if answered is None:
+                    skipped.append("学生档案（授权范围内没有这名学生）")
+                else:
+                    parts.append(("学生档案", answered))
+            if parts:
+                checked.append("学生档案" + ("（含活动安排）" if "activities" in plan.get("fields", []) else ""))
+        if item.analysis is not None:
+            return ask_about_data(item, request, user, question)
+        if not parts and not dify_ready:
+            pass   # nothing from the records and no library to read: the paths below (figures by keyword, table metrics)
+        else:
+            # Complete: everything asked was answered, or nothing was on record for a question about records
+            # alone (the library holds no personal facts, so reading it would only cost time). A question that
+            # also asked about arrangements, or got only part of what it asked, goes on to the library.
+            signals = combined["library"] or combined["statistics"] or "activities" in (plan or {}).get("fields", [])
+            complete = bool(parts) and all(part.get("status") == "answered" or (part.get("status") == "no_evidence" and not signals)
+                                           for _, part in parts)
+            if attached or combined["library"] or combined["statistics"] or not complete:
+                parts.append(("知识库", ask_via_dify(item, request, user, question)))
+                checked.append("知识库")
+            elif parts[0][1].get("status") == "no_evidence":
+                skipped.append("知识库（档案里没有相关记录，知识库不含个人事实）")
+            else:
+                skipped.append("知识库（学生档案已完整回答）")
+            return compose_answer(parts, checked, skipped)
     if item.analysis is not None:
         return ask_about_data(item, request, user, question)
     if item.attachment_ids:

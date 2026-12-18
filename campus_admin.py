@@ -3,6 +3,7 @@
 import hmac
 import json
 import os
+import re
 import secrets
 from datetime import date, datetime, time
 from decimal import Decimal
@@ -153,8 +154,13 @@ def update_profile(item: Contact, request: Request, user=current_user):
 
 
 class ProfileGrant(BaseModel):
-    class_name: str = Field(min_length=1, max_length=80, pattern=r"\S")
-    fields: list[Literal["credits","grades","courses","awards","discipline"]] = Field(min_length=1, max_length=5)
+    # A grant beyond what a teacher's own college already gives (2026-12-18): another college
+    # (``department``; empty is the teacher's own and then changes nothing), a class of it (``class_name``;
+    # empty is the whole college), and the fields. Own-college records are read by default.
+    department: str = Field(default="", max_length=100)
+    class_name: str = Field(default="", max_length=80, pattern=r"^$|\S")
+    fields: list[Literal["credits","grades","courses","awards","discipline","competitions","research","student_work",
+                         "practice","hardship","funding","disbursement","contact","activities"]] = Field(min_length=1, max_length=14)
 
 
 class Account(Contact):
@@ -173,6 +179,13 @@ class Account(Contact):
     work: str = Field(default="", max_length=500)
     insights: bool = False
     review: bool | None = None
+    # 「名单查询」: its own permission. With it a teacher may ask which students of the classes whose
+    # records the teacher is granted have something; it grants no record by itself.
+    list_records: bool = False
+
+
+class ImportedAccount(Account):
+    roster: dict[str, str] = Field(default_factory=dict)
 
 
 def save_account(ctx, item, uid=None):
@@ -195,7 +208,7 @@ def save_account(ctx, item, uid=None):
             (item.login, item.role, item.name, *identity.credential(initial), info),
         ).fetchone()
         if not row:
-            raise HTTPException(409, f"账号 {item.login} 已存在")
+            return append_account(ctx, item)
         uid = row[0]
     else:
         if not db.execute(
@@ -218,14 +231,24 @@ def save_account(ctx, item, uid=None):
                 (uid, item.department),
             )
     if item.role == "teacher":
-        db.execute("DELETE FROM campus_profile_grants WHERE teacher_id=%s AND department<>%s",
-                   (uid, item.department))
-        if item.profile_grants is not None:
-            db.execute("DELETE FROM campus_profile_grants WHERE teacher_id=%s", (uid,))
+        if item.profile_grants is None:
+            db.execute("DELETE FROM campus_profile_grants WHERE teacher_id=%s AND department<>%s",
+                       (uid, item.department))
+        else:
+            db.execute("DELETE FROM campus_profile_grants WHERE teacher_id=%s AND field<>'list'", (uid,))
             for grant in item.profile_grants:
+                college = grant.department.strip() or item.department
+                if college == item.department:
+                    continue   # the teacher's own college is read by default; there is nothing to grant
                 for field in grant.fields:
                     db.execute("""INSERT INTO campus_profile_grants VALUES(%s,%s,%s,%s)
-                                  ON CONFLICT DO NOTHING""", (uid, item.department, grant.class_name.strip(), field))
+                                  ON CONFLICT DO NOTHING""", (uid, college, grant.class_name.strip(), field))
+        db.execute("DELETE FROM campus_profile_grants WHERE teacher_id=%s AND class_name='' AND field='list'", (uid,))
+        if item.list_records:
+            db.execute("""INSERT INTO campus_profile_grants VALUES(%s,%s,'','list') ON CONFLICT DO NOTHING""",
+                       (uid, item.department))
+            audit(ctx, "record-lists-grant", uid)
+        if item.profile_grants is not None or item.list_records:
             audit(ctx, "profile-grants", uid)
     audit(ctx, "save-account", uid)
     if item.role == "admin":
@@ -234,6 +257,62 @@ def save_account(ctx, item, uid=None):
             (uid,),
         )
     return dict(result, id=uid)
+
+
+NOT_COMMITTEE = ("否", "不是", "0", "无")
+
+
+def append_account(ctx, item):
+    """The login already has an account, so none is created. When it is the same person (the same role,
+    and a name and a college that do not contradict what is on record), the fields the account lacks are
+    filled in from the form and the ones already set are left as they are. The administrator is told
+    both. The password and every grant stay untouched; a session ends only when the college or the
+    class is filled in, as with any change of them (both are part of what a session was granted for)."""
+    db = ctx[0]
+    uid, role, name, active, info, department = db.execute(
+        """SELECT a.id,a.role,a.name,a.active,a.info,coalesce(c.department,'') FROM accounts a
+           LEFT JOIN campus_access c ON c.account_id=a.id WHERE a.login=%s""", (item.login,)
+    ).fetchone()
+    if "admin" in (role, item.role):
+        raise HTTPException(409, f"账号 {item.login} 已存在")
+    if role != item.role:
+        raise HTTPException(409, f"账号 {item.login} 已存在，身份是{campus_profiles.ROLE_LABELS[role]}，"
+                                 f"不能用{campus_profiles.ROLE_LABELS[item.role]}身份重复建立")
+    if name and name != item.name:
+        raise HTTPException(409, f"账号 {item.login} 已登记为「{name}」，与填写的「{item.name}」不一致，未建立新账号")
+    if department and department != item.department:
+        raise HTTPException(409, f"账号 {item.login} 已属于{department}，与填写的{item.department}不一致，未建立新账号；"
+                                 "学院变化请编辑该账号")
+    labels = campus_profiles.LABELS
+    incoming = item.model_dump(include=set(campus_profiles.PROFILE_FIELDS))
+    appended = {key: value for key, value in incoming.items() if value and not info.get(key)}
+    kept = [labels[key] for key, value in incoming.items() if value and info.get(key) and info[key] != value]
+    # Saying 「否」 to 班委 on a form that cannot see the registered 职务 does not erase that 职务.
+    if item.is_committee in NOT_COMMITTEE and info.get("committee") and not info.get("is_committee"):
+        appended.pop("is_committee", None)
+        kept.append(f"{labels['is_committee']}（已登记{labels['committee']}「{info['committee']}」）")
+    if not name:
+        db.execute("UPDATE accounts SET name=%s WHERE id=%s AND coalesce(name,'')=''", (item.name, uid))
+        appended["name"] = item.name
+    if not department:
+        db.execute("""INSERT INTO campus_access(account_id,department) VALUES(%s,%s)
+                      ON CONFLICT(account_id) DO UPDATE SET department=excluded.department
+                      WHERE campus_access.department=''""", (uid, item.department))
+        appended["department"] = item.department
+    filled = {key: value for key, value in appended.items() if key in campus_profiles.PROFILE_FIELDS}
+    if filled:
+        db.execute("UPDATE accounts SET info=info || %s WHERE id=%s", (Jsonb(filled), uid))
+    audit(ctx, "append-account", f"{uid}:{len(appended)}")
+    result = {"id": uid, "existing": True, "appended": [labels[key] for key in appended], "kept": kept}
+    notes = []
+    if not active:
+        notes.append("该账号已停用，需要登录时请在账号列表中启用")
+    if role == "teacher" and (item.position or item.insights or item.review is not None or item.profile_grants
+                              or item.list_records):
+        notes.append("权限与授权未改动，需要时请编辑该账号")
+    if notes:
+        result["note"] = "；".join(notes)
+    return result
 
 
 ACCOUNT_SORT = {
@@ -270,9 +349,11 @@ def accounts(
         f"""SELECT a.id,a.login,a.role,a.name,a.active,a.created_at,
         a.must_change,a.info,c.department,c.position,c.insights,
         COALESCE((SELECT jsonb_agg(g) FROM (
-            SELECT class_name,array_agg(field ORDER BY field) AS fields FROM campus_profile_grants
-            WHERE teacher_id=a.id AND department=c.department GROUP BY class_name
+            SELECT department, class_name, array_agg(field ORDER BY field) AS fields FROM campus_profile_grants
+            WHERE teacher_id=a.id AND field<>'list' GROUP BY department, class_name
         ) g),'[]') AS profile_grants,
+        EXISTS (SELECT 1 FROM campus_profile_grants g WHERE g.teacher_id=a.id AND g.department=c.department
+                AND g.class_name='' AND g.field='list') AS list_records,
         ARRAY(SELECT concat(g.department,' / ',g.position) FROM material_review_grants g
             WHERE g.account_id=a.id) AS grants FROM accounts a LEFT JOIN campus_access c ON c.account_id=a.id
         WHERE concat_ws(' ',a.login,a.name,c.department,c.position) ILIKE %s
@@ -328,74 +409,165 @@ HEADERS = {
     "学院": "department", "所属学院": "department", "院系": "department",
     "部门": "department", "所属部门": "department", "班委职务": "committee", "是否班委": "is_committee", "是否是班委": "is_committee",
     "岗位": "staff_title", "年级": "grade", "专业": "major", "班级": "class_name", "学生工作": "work",
-    "电话": "phone", "手机号": "phone", "邮箱": "email",
+    "电话": "phone", "手机号": "phone", "手机号码": "phone", "邮箱": "email", "电子邮箱": "email",
+    "专业名称": "major",
+    **{label: key for key, label in campus_profiles.ROSTER_FIELDS.items()},
+    "QQ号": "qq", "qq号码": "qq", "校区": "campus",
 }
+ACCOUNT_COLUMNS = 128
+ACCOUNT_HEADER_ROWS = 8
+ACCOUNT_EXPANDED_BYTES = 96 * 1024 * 1024
 STUDENT_HEADERS = {"学号", "学生学号"}
 STAFF_HEADERS = {"工号", "教工号", "教职工号"}
 
 
-def parse_account_workbook(raw: bytes, default_department: str, columns=None):
-    if len(raw) > 5_000_000:
-        raise HTTPException(413, "文件超过 5 MB")
+def roster_cell(key, cell, line):
+    value = cell.value
+    if cell.data_type in {"f", "e"}:
+        raise HTTPException(422, f"第 {line} 行含公式或单元格错误，请粘贴计算结果后导入")
+    if key in campus_profiles.ROSTER_DATES:
+        if isinstance(value, date):
+            return (value.date() if isinstance(value, datetime) else value).isoformat()
+        text = str(value).strip()
+        if not text:
+            return ""
+        try:
+            if re.fullmatch(r"[0-9]{4}", text):
+                return f"{date(int(text), 1, 1).year:04d}"
+            if re.fullmatch(r"[0-9]{4}[-/.年][0-9]{1,2}月?", text):
+                return date(*map(int, re.findall(r"[0-9]+", text)), 1).isoformat()[:7]
+            if re.fullmatch(r"[0-9]{8}", text):
+                return datetime.strptime(text, "%Y%m%d").date().isoformat()
+            if re.fullmatch(r"[0-9]{4}[-/.年][0-9]{1,2}[-/.月][0-9]{1,2}日?", text):
+                return date(*map(int, re.findall(r"[0-9]+", text))).isoformat()
+        except ValueError:
+            pass
+        raise HTTPException(422, f"第 {line} 行「{campus_profiles.ROSTER_FIELDS[key]}」应为有效日期")
+    if key in campus_profiles.ROSTER_CODES | {"login", "phone"} and not isinstance(value, str):
+        if type(value) is not int or not 0 <= value < 10**15:
+            raise HTTPException(422, f"第 {line} 行含无法可靠识别的编号，请将该单元格设为文本")
+        zeros = getattr(cell, "number_format", "") or ""
+        return str(value).zfill(len(zeros)) if 0 < len(zeros) <= 64 and set(zeros) == {"0"} else str(value)
+    return str(value).strip()
+
+
+def parse_account_workbook(raw: bytes, default_department: str, columns=None, meta=None):
+    """The roster rows of a workbook: one account per 学号 or 工号.
+
+    The first visible sheet is read. ``meta``, when given, receives its title and the other visible
+    sheets, which are not read (a sheet of records belongs to the record intake). A student named on a
+    second line of the sheet is one account still: each line fills what the other left empty, and a
+    field the two lines disagree on is refused, since neither can be preferred.
+    """
+    if len(raw) > campus_profiles.IMPORT_MAX_BYTES:
+        raise HTTPException(413, "文件超过 20 MiB")
     book = None
     try:
         with ZipFile(BytesIO(raw)) as archive:
-            if sum(i.file_size for i in archive.infolist()) > 32_000_000:
+            if sum(i.file_size for i in archive.infolist()) > ACCOUNT_EXPANDED_BYTES:
                 raise HTTPException(413, "工作簿展开后过大")
-        book = load_workbook(BytesIO(raw), read_only=True)
-        sheet = book.worksheets[0]
-        if (sheet.max_row or 0) > 1008 or (sheet.max_column or 0) > 32:
-            raise HTTPException(422, "最多 1000 条记录、32 列")
-        rows = sheet.iter_rows(max_row=1008, max_col=min(sheet.max_column or 32, 32))
+        book = load_workbook(BytesIO(raw), read_only=True, keep_links=False)
+        sheet = next((tab for tab in book.worksheets if tab.sheet_state == "visible"), None)
+        if sheet is None:
+            raise HTTPException(422, "没有可导入的可见工作表")
+        if meta is not None:
+            meta["sheet"] = sheet.title
+            meta["unread"] = [tab.title for tab in book.worksheets if tab.sheet_state == "visible" and tab is not sheet]
+        # Dimensions emitted by some Excel exporters are stale. Read actual cells
+        # and reject an over-limit row rather than truncating it to max_col.
+        sheet.reset_dimensions()
+        rows = sheet.iter_rows()
+        limit = campus_profiles.IMPORT_MAX_ROWS
+        def check_width(row):
+            if len(row) > ACCOUNT_COLUMNS and any(cell.value is not None for cell in row[ACCOUNT_COLUMNS:]):
+                raise HTTPException(422, f"账号表最多 {ACCOUNT_COLUMNS} 列")
+
         for line, row in enumerate(rows, 1):
-            if line > 8:
+            if line > ACCOUNT_HEADER_ROWS:
                 raise HTTPException(422, "前 8 行未识别到姓名与学号或工号的表头")
-            keys = ["".join(str(cell.value or "").split()) for cell in row]
+            check_width(row)
+            keys = ["".join(str(cell.value or "").split()) for cell in row[:ACCOUNT_COLUMNS]]
             if any(HEADERS.get(k) == "name" for k in keys) and (STUDENT_HEADERS | STAFF_HEADERS).intersection(keys):
                 break
         else:
             raise HTTPException(422, "未识别到姓名与学号或工号")
-        mapped = [HEADERS.get(k) for k in keys]
+        if STUDENT_HEADERS.intersection(keys) and STAFF_HEADERS.intersection(keys):
+            raise HTTPException(422, "学号和工号不能混在同一张表，请按学生、教师分别导入")
+        role = "student" if STUDENT_HEADERS.intersection(keys) else "teacher"
+        mapped = [
+            field if role == "student" or field not in campus_profiles.ROSTER_FIELDS else None
+            for field in map(HEADERS.get, keys)
+        ]
         if columns is not None:
             columns.update({k: v for k, v in zip(keys, mapped) if k})
         relevant = [k for k in mapped if k]
         if len(relevant) != len(set(relevant)):
             raise HTTPException(422, "识别到重复字段，请保留一列姓名和一列学号或工号")
-        role = "student" if STUDENT_HEADERS.intersection(keys) else "teacher"
-        records, seen = [], set()
+        records, earlier = [], {}
         for n, row in enumerate(rows, line + 1):
+            if n > limit + ACCOUNT_HEADER_ROWS:
+                raise HTTPException(422, f"账号表最多 {limit} 条记录，请拆分后重试")
+            check_width(row)
             if not any(cell.value is not None for cell in row):
                 continue
-            fields = {}
+            if len(records) >= limit:
+                raise HTTPException(422, f"账号表最多 {limit} 条记录，请拆分后重试")
+            fields, roster = {}, {}
             for key, cell in zip(mapped, row):
                 if not key or cell.value is None:
                     continue
-                value = cell.value
-                if cell.data_type == "f":
-                    raise HTTPException(422, f"第 {n} 行含公式，请粘贴计算结果后导入")
-                if key == "login" and type(value) is int and 0 <= value < 10**15:
-                    zeros = getattr(cell, "number_format", "") or ""
-                    value = str(value).zfill(len(zeros)) if zeros and set(zeros) == {"0"} else str(value)
-                if key == "login" and not isinstance(value, str):
-                    raise HTTPException(422, f"第 {n} 行的账号无法可靠识别，请将学号或工号设为文本")
-                fields[key] = str(value).strip()
+                value = roster_cell(key, cell, n)
+                if key in campus_profiles.ROSTER_FIELDS:
+                    if len(value) > 160:
+                        raise HTTPException(422, f"第 {n} 行「{campus_profiles.ROSTER_FIELDS[key]}」超过 160 字")
+                    if value:
+                        roster[key] = value
+                else:
+                    fields[key] = value
             fields["department"] = fields.get("department") or default_department
+            # A second line of a student named above may leave the name or the college to that first line.
+            known = earlier.get((fields.get("login") or "").strip())
+            if known and not fields.get("name"):
+                fields["name"] = records[known[1]].name
+            if known and not fields.get("department"):
+                fields["department"] = records[known[1]].department
             if not all(fields.get(k) for k in ("login", "name", "department")):
                 raise HTTPException(422, f"第 {n} 行缺少姓名、账号或学院；未提供学院时请填写默认学院")
             try:
-                item = Account(role=role, **fields)
+                item = ImportedAccount(role=role, roster=roster, **fields)
             except ValueError as exc:
                 raise HTTPException(422, f"第 {n} 行字段格式不符合账号要求") from exc
             if item.is_committee in ("否","不是","0","无") and item.committee:
                 raise HTTPException(422, f"第 {n} 行班委身份与职务冲突")
             if role == "student" and item.staff_title:
                 raise HTTPException(422, f"第 {n} 行学生账号不能配置教师岗位")
-            if item.login in seen:
-                raise HTTPException(422, f"第 {n} 行账号与本文件前面的记录重复")
-            seen.add(item.login)
+            if item.login in earlier:
+                at, index = earlier[item.login]
+                first = records[index]
+                if first.name != item.name:
+                    raise HTTPException(422, f"第 {n} 行与第 {at} 行学号相同但姓名不同（{first.name}、{item.name}），请核对")
+                merged = first.model_dump(exclude={"roster"})
+                for key, value in item.model_dump(exclude={"roster"}).items():
+                    if not value:
+                        continue
+                    if merged.get(key) and merged[key] != value:
+                        raise HTTPException(422, f"第 {n} 行与第 {at} 行学号相同但「{campus_profiles.LABELS.get(key, key)}」不同"
+                                                f"（{merged[key]}、{value}），请核对后保留一行")
+                    merged[key] = value
+                for key, value in item.roster.items():
+                    if first.roster.get(key) and first.roster.get(key) != value:
+                        raise HTTPException(422, f"第 {n} 行与第 {at} 行学号相同但「{campus_profiles.ROSTER_FIELDS[key]}」不同"
+                                                f"（{first.roster[key]}、{value}），请核对后保留一行")
+                    first.roster[key] = value
+                item = ImportedAccount.model_validate({**merged, "roster": first.roster})
+                if item.is_committee in ("否","不是","0","无") and item.committee:
+                    raise HTTPException(422, f"第 {n} 行班委身份与职务冲突")
+                records[index] = item
+                continue
+            earlier[item.login] = (n, len(records))
             records.append(item)
-        if not records or len(records) > 1000:
-            raise HTTPException(422, "请提供 1 至 1000 条记录")
+        if not records:
+            raise HTTPException(422, "请提供至少一条记录")
         return records
     except (BadZipFile, InvalidFileException, ValueError, KeyError, IndexError, OSError) as exc:
         raise HTTPException(422, "请核对 Excel 文件及必填字段") from exc
@@ -410,10 +582,14 @@ def import_accounts(
     default_department: str = Query("", max_length=120), ctx=admin_context, confirmation: str = "",
 ):
     columns = {}
-    raw = file.file.read(5_000_001)
-    records = parse_account_workbook(raw, default_department.strip(), columns)
-    return campus_profiles.import_accounts(ctx, records, columns, raw, file.filename, preview,
-                                           confirmation, save_account)
+    meta = {}
+    raw = file.file.read(campus_profiles.IMPORT_MAX_BYTES + 1)
+    records = parse_account_workbook(raw, default_department.strip(), columns, meta)
+    result = campus_profiles.import_accounts(ctx, records, columns, raw, file.filename, preview,
+                                             confirmation, save_account)
+    if preview:
+        result.update(sheet=meta["sheet"], unread=meta["unread"])
+    return result
 
 
 @router.post("/admin/records")
@@ -887,10 +1063,14 @@ def configure(item: Model, ctx=admin_context):
     return {"saved": True}
 
 
-def record_usage(db, provider, model, usage, rates=None, peak=None):
+def record_usage(db, provider, model, usage, rates=None, peak=None, *, account=None, kind=None, app=None):
     """rates is (input_rate, output_rate) in CNY per million tokens; peak is the optional
     (peak_input_rate, peak_output_rate, peak_start, peak_end). The tier follows the request's Beijing
-    time, so an off-peak call is never billed at the peak rate."""
+    time, so an off-peak call is never billed at the peak rate.
+
+    ``account`` is the signed-in user the tokens were spent for (the principal of a chat turn), so that
+    the usage can be followed per user; ``kind`` says what the call was (chat, test) and ``app`` which
+    application made it."""
     prompt, completion = usage.get("prompt_tokens"), usage.get("completion_tokens")
     cost, currency = usage.get("total_price"), usage.get("currency")
     if provider == "OpenRouter" and usage.get("cost") is not None:
@@ -902,8 +1082,8 @@ def record_usage(db, provider, model, usage, rates=None, peak=None):
         if chosen and any(chosen):
             cost, currency = (chosen[0] * prompt + chosen[1] * completion) / 1_000_000, "CNY"
     db.execute(
-        """INSERT INTO ai_usage(provider,model,prompt,completion,cost,currency)
-        VALUES(%s,%s,%s,%s,%s,%s)""",
+        """INSERT INTO ai_usage(provider,model,prompt,completion,cost,currency,account_id,login,role,kind,app)
+        VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
         (
             provider,
             model,
@@ -911,6 +1091,11 @@ def record_usage(db, provider, model, usage, rates=None, peak=None):
             completion,
             cost or (0 if cost == 0 else None),
             currency,
+            account.get("account_id") if account else None,
+            account.get("login") if account else None,
+            account.get("role") if account else None,
+            kind,
+            app,
         ),
     )
 
@@ -962,11 +1147,23 @@ def usage_report(
               AND (%(model)s='' OR model=%(model)s)
             GROUP BY provider,model,currency ORDER BY calls DESC, provider,model
         """, params).fetchall()
+        # Who spent it: every recorded chat turn carries the signed-in account (2026-12-18 onward).
+        users = cur.execute("""
+            SELECT u.account_id, coalesce(a.login, u.login) AS login, a.name, coalesce(a.role, u.role) AS role,
+                   u.app, u.currency, count(*) AS calls, sum(u.prompt) AS prompt,
+                   sum(u.completion) AS completion, sum(u.cost) AS cost
+            FROM ai_usage u LEFT JOIN accounts a ON a.id=u.account_id
+            WHERE u.account_id IS NOT NULL AND u.recorded_at>=(((now() AT TIME ZONE 'Asia/Shanghai')::date-(%(days)s-1))
+                    ::timestamp AT TIME ZONE 'Asia/Shanghai')
+              AND (%(model)s='' OR u.model=%(model)s)
+            GROUP BY u.account_id, a.login, a.name, a.role, u.login, u.role, u.app, u.currency
+            ORDER BY coalesce(sum(u.prompt),0)+coalesce(sum(u.completion),0) DESC, u.account_id LIMIT 200
+        """, params).fetchall()
     rate_info = None
     if any(str(r["currency"]).upper() == "USD" and r["cost"] is not None for r in providers):
         db.commit()  # No writes; avoid retaining the session lock during exchange-rate lookup.
         _, rate_info = campus_ai_billing.status(campus_ai_billing.usd_to_cny)
-    for r in providers:
+    for r in providers + users:
         currency = str(r.pop("currency")).upper()
         cost = r.pop("cost")
         r["cost_cny"] = None
@@ -977,7 +1174,7 @@ def usage_report(
             r["cost_cny"] = cost * rate_info[0]
             r["converted"] = True
         r["cost_unconverted"] = cost is not None and r["cost_cny"] is None
-    return {"model_options": model_options, "daily": daily, "providers": providers,
+    return {"model_options": model_options, "daily": daily, "providers": providers, "users": users,
             "fx_date": rate_info[1] if rate_info else None}
 
 
@@ -1041,7 +1238,8 @@ def inspect_provider(provider: str, item: Model, kind: Literal["models", "test"]
             usage = data.get("usage")
             record_usage(db, provider, item.model, usage if isinstance(usage,dict) else {},
                          (item.input_rate, item.output_rate),
-                         (item.peak_input_rate, item.peak_output_rate, item.peak_start, item.peak_end))
+                         (item.peak_input_rate, item.peak_output_rate, item.peak_start, item.peak_end),
+                         account=ctx[1], kind="test")
             response_text = data["choices"][0]["message"].get("content")
             if not isinstance(response_text,str) or not response_text.strip():
                 raise ValueError("empty completion")
@@ -1109,7 +1307,7 @@ def query(
             }
         message = data["choices"][0]["message"]["content"]
         record_usage(db, provider, row[0], data.get("usage") or {}, (row[2], row[3]),
-                     (row[5], row[6], row[7], row[8]))
+                     (row[5], row[6], row[7], row[8]), account=ctx[1], kind="test")
         db.execute(
             "UPDATE admin_ai SET checked_at=now(),connected=true WHERE provider=%s",
             (provider,),

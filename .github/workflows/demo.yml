@@ -36,7 +36,7 @@ jobs:
       - name: Check generated Dify Code nodes
         run: |
           docker compose cp tests app:/app/tests
-          docker compose exec -T app python dify/apps/render_dsl.py --check authorized-data staff-assistant student-qa conversation-title batch-review ingest-review table-schema wall-information wall-analysis
+          docker compose exec -T app python dify/apps/render_dsl.py --check authorized-data staff-assistant student-qa conversation-title batch-review ingest-review table-schema wall-information wall-analysis question-router
           # Legacy fixtures issue DDL and write credentials directly. Keep their connection out of app.
           docker compose run --rm --no-deps -T -v "$PWD/tests:/app/tests:ro" \
             -e DATABASE_URL=postgresql://demo@db/demo -e PYTHONPATH=. -e SSAP_TEST_DATA_TOKEN \

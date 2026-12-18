@@ -12,7 +12,7 @@ from openpyxl import load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
 from pydantic import BaseModel, ConfigDict, Field
 
-from campus_files import check_office_size, MAX_FILE
+from campus_files import MAX_COLUMNS, MAX_FILE, MAX_ROWS, check_office_size
 
 
 class Classification(BaseModel):
@@ -90,8 +90,8 @@ def extract(filename, content):
         lines = []
         for number, row in enumerate(rows, 1):
             cells += len(row)
-            if number > 20001 or len(row) > 80 or cells > 2000000:
-                raise ValueError(f"《{name}》超出单表 20001 行、80 列或文件 200 万单元格限制")
+            if number > MAX_ROWS + 1 or len(row) > MAX_COLUMNS or cells > 12_000_000:
+                raise ValueError(f"《{name}》超出单表 {MAX_ROWS:,} 行、{MAX_COLUMNS} 列或文件 1200 万单元格限制")
             if any(label(v) for v in row):
                 lines.append((number, [clean(v) for v in row]))
         if not lines:

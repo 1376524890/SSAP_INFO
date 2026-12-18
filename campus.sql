@@ -315,6 +315,9 @@ CREATE TABLE IF NOT EXISTS material_originals (
 );
 
 ALTER TABLE material_originals ADD COLUMN IF NOT EXISTS submitted_url text;
+-- The whole text of the original as the platform read it. The information workflow reads only the
+-- start of a long text (campus_intake.WORKFLOW_INPUT); its two callbacks take the whole text from here.
+ALTER TABLE material_originals ADD COLUMN IF NOT EXISTS body_text text;
 
 -- A recorded state of the libraries to return to. One is written before the platform approves
 -- tickets by itself in bulk, and whenever a directory collection is registered. versions lists
@@ -444,23 +447,24 @@ CREATE INDEX IF NOT EXISTS campus_wall_observations_due ON campus_wall_observati
 CREATE UNIQUE INDEX IF NOT EXISTS campus_wall_catalog_id ON campus_wall_observations(catalog_id)
     WHERE catalog_id IS NOT NULL;
 
+-- A stored file may be 100 MiB (2026-12-17, the owner's request; it was 20 MiB).
 DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='campus_attachments'::regclass
-        AND conname='campus_attachments_content_check' AND strpos(pg_get_constraintdef(oid),'20971520')=0) THEN
+        AND conname='campus_attachments_content_check' AND strpos(pg_get_constraintdef(oid),'104857600')=0) THEN
         ALTER TABLE campus_attachments DROP CONSTRAINT campus_attachments_content_check;
         ALTER TABLE campus_attachments ADD CONSTRAINT campus_attachments_content_check
-            CHECK (octet_length(content) BETWEEN 1 AND 20971520);
+            CHECK (octet_length(content) BETWEEN 1 AND 104857600);
     END IF;
 END $$;
 
 DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='material_originals'::regclass
-        AND conname='material_originals_content_check' AND strpos(pg_get_constraintdef(oid),'20971520')=0) THEN
+        AND conname='material_originals_content_check' AND strpos(pg_get_constraintdef(oid),'104857600')=0) THEN
         ALTER TABLE material_originals DROP CONSTRAINT material_originals_content_check;
         ALTER TABLE material_originals ADD CONSTRAINT material_originals_content_check
-            CHECK (octet_length(content) BETWEEN 1 AND 20971520);
+            CHECK (octet_length(content) BETWEEN 1 AND 104857600);
     END IF;
 END $$;
 
@@ -481,6 +485,15 @@ ALTER TABLE chat_attachments ADD COLUMN IF NOT EXISTS archive_requested boolean 
 ALTER TABLE chat_attachments ADD COLUMN IF NOT EXISTS data_version_id bigint REFERENCES campus_data_versions(id);
 CREATE INDEX IF NOT EXISTS chat_attachments_conversation ON chat_attachments(conversation_id, expires_at);
 CREATE INDEX IF NOT EXISTS chat_attachments_expiry ON chat_attachments(expires_at);
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='chat_attachments'::regclass
+        AND conname='chat_attachments_original_check' AND strpos(pg_get_constraintdef(oid),'104857600')=0) THEN
+        ALTER TABLE chat_attachments DROP CONSTRAINT chat_attachments_original_check;
+        ALTER TABLE chat_attachments ADD CONSTRAINT chat_attachments_original_check
+            CHECK (original IS NULL OR octet_length(original) BETWEEN 1 AND 104857600);
+    END IF;
+END $$;
 
 CREATE TABLE IF NOT EXISTS chat_archive_receipts (
     account_id bigint NOT NULL REFERENCES accounts(id),
@@ -607,6 +620,14 @@ CREATE TABLE IF NOT EXISTS ai_usage (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, recorded_at timestamptz NOT NULL DEFAULT now(),
     provider text NOT NULL, model text NOT NULL, prompt bigint, completion bigint, cost numeric, currency text
 );
+-- Who spent it (2026-12-18): a chat turn is recorded under the signed-in account; a model test an
+-- administrator runs has the kind but no account. Rows written before this have neither.
+ALTER TABLE ai_usage ADD COLUMN IF NOT EXISTS account_id bigint;
+ALTER TABLE ai_usage ADD COLUMN IF NOT EXISTS login text;
+ALTER TABLE ai_usage ADD COLUMN IF NOT EXISTS role text;
+ALTER TABLE ai_usage ADD COLUMN IF NOT EXISTS kind text;
+ALTER TABLE ai_usage ADD COLUMN IF NOT EXISTS app text;
+CREATE INDEX IF NOT EXISTS ai_usage_account ON ai_usage(account_id, recorded_at);
 CREATE OR REPLACE FUNCTION ssap_next_daily(at_time time) RETURNS timestamptz
 LANGUAGE sql STABLE AS $$
     SELECT (local_now::date + at_time + CASE WHEN local_now::time >= at_time
@@ -733,6 +754,12 @@ FROM accounts a JOIN campus_access c ON c.account_id=a.id
 WHERE a.role IN ('teacher','student');
 CREATE INDEX IF NOT EXISTS campus_student_name ON accounts(name) WHERE role='student';
 CREATE INDEX IF NOT EXISTS campus_student_class ON accounts((info->>'class_name')) WHERE role='student';
+-- Administrative student roster details are stored separately from sign-in,
+-- self-service contact information and the teacher's field-scoped query view.
+CREATE TABLE IF NOT EXISTS campus_roster_profiles (
+    person_id bigint PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+    details jsonb NOT NULL CHECK (jsonb_typeof(details)='object')
+);
 CREATE TABLE IF NOT EXISTS campus_profile_grants (
     teacher_id bigint REFERENCES accounts ON DELETE CASCADE,
     department text NOT NULL, class_name text NOT NULL, field text NOT NULL
@@ -762,3 +789,178 @@ CREATE TABLE IF NOT EXISTS campus_student_discipline PARTITION OF campus_student
 -- Maintenance can check references without receiving any imported rows.
 CREATE OR REPLACE VIEW ssap_catalog_links WITH (security_barrier=true) AS
  SELECT id,catalog_id,revoked FROM campus_data_versions;
+
+-- Student record intake (2026-12-17). A workbook or a document that states facts about named
+-- students becomes a change list (campus_record_imports / campus_record_rows) with the original row
+-- as evidence; an administrator confirms it, and only then is anything written to a student's
+-- record. Every write is logged with its old value (campus_record_changes). Contact details keep
+-- their source and date (campus_contacts), so an older sheet never replaces a newer one.
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='campus_student_records'::regclass
+               AND conname='campus_student_records_field_check' AND strpos(pg_get_constraintdef(oid),'hardship')=0) THEN
+        ALTER TABLE campus_student_records DROP CONSTRAINT campus_student_records_field_check;
+        ALTER TABLE campus_student_records ADD CONSTRAINT campus_student_records_field_check
+            CHECK (field = ANY (ARRAY['credits','courses','grades','awards','discipline','competitions','research',
+                                        'student_work','practice','hardship','funding','disbursement']));
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='campus_profile_grants'::regclass
+               AND conname='campus_profile_grants_field_check' AND strpos(pg_get_constraintdef(oid),'hardship')=0) THEN
+        ALTER TABLE campus_profile_grants DROP CONSTRAINT campus_profile_grants_field_check;
+        ALTER TABLE campus_profile_grants ADD CONSTRAINT campus_profile_grants_field_check
+            CHECK (field = ANY (ARRAY['credits','courses','grades','awards','discipline','competitions','research',
+                                        'student_work','practice','hardship','funding','disbursement']));
+    END IF;
+    -- 「名单查询」 is a permission of its own: one grant row with the pseudo-field 'list' and no
+    -- class. It grants no record (ssap_students requires a class), only the right to list names.
+    IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='campus_profile_grants'::regclass
+               AND conname='campus_profile_grants_field_check' AND strpos(pg_get_constraintdef(oid),'''list''')=0) THEN
+        ALTER TABLE campus_profile_grants DROP CONSTRAINT campus_profile_grants_field_check;
+        ALTER TABLE campus_profile_grants ADD CONSTRAINT campus_profile_grants_field_check
+            CHECK (field = ANY (ARRAY['credits','courses','grades','awards','discipline','competitions','research',
+                                        'student_work','practice','hardship','funding','disbursement','contact','list']));
+    END IF;
+    -- 活动安排 (2026-12-18) is granted like a record kind: a teacher may be given a class's exam rooms and
+    -- retake arrangements without any growth record.
+    IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='campus_profile_grants'::regclass
+               AND conname='campus_profile_grants_field_check' AND strpos(pg_get_constraintdef(oid),'activities')=0) THEN
+        ALTER TABLE campus_profile_grants DROP CONSTRAINT campus_profile_grants_field_check;
+        ALTER TABLE campus_profile_grants ADD CONSTRAINT campus_profile_grants_field_check
+            CHECK (field = ANY (ARRAY['credits','courses','grades','awards','discipline','competitions','research',
+                                        'student_work','practice','hardship','funding','disbursement','contact','activities','list']));
+    END IF;
+END $$;
+CREATE TABLE IF NOT EXISTS campus_student_competitions PARTITION OF campus_student_records FOR VALUES IN ('competitions');
+CREATE TABLE IF NOT EXISTS campus_student_research PARTITION OF campus_student_records FOR VALUES IN ('research');
+CREATE TABLE IF NOT EXISTS campus_student_work PARTITION OF campus_student_records FOR VALUES IN ('student_work');
+CREATE TABLE IF NOT EXISTS campus_student_practice PARTITION OF campus_student_records FOR VALUES IN ('practice');
+CREATE TABLE IF NOT EXISTS campus_student_hardship PARTITION OF campus_student_records FOR VALUES IN ('hardship');
+CREATE TABLE IF NOT EXISTS campus_student_funding PARTITION OF campus_student_records FOR VALUES IN ('funding');
+CREATE TABLE IF NOT EXISTS campus_student_disbursement PARTITION OF campus_student_records FOR VALUES IN ('disbursement');
+-- Structured attributes of one record (amount, level, date ...), the date of the sheet it came from,
+-- and the import that wrote it: what the comparison rules and the history read.
+ALTER TABLE campus_student_records ADD COLUMN IF NOT EXISTS attrs jsonb NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE campus_student_records ADD COLUMN IF NOT EXISTS data_date date;
+ALTER TABLE campus_student_records ADD COLUMN IF NOT EXISTS import_id uuid;
+
+CREATE TABLE IF NOT EXISTS campus_record_imports (
+    id uuid PRIMARY KEY,
+    department text NOT NULL,
+    kind text NOT NULL CHECK (kind IN ('workbook','document')),
+    filename text NOT NULL,
+    fingerprint text NOT NULL DEFAULT '',
+    source jsonb NOT NULL DEFAULT '{}'::jsonb,
+    data_date date NOT NULL,
+    automatic boolean NOT NULL DEFAULT false,
+    created_by bigint NOT NULL REFERENCES accounts(id),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    batch uuid REFERENCES campus_profile_batches,
+    status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','applied','dismissed')),
+    note text NOT NULL DEFAULT '',
+    counts jsonb NOT NULL DEFAULT '{}'::jsonb,
+    decided_by bigint REFERENCES accounts(id),
+    decided_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS campus_record_imports_queue ON campus_record_imports(created_at DESC);
+CREATE TABLE IF NOT EXISTS campus_record_rows (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    import_id uuid NOT NULL REFERENCES campus_record_imports ON DELETE CASCADE,
+    row_no integer NOT NULL,
+    locator text NOT NULL,
+    evidence text NOT NULL,
+    person_id bigint REFERENCES accounts(id),
+    login text NOT NULL,
+    name_in_source text NOT NULL DEFAULT '',
+    field text NOT NULL CHECK (field = ANY (ARRAY['credits','courses','grades','awards','discipline','competitions','research',
+                                             'student_work','practice','hardship','funding','disbursement','contact'])),
+    term text NOT NULL DEFAULT '',
+    item text NOT NULL,
+    value text NOT NULL,
+    attrs jsonb NOT NULL DEFAULT '{}'::jsonb,
+    state text NOT NULL CHECK (state IN ('new','same','update','stale','conflict','unmatched','invalid','applied','skipped')),
+    old_value text,
+    old_attrs jsonb,
+    message text NOT NULL DEFAULT '',
+    UNIQUE (import_id, row_no)
+);
+CREATE TABLE IF NOT EXISTS campus_record_evidence (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    person_id bigint NOT NULL REFERENCES accounts(id),
+    field text NOT NULL,
+    term text NOT NULL,
+    item text NOT NULL,
+    import_id uuid NOT NULL REFERENCES campus_record_imports,
+    row_id bigint NOT NULL UNIQUE REFERENCES campus_record_rows,
+    locator text NOT NULL,
+    evidence text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS campus_record_evidence_record ON campus_record_evidence(person_id, field, term, item);
+CREATE TABLE IF NOT EXISTS campus_record_changes (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    person_id bigint NOT NULL REFERENCES accounts(id),
+    field text NOT NULL,
+    term text NOT NULL DEFAULT '',
+    item text NOT NULL,
+    action text NOT NULL CHECK (action IN ('insert','update')),
+    old_value text,
+    new_value text NOT NULL,
+    old_attrs jsonb,
+    new_attrs jsonb,
+    import_id uuid NOT NULL REFERENCES campus_record_imports,
+    data_date date NOT NULL,
+    changed_by bigint NOT NULL REFERENCES accounts(id),
+    changed_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS campus_record_changes_record ON campus_record_changes(person_id, field, term, item, id);
+-- Header words the information Agent matched to a record kind and the platform then confirmed by
+-- writing rows with them: the next sheet with those words is read by the program, without the Agent.
+CREATE TABLE IF NOT EXISTS campus_record_headers (
+    kind text NOT NULL,
+    role text NOT NULL,
+    header text NOT NULL,
+    learned_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (kind, role, header)
+);
+-- Header words the information Agent matched to a record kind and the platform then confirmed by
+-- writing rows with them: the next sheet with those words is read by the program, without the Agent.
+-- Time-sensitive facts about a student or a whole class (考场安排, 重修安排, 讲座…), apart from the
+-- term-based growth records: they are recalled while they matter and archived a week after the event.
+CREATE TABLE IF NOT EXISTS campus_student_activities (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    person_id bigint REFERENCES accounts(id) ON DELETE CASCADE,
+    scope jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(scope)='object'),
+    kind text NOT NULL,
+    title text NOT NULL,
+    detail jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(detail)='object'),
+    event_at timestamptz,
+    event_end timestamptz,
+    source jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(source)='object'),
+    state text NOT NULL DEFAULT 'published' CHECK (state IN ('published','archived')),
+    archived_on date,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    CHECK (person_id IS NOT NULL OR scope<>'{}'::jsonb)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS campus_student_activities_one ON campus_student_activities
+    (person_id, kind, title, event_at) NULLS NOT DISTINCT;
+DO $$
+BEGIN
+    -- A change list may now hold activity rows beside growth records and contact details.
+    IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='campus_record_rows'::regclass
+               AND conname='campus_record_rows_field_check' AND strpos(pg_get_constraintdef(oid),'activities')=0) THEN
+        ALTER TABLE campus_record_rows DROP CONSTRAINT campus_record_rows_field_check;
+        ALTER TABLE campus_record_rows ADD CONSTRAINT campus_record_rows_field_check
+            CHECK (field = ANY (ARRAY['credits','courses','grades','awards','discipline','competitions','research',
+                                        'student_work','practice','hardship','funding','disbursement','contact','activities']));
+    END IF;
+END $$;
+CREATE TABLE IF NOT EXISTS campus_contacts (
+    person_id bigint NOT NULL REFERENCES accounts(id),
+    channel text NOT NULL,
+    value text NOT NULL,
+    source text NOT NULL CHECK (source IN ('student','roster','staff')),
+    source_date date NOT NULL,
+    import_id uuid REFERENCES campus_record_imports,
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (person_id, channel)
+);

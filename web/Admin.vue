@@ -10,6 +10,7 @@ const TaskQueue = defineAsyncComponent(() => import('./TaskQueue.vue'))
 const MaterialSubmit = defineAsyncComponent(() => import('./MaterialSubmit.vue'))
 const MaterialReview = defineAsyncComponent(() => import('./MaterialReview.vue'))
 const AdminCharts = defineAsyncComponent(() => import('./AdminCharts.vue'))
+const RecordIntake = defineAsyncComponent(() => import('./RecordIntake.vue'))
 const props = defineProps<{ profile: Profile }>()
 const personal = ref<{ name: string; info?: { email?: string; phone?: string } }>()
 const nickname = computed(() => personal.value?.name?.trim() || props.profile.login)
@@ -19,6 +20,7 @@ const pages: Record<string, string> = {
   upload: '资料上传',
   review: '资料审核',
   materials: '数据维护',
+  records: '档案入库',
   tasks: '任务管理',
   ai: 'AI 管理',
   accounts: '账号管理',
@@ -47,7 +49,7 @@ interface ActivityDay { day: string; student: number; teacher: number }
 const stats = ref<{ activity: ActivityDay[]; recalls: Group[] } & Record<string, unknown>>()
 const sidebarCollapsed = ref(localStorage.getItem('ssap.adminNavCollapsed') === '1')
 const pageIcons: Record<string, string> = {
-  dashboard: 'trend', upload: 'upload', review: 'tasks', materials: 'guide',
+  dashboard: 'trend', upload: 'upload', review: 'tasks', materials: 'guide', records: 'career',
   tasks: 'calendar', ai: 'ask', accounts: 'people',
 }
 function toggleSidebar() {
@@ -120,11 +122,12 @@ const blank = () => ({
   is_committee: '',
   committee: '',
   staff_title: '',
-  profile_grants: [] as { class_name: string; fields: string[] }[],
+  profile_grants: [] as { department: string; class_name: string; fields: string[] }[],
   phone: '',
   email: '',
   insights: false,
   review: null as boolean | null,
+  list_records: false,
 })
 type Person = ReturnType<typeof blank> & {
   id: number
@@ -200,8 +203,13 @@ const importDepartment = ref('')
 const importBusy = ref(false)
 const importError = ref('')
 const recordMode = ref(false)
-const profileFields = { credits: '学分', courses: '选课', grades: '成绩', awards: '获奖', discipline: '处分' }
+const profileFields = {
+  credits: '学分', courses: '选课', grades: '成绩', awards: '获奖', discipline: '处分', competitions: '竞赛',
+  research: '科研', student_work: '学生工作', practice: '实习实践', hardship: '困难认定', funding: '资助申请与审核',
+  disbursement: '实际发放', contact: '联系方式', activities: '活动安排',
+}
 type ImportPreview = { count: number; columns: string[]; confirmation: string; mapping?: Record<string,string>
+  sheet?: string; unread?: string[]
   rows: (Pick<Person, 'name' | 'login' | 'role' | 'department'> & {action:string;changes:string[]})[] }
 const importPreview = ref<ImportPreview>()
 function addAccount() {
@@ -325,11 +333,20 @@ function search(n = 0) {
   void run(load)
 }
 function send(path: string, body: unknown = {}, method = 'POST') {
-  return api<{ temporary?: string; message?: string }>(base + path, {
+  return api<{ temporary?: string; message?: string; existing?: boolean; appended?: string[]; kept?: string[]; note?: string }>(base + path, {
     method,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   })
+}
+function existingMessage(result: { appended?: string[]; kept?: string[]; note?: string }) {
+  const appended = result.appended || [],
+    kept = result.kept || []
+  return (
+    (appended.length ? '该账号已存在，未重复建立；已补充：' + appended.join('、') : '该账号已存在，信息已齐全，未重复建立') +
+    (kept.length ? '；已有值保留：' + kept.join('、') + '（如需修改请编辑该账号）' : '') +
+    (result.note ? '；' + result.note : '')
+  )
 }
 function edit(row?: Person) {
   form.value = blank()
@@ -341,7 +358,8 @@ function edit(row?: Person) {
       department: row.department || '',
       position: row.position || '',
       insights: !!row.insights,
-      profile_grants: row.profile_grants.map(g => ({ class_name: g.class_name, fields: [...g.fields] })),
+      list_records: !!row.list_records,
+      profile_grants: row.profile_grants.map(g => ({ department: g.department || '', class_name: g.class_name, fields: [...g.fields] })),
     })
   editing.value = row?.id
   editor.value = true
@@ -351,6 +369,7 @@ function resetPrivileges() {
   form.value.profile_grants = []
   form.value.review = null
   form.value.position = ''
+  form.value.list_records = false
 }
 function save() {
   if (form.value.role === 'admin' && !confirm('该账号将获得全校管理权限，确认创建？')) return
@@ -358,7 +377,11 @@ function save() {
     const id = editing.value
     const result = await send(id ? 'accounts/' + id : 'accounts', form.value, id ? 'PUT' : 'POST')
     editor.value = false
-    message.value = result.temporary ? '请立即保存一次性初始密码 ' + result.temporary : '账号已保存'
+    message.value = result.temporary
+      ? '请立即保存一次性初始密码 ' + result.temporary
+      : result.existing
+        ? existingMessage(result)
+        : '账号已保存'
     await load()
   })
 }
@@ -546,6 +569,7 @@ onMounted(() => {
         </template>
         <MaterialReview v-if="view === 'review'" />
         <KnowledgeMaintenance v-if="view === 'materials'" @refreshed="load" />
+        <RecordIntake v-if="view === 'records'" />
         <TaskQueue v-if="view === 'tasks'" />
         <form v-if="view === 'materials'" class="line account-toolbar material-toolbar" aria-label="搜索和筛选资料" @submit.prevent="search()">
           <input type="search" v-model="q" maxlength="120" aria-label="搜索资料" placeholder="标题、版本、标签或上传人" />
@@ -586,6 +610,7 @@ onMounted(() => {
             </select>
             <button :disabled="busy">搜索</button>
             <button type="button" @click="openImport(profile.department,true)">导入成长记录</button>
+            <a class="account-records-link" href="?view=records">档案入库</a>
             <details class="account-add" ref="addMenu">
               <summary>添加账号 <span aria-hidden="true">▾</span></summary>
               <div class="account-add-options">
@@ -599,7 +624,7 @@ onMounted(() => {
             <div class="chart-heading">
               <div><h2 id="account-import-title">Excel 导入预览</h2>
                 <p v-if="recordMode">表头为学号、学期、类别、项目、结果。学号使用文本，学期如 2026-1。类别支持学分、选课、成绩、获奖、处分。学分按课程分别填写，禁止同时填写合计。</p>
-                <p v-else>自动识别姓名和学号或工号。空白字段保留原值，岗位仅作说明。重导保留密码及授权。</p>
+                <p v-else>自动识别姓名和学号或工号。每批最多 5,000 条、128 列，文件不超过 20 MiB。已有账号按学号或工号去重，不重复建立，只更新有变化的字段；同一文件里同一学号的多行合并。空白字段保留原值，重导保留密码及授权。</p>
               </div>
               <button type="button" aria-label="关闭导入预览" :disabled="importBusy" @click="importDialog?.close()">关闭</button>
             </div>
@@ -612,7 +637,7 @@ onMounted(() => {
             <p v-if="importError" class="feedback failed" role="alert">{{ importError }}</p>
             <p v-if="importBusy" role="status">正在处理表格…</p>
             <template v-if="importPreview">
-              <p>识别到 {{ importPreview.count }} 条记录，尚未写入。</p>
+              <p>识别到 {{ importPreview.count }} 条记录，尚未写入。<span v-if="importPreview.count > importPreview.rows.length">下方展示前 {{ importPreview.rows.length }} 条，确认后导入全部。</span><span v-if="importPreview.sheet">读取的是工作表「{{ importPreview.sheet }}」。</span><span v-if="importPreview.unread?.length" class="import-unread">未读取：{{ importPreview.unread.join('、') }}——账号只从第一个工作表导入，记录类工作表请到「档案入库」上传。</span></p>
               <p>{{ importPreview.columns.join(' · ') }}</p>
               <div class="scroll import-preview-scroll" tabindex="0" aria-label="滚动查看导入预览">
                 <table><thead><tr><th>姓名</th><th>学号 / 工号</th><th>身份</th><th>学院</th><th>处理</th><th>变更内容</th></tr></thead>
@@ -663,16 +688,18 @@ onMounted(() => {
               >
             </div>
             <fieldset v-if="form.role === 'teacher'">
-              <legend>个人查档授权 · 仅限所属学院</legend>
+              <legend>额外授权 · 本学院的学生档案默认可查，这里为其他学院授权</legend>
               <label>岗位说明（不授予权限）<input v-model.trim="form.staff_title" maxlength="80" /></label>
+              <p class="submit-hint">教师默认可查本学院全部学生的成长记录、活动安排与名单；其他学院须在这里按学院（可再限定班级）和字段授权。</p>
               <div v-for="(grant,index) in form.profile_grants" :key="index" class="line">
-                <input aria-label="负责班级" placeholder="完整班级名称" v-model.trim="grant.class_name" required />
+                <input aria-label="学院" placeholder="其他学院" v-model.trim="grant.department" required maxlength="100" />
+                <input aria-label="班级（留空为整个学院）" placeholder="班级（留空为整个学院）" v-model.trim="grant.class_name" maxlength="80" />
                 <label v-for="(label, field) in profileFields" :key="field">
                   <input type="checkbox" v-model="grant.fields" :value="field" />{{ label }}
                 </label>
                 <button type="button" @click="form.profile_grants.splice(index,1)">移除授权</button>
               </div>
-              <button type="button" @click="form.profile_grants.push({class_name:'',fields:[]})">添加负责班级</button>
+              <button type="button" @click="form.profile_grants.push({department:'',class_name:'',fields:[]})">添加其他学院授权</button>
             </fieldset>
             <button class="primary" :disabled="busy || form.profile_grants.some(g => !g.fields.length)">保存账号</button>
             <button type="button" @click="editor = false">取消</button>
@@ -813,3 +840,8 @@ onMounted(() => {
     </div>
   </div>
 </template>
+<style scoped>
+.account-toolbar a.account-records-link { padding: 8px 12px; color: #164c94; white-space: nowrap; }
+form.sheet label.record-list-flag { display: flex; align-items: center; gap: 6px; margin: 0 0 10px; cursor: pointer; }
+form.sheet label.record-list-flag input { margin: 0; }
+</style>

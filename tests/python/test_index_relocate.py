@@ -12,7 +12,7 @@ import campus_store
 import campus_operations as operations
 from campus_dify import Knowledge
 from campus_version_payload import LONG_EFFECTIVE
-from identity import connect
+from identity import connect, credential
 
 
 @unittest.skipUnless(os.getenv("DATABASE_URL"), "需要 PostgreSQL 运行索引迁移测试")
@@ -56,6 +56,44 @@ class RelocatedVersion(unittest.TestCase):
                        true AS active, true AS valid, false AS scheduled
                 FROM campus_dify_index i JOIN campus_versions v ON v.id=i.version_id WHERE i.version_id=%s
             """, (self.version,)).fetchone()
+
+    def test_the_task_centre_shows_a_material_on_its_way_into_the_library(self):
+        """审核通过 → 排队 → 建立索引 → 可检索, and the reason with the next retry when it failed; a
+        teacher sees the tickets within their review scope only."""
+        import campus_tasks
+        db = self.db
+        teachers = []
+        try:
+            for department in ("信息学院", "商学院"):
+                teachers.append(db.execute("INSERT INTO accounts(login,role,salt,digest) VALUES(%s,'teacher',%s,%s) RETURNING id",
+                                           (uuid4().hex, *credential(uuid4().hex))).fetchone()[0])
+                db.execute("INSERT INTO material_review_grants(account_id,department) VALUES(%s,%s)", (teachers[-1], department))
+            db.execute("""INSERT INTO material_review_tickets(source_id,document,version,material,payload_hash,run_id,summary,
+                          quality_flags,version_note,is_synthetic,status,reviewed_at,reviewed_by,version_id)
+                          VALUES (%s,%s,'v1','{"department":"信息学院"}','digest','run','','{}','',false,'approved',now(),%s,%s)""",
+                       (self.source, self.source + "-intro", teachers[0], self.version))
+            administrator = {"account_id": teachers[0], "role": "admin", "department": "信息学院"}
+            insider = {"account_id": teachers[0], "role": "teacher", "department": "信息学院"}
+            outsider = {"account_id": teachers[1], "role": "teacher", "department": "商学院"}
+
+            def shown(profile):
+                return [row["state"] for row in campus_tasks.queue(db, profile)["items"]
+                        if row["kind"] == "索引入库" and row["id"] == self.version]
+            self.assertEqual(shown(administrator), ["done"])   # indexed, and approved today
+            db.execute("UPDATE campus_dify_index SET ready=false, document_id=NULL WHERE version_id=%s", (self.version,))
+            self.assertEqual(shown(administrator), ["queued"])
+            db.execute("UPDATE campus_dify_index SET document_id=%s WHERE version_id=%s", (uuid4(), self.version))
+            self.assertEqual(shown(administrator), ["running"])
+            db.execute("UPDATE campus_dify_index SET last_error='Dify 限流', next_attempt=now()+interval '1 minute' WHERE version_id=%s",
+                       (self.version,))
+            row, = [row for row in campus_tasks.queue(db, administrator)["items"]
+                    if row["kind"] == "索引入库" and row["id"] == self.version]
+            self.assertEqual((row["state"], row["category"], "Dify 限流" in row["message"], "下次" in row["phase"]),
+                             ("failed", "学工数据", True, True))
+            self.assertEqual(shown(insider), ["failed"])
+            self.assertEqual(shown(outsider), [])
+        finally:
+            db.rollback()
 
     def test_moved_version_is_removed_from_the_old_library_and_registered_in_the_new_one(self):
         self.db.execute("UPDATE campus_versions SET category='通用知识' WHERE id=%s", (self.version,))

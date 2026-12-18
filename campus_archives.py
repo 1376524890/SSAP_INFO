@@ -36,7 +36,7 @@ def members(suffix, content):
 def unpack(filename, content, limit=40):
     suffix = PurePosixPath(filename).suffix.lower()
     if suffix not in MAGIC or not content.startswith(MAGIC[suffix]) or len(content) > MAX_FILE:
-        raise ValueError("请选择不超过 20 MiB 的 ZIP、RAR 或 7Z 压缩包")
+        raise ValueError(f"请选择不超过 {MAX_FILE // 1024 // 1024} MiB 的 ZIP、RAR 或 7Z 压缩包")
     files, ignored, names = [], [], set()
     total = 0
     try:
@@ -46,7 +46,7 @@ def unpack(filename, content, limit=40):
                     or not path.name or len(raw) > 360):
                 raise ValueError("压缩包文件过多或路径无效")
             if size is None or not 0 <= size <= MAX_FILE or total + size > MAX_BATCH:
-                raise ValueError("解压后单份限 20 MiB，合计限 64 MiB")
+                raise ValueError(f"解压后单份限 {MAX_FILE // 1024 // 1024} MiB，合计限 {MAX_BATCH // 1024 // 1024} MiB")
             total += size
             data = bytearray()
             for block in blocks:

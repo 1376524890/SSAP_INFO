@@ -58,24 +58,47 @@ CREATE OR REPLACE FUNCTION ssap_admin() RETURNS boolean LANGUAGE sql STABLE AS
 $$ SELECT public.ssap_principal()->>'role'='admin' $$;
 
 -- No exposure of student info, password hashes or contact fields to teachers.
+-- 2026-12-18, the owner's rule: a teacher reads every record of every student of the college the teacher
+-- belongs to, without any grant; what an administrator grants beyond that is another college (a class of
+-- it, or the whole college), field by field. Students and administrators never come through here.
 CREATE OR REPLACE FUNCTION ssap_students(wanted_login text,wanted_name text)
 RETURNS TABLE(person_id bigint,field text) LANGUAGE sql STABLE SECURITY DEFINER
 SET search_path=pg_catalog,public,pg_temp AS $$
- WITH actor AS MATERIALIZED (SELECT ssap_principal() p)
- SELECT a.id,g.field FROM actor JOIN campus_profile_grants g
- ON p->>'role'='teacher' AND g.teacher_id=(p->>'account_id')::bigint
- AND g.department=p->>'department' AND g.department<>'' AND g.class_name<>''
- JOIN campus_access c ON c.department=g.department
- JOIN accounts a ON a.id=c.account_id AND a.active AND a.role='student' AND a.info->>'class_name'=g.class_name
- WHERE (wanted_login IS NULL AND wanted_name IS NULL OR a.login=wanted_login OR a.name=wanted_name)
+ WITH actor AS MATERIALIZED (SELECT ssap_principal() p),
+ own AS (
+  SELECT a.id AS person_id, f.field FROM actor
+  JOIN campus_access c ON p->>'role'='teacher' AND c.department=p->>'department' AND p->>'department'<>''
+  JOIN accounts a ON a.id=c.account_id AND a.active AND a.role='student'
+  CROSS JOIN LATERAL unnest(ARRAY['credits','courses','grades','awards','discipline','competitions','research',
+                                 'student_work','practice','hardship','funding','disbursement','contact','activities']) AS f(field)
+  WHERE wanted_login IS NULL AND wanted_name IS NULL OR a.login=wanted_login OR a.name=wanted_name),
+ given AS (
+  SELECT a.id AS person_id, g.field FROM actor JOIN campus_profile_grants g
+  ON p->>'role'='teacher' AND g.teacher_id=(p->>'account_id')::bigint AND g.department<>'' AND g.field<>'list'
+  JOIN campus_access c ON c.department=g.department
+  JOIN accounts a ON a.id=c.account_id AND a.active AND a.role='student'
+       AND (g.class_name='' OR a.info->>'class_name'=g.class_name)
+  WHERE wanted_login IS NULL AND wanted_name IS NULL OR a.login=wanted_login OR a.name=wanted_name)
+ SELECT DISTINCT person_id, field FROM (SELECT * FROM own UNION ALL SELECT * FROM given) every_
 $$;
 CREATE INDEX IF NOT EXISTS ssap_department ON campus_access(department,account_id);
 CREATE INDEX IF NOT EXISTS ssap_batch ON campus_student_records(batch);
-CREATE OR REPLACE FUNCTION ssap_contact(phone text,email text) RETURNS void LANGUAGE sql SECURITY DEFINER
+CREATE OR REPLACE FUNCTION ssap_contact(phone text,email text) RETURNS void LANGUAGE plpgsql SECURITY DEFINER
 SET search_path=pg_catalog,public,pg_temp AS $$
- UPDATE accounts SET info=info||jsonb_build_object('phone',phone,'email',email)
- WHERE id=ssap_uid() AND ssap_claim('session') IS NOT NULL
-$$;
+DECLARE uid bigint := ssap_uid(); day date := (statement_timestamp() AT TIME ZONE 'Asia/Shanghai')::date;
+        chan text; val text;   -- not named like a column of campus_contacts: that would be ambiguous
+BEGIN
+ IF uid IS NULL OR ssap_claim('session') IS NULL THEN RAISE EXCEPTION 'password authorization required'; END IF;
+ UPDATE accounts SET info=info||jsonb_build_object('phone',phone,'email',email) WHERE id=uid;
+ FOREACH chan IN ARRAY ARRAY['phone','email'] LOOP
+  val := CASE chan WHEN 'phone' THEN phone ELSE email END;
+  IF coalesce(val,'')<>'' THEN
+   INSERT INTO campus_contacts(person_id,channel,value,source,source_date,updated_at) VALUES (uid,chan,val,'student',day,now())
+   ON CONFLICT (person_id,channel) DO UPDATE SET value=excluded.value,source='student',source_date=excluded.source_date,
+    import_id=NULL,updated_at=now() WHERE campus_contacts.value<>excluded.value OR campus_contacts.source<>'student';
+  END IF;
+ END LOOP;
+END $$;
 
 -- Narrow metadata for jobs that have no personal-record capability.
 CREATE OR REPLACE VIEW ssap_departments WITH (security_barrier=true) AS
@@ -97,8 +120,12 @@ DO $$
 DECLARE t text;
 BEGIN
  FOREACH t IN ARRAY ARRAY['material_originals','campus_attachments','campus_data_versions','campus_workbooks','campus_workbook_sheets','material_review_grants','accounts','sessions','identity_spaces','campus_access','request_contexts',
-   'campus_profile_grants','campus_profile_batches','campus_profile_changes','campus_student_records',
-   'campus_student_credits','campus_student_courses','campus_student_grades','campus_student_awards','campus_student_discipline']
+   'campus_roster_profiles','campus_profile_grants','campus_profile_batches','campus_profile_changes','campus_student_records',
+   'campus_student_credits','campus_student_courses','campus_student_grades','campus_student_awards','campus_student_discipline',
+   'campus_student_competitions','campus_student_research','campus_student_work','campus_student_practice',
+   'campus_student_hardship','campus_student_funding','campus_student_disbursement',
+   'campus_record_imports','campus_record_rows','campus_record_evidence','campus_record_changes','campus_contacts',
+   'campus_record_headers','campus_student_activities']
  LOOP
    EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY',t);
    EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY',t);
@@ -114,9 +141,14 @@ BEGIN
  END LOOP;
 END $$;
 
+-- A student reads their own records, except the restricted business fields (困难认定, 资助, 实际发放):
+-- those are granted to teachers field by field and are not shown to the student here.
 CREATE POLICY ssap_read ON campus_student_records FOR SELECT TO ssap_app USING (
- person_id=(SELECT (p->>'account_id')::bigint FROM ssap_principal() p WHERE p->>'role'='student')
+ (person_id=(SELECT (p->>'account_id')::bigint FROM ssap_principal() p WHERE p->>'role'='student')
+  AND field<>ALL(ARRAY['hardship','funding','disbursement']))
  OR (person_id,field) IN (SELECT * FROM ssap_students(NULL,NULL)));
+GRANT SELECT,INSERT,UPDATE,DELETE ON campus_record_imports,campus_record_rows,campus_record_evidence,
+ campus_record_changes,campus_contacts,campus_record_headers TO ssap_app;
 CREATE POLICY ssap_read ON campus_profile_grants FOR SELECT TO ssap_app USING (
  teacher_id=(SELECT ssap_uid() WHERE ssap_principal()->>'role'='teacher')
  AND department=(SELECT ssap_principal()->>'department'));
@@ -165,7 +197,7 @@ CREATE POLICY ssap_remove ON request_contexts FOR DELETE TO ssap_app USING (
  session_hash=decode((SELECT ssap_claim('session')),'hex'));
 
 GRANT SELECT ON campus_profiles,ssap_staff,ssap_departments,ssap_demo,ssap_staff_scope,identity_spaces TO ssap_app;
-GRANT SELECT,INSERT,UPDATE ON accounts,campus_access,campus_student_records TO ssap_app;
+GRANT SELECT,INSERT,UPDATE ON accounts,campus_access,campus_roster_profiles,campus_student_records TO ssap_app;
 GRANT SELECT,INSERT,DELETE ON campus_profile_grants TO ssap_app;
 GRANT SELECT(id,source),INSERT ON campus_profile_batches TO ssap_app;
 GRANT SELECT,INSERT ON campus_profile_changes TO ssap_app;
@@ -252,7 +284,7 @@ GRANT SELECT,INSERT ON campus_audit TO ssap_app;
 
 -- The Dify callback resolves submission metadata only. It cannot retrieve the file.
 CREATE OR REPLACE VIEW ssap_upload_scope WITH (security_barrier=true) AS
- SELECT key,source_id,upload_department,manual_upload FROM material_originals;
+ SELECT key,source_id,upload_department,manual_upload,body_text FROM material_originals;
 GRANT SELECT ON ssap_upload_scope TO ssap_app;
 GRANT SELECT,INSERT ON material_originals TO ssap_app;
 CREATE POLICY ssap_insert ON material_originals FOR INSERT TO ssap_app
@@ -353,3 +385,264 @@ CREATE POLICY ssap_read ON campus_attachments FOR SELECT TO ssap_app USING (
         (SELECT version_id FROM ssap_teacher_files() WHERE version_id IS NOT NULL)) AND v.position IN ('',p->>'position')
     AND (p->>'role'='teacher' OR (p->>'role'='student' AND 'student'=ANY(v.audience_roles)
          AND v.category IN ('学工数据','通用知识','活动','办事指引','就业实习','官方入口','新闻','政策')))));
+
+-- ---- Student record intake (2026-12-17) ----------------------------------------------------
+-- Narrow lookup functions for the intake, which also runs unattended: fixed statements, no caller-supplied SQL.
+CREATE OR REPLACE FUNCTION ssap_roster_lookup(logins text[]) RETURNS TABLE(person_id bigint,login text,name text,
+ department text,class_name text,active boolean) LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path=pg_catalog,public,pg_temp AS $$
+ SELECT a.id,a.login,a.name,c.department,coalesce(a.info->>'class_name',''),a.active
+ FROM accounts a JOIN campus_access c ON c.account_id=a.id
+ WHERE a.role='student' AND a.login=ANY(logins)
+$$;
+CREATE OR REPLACE FUNCTION ssap_records_of(people bigint[],kinds text[]) RETURNS TABLE(person_id bigint,field text,
+ term text,item text,value text,attrs jsonb,data_date date) LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path=pg_catalog,public,pg_temp AS $$
+ SELECT r.person_id,r.field,r.term,r.item,r.value,r.attrs,r.data_date FROM campus_student_records r
+ WHERE r.person_id=ANY(people) AND (kinds IS NULL OR r.field=ANY(kinds))
+$$;
+CREATE OR REPLACE FUNCTION ssap_contacts_of(people bigint[]) RETURNS TABLE(person_id bigint,channel text,value text,
+ source text,source_date date) LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path=pg_catalog,public,pg_temp AS $$
+ SELECT c.person_id,c.channel,c.value,c.source,c.source_date FROM campus_contacts c WHERE c.person_id=ANY(people)
+$$;
+-- Names and classes of students the caller passes, for a list the teacher is allowed to give: the
+-- caller builds the list from its own per-class grants (ssap_students), which this re-checks.
+CREATE OR REPLACE FUNCTION ssap_student_names(people bigint[]) RETURNS TABLE(person_id bigint,name text,class_name text)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
+ SELECT a.id,a.name,coalesce(a.info->>'class_name','') FROM accounts a
+ WHERE a.id=ANY(people) AND a.role='student'
+   AND (a.id IN (SELECT person_id FROM ssap_students(NULL,NULL)) OR a.id=ssap_uid() OR ssap_admin())
+$$;
+-- Whether a teacher of the current session holds the list permission (the grant row with field 'list').
+CREATE OR REPLACE FUNCTION ssap_record_lists() RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path=pg_catalog,public,pg_temp AS $$
+ SELECT EXISTS(SELECT 1 FROM ssap_principal() p WHERE p->>'role'='teacher' AND coalesce(p->>'department','')<>'')
+     OR EXISTS(SELECT 1 FROM campus_profile_grants g, ssap_principal() p
+   WHERE p->>'role'='teacher' AND g.teacher_id=(p->>'account_id')::bigint AND g.class_name='' AND g.field='list')
+$$;
+-- Students who may be the one a row names without a 学号: the name (a pattern where a masked character
+-- stands for one character) inside the college, class, major and grade the row states; an empty scope
+-- value does not filter. For the intake, which also runs unattended: fixed statements only.
+CREATE OR REPLACE FUNCTION ssap_roster_find(pattern text, department text, class_name text, major text, grade text,
+ lim integer) RETURNS TABLE(person_id bigint, login text, name text, department text, class_name text, major text, grade text)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
+ SELECT a.id,a.login,a.name,c.department,coalesce(a.info->>'class_name',''),coalesce(a.info->>'major',''),coalesce(a.info->>'grade','')
+ FROM accounts a JOIN campus_access c ON c.account_id=a.id
+ WHERE a.role='student' AND a.active AND a.name ~ pattern AND pattern<>''
+   AND (department IS NULL OR department='' OR c.department=department)
+   AND (class_name IS NULL OR class_name='' OR a.info->>'class_name'=class_name)
+   AND (major IS NULL OR major='' OR a.info->>'major'=major)
+   AND (grade IS NULL OR grade='' OR a.info->>'grade'=grade)
+ ORDER BY a.id LIMIT greatest(coalesce(lim,1),1)
+$$;
+-- Activities as the caller may read them: an administrator all; a student their own and those of their
+-- class or college; a teacher those of the students and classes they hold any grant for. Published only.
+CREATE OR REPLACE FUNCTION ssap_activities_visible(wanted bigint DEFAULT NULL)
+RETURNS TABLE(id bigint, person_id bigint, scope jsonb, kind text, title text, detail jsonb, event_at timestamptz, event_end timestamptz)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
+ SELECT a.id,a.person_id,a.scope,a.kind,a.title,a.detail,a.event_at,a.event_end FROM campus_student_activities a,
+ (SELECT ssap_principal() p) principal
+ WHERE a.state='published' AND (wanted IS NULL OR a.person_id=wanted OR a.person_id IS NULL)
+   AND (ssap_admin()
+        OR (p->>'role'='student' AND ssap_uid() IS NOT NULL AND a.person_id IS NOT NULL AND a.person_id=ssap_uid())
+        OR (p->>'role'='student' AND ssap_uid() IS NOT NULL AND a.person_id IS NULL
+            AND (coalesce(a.scope->>'班级','')='' OR a.scope->>'班级'=(SELECT coalesce(info->>'class_name','') FROM accounts WHERE id=ssap_uid()))
+            AND (coalesce(a.scope->>'学院','')='' OR a.scope->>'学院'=coalesce(p->>'department','')))
+        OR (p->>'role'='teacher' AND ssap_uid() IS NOT NULL AND a.person_id IS NOT NULL
+            AND a.person_id IN (SELECT person_id FROM ssap_students(NULL,NULL)))
+        OR (p->>'role'='teacher' AND ssap_uid() IS NOT NULL AND a.person_id IS NULL
+            AND (coalesce(a.scope->>'学院','') IN ('', p->>'department')
+                 OR coalesce(a.scope->>'班级','') IN (SELECT class_name FROM campus_profile_grants
+                        WHERE teacher_id=ssap_uid() AND class_name<>''))))
+ ORDER BY a.event_at DESC NULLS LAST, a.id
+$$;
+-- Archive what is a week past, drop what was archived a year ago. For the unattended loop.
+CREATE OR REPLACE FUNCTION ssap_activities_expire(day date) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER
+SET search_path=pg_catalog,public,pg_temp AS $$
+DECLARE archived_ integer; removed_ integer;
+BEGIN
+ UPDATE campus_student_activities SET state='archived',archived_on=day WHERE state='published'
+  AND event_at IS NOT NULL AND event_at + interval '7 days' < day::timestamp;
+ GET DIAGNOSTICS archived_ = ROW_COUNT;
+ DELETE FROM campus_student_activities WHERE state='archived' AND archived_on<day-365;
+ GET DIAGNOSTICS removed_ = ROW_COUNT;
+ INSERT INTO campus_audit(action,target,operator) VALUES('activities-expired',archived_||':'||removed_,'record-intake');
+ RETURN jsonb_build_object('archived',archived_,'removed',removed_);
+END $$;
+-- Write a change list. The platform has parsed, matched and compared the rows before this call;
+-- the function only stores them. Nothing here touches a student's record. The same file staged
+-- again gives the list already made for it ('existing:…'), so a re-upload never doubles anything.
+CREATE OR REPLACE FUNCTION ssap_stage_records(payload jsonb) RETURNS text LANGUAGE plpgsql SECURITY DEFINER
+SET search_path=pg_catalog,public,pg_temp AS $$
+DECLARE key uuid; r jsonb; n integer := 0;
+BEGIN
+ SELECT id INTO key FROM campus_record_imports WHERE coalesce(payload->>'fingerprint','')<>''
+  AND fingerprint=payload->>'fingerprint' AND status<>'dismissed' ORDER BY created_at DESC LIMIT 1;
+ IF FOUND THEN RETURN 'existing:' || key::text; END IF;
+ key := gen_random_uuid();
+ INSERT INTO campus_record_imports(id,department,kind,filename,fingerprint,source,data_date,automatic,created_by,note)
+ VALUES (key,payload->>'department',payload->>'kind',left(payload->>'filename',300),coalesce(payload->>'fingerprint',''),
+         coalesce(payload->'source','{}'::jsonb),(payload->>'data_date')::date,coalesce((payload->>'automatic')::boolean,false),
+         (payload->>'created_by')::bigint,left(coalesce(payload->>'note',''),2000));
+ FOR r IN SELECT value FROM jsonb_array_elements(payload->'rows') LOOP
+  n := n + 1;
+  INSERT INTO campus_record_rows(import_id,row_no,locator,evidence,person_id,login,name_in_source,field,term,item,value,
+                                 attrs,state,old_value,old_attrs,message)
+  VALUES (key,n,left(coalesce(r->>'locator',''),200),left(coalesce(r->>'evidence',''),2000),
+          nullif(r->>'person_id','')::bigint,left(coalesce(r->>'login',''),80),left(coalesce(r->>'name',''),80),
+          r->>'field',left(coalesce(r->>'term',''),40),left(coalesce(r->>'item',''),300),left(coalesce(r->>'value',''),2000),
+          coalesce(r->'attrs','{}'::jsonb),coalesce(r->>'state','invalid'),r->>'old_value',r->'old_attrs',
+          left(coalesce(r->>'message',''),300));
+ END LOOP;
+ INSERT INTO campus_audit(action,target,operator) VALUES ('record-import-staged',key::text,coalesce(payload->>'operator','system'));
+ RETURN 'new:' || key::text;
+END $$;
+-- Approved materials that may state facts about students and have no change list yet, oldest first;
+-- and the stored original of one of them. For the unattended intake, which holds no administrator session.
+CREATE OR REPLACE FUNCTION ssap_record_candidates(limit_rows integer, since timestamptz) RETURNS TABLE(ticket_id bigint)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
+ SELECT t.id FROM material_review_tickets t JOIN campus_versions v ON v.id=t.version_id
+ WHERE t.status='approved' AND t.reviewed_at >= since
+   AND (v.body ~ '学号' OR EXISTS (SELECT 1 FROM campus_workbooks w WHERE w.ticket_id=t.id))
+   AND NOT EXISTS (SELECT 1 FROM campus_record_imports i WHERE i.source->>'ticket_id'=t.id::text)
+   AND NOT EXISTS (SELECT 1 FROM campus_audit a WHERE a.action='record-intake-skipped'
+                   AND a.target LIKE t.id::text || ':%')
+ ORDER BY t.id LIMIT greatest(coalesce(limit_rows,1),1)
+$$;
+CREATE OR REPLACE FUNCTION ssap_record_source(ticket bigint) RETURNS TABLE(title text,category text,version_id bigint,
+ body text,filename text,original bytea,department text,owner bigint)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
+ SELECT t.material->>'title', t.material->>'category', t.version_id, v.body, w.filename, w.original, t.material->>'department',
+        (SELECT a.id FROM accounts a WHERE a.role='admin' ORDER BY a.id LIMIT 1)
+ FROM material_review_tickets t LEFT JOIN campus_versions v ON v.id=t.version_id
+ LEFT JOIN campus_workbooks w ON w.ticket_id=t.id
+ WHERE t.id=ticket AND t.status='approved'
+$$;
+-- Apply rows of a change list to the records. One implementation for both callers: an administrator who
+-- confirmed them, and the unattended run, which may only apply what its rules allow (new records, a
+-- repeated piece of evidence, an update that is not older than what is there, and no restricted field).
+-- Every write keeps the old value. A row whose record changed since the list was made is left as a conflict.
+CREATE OR REPLACE FUNCTION ssap_apply_records(import uuid, payload jsonb) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER
+SET search_path=pg_catalog,public,pg_temp AS $$
+DECLARE
+ head_ campus_record_imports%ROWTYPE; r jsonb; w campus_record_rows%ROWTYPE;
+ cur record;  -- the student's record as it is now (campus_student_records)
+ con record;  -- the student's contact detail as it is now (campus_contacts)
+ act campus_student_activities%ROWTYPE;
+ is_auto boolean := coalesce((payload->>'automatic')::boolean,false);
+ actor_login text := coalesce(payload->>'operator','system'); who_id bigint := (payload->>'account_id')::bigint;
+ data_day date; new_batch uuid; n_applied integer := 0; n_skipped integer := 0; n_stale integer := 0; write_act text;
+ old_val text; old_attrs jsonb;   -- what was there before this row: set by each branch, never read from an unassigned record
+BEGIN
+ SELECT * INTO head_ FROM campus_record_imports WHERE id=import FOR UPDATE;
+ IF NOT FOUND THEN RAISE EXCEPTION '资料导入记录不存在'; END IF;
+ IF is_auto THEN
+   IF head_.created_by IS DISTINCT FROM who_id OR NOT head_.automatic THEN RAISE EXCEPTION '只有自动生成的变更清单可以自动处理'; END IF;
+ ELSIF ssap_admin() IS NOT TRUE THEN RAISE EXCEPTION '需要管理员确认'; END IF;
+ data_day := head_.data_date;
+ FOR r IN SELECT value FROM jsonb_array_elements(payload->'rows') LOOP
+  SELECT * INTO w FROM campus_record_rows WHERE id=(r->>'id')::bigint AND import_id=import FOR UPDATE;
+  IF NOT FOUND OR w.person_id IS NULL OR w.state NOT IN ('new','same','update','conflict')
+     OR is_auto AND (w.state='conflict' OR w.field=ANY(ARRAY['hardship','funding','disbursement'])) THEN
+   n_skipped := n_skipped + 1; CONTINUE;
+  END IF;
+  write_act := NULL;
+  IF w.field='contact' THEN
+   SELECT * INTO con FROM campus_contacts WHERE person_id=w.person_id AND channel=w.item FOR UPDATE;
+   IF FOUND AND con.value=w.value THEN write_act := NULL;
+   ELSIF FOUND AND NOT (data_day>con.source_date OR con.source<>'student' AND data_day>=con.source_date) THEN
+    UPDATE campus_record_rows SET state='stale',message='已有更晚登记的联系方式，这份资料没有覆盖' WHERE id=w.id;
+    n_stale := n_stale + 1; CONTINUE;
+   ELSE
+    write_act := CASE WHEN FOUND THEN 'update' ELSE 'insert' END;
+    old_val := con.value; old_attrs := NULL;
+    INSERT INTO campus_contacts(person_id,channel,value,source,source_date,import_id,updated_at)
+     VALUES (w.person_id,w.item,w.value,'roster',data_day,import,now())
+     ON CONFLICT (person_id,channel) DO UPDATE SET value=excluded.value,source='roster',source_date=excluded.source_date,
+      import_id=excluded.import_id,updated_at=now();
+    UPDATE accounts SET info=info||jsonb_build_object(w.item,w.value) WHERE id=w.person_id AND w.item IN ('phone','email');
+   END IF;
+  ELSIF w.field='activities' THEN
+   -- A time-sensitive fact (考场, 重修安排…): one row per student, kind, title and start, archived after the event.
+   SELECT * INTO act FROM campus_student_activities WHERE person_id=w.person_id AND kind=coalesce(w.attrs->>'类别','其他')
+    AND title=w.item AND event_at IS NOT DISTINCT FROM nullif(w.attrs->>'_start','')::timestamptz FOR UPDATE;
+   IF FOUND AND act.detail=(w.attrs-'_start'-'_end') AND act.state='published' THEN write_act := NULL;
+   ELSE
+    write_act := CASE WHEN FOUND THEN 'update' ELSE 'insert' END;
+    old_val := act.title; old_attrs := act.detail;
+    INSERT INTO campus_student_activities(person_id,kind,title,detail,event_at,event_end,source)
+     VALUES (w.person_id,coalesce(w.attrs->>'类别','其他'),w.item,w.attrs-'_start'-'_end',
+             nullif(w.attrs->>'_start','')::timestamptz,nullif(w.attrs->>'_end','')::timestamptz,
+             jsonb_build_object('import_id',import,'row_id',w.id,'evidence',w.evidence,'locator',w.locator))
+     ON CONFLICT (person_id,kind,title,event_at) DO UPDATE SET detail=EXCLUDED.detail,event_end=EXCLUDED.event_end,
+      source=EXCLUDED.source,state='published',archived_on=NULL;
+   END IF;
+  ELSE
+   SELECT * INTO cur FROM campus_student_records WHERE person_id=w.person_id AND field=w.field AND term=w.term AND item=w.item FOR UPDATE;
+   IF FOUND AND cur.value=w.value AND cur.attrs=w.attrs THEN write_act := NULL;
+   ELSIF FOUND AND w.state<>'conflict' AND cur.data_date IS NOT NULL AND data_day<cur.data_date THEN
+    UPDATE campus_record_rows SET state='stale',message='已有更晚的记录（' || cur.data_date || '），这份资料没有覆盖' WHERE id=w.id;
+    n_stale := n_stale + 1; CONTINUE;
+   ELSE
+    write_act := CASE WHEN FOUND THEN 'update' ELSE 'insert' END;
+    old_val := cur.value; old_attrs := cur.attrs;
+    IF new_batch IS NULL THEN
+     new_batch := gen_random_uuid();
+     INSERT INTO campus_profile_batches(id,source,operator_login) VALUES (new_batch,left(head_.filename,200),actor_login);
+     UPDATE campus_record_imports SET batch=new_batch WHERE id=import;
+    END IF;
+    INSERT INTO campus_student_records(person_id,term,field,item,value,batch,attrs,data_date,import_id)
+     VALUES (w.person_id,w.term,w.field,w.item,w.value,new_batch,w.attrs,CASE WHEN FOUND THEN greatest(data_day,cur.data_date) ELSE data_day END,import)
+     ON CONFLICT (person_id,field,term,item) DO UPDATE SET value=excluded.value,batch=excluded.batch,attrs=excluded.attrs,
+      data_date=excluded.data_date,import_id=excluded.import_id;
+   END IF;
+  END IF;
+  IF write_act IS NOT NULL THEN
+   INSERT INTO campus_record_changes(person_id,field,term,item,action,old_value,new_value,old_attrs,new_attrs,import_id,
+                                     data_date,changed_by)
+    VALUES (w.person_id,w.field,w.term,w.item,write_act,
+            old_val, w.value, old_attrs, CASE WHEN w.field='contact' THEN NULL ELSE w.attrs END,
+            import,data_day,head_.created_by);
+   IF new_batch IS NOT NULL THEN
+    INSERT INTO campus_profile_changes(batch,person_id,fields) VALUES (new_batch,w.person_id,ARRAY[w.field])
+     ON CONFLICT (batch,person_id) DO UPDATE SET fields=(SELECT array_agg(DISTINCT f) FROM unnest(campus_profile_changes.fields||EXCLUDED.fields) f);
+   END IF;
+  END IF;
+  INSERT INTO campus_record_evidence(person_id,field,term,item,import_id,row_id,locator,evidence)
+   VALUES (w.person_id,w.field,w.term,w.item,import,w.id,w.locator,w.evidence) ON CONFLICT (row_id) DO NOTHING;
+  UPDATE campus_record_rows SET state='applied',person_id=w.person_id WHERE id=w.id;
+  n_applied := n_applied + 1;
+ END LOOP;
+  -- The words the information Agent matched paid off: keep them, so the program reads them next time.
+  IF n_applied > 0 AND head_.source ? 'header_mapping' AND jsonb_typeof(head_.source->'header_mapping')='object'
+     AND head_.source->>'kind' IS NOT NULL THEN
+   INSERT INTO campus_record_headers(kind, role, header)
+    SELECT head_.source->>'kind', m.key, left(m.value, 80) FROM jsonb_each_text(head_.source->'header_mapping') m
+    WHERE coalesce(m.value, '') <> '' AND length(m.key) <= 40
+    ON CONFLICT DO NOTHING;
+  END IF;
+ UPDATE campus_record_imports SET
+  status=CASE WHEN EXISTS(SELECT 1 FROM campus_record_rows WHERE import_id=import AND state IN ('new','same','update','conflict'))
+              THEN 'pending' ELSE 'applied' END,
+  counts=counts || jsonb_build_object('applied',(SELECT count(*) FROM campus_record_rows WHERE import_id=import AND state='applied'),
+                                      'stale',(SELECT count(*) FROM campus_record_rows WHERE import_id=import AND state='stale')),
+  decided_by=COALESCE((payload->>'account_id')::bigint,decided_by), decided_at=CASE WHEN is_auto THEN decided_at ELSE now() END
+ WHERE id=import;
+ INSERT INTO campus_audit(action,target,operator) VALUES (CASE WHEN is_auto THEN 'record-import-automatic' ELSE 'record-import-applied' END,
+  import::text || ':' || n_applied || '/' || n_skipped || '/' || n_stale, actor_login);
+ RETURN jsonb_build_object('applied',n_applied,'skipped',n_skipped,'stale',n_stale,'status',(SELECT status FROM campus_record_imports WHERE id=import));
+END $$;
+CREATE OR REPLACE FUNCTION ssap_record_headers() RETURNS TABLE(kind text, role text, header text)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
+ SELECT kind, role, header FROM campus_record_headers
+$$;
+REVOKE ALL ON FUNCTION ssap_roster_lookup(text[]),ssap_records_of(bigint[],text[]),ssap_contacts_of(bigint[]),ssap_student_names(bigint[]),
+ ssap_record_lists(),ssap_stage_records(jsonb),ssap_apply_records(uuid,jsonb),
+ ssap_record_candidates(integer,timestamptz),ssap_record_source(bigint),ssap_record_headers(),
+ ssap_roster_find(text,text,text,text,text,integer),ssap_activities_visible(bigint),ssap_activities_expire(date) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION ssap_roster_lookup(text[]),ssap_records_of(bigint[],text[]),ssap_contacts_of(bigint[]),ssap_student_names(bigint[]),
+ ssap_record_lists(),ssap_stage_records(jsonb),ssap_apply_records(uuid,jsonb),
+ ssap_record_candidates(integer,timestamptz),ssap_record_source(bigint),ssap_record_headers(),
+ ssap_roster_find(text,text,text,text,text,integer),ssap_activities_visible(bigint),ssap_activities_expire(date) TO ssap_app;
+GRANT SELECT,INSERT,UPDATE,DELETE ON campus_student_activities TO ssap_app;

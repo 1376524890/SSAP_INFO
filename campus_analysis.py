@@ -142,7 +142,7 @@ def read_rows(lines, kind, mapping, department=None):
 @contextmanager
 def source_rows(filename, content, sheet):
     if not 0 < len(content) <= MAX_FILE:
-        raise ValueError("文件须大于 0 且不超过 20 MiB")
+        raise ValueError(f"文件须大于 0 且不超过 {MAX_FILE // 1024 // 1024} MiB")
     suffix = PurePath(filename).suffix.lower()
     if suffix == ".csv":
         if sheet:

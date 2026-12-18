@@ -210,6 +210,87 @@ docker exec -it ssap_info-app-1 python scripts/review_validity.py reopen [--appl
 
 **改了这些必须 `./start.sh`**：`INFO_AGENT_PROMPT`、`event_window`（嵌在 Code 节点里）、检索工具图、`manifest.yml` 的 datasets（新建过期库）、`campus.sql`（新列）。
 
+## 5d. 问答死循环与单轮调用上限（2026-12-17 实测）
+
+**现象**：教师问「本学院有哪些同学得了奖学金」，问答 Agent 自己编了不存在的指标名（`scholarship_award_count` 等）反复调用授权查数，被 422 拒绝后继续。两次运行 446 次 / 202 次调用，1896 万 / 561 万 token，23 分钟 / 10 分钟，都没有答出来。浏览器早就断了，平台线程仍在读流，`dify_turn` 审计行要等运行结束才写入，所以当时能看到的只有日志里一串 `GET /api/dify/authorized-data … 422`。
+
+**同类事故**：12-09 资料入库审核 4 次运行（每次约 2840 万 token）、12-11 校园墙信息整理 2 次（2100–2300 万），分别带来了信息 Agent 和校园墙 Agent 的轮次上限。Dify 1.20.0 的 Agent 节点默认 **500 次模型请求 / 60 分钟**（`dify_agent/runtime/runner.py`），运行时补丁只对 `ssap_material_information` 和 `wall_agent` 设限。**问答 Agent 的硬上限还没加**：加在 `dify/deploy/agent-runtime/patch_runtime.py`，改了这个文件 `./start.sh` 会自动重建镜像并重启 Dify 的 `agent_backend`、`api`、`worker`（`scripts/start_services.py` 按 `fingerprint()` 判断）。
+
+**平台侧**（`campus_turn_budget.py`，阈值可用 `SSAP_CHAT_MAX_*` 调整）：每轮问答统计带本轮 `request_context_id` 的 `/api/dify/` 回调，接受与拒绝都算。同一个被拒调用连续 3 次、连续被拒 12 次、回调共 40 次、用时 180 秒，任一满足即由守护线程调 `POST /v1/chat-messages/{task_id}/stop`（按应用 Key 和本轮匿名用户校验归属，停不了别人的运行）。平台放弃本轮（读超时等）时同样停止。实测触发后 0.3 秒 Dify 侧即 `stopped`，读流随即结束。阈值依据：此前 414 轮真实问答里最重的一轮是 10 次工具调用（13 次回调）、9.2 万 token、113 秒。
+
+- 是否被截断看 `campus_audit` 的 `dify_turn` 行有没有 `budget` 字段（规则、回调数、被拒数、`stopped`）。
+- Agent 节点不在流里发逐次工具事件，平台只能数自己的回调；不经过平台工具的循环只受 180 秒时限约束。Dify 停止接口不可用时退回 Dify 默认的 500 轮 / 60 分钟——这是还没加运行时硬上限的残余风险。
+- 停止接口要的 `task_id` 在流式事件顶层（`workflow_started` 起就有）。手工停一次运行：在 app 容器内用教师 Key 调 stop 接口，`task_id` 取 Dify 库 `workflow_runs.task_id`，`user` 取平台库 `request_contexts.alias`。
+- 授权查数工具的 `metric` 是自由文本参数，模型会猜指标名。参数说明和被拒提示（`AUTHORIZED_DATA_HINT`）里写明合法取值后，同一个问题 7 秒返回且调用合法；**改工具参数说明后要重新渲染 DSL 并 `./start.sh`**。
+
+## 5e. 检索命中片段、内嵌文档页面与大小限制（2026-12-17 实测）
+
+**检索命中片段**。教师问「马艺萌有没有获得奖学金」，检索工具在「学生信息」库的第 1 名就是含这一行的片段（0.946），Agent 却回答「未出现该姓名」：工具只把资料编号交给平台（`RETRIEVAL_CANDIDATES`），平台 `/api/dify/retrieval/authorize` 返回的是每份正文**开头 1500 字**，一份两万多字、几百行的名单只给了前 27 行。现在：
+
+- 工具把每个命中的文本随编号交给平台（`candidates[].texts` → `AUTHORIZE_BODY` 的 `passages`）。
+- `campus_store.excerpt(body, passages)` 先核对片段确实出现在平台自己存的正文里（忽略空白比较，整段对不上时按行定位），再返回**开头 500 字 + 【命中片段】**（命中处按整行、前后各带一行，合计仍不超过 1500 字）；对不上就退回开头 1500 字。Agent 读到的永远是平台正文里的文字。
+- 这一段逻辑在检索工具的 Code 节点里，**改了必须 `python3 dify/apps/render_dsl.py` 并 `./start.sh`**。新旧版本可以交错：旧工具不发 `passages`，新平台退回开头；新工具发 `passages`，旧平台的请求模型忽略它。
+
+**空统计不覆盖答复**。Agent 同时调了授权查数而结果为空时，平台此前按「用了结构化指标就以平台核验的统计为准」把整段答复换成「奖学金记录数。期间未标注，缺少数据或分母。」。现在统计为空且本轮有已授权的资料引用时保留 Agent 的答复，末尾加「（授权查数：X暂无可用的统计数据。）」（`demo.py` 的 `empty_statistic`）。没有资料引用时照旧显示统计文字。
+
+**发布排队**。审核通过到可检索要等 13–20 分钟：索引循环单线程，每轮只做一步，已入库存量资料的定期复查和新资料发布抢同一个循环，而已归档资料（567 行）在排序里与新发布同级、`next_attempt` 更早，排在前面。实测 45 秒 37 轮里 30 轮在复查。`campus_indexing.next_job` 现在分两类：
+
+- **复查**（排最后）：已就绪、没有发布请求、来源有效，并且仍被平台需要——现行有效的版本，或归档不满一年的版本。每 300 秒一轮。
+- **待处理**（排在所有复查之前）：发布请求、还在 Dify 建索引的行、要清理的行（过期、被替换、来源停用、满一年的归档）。
+
+两类内部都按 `next_attempt` 先到先做。**每一轮都会把被处理行的 `next_attempt` 往后推**，所以正在等 Dify 的行（每 5 秒查一次状态）占不住循环。上线当天踩过的两个错：① 只把「现行有效」当复查，归档版本的 `expires_on` 都在过去，仍被算作待处理，照样垄断循环；② 待处理按 `version_id` 排序想做到先来先做，结果编号小的 58 行（迁入过期库、每 5 秒轮询）排在新发布前面，近 20 分钟没有发布任何一份。判断办法：看 `campus_audit` 里 `publish` 行有没有新增，再看队列头（把 `next_job` 的查询去掉 `LIMIT 1` 直接跑）。紧急缓解：把归档行的 `next_attempt` 推后（`UPDATE campus_dify_index … WHERE i.ready AND v.state='archived'`），循环随即去处理发布。SQL 的 `ORDER BY` 里 `CASE` 两个分支类型要一致（`next_attempt` 是时间、`version_id` 是整数），所以用 `extract(epoch …)`。单元测试覆盖不到排队顺序（要有正式库那样的数据分布），改动后要在正式库副本或线上核对队列头。
+
+**正文是内嵌文档的页面**。`https://jwc.cufe.edu.cn/info/1076/3806.htm`（本科专业目录）的工单是「暂无摘要、类别未能识别、信息 Agent 达到轮次上限」：网页正文只有 PDF 阅读器的提示，文件在 `showVsbpdfIframe("…pdf")` 里。采集器此前把提示当正文提单，教务处站一次采集就有 14 张这样的工单，8 张被自动通过进了知识库（标题是真的文件名，正文是提示）。
+
+- `campus_crawler.extract` 先从 `script/iframe/object/embed` 里找文档地址（`embedded_files`）；VSB 的 `/system/_content/download.jsp?…wbfileid=…` 不带文件名，也按附件处理（`linked_file`，名字暂用链接文字加 `.bin`）。这个地址带 referer 才给文件；返回 47 字节网页的是文件已不存在。
+- 页面只有阅读器或下载提示（`presents_only_attachments`，空文本不算）且只对应一份文档时，`campus_tasks.file_document` 把页面按这份文档提单：资料编号仍是页面网址，标题和发文日期取自页面，正文开头是「附件：文件名 / 附件地址」，以后同一页面换文件就是新版本。其余附件仍各排一行。正文什么都没有的页面（列表页）不算，照旧「发现 N 份附件」。
+- 下载超过 4 MiB 的附件要按附件取（上限 100 MiB，下载时限 120 秒）；按网页取只有 4 MiB、25 秒。
+
+**存量恢复**（在 app 容器里，默认只打印计划，`--apply --operator <执行人>` 才写入）：
+
+```bash
+python scripts/auto_approve_reviews.py notices     # 移除只有阅读器提示的工单及其入库的版本，页面重新排队
+python scripts/auto_approve_reviews.py retry       # 重新排队「失败 · …」的页面
+```
+
+`retry` 不处理 404、`.rar` 和「下载地址返回网页」。2026-12-17 线上的失败：HTML 页 194 张 422（绝大多数是采购公告里的手机号）、附件 69 份（手机号 34、姓名或证件字段 12、扫描 PDF 7、超过 5 万字 2、超过 100 页 1、超过 20 MiB 3、控制字符 1、文件损坏 3、临时故障 4）。采集页现在把正文里的手机号和证件号遮蔽后入库（`campus_intake.mask_personal`，工单「需核对」里写处数）；带「姓名：」「学号：」的名单仍拒绝。平台在发起整理前先对全文做同一检查。采集失败的原因现在写进 `web_pages.stage`（如「失败 · 正文或整理结果不符合要求：正文疑似含个人信息」）；此前只有状态码，要在容器里对单个文件跑一遍才知道。
+`notices` 只挑「去掉三行抬头后全是阅读器或下载提示」的工单（`campus_crawler.presents_only_attachments`）。只按关键词匹配会误伤正文里提到「下载此 PDF 文件」的正常新闻。
+
+**大小限制**（用户口径：Dify 侧的限制由平台切分后放宽，平台自己的直接放宽）：
+
+| 限制 | 原来 | 现在 | 做法 |
+|---|---|---|---|
+| 正文长度 | 50,000 字 | 300,000 字 | 5 万字来自 Dify 工作流的输入变量（paragraph，62,000 字符）。平台把全文存在 `material_originals.body_text`，交给工作流的是开头加结尾 4000 字、中间用 `\n……\n` 隔开，序列化后不超过 60,000 字符（`campus_intake.workflow_text`）。两个回调（`/api/dify/ingest/check`、`/tickets`）从 `ssap_upload_scope` 取全文；`check` 给工作流的旧版本正文裁成同样的形状，所以未变化的长资料仍判未变化、结尾改了仍判新版本 |
+| 文件 | 20 MiB | 100 MiB | `campus_files.MAX_FILE`，`campus.sql` 里三处 CHECK（`material_originals`、`campus_attachments`、`chat_attachments`）同步改；`chat_attachments` 的 DO 块必须在它的 `CREATE TABLE` 之后 |
+| PDF 页数 | 100 | 400 | `MAX_PAGES` |
+| 表格 | 2000 行 / 100 列（工作簿路径 20001 行 / 80 列） | 50,000 行 / 256 列 | 文本上限同时起作用 |
+| 成长记录导入 | 1000 行 / 5 MB | 20,000 行 / 100 MiB | `campus_profiles.MAX_RECORDS` |
+
+- 工作流本身没有改（DSL 不变）。`OMISSION` 常量放在 `campus_files.py`：`campus_version_payload.py` 和 `campus_version_governance.py` 的全文会嵌进 Dify 的 Code 节点，改它们要重新渲染 DSL。
+- 扫描件 PDF：`pypdfium2` 渲染页面后用 tesseract 识别（`campus_attachments.ocr_pages`）。有文字层的页仍由 pypdf 取文字（换提取器会让已入库资料被判成修订）。教师上传时单份最多 30 页、90 秒，采集时最多 `MAX_PAGES` 页；没识别的页在正文开头注明。教务处的作息时间表、校历就是扫描件。`pdf_pages` 里用别名导入 `ocr_pages`：`from campus_attachments import ocr_pages` 会把同名参数覆盖成函数，第一版因此让所有扫描件报「无法提取文件正文」，而单元测试没有扫描件样本，直到线上四个页面失败才发现（现在 `tests/python/test_collection_attachments.py` 用 PIL 生成一页图片 PDF 跑真实 tesseract）。
+- 文件按内容而不是扩展名选解析方式（`campus_files.kind_of`）：`.doc` 实为 HTML、`.xlsx` 实为 docx、`.doc` 实为 RTF 都能读；旧版 Excel、PPT 仍不支持并明确提示。文字里的控制字符去掉而不是拒绝整份文件；python-docx 读不了的表格退回直接读 XML。
+
+**查采集问题的入手点**：`web_pages.stage` 以「失败 · 」开头的行和原因；工单正文 `material->>'body'` 匹配「无法在线浏览」的就是阅读器提示；附件的真实原因要在容器里对单个文件跑 `campus_intake.read_upload` 和 `campus_version_governance.scan` 才看得到（访问日志里只有 422）。
+
+## 5f. 学生档案入库、账号去重与隔离测试（2026-12-18 实测）
+
+**账号按学号或工号去重，不重复建立**（`campus_admin.append_account`、`campus_profiles.import_accounts`）。登录名是一个人：单个添加遇到已有账号时，身份一致且姓名、学院不与已登记的矛盾，就把账号里还空着的字段补上（姓名、学院是独立的列，不在 `info` 里），已有的值保留并在答复里列成「已有值保留」；身份、姓名、学院任一矛盾返回 409，不写入。名册导入同理，另外同一张表里同一学号的多行合成一条（互补的字段各自补上，同一字段两种写法拒绝并给出两个行号；后一行空着的姓名、学院继承前一行）。`student01` 这类演示账号没有姓名和学院，名册第一次导入时由名册补全——旧规则把「已有姓名为空」也当成冲突，整批 409。
+
+- **补上学院或班级会让该账号的会话失效**（`ssap_scope` 的快照含 `department` 和 `class_name`，`ssap_principal()` 要求快照与当前一致）。这是既有设计，防止换单位、换班后沿用旧授权；写测试时不要指望补全班级后原会话还能用。
+- **档案入库一个工作簿的每个可读工作表各成一份清单**（`campus_records.read_sheets`，一次最多 20 个；信息 Agent 最多被问 5 个工作表的表头），读不出的工作表连同原因放在 `unread` 里返回。`parse_workbook` 是取第一个的包装，`tests/python/test_records.py` 用它。
+- **读不成文本表格的文档不再交给信息 Agent**。`agent_rows` 与从未部署过的「档案提取」工作流已删：学生记录的正文不送模型，无人值守的循环遇到这类文档写一条 `record-intake-skipped` 后不再读。此前工作区里的未提交改动删了函数却留着调用点，`NameError` 会让循环每 30 秒报一次。
+- **线上镜像 `pr55-f371681` 带着一处回归**：资料整理运行超时时保留工单的路径引用了已删除的变量（`campus_intake.submit` 的 `whole`，PR #55 CI 的 2 个 error 就是它）。修复在 `feat/student-record-intake`，部署该分支即消除。
+
+**任务中心的「索引入库」**（`campus_tasks.indexing`）：按资料版本汇总 `campus_dify_index`——`ready` 全真为「已可检索」；有 `last_error` 且未就绪为「索引失败」（带原因和 `next_attempt`）；有 `document_id` 未就绪为「建立索引中」；否则「排队中」。没有索引行的版本只在审核通过后 24 小时内显示（刚通过的资料要能看见它走完），已就绪的也是。教师按 `material_review_grants` 的审核范围看。`queue()` 的 profile 从 `campus_store.profile` 来才有 `insights`，测试里直接传字典时用 `.get`。
+
+**按用户的 token 用量**：`ai_usage` 增加账号列（`account_id/login/role/kind/app`），`record_usage(..., account=, kind=, app=)`；问答每轮在 `demo.answer_question` 里记到提问的账号，`/api/admin/ai/usage` 的 `users` 按账号汇总。只覆盖问答主运行；工具工作流、对话命名、信息 Agent 的用量是 Dify 侧另外的运行，没有记到人。
+
+**教师查档按学院默认授权**（2026-12-18 用户口径）：`ssap_students` = 本学院全部学生 × 全部字段（含受限三类和 activities），学院为空的教师没有默认授权；`campus_profile_grants` 只表示外学院的额外授权（`department` 填外学院，`class_name` 留空为整个学院）。`save_account` 对与本学院相同的授权行直接跳过；管理端教师表单的「额外授权」要填学院。`ssap_record_lists()` 对有学院的教师恒真。写测试时不要再假设「同学院另一个班看不见」。
+
+**问答分流是「规则 ∪ 语义」**（`demo.combined_plan`）：规则（`query_plan`）决定能不能问、问到谁，拒绝不让步；语义计划来自 `question-router` 工作流（`campus_profiles.semantic_plan`，只送问题文本和来源目录），只能增加来源和字段。只有语义认出对象时 `plan["quiet"]=True`、字段取全部可读类别，`lookup` 只报有记录的。知识库在语义要、词表命中、要统计、或结构化不完整时读；答复末尾有「已查/未查」一行（`compose_answer`）。`DIFY_QUESTION_ROUTER_KEY` 由 `dify_deploy.py` 注入；没有配置时语义计划为空，退回纯规则。
+
+**不构建镜像、不起第二套栈跑 CI 的 Python 检查**：`tests/isolated/run.sh [镜像]` 把工作区挂进已有镜像（依赖和已构建的前端都在里面），起一次性网络和 PostgreSQL，按 CI 顺序跑迁移、`render_dsl --check`、`compileall`、`check_docs`、`tests/rls_live.py`、容器内起应用后的 `tests/python`，退出时删掉容器和网络。`tests/isolated/keep.sh up|run|down` 是同一环境的常驻版本，供反复迭代（源码树用 rsync 同步到 `~/ssap-qa-work/record-intake-src`）。踩过的坑：`pg_isready -U demo` 走 unix socket，在入口脚本的初始化阶段就返回就绪，要加 `-h 127.0.0.1` 等 TCP；`SSAP_MIGRATION_URL=postgresql://demo@db/demo` 依赖 `PGPASSWORD`；`DOCKER="sudo -n docker"` 要拆成数组再展开；`tests/python` 用 `unittest discover -s tests/python` 跑（`fixture_session` 在那个目录里），且像 CI 一样用 `DATABASE_URL=postgresql://demo@db/demo` 的所有者连接。RLS 套件里 `/api/questions` 对他人档案的 403 不依赖 Dify。cyber1080 根分区 98%（2026-12-18，1.9G 可用），再构建镜像前先看 `docker system df`。
+
 ## 6. 验证链路（真实 Dify）
 
 ```bash

@@ -42,6 +42,18 @@ SILENT = re.compile(r'[\d\s./:：年月日时秒分,，、;；|｜>》»›<‹\
 ZERO = dict.fromkeys(map(ord, '\u200b\u200c\u200d\ufeff'))
 
 
+# The campus content system (VSB) serves attachments from an address that carries no file name.
+DOWNLOAD = re.compile(r'/system/_content/download\.jsp$', re.I)
+# A document named inside a viewer script, a frame or an embedded object.
+FILE_ADDRESS = re.compile(r"""["'=(\s]([^"'\s<>(),;{}]+?\.(?:pdf|docx?|xlsx?|pptx?|csv|txt|md))(?=["'\s<>(),;{}]|$)""", re.I)
+GENERIC_LABEL = re.compile(r'^(?:点击|请|右键)?(?:下载|下载附件|附件下载|下载地址|点击下载|查看|详情|下载文件|附件|点此|此处|链接)[：:]?$')
+# What a page says when it only presents a document through a viewer: none of it is the article.
+VIEWER_NOTICE = re.compile(
+    r'如果?您?无法(?:在线)?(?:浏览|查看|打开)|安装后即可(?:在线)?浏览|(?:PDF|Word|文档)\s*阅读器|Adobe\s*Reader|福昕|Foxit|'
+    r'WPS\s*Office|下载此|请\s*(?:下载|点击|见|查看)(?:附件|文件|原文)|详见附件|见附件|附件请(?:下载|见|查阅)|请先下载|'
+    r'^(?:附件|下载|下载附件|点击下载|附件下载|在线预览|预览|下载文件)[：:]?$|^(?:或|和|及|、|,|，|。|及或)$')
+
+
 def canonical(url):
     parts = urlsplit(url)
     if (parts.scheme not in ('https', 'http') or not parts.hostname or parts.username is not None
@@ -112,7 +124,7 @@ def download(url, root, *, robots=False, referer=''):
             if response.headers.get('content-encoding', 'identity').lower() != 'identity':
                 raise ValueError('网站未提供未压缩正文')
             body = bytearray()
-            deadline = time.monotonic() + 25
+            deadline = time.monotonic() + (120 if referer else 25)
             for block in response.iter_bytes():
                 body.extend(block)
                 if len(body) > (MAX_FILE if referer else MAX_BYTES) or time.monotonic() > deadline:
@@ -439,19 +451,75 @@ def issued_of(soup):
 
 def attachment_name(anchor, target):
     path = PurePosixPath(unquote(urlsplit(target).path))
-    for label in (anchor.get('download'), anchor.get_text(' ', strip=True), anchor.get('title'), path.name):
+    labels = () if anchor is None else (anchor.get('download'), anchor.get_text(' ', strip=True), anchor.get('title'))
+    for label in (*labels, path.name):
         name = tidy(label or '').replace('\\', '/').split('/')[-1]
         if PurePosixPath(name).suffix.lower() in FORMATS and not any(ord(c) < 32 for c in name):
             return name[-180:]
     return ''
 
 
-def extract(body, url, root, *, attachments=None):
+def linked_file(anchor, target):
+    """The name a linked document is filed under, or ''. The site's download address carries no
+    file name, so the link's own words stand in with ``.bin`` until the platform has the bytes
+    and can tell what they are (campus_tasks.process)."""
+    name = attachment_name(anchor, target)
+    if name or not DOWNLOAD.search(urlsplit(target).path or ''):
+        return ''
+    label = tidy(anchor.get_text(' ', strip=True) or anchor.get('title') or '')
+    if not label or GENERIC_LABEL.fullmatch(label):
+        label = '附件'
+    label = re.sub(r'[\\/:*?"<>|\x00-\x1f]', ' ', label).strip()[:120]
+    return (label or '附件') + '.bin'
+
+
+def embedded_files(markup, url, attachments):
+    """Documents a viewer script, a frame or an embedded object points to. A page that only shows
+    its PDF this way has no link for the crawler to find, yet the document is the page's content."""
+    found = []
+    for match in FILE_ADDRESS.finditer(markup):
+        try:
+            target = canonical(urljoin(url, match[1].replace('\\/', '/').replace('&amp;', '&')))
+        except ValueError:
+            continue
+        name = attachment_name(None, target)
+        if not name or target == url or not target.startswith(urljoin(url, '/')):
+            continue
+        if attachments is not None:
+            attachments.setdefault(target, name)
+        if target not in found:
+            found.append(target)
+    return found
+
+
+def presents_only_attachments(text):
+    """Whether everything a page says is a viewer's or a download's instruction. The document it
+    presents is filed instead; the notice itself is not material (2026-12-17: eight such notices
+    were approved into the library as if they were the regulations they pointed at). A page that
+    says nothing at all presents nothing: its documents are filed one by one, as before."""
+    if not squash(text or ''):
+        return False
+    for raw in text.splitlines():
+        if squash(raw) and not VIEWER_NOTICE.search(tidy(raw)):
+            return False
+    return True
+
+
+def extract(body, url, root, *, attachments=None, embedded=None):
+    """Links, title, article text and date of a page. ``attachments`` receives the documents it links
+    to or embeds (address → name); ``embedded``, if given, the ones a viewer or frame shows."""
     if b'\x00' in body:
         raise ValueError('网页含有二进制数据')
     soup = BeautifulSoup(body, 'html.parser')
+    shown = []
     for tag in soup.select('script,style,noscript,template,iframe,svg,object,embed,[hidden],footer,aside'):
+        if tag.name in ('script', 'iframe', 'object', 'embed'):
+            for target in embedded_files(str(tag), url, attachments):
+                if target not in shown:
+                    shown.append(target)
         tag.decompose()
+    if embedded is not None:
+        embedded.extend(shown)
     # A content system wraps an article in its vote or comment form: keep what is inside, drop the controls.
     for tag in soup.select('form'):
         tag.unwrap()
@@ -463,7 +531,7 @@ def extract(body, url, root, *, attachments=None):
             target = canonical(urljoin(url, a['href']))
         except ValueError:
             continue
-        name = attachment_name(a, target)
+        name = linked_file(a, target)
         if name:
             if attachments is not None and target != url and target.startswith(urljoin(url, '/')):
                 attachments.setdefault(target, name)

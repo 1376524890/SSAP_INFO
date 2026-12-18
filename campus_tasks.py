@@ -1,5 +1,6 @@
 """Persistent directory traversal and a permission-scoped view of existing work."""
 import asyncio
+from datetime import datetime
 from hashlib import sha256
 import logging
 from io import BytesIO
@@ -14,6 +15,7 @@ from pydantic import BaseModel, Field
 
 import campus_crawler as crawler
 import campus_checkpoints
+import campus_files
 import campus_freshness
 import campus_intake
 import campus_material_review as review
@@ -137,15 +139,15 @@ def cancel(db, job):
     db.execute('DELETE FROM web_collections WHERE id=%s', (job,))
 
 
-def submit_page(db, job, page, url, title, text, issued, *, content=None):
+def submit_page(db, job, page, url, title, text, issued, *, content=None, filename=''):
     source = job['source_id']
     document = 'web-' + sha256(f'{source}\n{url}'.encode()).hexdigest()[:48]
     body = f'{title}\n原文链接：{url}\n发文日期：{issued or "未标明"}\n\n{text}'
     original = None
     if content is not None:
         if len(body) > campus_intake.MAX_TEXT:
-            raise ValueError('附件正文和来源信息超过 50000 字符')
-        original = (title, content, body)
+            raise ValueError(f'附件正文和来源信息超过 {campus_intake.MAX_TEXT:,} 字符')
+        original = (filename or title, content, body)
     digest = sha256(content if content is not None else body.encode()).hexdigest()
     # Keep the existing URL-based document and raw digest for old deployments.
     # This additional fingerprint excludes the traversal path and the URL added by SSAP.
@@ -233,28 +235,56 @@ def refile(db, ticket_ids):
     return outcomes
 
 
-def process(db, job, page, url, depth, filename='', parent='', issued=None):
+def filed_name(filename, content):
+    """The name a downloaded document is filed under: the site's download address carries no file
+    name, so the link's words stood in until the bytes could say what the document is."""
+    try:
+        return campus_files.kind_of(filename, content)[1]
+    except ValueError as error:
+        raise ValueError(str(error)) from None
+
+
+def file_document(db, job, page, url, title, issued, link, name):
+    """A page that only presents one document is filed as that document, under the page's own
+    address: the material carries the page's title and date, and a later document at the same
+    page replaces it as a new version in the usual way."""
+    content, _ = crawler.fetch(link, urljoin(job['root'], '/'), referer=url)
+    name = filed_name(name, content)
+    _, _, text = campus_intake.read_upload(UploadFile(BytesIO(content), filename=name), ocr_pages=campus_files.MAX_PAGES)
+    text = f'附件：{name}\n附件地址：{link}\n\n{text}'
+    return submit_page(db, job, page, url, title, text, issued, content=content, filename=name)
+
+
+def process(db, job, page, url, depth, filename='', parent='', issued=None, caption=''):
     root = job['root']
     db.execute("UPDATE web_pages SET stage=%s WHERE id=%s", ('下载附件' if filename else '读取网页', page))
     db.commit()
-    files = {}
+    files, embedded, document = {}, [], None
     if filename:
         content, _ = crawler.fetch(url, urljoin(root, '/'), referer=parent)
-        _, _, text = campus_intake.read_upload(UploadFile(BytesIO(content), filename=filename))
-        title, final = filename, url
+        filename, previous = filed_name(filename, content), filename
+        _, _, text = campus_intake.read_upload(UploadFile(BytesIO(content), filename=filename), ocr_pages=campus_files.MAX_PAGES)
+        # A queued file's own name is its title unless a person gave it another one.
+        title, final = caption if caption and caption != previous else filename, url
         text = f'来源网页：{parent}\n{text}'
     else:
         body, final = crawler.fetch(url, urljoin(root, '/') if job['single_page'] else root)
-        links, title, text, issued = crawler.extract(body, final, root, attachments=files)
+        links, title, text, issued = crawler.extract(body, final, root, attachments=files, embedded=embedded)
     if not db.execute(f'SELECT 1 FROM web_collections j WHERE id=%s AND {ACCESS}', (job['id'],)).fetchone():
         raise HTTPException(403, '采集权限已失效')
     historical = (not job['single_page'] and not filename
                   and campus_freshness.historical(title, issued, campus_store.today(), text))
-    if files:
+    # A page that says nothing but a viewer's or a download's instruction is the document it presents
+    # (2026-12-17: 「中央财经大学本科专业目录」 is a PDF behind such a page). It is filed here, as
+    # itself; the notice alone is not material. Several documents are filed one by one as before.
+    only_files = bool(files) and crawler.presents_only_attachments(text)
+    if only_files and not job['single_page'] and len(embedded) <= 1 and (embedded or len(files) == 1):
+        document = (embedded or list(files))[0]
+    if files and not (document is not None and len(files) == 1):
         # Attachments may be standing rules even on an old notice.
-        enqueue_files(db, job['id'], final, depth, files, issued)
-        if text.strip(' 。.！!\n') in ('详见附件', '见附件', '请见附件', '请下载附件'):
-            text = ''
+        enqueue_files(db, job['id'], final, depth, {link: name for link, name in files.items() if link != document}, issued)
+    if only_files:
+        text = ''
     if (not filename and not job['single_page'] and links
             and (job['depth'] == 0 or depth < job['depth'])):
         limit = job['page_limit']
@@ -273,10 +303,13 @@ def process(db, job, page, url, depth, filename='', parent='', issued=None):
             cur.executemany("""INSERT INTO web_pages(job,url,depth) VALUES (%s,%s,%s)
                             ON CONFLICT(job,url) DO NOTHING""",
                             [(job['id'], link, depth+1) for link in links])
-    db.execute("UPDATE web_pages SET title=%s,issued=%s,stage='信息整理' WHERE id=%s", (title, issued, page))
+    db.execute("UPDATE web_pages SET attachment_name=%s,title=%s,issued=%s,stage='信息整理' WHERE id=%s",
+               (filename, title, issued, page))
     db.commit()
     if historical:
         stage, ticket = '跳过十年前的时效性公告', None
+    elif document is not None:
+        stage, ticket = file_document(db, job, page, final, title, issued, document, files[document])
     elif filename or (text and not job['single_page']):
         stage, ticket = submit_page(db, job, page, final, title, text, issued,
                                     content=content if filename else None)
@@ -304,7 +337,7 @@ def step():
             return True
         if job['state'] in ('done', 'partial', 'failed'):
             restart(db, key)
-        page = db.execute("""SELECT id,url,depth,attachment_name,parent_url,issued FROM web_pages WHERE job=%s AND checked IS NULL
+        page = db.execute("""SELECT id,url,depth,attachment_name,parent_url,issued,title FROM web_pages WHERE job=%s AND checked IS NULL
                            ORDER BY depth,id LIMIT 1""", (key,)).fetchone()
         if not page:
             total, errors, articles, historical = db.execute("""SELECT count(*),count(*) FILTER(WHERE stage LIKE '失败%%'),
@@ -323,6 +356,10 @@ def step():
             if isinstance(exc, HTTPException):
                 reason = {403:'权限已变化', 409:'资料重复或版本冲突', 422:'正文或整理结果不符合要求',
                           503:'资料整理服务不可用'}.get(code, f'整理请求异常 {code}')
+                # Why, in the platform's own words: the access log only shows the status code.
+                detail = exc.detail.get('message', '') if isinstance(exc.detail, dict) else ''
+                if detail and code in (409, 422):
+                    reason = (reason + '：' + str(detail))[:80]
             elif isinstance(exc, httpx.HTTPStatusError):
                 reason = f'网站返回 {code}'
             else:
@@ -366,6 +403,70 @@ def calculate(db, scope, metric, *args, **kwargs):
         raise
 
 
+INDEX_DONE_SHOWN = 30   # materials that arrived lately, shown after the ones still waiting
+
+
+def indexing(db, administrator, account):
+    """Every material still on its way into the libraries, and those that arrived within a day, as rows
+    of the task centre: 审核通过 → 上传到知识库 → 建立索引 → 可检索, with the reason when it failed and
+    when the loop tries again. What is still waiting comes first and the thirty that arrived most
+    recently follow, so a night of approvals does not bury the queue. An administrator sees all of them;
+    a teacher the tickets within their review scope. A version without an index row is shown only while
+    its approval is a day old."""
+    with db.cursor(row_factory=dict_row) as cur:
+        rows = cur.execute("""
+            SELECT v.id, v.title, v.version, v.category, v.state AS version_state, v.document,
+                   t.reviewed_at, t.submitted_at, i.ready, i.document_id IS NOT NULL AS uploaded,
+                   i.last_error, i.next_attempt, i.requested_by
+            FROM campus_versions v
+            LEFT JOIN material_review_tickets t ON t.version_id=v.id
+            LEFT JOIN campus_dify_index i ON i.version_id=v.id
+            WHERE v.state IN ('pending','published','archived')
+              AND (i.version_id IS NULL AND t.reviewed_at>=now()-interval '24 hours'
+                   OR i.version_id IS NOT NULL AND (NOT i.ready OR t.reviewed_at>=now()-interval '24 hours'))
+              AND (%s OR EXISTS (SELECT 1 FROM material_review_grants g WHERE g.account_id=%s
+                    AND (g.department='' OR (g.department=coalesce(t.material->>'department','')
+                         AND (g.position='' OR g.position=coalesce(t.material->>'position',''))))))
+            ORDER BY (i.ready IS NOT DISTINCT FROM true), v.id DESC LIMIT 400""", (administrator, account)).fetchall()
+    versions, order = {}, []
+    for row in rows:
+        entry = versions.get(row["id"])
+        if entry is None:
+            entry = versions[row["id"]] = dict(row, parts=[])
+            order.append(row["id"])
+        entry["parts"].append({"ready": row["ready"], "uploaded": row["uploaded"], "error": row["last_error"],
+                               "next": row["next_attempt"]})
+    jobs = []
+    for version_id in order:
+        entry = versions[version_id]
+        waiting = [part for part in entry["parts"] if part["ready"] is not True]
+        if not waiting:
+            state = "done"
+        elif entry["version_state"] == "pending":
+            state = "pending"
+        elif any(part["error"] for part in waiting):
+            state = "failed"
+        elif any(part["uploaded"] for part in waiting):
+            state = "running"
+        else:
+            state = "queued"
+        retry = min((part["next"] for part in waiting if part["next"]), default=None)
+        phase = {"done": "已迁入过期资料库" if entry["version_state"] == "archived" else "知识库可检索",
+                 "pending": "到期生效后进入知识库",
+                 "running": "知识库正在建立索引",
+                 "queued": "等待索引循环上传到知识库",
+                 "failed": "将自动重试" + (f"，下次 {retry.astimezone(campus_store.CAMPUS_TIME):%m-%d %H:%M}" if retry else "")
+                 }[state]
+        if state == "done" and sum(job["state"] == "done" for job in jobs) >= INDEX_DONE_SHOWN:
+            continue   # what arrived lately is a footnote; what is still waiting is the list
+        jobs.append({"id": version_id, "kind": "索引入库", "title": entry["title"], "state": state,
+                     "started": entry["reviewed_at"] or entry["submitted_at"] or datetime.now(campus_store.CAMPUS_TIME),
+                     "phase": phase, "message": (next((part["error"] for part in waiting if part["error"]), "") or "")[:300],
+                     "category": entry["category"], "version": entry["version"], "document": entry["document"],
+                     "requested_by": entry["requested_by"]})
+    return jobs
+
+
 def queue(db, profile, selected=None):
     admin = profile.get('role') == 'admin'
     account, department = profile['account_id'], profile['department']
@@ -405,7 +506,7 @@ def queue(db, profile, selected=None):
                 CASE operation WHEN 'archive' THEN '归档到期与陈旧资料' WHEN 'cleanup' THEN '清理超期档案与残留索引'
                     ELSE '知识库定期检查与维护' END AS title
                 FROM knowledge_runs ORDER BY started DESC LIMIT 100""").fetchall())
-        if admin or (profile['insights'] and department and not profile.get('collections_only')):
+        if admin or (profile.get('insights') and department and not profile.get('collections_only')):
             jobs.extend(cur.execute("""SELECT a.id,'数据分析' AS kind,coalesce(r.result->>'label',a.metric) AS title,
                 a.started,CASE WHEN a.state='running' AND a.started<now()-interval '10 minutes'
                 THEN 'interrupted' ELSE a.state END AS state,a.result_id
@@ -428,5 +529,7 @@ def queue(db, profile, selected=None):
                 attempts,status AS collection_status
                 FROM campus_wall_observations WHERE %s OR scope IN ('全校',%s) ORDER BY observed_at DESC LIMIT 100""",
                                     (admin, department)).fetchall())
+        # Materials on their way into the libraries, for whoever may see the tickets.
+        jobs.extend(indexing(db, admin, account))
     return {'items': sorted(jobs, key=lambda j: j['started'], reverse=True), 'pages': details, 'history': history,
             'today': campus_store.today()}

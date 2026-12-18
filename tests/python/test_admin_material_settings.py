@@ -74,3 +74,21 @@ class AdminMaterialSettings(unittest.TestCase):
             self.assertEqual(report["daily"][-1]["tokens"],4)
             self.assertEqual(report["providers"][0]["model"],model)
             self.assertFalse(db.execute("SELECT 1 FROM admin_ai WHERE model=%s",(model,)).fetchone())
+
+    def test_usage_is_recorded_under_the_account_that_asked(self):
+        """A chat turn is the signed-in user's; an administrator's model test has no user."""
+        with identity.connect() as db, db.transaction(force_rollback=True):
+            ctx = db, {"login": "demo-admin"}
+            model = "demo-" + uuid4().hex
+            student = {"account_id": 7, "login": "demo-student", "role": "student"}
+            for prompt, completion in ((300, 50), (100, 20)):
+                admin.record_usage(db, "Dify", model, {"prompt_tokens": prompt, "completion_tokens": completion},
+                                   account=student, kind="chat", app="student_chat")
+            admin.record_usage(db, "Dify", model, {"prompt_tokens": 5, "completion_tokens": 1}, kind="test")
+            row = db.execute("SELECT account_id,login,role,kind,app FROM ai_usage WHERE model=%s ORDER BY id LIMIT 1",
+                             (model,)).fetchone()
+            self.assertEqual(row, (7, "demo-student", "student", "chat", "student_chat"))
+            report = admin.usage_report(7, model, ctx)
+            self.assertEqual([(u["login"], u["app"], u["calls"], u["prompt"], u["completion"]) for u in report["users"]],
+                             [("demo-student", "student_chat", 2, 400, 70)])
+            self.assertEqual(report["providers"][0]["calls"], 3)

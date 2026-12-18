@@ -43,8 +43,112 @@ def profile(db, user, *, insights=False):
 
 
 MAX_EXCERPT = 1500
+# A retrieval tool also hands over the passage the index matched. The Agent then reads a shorter
+# head plus that passage instead of the head alone, so a row in the middle of a long roster is
+# no longer cut off (2026-12-17: a student's award row sat at character 5,884 of a name list).
+# The passage is only a hint: it is kept when it occurs in the platform's own body, and the
+# text returned is always taken from that body, never from the index.
+HEAD_WITH_PASSAGE = 500
+PASSAGE_MARK = "……\n【命中片段】\n"
 
-CURRENT = "v.state='published' AND (v.event_cutoff IS NULL OR v.event_cutoff>now()) AND (v.expires_on IS NULL OR v.expires_on >= %(today)s)"
+
+def _unspace(text):
+    """``text`` without whitespace, and where each kept character sat in the original."""
+    kept, offsets = [], []
+    for index, char in enumerate(text):
+        if not char.isspace():
+            kept.append(char)
+            offsets.append(index)
+    return "".join(kept), offsets
+
+
+class Body:
+    """One authorized body, prepared for locating passages in it."""
+
+    def __init__(self, body):
+        self.body = body
+        self.flat, self.offsets = _unspace(body)
+
+    def locate(self, text, minimum=0.4):
+        """Where ``text`` occurs in the body as (start, end), or None.
+
+        Whitespace is ignored on both sides because the index may have collapsed or split it.
+        A passage cut at a chunk boundary need not match as a whole: its lines are located one
+        by one, and together they must account for ``minimum`` of the passage.
+        """
+        flat = self.flat
+        needle, _ = _unspace(text or "")
+        if len(needle) >= 4:
+            found = flat.find(needle)
+            if found >= 0:
+                return self.offsets[found], self.offsets[found + len(needle) - 1] + 1
+        first, last, covered = None, None, 0
+        for line in str(text or "").splitlines():
+            part, _ = _unspace(line)
+            if len(part) < 8:
+                continue
+            at = flat.find(part)
+            if at < 0:
+                continue
+            start, end = self.offsets[at], self.offsets[at + len(part) - 1] + 1
+            if first is None:
+                first, last = start, end
+            elif start >= last:
+                last = end
+            else:
+                continue
+            covered += len(part)
+        if first is None or covered < minimum * len(needle):
+            return None
+        return first, last
+
+    def window(self, span, limit, context=1):
+        """The whole lines around ``span``, one line of context on each side, within ``limit``."""
+        body = self.body
+        start = body.rfind("\n", 0, span[0]) + 1
+        end = body.find("\n", span[1])
+        end = len(body) if end < 0 else end
+        for _ in range(context):
+            previous = body.rfind("\n", 0, max(start - 1, 0))
+            if previous < 0 and start == 0:
+                break
+            start = previous + 1
+            following = body.find("\n", end + 1)
+            end = len(body) if following < 0 else following
+        if end - start > limit:
+            # Too long to show whole (one very long line): keep a little before the hit and cut after it.
+            start = max(start, span[0] - 120)
+            end = min(end, start + limit)
+        return body[start:end]
+
+
+def excerpt(body, passages=()):
+    """What a retrieval tool may read of one authorized body: never more than MAX_EXCERPT."""
+    if not passages:
+        return body[:MAX_EXCERPT]
+    source = Body(body)
+    head = body[:HEAD_WITH_PASSAGE]
+    budget = MAX_EXCERPT - len(head) - len(PASSAGE_MARK) - sum(3 for _ in passages)
+    found, spans = [], []
+    for text in passages:
+        span = source.locate(text)
+        # A passage overlapping one already kept adds nothing.
+        if span is None or any(span[0] < end and start < span[1] for start, end in spans):
+            continue
+        piece = source.window(span, max(budget, 0))
+        if not piece.strip():
+            continue
+        found.append(piece)
+        spans.append(span)
+        budget -= len(piece)
+        if budget <= 0:
+            break
+    if not found:
+        return body[:MAX_EXCERPT]
+    return (head + PASSAGE_MARK + "\n…\n".join(found))[:MAX_EXCERPT]
+
+
+CURRENT ="v.state='published' AND (v.event_cutoff IS NULL OR v.event_cutoff>now()) AND (v.expires_on IS NULL OR v.expires_on >= %(today)s)"
 ARCHIVED = "v.state='archived'"
 
 

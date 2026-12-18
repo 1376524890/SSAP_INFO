@@ -69,6 +69,7 @@ services:
       DIFY_BATCH_REVIEW_KEY: ${DIFY_BATCH_REVIEW_KEY:-}
       DIFY_MAINTENANCE_KEY: ${DIFY_MAINTENANCE_KEY:-}
       DIFY_VALIDITY_REVIEW_KEY: ${DIFY_VALIDITY_REVIEW_KEY:-}
+      DIFY_QUESTION_ROUTER_KEY: ${DIFY_QUESTION_ROUTER_KEY:-}
       DIFY_CONVERSATION_TITLE_KEY: ${DIFY_CONVERSATION_TITLE_KEY:-}
       DIFY_WALL_INFO_KEY: ${DIFY_WALL_INFO_KEY:-}
       DIFY_WALL_ANALYSIS_KEY: ${DIFY_WALL_ANALYSIS_KEY:-}
@@ -80,6 +81,11 @@ services:
       # core (the default): a page the directory collector read is approved without a reviewer when
       # the information Agent judges it worth filing; off leaves every ticket to the review queue.
       SSAP_REVIEW_AUTO_APPROVE: ${SSAP_REVIEW_AUTO_APPROVE:-core}
+      # What one chat turn may spend before the platform stops its Dify run (campus_turn_budget.py):
+      # tool callbacks in total, consecutive refused callbacks, and seconds.
+      SSAP_CHAT_MAX_CALLBACKS: ${SSAP_CHAT_MAX_CALLBACKS:-40}
+      SSAP_CHAT_MAX_REJECTED: ${SSAP_CHAT_MAX_REJECTED:-12}
+      SSAP_CHAT_MAX_SECONDS: ${SSAP_CHAT_MAX_SECONDS:-180}
       SSAP_PLATFORM_URL: ${SSAP_PLATFORM_URL:-}
       SSAP_HOST_GATEWAY: ${SSAP_HOST_GATEWAY:-}
     ports:

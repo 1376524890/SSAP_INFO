@@ -11,7 +11,11 @@ type Setting = { provider: string; model: string; connected: boolean | null; che
 type Aggregate = { provider: string; model: string; calls: number; prompt: number | null; completion: number | null;
   cost_cny: number | null; converted: boolean; cost_unconverted: boolean }
 type Day = { day: string; calls: number; tokens: number; incomplete: number; prompt?: number | null; completion?: number | null }
-type Usage = { model_options: string[]; daily: Day[]; providers: Aggregate[]; fx_date?: string }
+type Spender = { account_id: number; login: string; name: string | null; role: string; app: string | null; calls: number;
+  prompt: number | null; completion: number | null; cost_cny: number | null; converted: boolean; cost_unconverted: boolean }
+type Usage = { model_options: string[]; daily: Day[]; providers: Aggregate[]; users: Spender[]; fx_date?: string }
+const APP_NAMES: Record<string, string> = { student_chat: '学生问答', teacher_chat: '教师问答' }
+const ROLE_NAMES: Record<string, string> = { student: '学生', teacher: '教师', admin: '管理' }
 type Diagnostic = { provider: string; model: string; kind: 'models' | 'test'; ok: boolean;
   message: string; duration_ms: number; models?: string[]; api_url?: string }
 const panel = ref<'settings' | 'usage'>('settings')
@@ -122,6 +126,9 @@ const usageCount = computed(() => (activity.value?.daily || []).reduce((a, b) =>
 const usageTokens = computed(() => (activity.value?.daily || []).reduce((a, b) => a + Number(b.tokens), 0))
 const usageIncomplete = computed(() => (activity.value?.daily || []).reduce((a, b) => a + b.incomplete, 0))
 const numbers = new Intl.NumberFormat('zh-CN')
+function money(u: { cost_cny: number | null; converted: boolean; cost_unconverted: boolean }) {
+  return u.cost_cny == null ? (u.cost_unconverted ? '未能折算' : '未知') : yuan(u.cost_cny) + (u.converted ? '（折算）' : '')
+}
 let usageSeq = 0
 function choosePreset(event: Event) {
   const name = (event.target as HTMLSelectElement).value
@@ -346,8 +353,19 @@ onUnmounted(() => { ++syncSeq; window.clearInterval(poll); window.clearTimeout(r
           <tbody><tr v-for="(u,i) in activity.providers" :key="u.provider+u.model+i">
             <td>{{ u.provider }} · {{ ({ student:'学生问答', teacher:'教师问答' } as Record<string,string>)[u.model] || u.model }}</td>
             <td>{{ u.calls }}</td><td>{{ u.prompt ?? '未上报' }}</td><td>{{ u.completion ?? '未上报' }}</td>
-            <td>{{ u.cost_cny == null ? (u.cost_unconverted ? '未能折算' : '未知') : yuan(u.cost_cny) + (u.converted ? '（折算）' : '') }}</td>
+            <td>{{ money(u) }}</td>
           </tr></tbody></table><p v-if="!activity.providers.length" class="hint">暂无模型统计</p>
+        </section>
+        <section class="sheet scroll"><h2>按用户统计</h2><p class="hint">每一轮问答记在提问的账号下，按输入加输出 Token 排序；管理员做的模型测试不记到人，2026-12-18 之前的记录没有账号。</p>
+          <table><thead><tr><th>用户</th><th>身份</th><th>应用</th><th>轮次</th><th>输入 Token</th><th>输出 Token</th><th>合计</th><th>已知费用</th></tr></thead>
+          <tbody><tr v-for="u in activity.users" :key="u.account_id + (u.app || '')">
+            <td>{{ u.name || u.login }} <small v-if="u.name">{{ u.login }}</small></td>
+            <td>{{ ROLE_NAMES[u.role] || u.role }}</td>
+            <td>{{ APP_NAMES[u.app || ''] || u.app || '—' }}</td>
+            <td>{{ u.calls }}</td><td>{{ u.prompt ?? '未上报' }}</td><td>{{ u.completion ?? '未上报' }}</td>
+            <td>{{ (u.prompt ?? 0) + (u.completion ?? 0) }}</td>
+            <td>{{ money(u) }}</td>
+          </tr></tbody></table><p v-if="!activity.users.length" class="hint">暂无按用户的记录</p>
         </section>
       </template>
     </template>

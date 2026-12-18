@@ -81,6 +81,85 @@ class Profiles(unittest.TestCase):
         with self.assertRaises(HTTPException):
             admin.import_accounts(file, False, self.department, self.ctx, preview["confirmation"])
 
+    def test_an_account_made_before_its_owner_is_completed_not_duplicated(self):
+        """A 学号 that already has an account without a name or a college (a demo account, one made ahead
+        of the roster) is one account still: the roster fills in what it lacks."""
+        login = "N" + self.login
+        self.db.execute("INSERT INTO accounts(login,role,salt,digest) VALUES(%s,'student',%s,%s)",
+                        (login, *identity.credential("pw-" + login)))
+        before = self.db.execute("SELECT count(*) FROM accounts").fetchone()[0]
+        preview = self.import_people(["学号", "姓名", "学院", "年级", "手机号"],
+                                     [login, "王小明", self.department, "2025", "13800000000"])
+        self.assertEqual(preview["rows"][0]["action"], "更新")
+        self.assertCountEqual(preview["rows"][0]["changes"],
+                              ["姓名 空 → 王小明", "学院或部门 空 → " + self.department, "年级 空 → 2025", "电话（新增或更新）"])
+        self.assertEqual(self.db.execute("SELECT count(*) FROM accounts").fetchone()[0], before)
+        row = self.db.execute("""SELECT a.name,c.department,a.info->>'grade',a.info->>'phone',a.must_change
+                                 FROM accounts a JOIN campus_access c ON c.account_id=a.id WHERE a.login=%s""",
+                              (login,)).fetchone()
+        self.assertEqual(row, ("王小明", self.department, "2025", "13800000000", False))
+        # What is on record now contradicts another person or another college, as for any account.
+        with self.assertRaises(HTTPException) as refused:
+            self.import_people(["学号", "姓名", "学院"], [login, "王小雨", self.department])
+        self.assertIn("已登记为「王小明」", refused.exception.detail)
+        with self.assertRaises(HTTPException) as refused:
+            self.import_people(["学号", "姓名", "学院"], [login, "王小明", self.department + "二"])
+        self.assertIn("已属于", refused.exception.detail)
+
+    def test_two_lines_of_one_student_are_one_account(self):
+        """A student named on two lines of one sheet: each line fills what the other left empty; two lines
+        that disagree are refused, since neither can be preferred."""
+        headers = ["学号", "姓名", "年级", "手机号", "班级"]
+        preview = self.import_people(headers, [self.login, "李明", "2026", "13800000000", None],
+                                     [self.login, "李明", None, None, "网络一班"])
+        self.assertEqual(preview["count"], 1)
+        self.assertEqual(preview["rows"][0]["action"], "更新")
+        info = self.db.execute("SELECT info FROM accounts WHERE login=%s", (self.login,)).fetchone()[0]
+        self.assertEqual((info["grade"], info["phone"], info["class_name"]), ("2026", "13800000000", "网络一班"))
+        for third in ([self.login, "李明", "2025"], [self.login, "李乙"]):
+            with self.assertRaises(HTTPException) as refused:
+                self.import_people(headers, [self.login, "李明", "2026"], third)
+            self.assertIn("学号相同但", refused.exception.detail)
+
+    def test_adding_a_student_who_already_has_an_account_appends_what_is_missing(self):
+        """The single-account form meets a 学号 that exists: no second account, the fields it lacks are
+        filled in, the ones already set stay, and the password is not touched."""
+        before = self.db.execute("SELECT count(*) FROM accounts").fetchone()[0]
+        digest = self.db.execute("SELECT digest FROM accounts WHERE login=%s", (self.login,)).fetchone()[0]
+        form = dict(role="student", login=self.login, name="李明", department=self.department, grade="2025",
+                    major="计算机科学", phone="13800000000")
+        result = admin.create(admin.Account(**form), self.ctx)
+        self.assertEqual((result["existing"], result["id"]), (True, self.student["account_id"]))
+        self.assertEqual(sorted(result["appended"]), sorted(["专业", "电话"]))
+        self.assertEqual(result["kept"], ["年级"])
+        self.assertEqual(self.db.execute("SELECT count(*) FROM accounts").fetchone()[0], before)
+        info = self.db.execute("SELECT info FROM accounts WHERE login=%s", (self.login,)).fetchone()[0]
+        self.assertEqual((info["grade"], info["major"], info["phone"], info["committee"]),
+                         ("2026", "计算机科学", "13800000000", "班长"))
+        # Nothing left to add: said so, and nothing written.
+        again = admin.create(admin.Account(**form), self.ctx)
+        self.assertEqual((again["appended"], again["kept"]), ([], ["年级"]))
+        # 「否」 to 班委 on a form that cannot see the registered 职务 does not erase it.
+        result = admin.create(admin.Account(**dict(form, grade="2026", is_committee="否")), self.ctx)
+        self.assertEqual((result["appended"], result["kept"]), ([], ["是否班委（已登记班委职务「班长」）"]))
+        self.assertEqual(self.db.execute("SELECT info->>'committee' FROM accounts WHERE login=%s", (self.login,)).fetchone()[0], "班长")
+        self.assertEqual(self.db.execute("SELECT digest FROM accounts WHERE login=%s", (self.login,)).fetchone()[0], digest)
+        for wrong, word in ((dict(form, name="王明"), "已登记为"), (dict(form, department=self.department + "二"), "已属于"),
+                            (dict(form, role="teacher"), "身份是学生")):
+            with self.assertRaises(HTTPException) as refused:
+                admin.create(admin.Account(**wrong), self.ctx)
+            self.assertEqual(refused.exception.status_code, 409)
+            self.assertIn(word, refused.exception.detail)
+        # A teacher who already has an account is completed the same way, without any grant.
+        teacher = "T" + self.login
+        first = admin.create(admin.Account(role="teacher", name="教师", login=teacher, department=self.department), self.ctx)
+        self.assertFalse(first.get("existing"))
+        second = admin.create(admin.Account(role="teacher", name="教师", login=teacher, department=self.department,
+                                            staff_title="辅导员", insights=True, profile_grants=[]), self.ctx)
+        self.assertEqual((second["appended"], second["note"]), (["岗位说明"], "权限与授权未改动，需要时请编辑该账号"))
+        self.assertEqual(self.db.execute("SELECT insights FROM campus_access WHERE account_id=%s",
+                                         (first["id"],)).fetchone()[0], False)
+
     def test_private_records(self):
         file = workbook(
             list(profiles.COLUMNS.values()),
@@ -103,7 +182,8 @@ class Profiles(unittest.TestCase):
         answer = ask(self.student, "我这学期修了多少学分")
         self.assertIn("3.5", answer["answer"])
         self.assertNotIn("体育", answer["answer"])
-        self.assertIn("暂无可核实", ask(self.student, "我的处分记录")["answer"])
+        self.assertIn("档案里已确认：学分。", answer["answer"])
+        self.assertIn("没有记录（已授权，档案中未登记）：处分。", ask(self.student, "我的处分记录")["answer"])
         with self.assertRaises(HTTPException):
             ask(self.student, "查询学号12345的成绩")
         staff = admin.Account(
@@ -119,13 +199,12 @@ class Profiles(unittest.TestCase):
             "department": self.department,
         }
         self.assertIn("3.5", ask(teacher, "查询李明本学期学分")["answer"])
-        with self.assertRaises(HTTPException):
-            ask(teacher, "查询李明的处分")
+        # Every record of the college's students is the teacher's to read (2026-12-18); nothing on record is said so.
+        self.assertIn("处分暂无可核实的记录", ask(teacher, "查询李明的处分")["answer"])
         self.import_people(self.headers, ["S" + self.login, *self.row[1:]])
         self.assertEqual(ask(teacher, "查询李明的学分")["status"], "clarify")
         self.import_people(self.headers, [self.login, "李明", "网络二班"])
-        with self.assertRaises(HTTPException):
-            ask(teacher, "学号" + self.login + "的学分")
+        self.assertIn("3.5", ask(teacher, "学号" + self.login + "本学期的学分")["answer"])   # another class of the same college
 
     def test_committee_change_and_term_selection(self):
         self.import_people(["学号", "姓名", "是否班委", "班委职务"], [self.login, "李明", "否", None])
