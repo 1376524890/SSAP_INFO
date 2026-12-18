@@ -81,8 +81,8 @@ export interface Answer {
   portrait?: {
     name: string
     context: string
-    evidence: Array<{id:number; term:string; category:string; rows:Array<{
-      item:string; value:string; source:string; batch:string; payment:string
+    evidence: Array<{id:number; term:string; category:string; mean?:number; credits?:number; rows:Array<{
+      item:string; value:string; source:string; batch:string; payment:string; attributes?:Record<string,string>
     }>}>
   }
   analysis?: Analysis

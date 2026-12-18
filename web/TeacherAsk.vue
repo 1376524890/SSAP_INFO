@@ -8,6 +8,7 @@ import ConversationHistory from './ConversationHistory.vue'
 import AnalysisOptions from './AnalysisOptions.vue'
 import AnalysisResult from './AnalysisResult.vue'
 import AnswerText from './AnswerText.vue'
+import PortraitCharts from './PortraitCharts.vue'
 import AnswerProgress from './AnswerProgress.vue'
 const stage = ref('正在提交问题')
 
@@ -161,18 +162,7 @@ function answerTitle(answer: Answer) { return (answer.status && outcomeTitles[an
             </header>
             <h2 v-else>{{ answerTitle(turn.answer) }}</h2>
             <AnswerText :text="turn.answer.answer" />
-            <section v-if="turn.answer.portrait?.evidence.length" class="portrait-timeline" aria-label="成长记录与来源">
-              <h3>成长记录与来源</h3>
-              <details v-for="group in turn.answer.portrait.evidence" :key="group.id">
-                <summary>〔{{ group.id }}〕{{ group.term }} · {{ group.category }}（{{ group.rows.length }} 条）</summary>
-                <ul>
-                  <li v-for="row in group.rows" :key="row.item">
-                    <strong>{{ row.item }}</strong> · {{ row.value }}<template v-if="row.payment"> · {{ row.payment }}</template>
-                    <small>{{ row.source }} · 批次 {{ row.batch }}</small>
-                  </li>
-                </ul>
-              </details>
-            </section>
+            <PortraitCharts v-if="turn.answer.portrait?.evidence.length" :groups="turn.answer.portrait.evidence" />
             <AnalysisResult v-if="turn.answer.analysis" :result="turn.answer.analysis" :answer="turn.answer.answer" />
             <p v-if="turn.answer.pending_fields?.length" class="answer-to-verify">待核：{{ turn.answer.pending_fields.join('、') }}</p>
             <details v-if="turn.answer.sources.length" class="teacher-sources" open><summary>依据与出处 · {{ turn.answer.sources.length }} 项</summary>
@@ -282,11 +272,5 @@ function answerTitle(answer: Answer) { return (answer.status && outcomeTitles[an
 
 .portrait-heading { display:flex; align-items:baseline; flex-wrap:wrap; gap:4px 14px; margin-bottom:12px }
 .teacher-answer .portrait-heading h2 { margin:0; font-size:1.08rem }
-.portrait-heading span,.portrait-timeline small { color:var(--muted); font-size:.8rem }
-.portrait-timeline { margin-top:18px; border-top:1px solid var(--border); padding-top:12px; overflow-wrap:anywhere }
-.portrait-timeline h3 { margin:0 0 8px; font-size:.9rem }
-.portrait-timeline details { margin:6px 0; padding:8px; background:var(--surface); border-radius:8px; font-size:.86rem }
-.portrait-timeline summary { cursor:pointer; color:var(--blue); font-weight:600 }
-.portrait-timeline ul { padding-left:22px; max-height:18rem; overflow:auto }
-.portrait-timeline small { display:block; margin:3px 0 9px }
+.portrait-heading span { color:var(--muted); font-size:.8rem }
 </style>

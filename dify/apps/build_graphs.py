@@ -2216,13 +2216,49 @@ def validity_review_graph():
         edge("normalise", "end", stype="code", dtype="end")], "viewport": {"x": 0, "y": 0, "zoom": 0.8}}
 
 
+PORTRAIT_PREPARE = r'''import json
+import re
+from decimal import Decimal
+
+def main(schema: str) -> dict:
+    data = json.loads(schema)
+    rows = data["分组记录"]
+    known = [r for r in rows if re.fullmatch(r"20\d{2}-[12]", r["学期"])]
+    terms = sorted({r["学期"] for r in known})
+    data["覆盖学期"] = terms
+    data["同期多领域"] = []
+    for term in terms:
+        same = [r for r in known if r["学期"] == term]
+        if len(same) > 1:
+            data["同期多领域"].append([r["id"] for r in same])
+    changes = []
+    for key in ("已登记数字成绩算术平均", "登记学分合计"):
+        series = sorted((r for r in known if key in r), key=lambda r:r["学期"])
+        for earlier, later in zip(series, series[1:]):
+            changes.append({"指标": key, "依据": [earlier["id"], later["id"]],
+                            "差值": str(Decimal(later[key]) - Decimal(earlier[key])),
+                            "两期记录数": [earlier["记录数"], later["记录数"]]})
+    data["相邻有记录学期变化"] = changes
+    if all(r["类别"] == "荣誉" for r in rows):
+        task = "仅有荣誉。区分不同奖项所能证明的事实与尚缺的过程证据。请说明核对哪份材料可以回答哪个问题。"
+    elif len(terms) < 2:
+        task = "单期观察。围绕具体角色、成果和同一时期的经历展开，避免跨期推断。"
+    else:
+        task = "纵向分析。优先比较有依据的变化及其局限，再联系同一时期的其他经历，标明需要核实的联系。"
+    data["分析任务"] = task
+    return {"brief":json.dumps(data, ensure_ascii=False)}
+'''
+
+
 PORTRAIT_INSTRUCTIONS = """你是高校辅导员的学生成长分析助手。阅读一名学生已授权的分学期记录，用教师与学生谈话前可以直接阅读的中文写作。
+先读分析任务和关注方向。以最具体的证据说明学生做过什么、能确认什么、还需要向谁了解什么。每段引用全部相关组号。单期只有两项荣誉时，直接说清两项名称、等级以及明确的发放说明，不能把获奖推断为品德、学习水平或组织能力。其他奖项发放情况未注明时保持未知。缺少过程证据时，指出可由申请表、评审意见、作品或分工记录回答的具体问题。不要重复时间范围提示。
+相邻有记录学期可能有间隔。差值按后期减前期，比较需同时引用前后两组、说明样本数。分数分布是已录入数字记录的区间，不能据此判断挂科。同期不代表同一项目。角色和成果仅在记录明确时使用，不能把不同条目的角色和奖项拼成同一经历。
 优先回应关注方向。跨学期同名条目编号仅代表标题相同，不能确认一定是同一项目，正文不写编号。选出最有信息量的一段经历开篇，写明具体学期、具体经历及其含义。每段围绕一个观察，用一到三句自然的话。避免罗列字段、空泛表扬、固定套话和综合评分。
 时间按学期先后组织。只有同类记录跨学期且口径可比时才能比较。课程组合、记录数量和覆盖面变化需要说明。数字成绩均值只代表所登记课程，不能推断绩点、排名或学习能力。登记学分不代表毕业要求。
 多领域同期出现时，指出哪些经历可以一起了解，区分同期事实和因果关系。材料关键词只说明文字出现，不能推断已完成论文、获奖、独立承担任务或转专业。不得编造培养要求、群体比较、个性、家庭情况、就业意向或风险。
-只有荣誉时，说明荣誉名称、类别和评价侧重点，明确还有哪些具体经历需要了解。获奖与资金发放分开，不能认定到账。若只有一个学期，不推断长期趋势，平台会单独提示时间范围。资料缺失不代表学生没有参与。只指出最相关的资料缺口。
+只有荣誉时，说明荣誉名称和类别，评选依据需查评审材料，明确还有哪些具体经历需要了解。获奖与资金发放分开，不能认定到账。若只有一个学期，不推断长期趋势，平台会单独提示时间范围。资料缺失不代表学生没有参与。只指出最相关的资料缺口。
 结尾只给教师一个可以直接向学生提出的开放问题，从具体项目、获奖经历或一次变化切入，询问实际分工、遇到的困难或下一步希望获得的支持。
-只输出 JSON 对象，observations 是1至4个对象组成的数组，每个对象含 text（350字以内纯文本）、refs（支撑本段的分组记录整数id数组）。question 为180字以内直接问学生的话。不得输出链接、Markdown、引用编号或姓名。"""
+只输出 JSON 对象，observations 是1至4个对象组成的数组，每个对象含 text（350字以内纯文本）、refs（支撑本段的分组记录整数id数组）。action 为一项180字以内的教师跟进行动，包含需要核对的具体材料、需要解决的问题以及如何据此提供支持。question 为180字以内直接问学生的话。不得输出链接、Markdown、引用编号或姓名。"""
 
 PORTRAIT_CHECK = r'''import json
 
@@ -2241,9 +2277,11 @@ def main(text: str, schema: str) -> dict:
             raise ValueError("引用超出已授权记录")
         if not isinstance(row["text"], str) or not 0 < len(row["text"].strip()) <= 350:
             raise ValueError("观察正文无效")
+    if not isinstance(result["action"], str) or not 0 < len(result["action"].strip()) <= 180:
+        raise ValueError("跟进行动无效")
     if not isinstance(result["question"], str) or not 0 < len(result["question"].strip()) <= 180:
         raise ValueError("谈话问题无效")
-    return {"proposal": json.dumps({"observations": rows, "question": result["question"]}, ensure_ascii=False)}
+    return {"proposal": json.dumps({"observations": rows, "action": result["action"], "question": result["question"]}, ensure_ascii=False)}
 '''
 
 
@@ -2251,16 +2289,19 @@ def growth_portrait_graph():
     start = node("start", "start", 30, 300, title="读取分学期成长记录", variables=[
         {"variable": "schema", "label": "去标识化的学期摘要", "type": "paragraph", "required": True,
          "max_length": 48000, "options": []}])
-    analyse = node("analyse", "llm", 320, 300, title="分析经历联系与变化", model=MODEL,
+    prepare = node("prepare", "code", 320, 300, title="核算学期变化与资料覆盖范围", code_language="python3",
+                   code=PORTRAIT_PREPARE, variables=[{"variable":"schema","value_selector":["start","schema"]}],
+                   outputs={"brief":{"type":"string"}})
+    analyse = node("analyse", "llm", 610, 300, title="分析经历联系与变化", model=MODEL,
                    context={"enabled": False, "variable_selector": []}, vision={"enabled": False},
                    prompt_template=[{"role": "system", "text": PORTRAIT_INSTRUCTIONS},
-                                    {"role": "user", "text": "{{#start.schema#}}"}])
-    check = node("check", "code", 610, 300, title="核对每段引用的记录", code_language="python3",
+                                    {"role": "user", "text": "{{#prepare.brief#}}"}])
+    check = node("check", "code", 910, 300, title="核对每段引用的记录", code_language="python3",
                  code=PORTRAIT_CHECK, variables=[{"variable": "text", "value_selector": ["analyse", "text"]},
                                                {"variable": "schema", "value_selector": ["start", "schema"]}],
                  outputs={"proposal": {"type": "string"}})
-    end = node("end", "end", 880, 300, title="返回成长观察与谈话问题", outputs=[
+    end = node("end", "end", 1200, 300, title="返回成长观察与谈话问题", outputs=[
         {"variable": "proposal", "value_selector": ["check", "proposal"], "value_type": "string"}])
-    return {"nodes": [start, analyse, check, end], "edges": [
-        edge("start", "analyse", stype="start", dtype="llm"), edge("analyse", "check", stype="llm", dtype="code"),
+    return {"nodes": [start, prepare, analyse, check, end], "edges": [
+        edge("start", "prepare", stype="start", dtype="code"), edge("prepare", "analyse", stype="code", dtype="llm"), edge("analyse", "check", stype="llm", dtype="code"),
         edge("check", "end", stype="code", dtype="end")], "viewport": {"x": 0, "y": 0, "zoom": 0.8}}

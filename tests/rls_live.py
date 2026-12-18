@@ -2,6 +2,7 @@
 from datetime import date
 from io import BytesIO
 import os
+import json
 import secrets
 import unittest
 from uuid import uuid4
@@ -163,6 +164,10 @@ class Security(unittest.TestCase):
         with security.connect_as(teacher) as db:
             snapshot = self.ask(db, teacher, "张甲的成长画像，重点关注课程成绩")
             self.assertEqual(snapshot["focus"], ["学业进展"])
+            metrics = {row["category"]: row for row in snapshot["evidence"]}
+            self.assertEqual(metrics["课程成绩"]["mean"], 1)
+            self.assertEqual(metrics["学分"]["credits"], 1)
+            self.assertNotIn("mean", metrics["荣誉"])
             self.assertEqual(snapshot["uid"], self.users[self.a]["account_id"])
             self.assertEqual(snapshot["name"], "张甲")
             self.assertEqual({r["类别"] for r in snapshot["facts"]}, {"课程成绩","学分","选课","荣誉"})
@@ -581,6 +586,13 @@ class Security(unittest.TestCase):
             result = self.ask(db, self.users[self.t], "李乙的全部资料")
             history = self.ask(db, self.users[self.t], "李乙的成长轨迹")
             self.assertEqual([r["学期"] for r in history["facts"] if r["类别"] == "课程成绩"], ["2024-2", "2026-1"])
+            from dify.apps.build_graphs import PORTRAIT_PREPARE
+            namespace = {}
+            exec(PORTRAIT_PREPARE, namespace)
+            brief = json.loads(namespace["main"](json.dumps({"分组记录":history["facts"]}))["brief"])
+            self.assertEqual(brief["覆盖学期"], ["2024-2", "2026-1"])
+            self.assertEqual(brief["相邻有记录学期变化"][0]["差值"], "-83.0")
+            self.assertEqual(brief["相邻有记录学期变化"][0]["两期记录数"], [10000, 1])
             self.assertIn("样本10000", result["answer"])
             self.assertEqual(result["answer"].count("成绩 · 样本"), 10000)
         for login in [self.a, self.t]:

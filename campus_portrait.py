@@ -1,5 +1,5 @@
 """Teacher growth portraits. Identifiers and verbatim records stay in the authorized response."""
-from collections import defaultdict
+from collections import Counter, defaultdict
 from decimal import Decimal
 import os
 import re
@@ -21,6 +21,14 @@ TAGS = {
     "competitions": ("报名", "初赛", "决赛", "一等奖", "二等奖", "三等奖", "团队"),
     "student_work": ("班长", "班委", "社团", "学生会"),
     "practice": ("实习", "社会实践", "志愿服务"),
+}
+DESCRIPTORS = {
+    "角色": ("队长", "队员", "负责人", "成员", "项目负责人", "团队成员"),
+    "类型": ("论文", "期刊论文", "会议论文", "课题", "专利", "发明专利", "软件著作权"),
+    "课程性质": ("必修", "选修", "专业必修", "专业选修", "公共必修"),
+    "级别": ("国家级", "省级", "市级", "校级", "院级"),
+    "获奖等级": ("一等奖", "二等奖", "三等奖", "特等奖", "优秀奖"),
+    "评价": ("优秀", "良好", "合格", "通过"),
 }
 TERM = re.compile(r"20\d{2}-[12]")
 
@@ -69,8 +77,10 @@ def collect(db, uid, allowed, focus):
         ORDER BY r.term,r.field,r.item""", (uid, fields)).fetchall()
     groups = defaultdict(list)
     for term, field, item, value, attrs, source, batch in records:
+        attributes = {key: attrs[key] for key, allowed_values in DESCRIPTORS.items()
+                      if (attrs or {}).get(key) in allowed_values}
         groups[term, field].append({"item": item, "value": value, "source": source,
-                                    "batch": str(batch)[:8], "payment": (attrs or {}).get("是否发放奖学金", "")})
+                                    "batch": str(batch)[:8], "attributes": attributes, "payment": (attrs or {}).get("是否发放奖学金", "")})
     evidence, facts = [], []
     # Match repeated titles locally without sharing the actual course or project names.
     occurrences = defaultdict(set)
@@ -83,6 +93,14 @@ def collect(db, uid, allowed, focus):
         evidence.append({"id": index, "term": term, "category": FIELDS[field], "rows": rows})
         fact = {"id": index, "学期": term if TERM.fullmatch(term) else "学期待核实",
                 "类别": FIELDS[field], "记录数": len(rows)}
+        admission = str((profile.get("roster") or {}).get("admission_year") or info.get("grade") or "").removesuffix("级")
+        if TERM.fullmatch(term) and re.fullmatch(r"20\d{2}", admission):
+            year = int(term[:4]) - int(admission) + 1
+            if 1 <= year <= 8:
+                fact["按入学年推算的在校学年"] = year
+        descriptors = Counter(f"{k}·{v}" for row in rows for k,v in row["attributes"].items())
+        if descriptors:
+            fact["登记属性及条数"] = dict(descriptors)
         links = [repeated[field, r["item"]] for r in rows if (field, r["item"]) in repeated]
         if links:
             fact["跨学期同名条目编号"] = links[:30]
@@ -92,14 +110,20 @@ def collect(db, uid, allowed, focus):
             fact["材料关键词"] = tags
         if field == "credits":
             fact["登记学分合计"] = str(sum(Decimal(r["value"]) for r in rows))
+            evidence[-1]["credits"] = float(fact["登记学分合计"])
         if field == "grades":
             scores = [Decimal(r["value"]) for r in rows if re.fullmatch(r"\d{1,3}(?:\.\d+)?", r["value"])]
             if len(scores) == len(rows) and max(scores) <= 100:
                 fact["已登记数字成绩算术平均"] = str(round(sum(scores) / len(scores), 1))
+                evidence[-1]["mean"] = float(fact["已登记数字成绩算术平均"])
+                if len(scores) >= 3:
+                    fact["数字成绩区间"] = {"低于60": sum(x < 60 for x in scores),
+                                           "60至不足80": sum(60 <= x < 80 for x in scores),
+                                           "80及以上": sum(x >= 80 for x in scores)}
         if field == "awards":
             fact["荣誉明细"] = [
                 {"名称": row["item"], "等级": row["value"] if row["value"] in TAGS[field] else "获奖",
-                 "明确不发放": row["payment"] == "不发放奖学金"}
+                 "发放说明": "明确不发放" if row["payment"] == "不发放奖学金" else "未确认"}
                 for row in rows if row["item"] in TAGS[field]]
         if field == "awards" and any(r["payment"] == "不发放奖学金" for r in rows):
             fact["含明确不发放的荣誉"] = True
@@ -153,10 +177,13 @@ def render(snapshot, proposal):
         sections.append(text.strip() + " " + "".join(f"〔{i}〕" for i in dict.fromkeys(refs)))
     if len(terms) < 2:
         sections.append("目前只有一个学期的明确记录，尚无法判断跨学期变化。" if terms else "现有记录的学期待核实，暂时无法比较先后变化。")
+    action = proposal.get("action")
+    if not isinstance(action, str) or not action.strip() or len(action) > 180:
+        raise invalid
     question = proposal.get("question")
     if not isinstance(question, str) or not question.strip() or len(question) > 180:
         raise invalid
-    if re.search(r"https?://|\d{7,}|[<>\[\]]", "\n".join([*sections, question])):
+    if re.search(r"https?://|\d{7,}|[<>\[\]]", "\n".join([*sections, action, question])):
         raise invalid
-    sections.extend(["### 可以和学生聊聊", question.strip()])
+    sections.extend(["### 教师跟进建议", action.strip(), "### 可以和学生聊聊", question.strip()])
     return dict(result, answer="\n\n".join(sections))
