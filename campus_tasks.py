@@ -21,6 +21,7 @@ import campus_intake
 import campus_material_review as review
 import campus_store
 import campus_analysis
+import campus_unplaced
 from identity import connect
 
 logger = logging.getLogger(__name__)
@@ -365,6 +366,11 @@ def step():
             else:
                 reason = str(exc)[:80] if type(exc) is ValueError else '连接网站或解析网页失败'
             db.execute("UPDATE web_pages SET checked=now(),stage=%s WHERE id=%s", ('失败 · '+reason, page[0]))
+            # A page or attachment nobody could read is not lost in the task list: it is on the queue.
+            campus_unplaced.register(db, origin="collection_failure", filename=str(page[3] or page[6] or "")[:200], job_id=job['id'],
+                                     locator=str(page[1] or "")[:200], evidence=f"{page[6] or ''} · {page[1] or ''}",
+                                     seen={"url": str(page[1] or "")[:300], "attachment": bool(page[3])},
+                                     reason=reason, operator="collection")
         except OperationalError:
             raise
         except Exception:

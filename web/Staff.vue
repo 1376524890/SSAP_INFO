@@ -10,6 +10,7 @@ import { api, route, type Insights, type Material, type Profile, type Topic } fr
 
 const Trend = defineAsyncComponent(() => import('./Trend.vue'))
 const MaterialReview = defineAsyncComponent(() => import('./MaterialReview.vue'))
+const Unplaced = defineAsyncComponent(() => import('./Unplaced.vue'))
 const CampusWallDashboard = defineAsyncComponent(() => import('./CampusWallDashboard.vue'))
 const MaterialSubmit = defineAsyncComponent(() => import('./MaterialSubmit.vue'))
 
@@ -71,9 +72,10 @@ const askPage = computed(() => path.value === '/staff/ask')
 const catalogPage = computed(() => path.value === '/staff/materials' && params.value.get('view') === 'catalog')
 const reviewPage = computed(() => path.value === '/staff/materials' && params.value.get('view') === 'review')
 const uploadPage = computed(() => path.value === '/staff/materials' && params.value.get('view') === 'submit')
-const libraryPage = computed(() => path.value === '/staff/materials' && !catalogPage.value && !reviewPage.value && !uploadPage.value)
+const unplacedPage = computed(() => path.value === '/staff/materials' && params.value.get('view') === 'unplaced')
+const libraryPage = computed(() => path.value === '/staff/materials' && !catalogPage.value && !reviewPage.value && !uploadPage.value && !unplacedPage.value)
 // Pages that fill the viewport and scroll inside their own panes instead of the document.
-const desktopWorkspace = computed(() => askPage.value || libraryPage.value || reviewPage.value)
+const desktopWorkspace = computed(() => askPage.value || libraryPage.value || reviewPage.value || unplacedPage.value)
 const insights = ref<Insights>()
 const boardLoading = ref(false)
 const library = ref<Material[]>()
@@ -299,6 +301,7 @@ watch(current, () => {
           <a href="/staff/materials" :aria-current="!reviewPage && !uploadPage && !catalogPage ? 'page' : undefined">已发布资料</a>
           <a href="/staff/materials?view=catalog" :aria-current="catalogPage ? 'page' : undefined">共享原件与版本索引</a>
           <a href="/staff/materials?view=review" :aria-current="reviewPage ? 'page' : undefined">待审核</a>
+          <a href="/staff/materials?view=unplaced" :aria-current="unplacedPage ? 'page' : undefined">待归置</a>
           <a href="/staff/materials?view=submit" :aria-current="uploadPage ? 'page' : undefined">提交资料</a>
         </nav>
       <KeepAlive>
@@ -311,6 +314,7 @@ watch(current, () => {
       <section v-else-if="path === '/staff/materials'" class="document-workspace">
         <MaterialCatalog v-if="catalogPage" />
         <MaterialReview :key="current.search" v-else-if="reviewPage" />
+        <Unplaced :key="current.search" v-else-if="unplacedPage" />
         <div v-else-if="!uploadPage" class="document-grid" :class="{'library-blank': !selected}">
           <section class="card document-index" aria-labelledby="document-index-title" :aria-busy="libraryLoading">
             <div class="work-section-header"><h2 id="document-index-title">资料检索结果</h2>

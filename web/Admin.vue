@@ -11,6 +11,7 @@ const MaterialSubmit = defineAsyncComponent(() => import('./MaterialSubmit.vue')
 const MaterialReview = defineAsyncComponent(() => import('./MaterialReview.vue'))
 const AdminCharts = defineAsyncComponent(() => import('./AdminCharts.vue'))
 const RecordIntake = defineAsyncComponent(() => import('./RecordIntake.vue'))
+const Unplaced = defineAsyncComponent(() => import('./Unplaced.vue'))
 const props = defineProps<{ profile: Profile }>()
 const personal = ref<{ name: string; info?: { email?: string; phone?: string } }>()
 const nickname = computed(() => personal.value?.name?.trim() || props.profile.login)
@@ -21,6 +22,7 @@ const pages: Record<string, string> = {
   review: '资料审核',
   materials: '数据维护',
   records: '档案入库',
+  unplaced: '待归置',
   tasks: '任务管理',
   ai: 'AI 管理',
   accounts: '账号管理',
@@ -50,7 +52,7 @@ const stats = ref<{ activity: ActivityDay[]; recalls: Group[] } & Record<string,
 const sidebarCollapsed = ref(localStorage.getItem('ssap.adminNavCollapsed') === '1')
 const pageIcons: Record<string, string> = {
   dashboard: 'trend', upload: 'upload', review: 'tasks', materials: 'guide', records: 'career',
-  tasks: 'calendar', ai: 'ask', accounts: 'people',
+  tasks: 'calendar', ai: 'ask', accounts: 'people', unplaced: 'guide',
 }
 function toggleSidebar() {
   sidebarCollapsed.value = !sidebarCollapsed.value
@@ -611,6 +613,7 @@ onMounted(() => {
             <button :disabled="busy">搜索</button>
             <button type="button" @click="openImport(profile.department,true)">导入成长记录</button>
             <a class="account-records-link" href="?view=records">档案入库</a>
+            <a class="account-records-link" href="?view=unplaced">待归置</a>
             <details class="account-add" ref="addMenu">
               <summary>添加账号 <span aria-hidden="true">▾</span></summary>
               <div class="account-add-options">

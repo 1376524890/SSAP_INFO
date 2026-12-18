@@ -915,6 +915,28 @@ CREATE TABLE IF NOT EXISTS campus_record_changes (
 CREATE INDEX IF NOT EXISTS campus_record_changes_record ON campus_record_changes(person_id, field, term, item, id);
 -- Header words the information Agent matched to a record kind and the platform then confirmed by
 -- writing rows with them: the next sheet with those words is read by the program, without the Agent.
+-- What no entry knew what to do with (2026-12-18): a column nobody recognises, a sheet that reads as no
+-- record table, a collected file that could not be read. Nothing is dropped: it is registered here with
+-- its own text, the information Agent says what it most likely is, and an administrator places it.
+CREATE TABLE IF NOT EXISTS intake_unplaced (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    origin text NOT NULL CHECK (origin IN ('record_column','record_sheet','collection_failure','upload')),
+    department text NOT NULL DEFAULT '',
+    filename text NOT NULL DEFAULT '',
+    ticket_id bigint,
+    job_id bigint,
+    locator text NOT NULL DEFAULT '',
+    evidence text NOT NULL DEFAULT '',
+    seen jsonb NOT NULL DEFAULT '{}'::jsonb,
+    reason text NOT NULL DEFAULT '',
+    suggestion jsonb NOT NULL DEFAULT '{}'::jsonb,
+    state text NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','accepted','dismissed')),
+    decided_by bigint, decided_at timestamptz, note text NOT NULL DEFAULT '',
+    fingerprint text NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS intake_unplaced_state ON intake_unplaced(state, origin, id DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS intake_unplaced_fingerprint ON intake_unplaced(fingerprint);
 CREATE TABLE IF NOT EXISTS campus_record_headers (
     kind text NOT NULL,
     role text NOT NULL,

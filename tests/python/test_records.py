@@ -259,7 +259,7 @@ class OtherShapesOfTheSameTable(unittest.TestCase):
         volume.save(stream)
         raw = stream.getvalue()
         unread = []
-        self.assertEqual([(kind, title) for kind, _, title, _ in records.read_sheets(raw, "个人信息.xlsx", DAY, unread=unread)],
+        self.assertEqual([(kind, title) for kind, _, title, _, _u in records.read_sheets(raw, "个人信息.xlsx", DAY, unread=unread)],
                          [("awards", "获奖名单"), ("grades", "成绩")])
         self.assertEqual(len(unread), 1)
         self.assertIn("「个人信息」", unread[0])
