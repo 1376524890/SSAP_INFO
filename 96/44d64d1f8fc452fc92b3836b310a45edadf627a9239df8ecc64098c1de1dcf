@@ -1,0 +1,25 @@
+tests/isolated/keep.sh
+  s_a0038d0a5b631b::t_6f69911a5a074e 23-25
+tests/isolated/run.sh
+  s_a0038d0a5b631b::t_85ca78ec6916e2 15-18,56
+tests/isolated/samples.py
+  s_a0038d0a5b631b::t_b33cc6a3166051 1-42
+tests/isolated/ui.cjs
+  s_a0038d0a5b631b::t_bdfce71f87075b 1-121
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8-2612172125.163",
+  "base_commit_sha": "9644d64d1f8fc452fc92b3836b310a45edadf627a9239df8ecc64098c1de1dcf",
+  "prompts": {},
+  "sessions": {
+    "s_a0038d0a5b631b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2c81bf9e-97da-4ee3-b5ec-7829b7ca4b00",
+        "model": "unknown"
+      },
+      "human_author": "MarkTom <plk161211@163.com>"
+    }
+  }
+}
