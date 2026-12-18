@@ -468,25 +468,35 @@ def agent_schema(headers):
         return None
     names = [text(header).splitlines()[0] if text(header) else "" for header in headers]
     sent = [name[:64] for name in names if name and len(name) <= 64 and not re.search(r"\d{7,}|@|^\s*[=+\-]", name)]
+    # The Agent node shows its model the first 2,000 characters of a workflow variable (measured on this
+    # Dify 1.20.0, 2026-12-19). With every kind described in full the headers, at the end of the JSON, were
+    # always cut off, and the Agent answered that it had no table to name or asked until the run timed out.
+    # So the headers come first, and a kind is named by the roles it takes.
     types = {kind: {"name": words[0], "required": ["login"] + (["item"] if kind != "hardship" else []),
-                    "optional": dict([("item", words[1]), ("value", words[2]), ("term", words[3])], **words[4])}
+                    # value and term keep a short hint: told the roles alone, the Agent took 组员姓名 as a result.
+                    "roles": dict([("value", words[2][:26]), ("term", words[3][:14])] + [(role, "") for role in words[4]])}
              for kind, words in TYPE_WORDS.items()}
-    types["login"] = {"name": "学号列", "required": [], "optional": {}}
+    types["login"] = {"name": "学号列", "required": [], "roles": {}}
     try:
-        proposal, _ = campus_intake.run_workflow({"mode": "record", "types": types, "headers": sent}, api_key=key, schema_only=True)
+        proposal, _ = campus_intake.run_workflow({"mode": "record", "headers": sent, "types": types}, api_key=key, schema_only=True)
     except (campus_intake.IntakeTimedOut, campus_intake.IntakeRejected, campus_intake.IntakeUnavailable):
         return None
-    if not isinstance(proposal, dict) or proposal.get("kind") not in TYPE_WORDS or not isinstance(proposal.get("mapping"), dict):
+    if not isinstance(proposal, dict) or proposal.get("kind") not in TYPE_WORDS:
         return None
     kind, mapping = proposal["kind"], {}
-    for role, header in proposal["mapping"].items():
+    for role, header in (proposal["mapping"] if isinstance(proposal.get("mapping"), dict) else {}).items():
         wanted = normal(header)
         match = next((name for name in sent if normal(name) == wanted), None)
-        if match is None or role not in {"login", "name", "item", "value", "term", *types[kind]["optional"]}:
+        if match is None or role not in {"login", "name", "item", "value", "term", *types[kind]["roles"]}:
             continue   # a header that was not sent, or a role this kind does not have, is not used
         mapping[role[:40]] = match
     login = mapping.get("login") or next((name for name in sent if normal(name) in LOGIN_WORDS), None)
-    if not login or ("item" not in mapping and kind not in ("hardship", "contact")):
+    if not login:
+        return None
+    # The Agent now and then names the kind alone (「符合科研/大创项目记录，缺级别与时间字段」) and maps no
+    # column: the platform then places what the kind's own words know (forced_columns), which takes the item's column.
+    if "item" not in mapping and kind not in ("hardship", "contact") and not SPECS[kind].get("item_default") \
+            and locate(sent, SPECS[kind]["item"]) is None:
         return None
     mapping.setdefault("login", login)
     return kind, mapping
@@ -640,8 +650,11 @@ def _spread(tokens, columns, join_last):
     """Tokens of a row that a PDF broke at spaces, over the columns they belong to: one each when they
     line up; otherwise from the far end towards the student's name, what is left over joining the cell
     next to it (a project's name has spaces, a 学院 has not). ``columns`` are header indexes."""
-    if not columns or len(tokens) < len(columns):
-        return dict(zip(columns, tokens))
+    if not columns:
+        return {}
+    if len(tokens) < len(columns):
+        # A cell the page left blank: before the name the cells that are there are the first, after the number the last.
+        return dict(zip(columns[:len(tokens)] if join_last else columns[len(columns) - len(tokens):], tokens))
     if len(tokens) == len(columns):
         return dict(zip(columns, tokens))
     if join_last:
