@@ -85,7 +85,7 @@ HEADER_WORDS = {    "awards": {"by": ("获奖名称", "奖项名称", "获奖等
 BY = {"funding": ("审核", "申请", "资助", "助学金", "贷款", "补助"), "disbursement": ("发放", "实发", "到账", "打款"),
        "research": ("成果", "论文", "专利", "课题", "期刊", "科研"), "competitions": ("竞赛", "比赛", "赛事"),
        "awards": ("奖", "荣誉", "表彰"), "practice": ("实习", "实践", "志愿"), "student_work": ("职务", "任职", "岗位", "干部", "班委"),
-       "hardship": ("困难",)}
+       "hardship": ("困难",), "activities": ("考场", "重修", "讲座", "安排", "日程", "考试") }
 ROW_COLUMNS = ("id", "row_no", "locator", "evidence", "person_id", "login", "name_in_source", "field", "term", "item", "value",
                "attrs", "state", "old_value", "old_attrs", "message")
 IMPORT_COLUMNS = ("id", "department", "kind", "filename", "fingerprint", "source", "data_date", "automatic", "created_by",
@@ -139,6 +139,12 @@ SPECS = {
                      "value": ("实发金额", "发放金额", "到账金额", "实发", "金额"),
                      "attrs": {"发放日期": ("发放日期", "到账日期", "发放时间", "日期", "到账时间"), "发放方式": ("发放方式", "渠道"),
                                "批次": ("发放批次", "批次")}},
+    # Time-sensitive facts: kept apart from the term-based records and archived after the event.
+    "activities": {"item": ("事项", "安排", "考试科目", "科目", "讲座主题", "活动名称", "事项名称", "考试名称"), "item_default": "安排",
+                   "default": "安排",
+                   "attrs": {"时间": ("时间", "考试时间", "活动时间", "讲座时间", "上课时间", "日期", "考试日期"),
+                             "地点": ("地点", "考场", "教室", "考试地点", "上课地点", "活动地点"),
+                             "结束时间": ("结束时间", "截止时间", "散场时间"), "类别": ("类别", "类型"), "备注": ("备注",)}},
     "discipline": {"item": ("处分名称", "处分类型", "处分种类", "违纪行为", "处分原因", "违纪类型"), "default": "处分",
                    "value": ("处分等级", "处分级别"),
                    "attrs": {"处分日期": ("处分日期", "决定日期", "处分时间"), "是否解除": ("是否解除", "处分状态", "解除日期"),
@@ -443,6 +449,27 @@ def agent_schema(headers):
     return kind, mapping
 
 
+CLOCK = re.compile(r"\d{1,2}:\d{2}")
+DATE = re.compile(r"(?:(20\d\d)\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*日?")
+
+
+def moment(value, data_date, day=None):
+    """「12月20日 9:00」, 「2026-12-20 09:00」 or a clock time on ``day`` as an ISO stamp in Beijing time; a
+    year that is not written is the data date's. None when nothing in the text is a date or a clock."""
+    raw = text(value)
+    found = DATE.search(raw) if day is None else None
+    clock = CLOCK.search(raw)
+    if day is None and not found:
+        return None
+    year, month, day_ = ((int(found[1]) if found[1] else data_date.year), int(found[2]), int(found[3])) if day is None \
+        else (int(day[:4]), int(day[5:7]), int(day[8:10]))
+    try:
+        hour, minute = (int(clock[0].split(":")[0]), int(clock[0].split(":")[1])) if clock else (0, 0)
+        return datetime(year, month, day_, hour, minute, tzinfo=campus_store.CAMPUS_TIME).isoformat()
+    except ValueError:
+        return None
+
+
 def rows_of_sheet(grid, kind, columns, data_date):
     """One record per data row of a sheet: 学号, name, kind, term, item, value, attributes, and the
     row itself as evidence."""
@@ -498,6 +525,14 @@ def rows_of_sheet(grid, kind, columns, data_date):
             term = term_of(stamp, default_term) if stamp else default_term
         item = item or SPECS[kind].get("item_default", "")
         value = value or SPECS[kind].get("default", "")
+        if kind == "activities":
+            # When it happens, as ISO the database can order and expire by; the text stays in the attributes.
+            begin = moment(attrs.get("时间"), data_date)
+            finish = moment(attrs.get("结束时间"), data_date) if attrs.get("结束时间") else None
+            clocks = CLOCK.findall(attrs.get("时间", ""))
+            if begin and not finish and len(clocks) > 1:
+                finish = moment(clocks[1], data_date, day=begin[:10])
+            attrs.update({key: stamp for key, stamp in (("_start", begin), ("_end", finish)) if stamp})
         if not item or not value:
             rows.append(dict(entry, field=kind, term=term, item=item, value=value, state="invalid",
                              message="缺少项目名称或结果" + ("（没有成绩的行不导入）" if kind == "grades" else "")))
@@ -1205,12 +1240,30 @@ def _one(connect):
         return automatic(db)
 
 
+LAST_EXPIRY = 0.0
+
+
+def _expire(connect):
+    """Once an hour: activities a week past are archived, those archived a year ago are removed."""
+    global LAST_EXPIRY
+    import time
+    if time.time() - LAST_EXPIRY < 3600:
+        return
+    LAST_EXPIRY = time.time()
+    with connect() as db:
+        result = db.execute("SELECT ssap_activities_expire(%s)", (today(),)).fetchone()[0]
+        db.commit()
+        if result.get("archived") or result.get("removed"):
+            logger.info("活动数据归档 %s 份，清理 %s 份", result["archived"], result["removed"])
+
+
 async def run(stopped):
     if os.getenv("SSAP_RECORD_INTAKE", "on").strip().lower() in ("off", "false", "0", "no"):
         return
     from identity import connect
     while not stopped.is_set():
         try:
+            await asyncio.to_thread(_expire, connect)
             worked = await asyncio.to_thread(_one, connect)
         except OperationalError:
             logger.warning("档案入库任务暂时无法连接 PostgreSQL")

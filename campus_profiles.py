@@ -43,7 +43,8 @@ KINDS = {"credits": "学分", "courses": "选课", "grades": "成绩", "awards":
 # five above; the restricted business fields are granted field by field and are not shown to the
 # student. 「联系方式」 is granted per class like a record kind.
 MORE_KINDS = {"competitions": "竞赛", "research": "科研", "student_work": "学生工作", "practice": "实习实践",
-              "hardship": "困难认定", "funding": "资助申请与审核", "disbursement": "实际发放", "contact": "联系方式"}
+              "hardship": "困难认定", "funding": "资助申请与审核", "disbursement": "实际发放", "contact": "联系方式",
+              "activities": "活动安排"}
 ALL_KINDS = {**KINDS, **MORE_KINDS}
 RESTRICTED = ("hardship", "funding", "disbursement")
 FIELD_PATTERNS = {
@@ -56,6 +57,8 @@ FIELD_PATTERNS = {
     "funding": "资助|助学金|助学贷款|补助|勤工助学",
     "disbursement": "发放|到账|打款|发了|发没发|发了没|到账没",
     "contact": "手机号|手机|联系方式|联系电话|电话|邮箱|联系",
+    # Time-sensitive facts kept apart from the records: where and when an exam, a retake class, a talk is.
+    "activities": "考场|考试安排|考试时间|考试地点|重修安排|重修时间|上课时间|上课地点|讲座|活动安排|日程",
 }
 # 「奖学金发放」 asks about the award and about the payment: both are reported, each on its own.
 LIST_WORDS = re.compile(r"哪些|名单|谁|有谁|多少|几个|列出|列表|名录")
@@ -581,6 +584,7 @@ def list_records(db, scope, plan):
 
 def lookup(db, scope, plan):
     from campus_security import current_principal
+    from campus_store import CAMPUS_TIME
     actor = current_principal(db)
     if not actor or any(actor[k] != scope[k] for k in ("role", "account_id", "department")):
         raise HTTPException(403, "档案查询身份已失效")
@@ -617,6 +621,8 @@ def lookup(db, scope, plan):
     uid = rows[0][0]
     if scope["role"] == "teacher":
         allowed.intersection_update(rows[0][1])
+        if "activities" in fields and rows[0][1]:
+            allowed.add("activities")   # any grant on the student lets the teacher read their activities
     blocked = [ALL_KINDS[field] for field in fields if field not in allowed]
     found, empty, lines = [], [], []   # field keys: the summary lines below name them through ALL_KINDS
     complete = not blocked
@@ -624,6 +630,21 @@ def lookup(db, scope, plan):
         if field not in allowed:
             continue
         title = ALL_KINDS[field]
+        if field == "activities":
+            # Published ones only: a week after the event they are archived and no longer recalled.
+            shown = db.execute("SELECT kind,title,detail,event_at,event_end FROM ssap_activities_visible(%s)", (uid,)).fetchall()
+            if shown:
+                found.append(field)
+                for kind_name, item, detail, start, end in shown:
+                    when = (f"{start.astimezone(CAMPUS_TIME):%m月%d日 %H:%M}" if start else "")
+                    when += f" 至 {end.astimezone(CAMPUS_TIME):%H:%M}" if end and start and end.date() == start.date() \
+                        else (f" 至 {end.astimezone(CAMPUS_TIME):%m月%d日 %H:%M}" if end else "")
+                    lines.append(f"- {kind_name} · {item}" + (f"（{when}）" if when else "") + "".join(
+                        f" · {key} {value}" for key, value in (detail or {}).items() if value and not key.startswith("_")))
+            else:
+                empty.append(field)
+                lines.append(f"{title}暂无可核实的记录。")
+            continue
         if field == "contact":
             shown = db.execute("""
                 SELECT c.channel, c.value FROM ssap_contacts_of(ARRAY[%s]::bigint[]) c

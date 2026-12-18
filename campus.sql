@@ -915,6 +915,36 @@ CREATE TABLE IF NOT EXISTS campus_record_headers (
 );
 -- Header words the information Agent matched to a record kind and the platform then confirmed by
 -- writing rows with them: the next sheet with those words is read by the program, without the Agent.
+-- Time-sensitive facts about a student or a whole class (考场安排, 重修安排, 讲座…), apart from the
+-- term-based growth records: they are recalled while they matter and archived a week after the event.
+CREATE TABLE IF NOT EXISTS campus_student_activities (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    person_id bigint REFERENCES accounts(id) ON DELETE CASCADE,
+    scope jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(scope)='object'),
+    kind text NOT NULL,
+    title text NOT NULL,
+    detail jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(detail)='object'),
+    event_at timestamptz,
+    event_end timestamptz,
+    source jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(source)='object'),
+    state text NOT NULL DEFAULT 'published' CHECK (state IN ('published','archived')),
+    archived_on date,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    CHECK (person_id IS NOT NULL OR scope<>'{}'::jsonb)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS campus_student_activities_one ON campus_student_activities
+    (person_id, kind, title, event_at) NULLS NOT DISTINCT;
+DO $$
+BEGIN
+    -- A change list may now hold activity rows beside growth records and contact details.
+    IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='campus_record_rows'::regclass
+               AND conname='campus_record_rows_field_check' AND strpos(pg_get_constraintdef(oid),'activities')=0) THEN
+        ALTER TABLE campus_record_rows DROP CONSTRAINT campus_record_rows_field_check;
+        ALTER TABLE campus_record_rows ADD CONSTRAINT campus_record_rows_field_check
+            CHECK (field = ANY (ARRAY['credits','courses','grades','awards','discipline','competitions','research',
+                                        'student_work','practice','hardship','funding','disbursement','contact','activities']));
+    END IF;
+END $$;
 CREATE TABLE IF NOT EXISTS campus_contacts (
     person_id bigint NOT NULL REFERENCES accounts(id),
     channel text NOT NULL,

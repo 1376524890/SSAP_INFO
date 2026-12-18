@@ -8,7 +8,7 @@ const JSON_HEADERS = { 'Content-Type': 'application/json' }
 const KINDS: Record<string, string> = {
   awards: '获奖', grades: '成绩', credits: '学分', courses: '选课', competitions: '竞赛', research: '科研',
   student_work: '学生工作', practice: '实习实践', hardship: '困难认定', funding: '资助申请与审核',
-  disbursement: '实际发放', discipline: '处分',
+  disbursement: '实际发放', discipline: '处分', activities: '活动安排',
 }
 const STATUS_FILTERS: Record<string, string> = { pending: '待确认', applied: '已生效', dismissed: '已忽略', '': '全部' }
 const STATE_ORDER = ['new', 'update', 'same', 'conflict', 'stale', 'unmatched', 'invalid', 'applied', 'skipped']

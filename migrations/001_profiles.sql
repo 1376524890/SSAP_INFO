@@ -113,7 +113,7 @@ BEGIN
    'campus_student_competitions','campus_student_research','campus_student_work','campus_student_practice',
    'campus_student_hardship','campus_student_funding','campus_student_disbursement',
    'campus_record_imports','campus_record_rows','campus_record_evidence','campus_record_changes','campus_contacts',
-   'campus_record_headers']
+   'campus_record_headers','campus_student_activities']
  LOOP
    EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY',t);
    EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY',t);
@@ -424,6 +424,38 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp A
    AND (grade IS NULL OR grade='' OR a.info->>'grade'=grade)
  ORDER BY a.id LIMIT greatest(coalesce(lim,1),1)
 $$;
+-- Activities as the caller may read them: an administrator all; a student their own and those of their
+-- class or college; a teacher those of the students and classes they hold any grant for. Published only.
+CREATE OR REPLACE FUNCTION ssap_activities_visible(wanted bigint DEFAULT NULL)
+RETURNS TABLE(id bigint, person_id bigint, scope jsonb, kind text, title text, detail jsonb, event_at timestamptz, event_end timestamptz)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
+ SELECT a.id,a.person_id,a.scope,a.kind,a.title,a.detail,a.event_at,a.event_end FROM campus_student_activities a,
+ (SELECT ssap_principal() p) principal
+ WHERE a.state='published' AND (wanted IS NULL OR a.person_id=wanted OR a.person_id IS NULL)
+   AND (ssap_admin()
+        OR (p->>'role'='student' AND ssap_uid() IS NOT NULL AND a.person_id IS NOT NULL AND a.person_id=ssap_uid())
+        OR (p->>'role'='student' AND ssap_uid() IS NOT NULL AND a.person_id IS NULL
+            AND (coalesce(a.scope->>'班级','')='' OR a.scope->>'班级'=(SELECT coalesce(info->>'class_name','') FROM accounts WHERE id=ssap_uid()))
+            AND (coalesce(a.scope->>'学院','')='' OR a.scope->>'学院'=coalesce(p->>'department','')))
+        OR (p->>'role'='teacher' AND ssap_uid() IS NOT NULL AND a.person_id IS NOT NULL
+            AND a.person_id IN (SELECT person_id FROM ssap_students(NULL,NULL)))
+        OR (p->>'role'='teacher' AND ssap_uid() IS NOT NULL AND a.person_id IS NULL
+            AND coalesce(a.scope->>'班级','') IN (SELECT class_name FROM campus_profile_grants WHERE teacher_id=ssap_uid() AND class_name<>'')))
+ ORDER BY a.event_at DESC NULLS LAST, a.id
+$$;
+-- Archive what is a week past, drop what was archived a year ago. For the unattended loop.
+CREATE OR REPLACE FUNCTION ssap_activities_expire(day date) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER
+SET search_path=pg_catalog,public,pg_temp AS $$
+DECLARE archived_ integer; removed_ integer;
+BEGIN
+ UPDATE campus_student_activities SET state='archived',archived_on=day WHERE state='published'
+  AND event_at IS NOT NULL AND event_at + interval '7 days' < day::timestamp;
+ GET DIAGNOSTICS archived_ = ROW_COUNT;
+ DELETE FROM campus_student_activities WHERE state='archived' AND archived_on<day-365;
+ GET DIAGNOSTICS removed_ = ROW_COUNT;
+ INSERT INTO campus_audit(action,target,operator) VALUES('activities-expired',archived_||':'||removed_,'record-intake');
+ RETURN jsonb_build_object('archived',archived_,'removed',removed_);
+END $$;
 -- Write a change list. The platform has parsed, matched and compared the rows before this call;
 -- the function only stores them. Nothing here touches a student's record. The same file staged
 -- again gives the list already made for it ('existing:…'), so a re-upload never doubles anything.
@@ -483,6 +515,7 @@ DECLARE
  head_ campus_record_imports%ROWTYPE; r jsonb; w campus_record_rows%ROWTYPE;
  cur record;  -- the student's record as it is now (campus_student_records)
  con record;  -- the student's contact detail as it is now (campus_contacts)
+ act campus_student_activities%ROWTYPE;
  is_auto boolean := coalesce((payload->>'automatic')::boolean,false);
  actor_login text := coalesce(payload->>'operator','system'); who_id bigint := (payload->>'account_id')::bigint;
  data_day date; new_batch uuid; n_applied integer := 0; n_skipped integer := 0; n_stale integer := 0; write_act text;
@@ -515,6 +548,21 @@ BEGIN
      ON CONFLICT (person_id,channel) DO UPDATE SET value=excluded.value,source='roster',source_date=excluded.source_date,
       import_id=excluded.import_id,updated_at=now();
     UPDATE accounts SET info=info||jsonb_build_object(w.item,w.value) WHERE id=w.person_id AND w.item IN ('phone','email');
+   END IF;
+  ELSIF w.field='activities' THEN
+   -- A time-sensitive fact (考场, 重修安排…): one row per student, kind, title and start, archived after the event.
+   SELECT * INTO act FROM campus_student_activities WHERE person_id=w.person_id AND kind=coalesce(w.attrs->>'类别','其他')
+    AND title=w.item AND event_at IS NOT DISTINCT FROM nullif(w.attrs->>'_start','')::timestamptz FOR UPDATE;
+   IF FOUND AND act.detail=(w.attrs-'_start'-'_end') AND act.state='published' THEN write_act := NULL;
+   ELSE
+    write_act := CASE WHEN FOUND THEN 'update' ELSE 'insert' END;
+    old_val := act.title; old_attrs := act.detail;
+    INSERT INTO campus_student_activities(person_id,kind,title,detail,event_at,event_end,source)
+     VALUES (w.person_id,coalesce(w.attrs->>'类别','其他'),w.item,w.attrs-'_start'-'_end',
+             nullif(w.attrs->>'_start','')::timestamptz,nullif(w.attrs->>'_end','')::timestamptz,
+             jsonb_build_object('import_id',import,'row_id',w.id,'evidence',w.evidence,'locator',w.locator))
+     ON CONFLICT (person_id,kind,title,event_at) DO UPDATE SET detail=EXCLUDED.detail,event_end=EXCLUDED.event_end,
+      source=EXCLUDED.source,state='published',archived_on=NULL;
    END IF;
   ELSE
    SELECT * INTO cur FROM campus_student_records WHERE person_id=w.person_id AND field=w.field AND term=w.term AND item=w.item FOR UPDATE;
@@ -578,8 +626,9 @@ $$;
 REVOKE ALL ON FUNCTION ssap_roster_lookup(text[]),ssap_records_of(bigint[],text[]),ssap_contacts_of(bigint[]),ssap_student_names(bigint[]),
  ssap_record_lists(),ssap_stage_records(jsonb),ssap_apply_records(uuid,jsonb),
  ssap_record_candidates(integer,timestamptz),ssap_record_source(bigint),ssap_record_headers(),
- ssap_roster_find(text,text,text,text,text,integer) FROM PUBLIC;
+ ssap_roster_find(text,text,text,text,text,integer),ssap_activities_visible(bigint),ssap_activities_expire(date) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION ssap_roster_lookup(text[]),ssap_records_of(bigint[],text[]),ssap_contacts_of(bigint[]),ssap_student_names(bigint[]),
  ssap_record_lists(),ssap_stage_records(jsonb),ssap_apply_records(uuid,jsonb),
  ssap_record_candidates(integer,timestamptz),ssap_record_source(bigint),ssap_record_headers(),
- ssap_roster_find(text,text,text,text,text,integer) TO ssap_app;
+ ssap_roster_find(text,text,text,text,text,integer),ssap_activities_visible(bigint),ssap_activities_expire(date) TO ssap_app;
+GRANT SELECT,INSERT,UPDATE,DELETE ON campus_student_activities TO ssap_app;
