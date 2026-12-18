@@ -151,7 +151,7 @@ class ReadingDocuments(unittest.TestCase):
         self.assertEqual([(row["item"], row["value"]) for row in rows[:2]],
                          [("全面发展奖学金", "一等奖学金"), ("全面发展奖学金", "二等奖学金")])
         self.assertEqual((rows[2]["login"], rows[2]["state"]), ("2023312399", "invalid"))
-        self.assertIn("列数与表头不一致", rows[2]["message"])
+        self.assertIn("列与表头对不上", rows[2]["message"])
 
     def test_text_without_a_student_table_is_not_read(self):
         for body in ("各学院：\n请于12月20日前提交材料。", "姓名 课程 成绩\n张甲 高数 90\n李乙 高数 88", ""):

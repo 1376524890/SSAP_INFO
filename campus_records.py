@@ -489,6 +489,7 @@ def rows_of_sheet(grid, kind, columns, data_date):
 
 
 LINE = re.compile(r"^\s*(?:(\d{1,6})\s+)?(\d{8,14}[0-9Xx]?)\s+(\S+)\s+(.+?)\s*$")
+ROW_START = re.compile(r"^\s*(?:(\d{1,6})\s+)?(\d{8,14}[0-9Xx]?)\s+(\S+)\s*$")   # a row broken after its name
 SKIP = re.compile(r"^\s*(?:第\s*\d+\s*页|—+|-+|扫码.*)$")
 TITLE_TERM = re.compile(r"(20\d\d\s*[-–—~至到]\s*20\d\d\s*学?\s*年|20\d\d\s*[-–]\s*[12]\s*学期?|(?:19|20)\d\d\s*年?\s*(?:秋|春))")
 
@@ -521,27 +522,82 @@ def table_rows(body, data_date):
         if found:
             term = term_of(found[1], default_term)
             break
-    rows = []
+    cols = names[3:] if serial else names[2:]   # the columns after 序号 / 学号 / 姓名
+    vocab = {name: set() for name in names}
+
+    def assemble(tokens):
+        """Columns of one row whose cells may have been split over two or three lines by the PDF.
+
+        Returns ``{header: value}`` or None when the row is not understood. The table's own earlier rows
+        say which values each column holds; a row is accepted only when its first and last cells are
+        values that column has shown before and at most one other cell is new.
+        """
+        if len(tokens) < 3:
+            return None
+        t, head = (tokens[1:], [tokens[0]]) if serial else (tokens, [])
+        login, rest = t[0], t[1:]
+        if not re.fullmatch(r"\d{8,14}[0-9Xx]?", login) or not rest or len(cols) < 2:
+            return None
+        if len(rest) == len(cols) + 1:      # the name, then one cell per column
+            return dict(zip(("序号", "学号", "姓名", *cols), (*head, login, *rest)))
+        if not vocab[cols[0]] or not vocab[cols[-1]]:
+            return None
+        at = next((index for index in range(1, len(rest)) if rest[index] in vocab[cols[0]]), None)
+        if at is None:
+            return None
+        # A name has no spaces; a wrapped cell is joined the same way, unless its pieces hold Latin text.
+        join = lambda pieces: "".join(pieces) if all(re.fullmatch(r"[一-鿿·•・（）()]+", piece) for piece in pieces) else " ".join(pieces)
+        pairs, tail, left, filled = {cols[0]: rest[at]}, rest[at + 1:], cols[1:], {}
+        while tail and left and len(tail) > 1 and tail[-1] in vocab[left[-1]]:
+            filled[left[-1]] = tail.pop()
+            left = left[:-1]
+        if not left:
+            return None
+        if len(tail) == len(left):
+            pairs.update(zip(left, tail))
+        else:
+            extra = len(tail) - len(left) + 1
+            pairs[left[0]] = join(tail[:extra])
+            pairs.update(zip(left[1:], tail[extra:]))
+        if len(tail) < len(left):
+            return None
+        pairs.update(filled)
+        fresh = sum(1 for column in cols[1:-1] if pairs[column] not in vocab[column])
+        if fresh > 1 or pairs[cols[0]] not in vocab[cols[0]] or pairs[cols[-1]] not in vocab[cols[-1]]:
+            return None
+        return dict(zip(("序号", "学号", "姓名", *cols), (*head, login, join(rest[:at]), *(pairs[column] for column in cols))))
+
+    rows, gap = [], 0
+    joined = []
     for line in lines[header_at + 1:]:
         if "学号" in line:
             continue  # the header repeats on every page
-        match = LINE.match(line)
-        if not match:
-            if rows:
-                break
+        if LINE.match(line) or ROW_START.match(line):
+            joined.append([line, len(line.split())])
+        elif joined and re.search(r"名单|名录|公示|序号|第\s*\d+\s*页", line) or (TITLE_TERM.search(line) and len(line) <= 60):
+            joined.append([line, 0])      # a page break: its number, the list's title, the header again
+        elif joined and joined[-1][1]:
+            joined[-1][0] += " " + line    # the rest of the row before it
+        # anything before the first row, or after a page break that is not a row, is skipped
+    for text_line, first in joined:
+        if not first:
+            gap += 1
             continue
-        tokens = line.split()
-        cells = tokens if serial == bool(match.group(1)) else ([tokens[0], *tokens] if serial else tokens[1:])
-        if len(cells) != len(names):
-            if len(cells) > len(names) and "备注" in names:
-                keep = names.index("备注")
-                cells = cells[:keep] + [" ".join(cells[keep:])]
-            else:
-                rows.append({"login": match.group(2), "name": match.group(3)[:80], "field": kind, "term": term, "item": "",
-                             "value": "", "state": "invalid", "message": f"列数与表头不一致（{len(cells)} 对 {len(names)}）",
-                             "locator": "正文", "evidence": line.strip()[:2000]})
-                continue
-        pairs = dict(zip(names, cells))
+        gap = 0
+        tokens = text_line.split()
+        pairs = assemble(tokens)
+        if pairs is None and first != len(tokens):
+            pairs, finish = assemble(tokens[:first]), True    # the rest was not part of this row
+        else:
+            finish = False
+        if pairs is None:
+            rows.append({"login": tokens[1], "name": tokens[2][:80], "field": kind, "term": term, "item": "",
+                         "value": "", "state": "invalid", "message": "这一行的列与表头对不上（可能被拆成了几行）",
+                         "locator": "正文", "evidence": text_line.strip()[:2000]})
+            continue
+        for column, value in pairs.items():
+            if value and value not in NOISE:
+                vocab[column].add(value)
         item = (pairs.get(item_header) or "") if item_header else spec["item"][1]
         value = (pairs.get(value_header) or "") if value_header else ""
         if not value and not required:
@@ -549,55 +605,13 @@ def table_rows(body, data_date):
         skip = {"序号", "学号", "姓名", item_header, value_header}
         attrs = {key: val[:120] for key, val in pairs.items() if key not in skip and val and val not in NOISE}
         state, message = ("new", "") if item and value else ("invalid", "缺少项目名称或结果")
-        rows.append({"login": match.group(2), "name": match.group(3)[:80], "field": kind, "term": term, "item": item[:300],
+        rows.append({"login": pairs["学号"], "name": pairs["姓名"][:80], "field": kind, "term": term, "item": item[:300],
                      "value": value[:500], "attrs": attrs, "state": state, "message": message, "locator": "正文",
-                     "evidence": " | ".join(f"{key} {val}" for key, val in pairs.items())[:2000]})
+                     "evidence": " | ".join(f"{key} {val}" for key, val in pairs.items() if val)[:2000]})
+        if finish:
+            break
     return kind, rows
 
-
-def agent_rows(body, data_date, title="", kinds=()):
-    """Rows of a document that does not read as a table, extracted by the information Agent. The
-    platform keeps a row only when its evidence is in the material's own text and carries the 学号,
-    the kind is one it knows and the term has the records' form: the Agent proposes, the text decides.
-    The text goes in slices of the lines that hold a 学号; nothing else is sent."""
-    import campus_intake
-    key = os.getenv("DIFY_RECORD_EXTRACT_KEY", "")
-    if not key or not os.getenv("DIFY_CHAT_BASE_URL"):
-        raise HTTPException(503, "档案提取工作流尚未部署")
-    lines = [line.strip() for line in (body or "").splitlines() if line.strip()]
-    picked, default_term = [], term_by_month(data_date.year, data_date.month)
-    picked = [line for line in lines if re.search(r"(?<!\d)\d{8,14}(?!\d)", line)]
-    flat = re.sub(r"\s+", "", body or "")
-    rows, chunks, start = [], 0, 0
-    while start < len(picked) and chunks < 40:
-        piece, width = [], 0
-        while start < len(picked) and width < 6000 and sum(1 for line in piece if re.search(r"(?<!\d)\d{8,14}(?!\d)", line)) < 24:
-            piece.append(picked[start])
-            width += len(picked[start])
-            start += 1
-        chunks += 1
-        try:
-            proposal, _ = campus_intake.run_workflow({"title": title[:200], "kinds": list(kinds) or list(SPECS), "text": "\n".join(piece)},
-                                                     api_key=key, schema_only=True)
-        except (campus_intake.IntakeTimedOut, campus_intake.IntakeRejected, campus_intake.IntakeUnavailable) as error:
-            raise HTTPException(502, "信息 Agent 未能从这份资料提取记录，请改为表格后上传") from error
-        for item in (proposal.get("rows") or []) if isinstance(proposal, dict) else []:
-            if not isinstance(item, dict):
-                continue
-            evidence, login, kind = str(item.get("evidence") or ""), str(item.get("login") or ""), str(item.get("kind") or "")
-            state, message = "new", ""
-            if not re.fullmatch(r"\d{8,14}", login):
-                state, message = "invalid", "学号格式不对"
-            elif not evidence or re.sub(r"\s+", "", evidence)[:40] not in flat or login not in evidence:
-                state, message = "invalid", "证据不在资料原文里"
-            elif kind not in SPECS:
-                state, message = "invalid", f"类别「{kind[:20]}」不在可入档的范围"
-            term = term_of(item.get("term") or "", default_term)
-            rows.append({"login": login, "name": str(item.get("name") or "")[:80], "field": kind if kind in SPECS else "awards",
-                         "term": term, "item": str(item.get("item") or "")[:300], "value": str(item.get("value") or "")[:500],
-                         "attrs": {str(k)[:20]: str(v)[:120] for k, v in (item.get("attrs") or {}).items()} if isinstance(item.get("attrs"), dict) else {},
-                         "state": state, "message": message, "locator": "正文（信息 Agent 提取）", "evidence": evidence[:2000]})
-    return ("mixed" if len({row["field"] for row in rows if row["state"] != "invalid"}) > 1 else next((row["field"] for row in rows if row["state"] != "invalid"), "awards")), rows
 
 
 def same(left, right):
@@ -829,11 +843,10 @@ def stage_material(db, ticket_id, data_date, kind="", sheet="", *, account_id, o
         found, rows = table_rows(body, data_date)
         usable = [row for row in rows if row["state"] != "invalid"]
         if not found or len(usable) < 3:
-            if len(re.findall(r"(?<!\d)\d{8,14}(?!\d)", body or "")) < 3:
-                raise HTTPException(422, "这份资料的正文里没有带学号的记录行")
-            # Not a table: the information Agent reads it, and the platform checks every row against the text.
-            found, rows = agent_rows(body, data_date, title, [kind] if kind in SPECS else ())
-            origin["extracted_by"] = "agent"
+            # Not a table the program can read. Nothing is guessed and no line of a student's record
+            # goes to a model: the material is left to an administrator, who converts it to a table.
+            raise HTTPException(422, "这份资料的正文里没有带学号的记录行" if len(re.findall(r"(?<!\d)\d{8,14}(?!\d)", body or "")) < 3 else
+                                "这份资料的正文读不出记录行（需要一行一条记录、首行是含「学号」和记录列的表头），请转为表格后上传")
         origin["from_text"] = True
         note += "的正文"
     import_id, created = stage(db, kind=found, filename=(filename or title or "资料")[:300], marks=rows, data_date=data_date,
