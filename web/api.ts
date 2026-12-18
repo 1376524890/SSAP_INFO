@@ -78,6 +78,13 @@ export interface Analysis {
 export interface AnalysisQuery {metric: string; months: string[]; category: string; review_status?: string; major?: string}
 
 export interface Answer {
+  portrait?: {
+    name: string
+    context: string
+    evidence: Array<{id:number; term:string; category:string; rows:Array<{
+      item:string; value:string; source:string; batch:string; payment:string
+    }>}>
+  }
   analysis?: Analysis
   attachment_names?: string[]
   conversation_id?: string

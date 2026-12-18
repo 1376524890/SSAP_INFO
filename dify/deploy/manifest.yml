@@ -91,6 +91,7 @@ agents:
 applications:
   knowledge-maintenance: {name: 智慧学工-知识库归档与清理, file: knowledge-maintenance.app.yaml, mode: workflow, agent: null, service_api: true}
   validity-review: {name: 智慧学工-资料有效期复核, file: validity-review.app.yaml, mode: workflow, agent: null, service_api: true}
+  growth-portrait: {name: 智慧学工-学生成长画像, file: growth-portrait.app.yaml, mode: workflow, agent: null, service_api: true}
   question-router: {name: 智慧学工-问题分流, file: question-router.app.yaml, mode: workflow, agent: null, service_api: true}
   student-retrieval: {name: 智慧学工-学生资料检索工具, file: student-retrieval.app.yaml, mode: workflow, agent: null, service_api: false}
   staff-retrieval: {name: 智慧学工-教师资料检索工具, file: staff-retrieval.app.yaml, mode: workflow, agent: null, service_api: false}

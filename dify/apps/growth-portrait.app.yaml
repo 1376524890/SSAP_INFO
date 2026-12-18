@@ -1,0 +1,208 @@
+app:
+  name: 智慧学工-学生成长画像
+  description: 智慧学工-学生成长画像（Agent 调度联调）
+  mode: workflow
+  icon: 🌱
+  icon_background: '#ECFDF5'
+  icon_type: emoji
+  use_icon_as_answer_icon: false
+dependencies:
+- type: marketplace
+  current_identifier: null
+  value:
+    marketplace_plugin_unique_identifier: langgenius/openai_api_compatible:0.0.87@f91aff12eb99ddf7a35c82403f25f086fd65391914c3f5d48ce6f702bc7274ef
+    version: null
+kind: app
+site:
+  chat_color_theme: null
+  chat_color_theme_inverted: false
+  copyright: null
+  custom_disclaimer: ''
+  default_language: zh-Hans
+  description: null
+  icon: 🌱
+  icon_background: '#ECFDF5'
+  icon_type: emoji
+  input_placeholder: null
+  privacy_policy: null
+  show_workflow_steps: true
+  title: 智慧学工-学生成长画像
+  use_icon_as_answer_icon: false
+version: 0.7.0
+workflow:
+  conversation_variables: []
+  environment_variables: []
+  features: {}
+  graph:
+    nodes:
+    - id: start
+      type: custom
+      width: 244
+      height: 90
+      position:
+        x: 30
+        y: 300
+      positionAbsolute:
+        x: 30
+        y: 300
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: start
+        title: 读取分学期成长记录
+        desc: ''
+        selected: false
+        variables:
+        - variable: schema
+          label: 去标识化的学期摘要
+          type: paragraph
+          required: true
+          max_length: 48000
+          options: []
+    - id: analyse
+      type: custom
+      width: 244
+      height: 90
+      position:
+        x: 320
+        y: 300
+      positionAbsolute:
+        x: 320
+        y: 300
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: llm
+        title: 分析经历联系与变化
+        desc: ''
+        selected: false
+        model:
+          provider: langgenius/openai_api_compatible/openai_api_compatible
+          name: deepseek-flash
+          mode: chat
+          completion_params:
+            temperature: 0
+            max_tokens: 4096
+        context:
+          enabled: false
+          variable_selector: []
+        vision:
+          enabled: false
+        prompt_template:
+        - role: system
+          text: '你是高校辅导员的学生成长分析助手。阅读一名学生已授权的分学期记录，用教师与学生谈话前可以直接阅读的中文写作。
+
+            优先回应关注方向。跨学期同名条目编号仅代表标题相同，不能确认一定是同一项目，正文不写编号。选出最有信息量的一段经历开篇，写明具体学期、具体经历及其含义。每段围绕一个观察，用一到三句自然的话。避免罗列字段、空泛表扬、固定套话和综合评分。
+
+            时间按学期先后组织。只有同类记录跨学期且口径可比时才能比较。课程组合、记录数量和覆盖面变化需要说明。数字成绩均值只代表所登记课程，不能推断绩点、排名或学习能力。登记学分不代表毕业要求。
+
+            多领域同期出现时，指出哪些经历可以一起了解，区分同期事实和因果关系。材料关键词只说明文字出现，不能推断已完成论文、获奖、独立承担任务或转专业。不得编造培养要求、群体比较、个性、家庭情况、就业意向或风险。
+
+            只有荣誉时，说明荣誉名称、类别和评价侧重点，明确还有哪些具体经历需要了解。获奖与资金发放分开，不能认定到账。若只有一个学期，不推断长期趋势，平台会单独提示时间范围。资料缺失不代表学生没有参与。只指出最相关的资料缺口。
+
+            结尾只给教师一个可以直接向学生提出的开放问题，从具体项目、获奖经历或一次变化切入，询问实际分工、遇到的困难或下一步希望获得的支持。
+
+            只输出 JSON 对象，observations 是1至4个对象组成的数组，每个对象含 text（350字以内纯文本）、refs（支撑本段的分组记录整数id数组）。question 为180字以内直接问学生的话。不得输出链接、Markdown、引用编号或姓名。'
+        - role: user
+          text: '{{#start.schema#}}'
+    - id: check
+      type: custom
+      width: 244
+      height: 90
+      position:
+        x: 610
+        y: 300
+      positionAbsolute:
+        x: 610
+        y: 300
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: code
+        title: 核对每段引用的记录
+        desc: ''
+        selected: false
+        code_language: python3
+        code: "import json\n\ndef main(text: str, schema: str) -> dict:\n    answer = text.strip()\n    if answer.startswith(\"```\"):\n        answer = answer.split(\"\\n\", 1)[1].removesuffix(\"```\").strip()\n    result = json.loads(answer)\n    known = {row[\"id\"] for row in json.loads(schema)[\"分组记录\"]}\n    rows = result[\"observations\"]\n    if not isinstance(rows, list) or not 1 <= len(rows) <= 4:\n        raise ValueError(\"缺少成长观察\")\n    for row in rows:\n        refs = row[\"refs\"]\n        if not isinstance(refs, list) or not refs or any(type(i) is not int or i not in known for i in refs):\n            raise ValueError(\"引用超出已授权记录\")\n        if not isinstance(row[\"text\"], str) or not 0 < len(row[\"text\"].strip()) <= 350:\n            raise ValueError(\"观察正文无效\")\n    if not isinstance(result[\"question\"], str) or not 0 < len(result[\"question\"].strip()) <= 180:\n        raise ValueError(\"谈话问题无效\")\n    return {\"proposal\": json.dumps({\"observations\": rows, \"question\"\
+          : result[\"question\"]}, ensure_ascii=False)}\n"
+        variables:
+        - variable: text
+          value_selector:
+          - analyse
+          - text
+        - variable: schema
+          value_selector:
+          - start
+          - schema
+        outputs:
+          proposal:
+            type: string
+    - id: end
+      type: custom
+      width: 244
+      height: 90
+      position:
+        x: 880
+        y: 300
+      positionAbsolute:
+        x: 880
+        y: 300
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: end
+        title: 返回成长观察与谈话问题
+        desc: ''
+        selected: false
+        outputs:
+        - variable: proposal
+          value_selector:
+          - check
+          - proposal
+          value_type: string
+    edges:
+    - id: start-source-analyse
+      source: start
+      sourceHandle: source
+      target: analyse
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: start
+        targetType: llm
+    - id: analyse-source-check
+      source: analyse
+      sourceHandle: source
+      target: check
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: llm
+        targetType: code
+    - id: check-source-end
+      source: check
+      sourceHandle: source
+      target: end
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: code
+        targetType: end
+    viewport:
+      x: 0
+      y: 0
+      zoom: 0.8
+  rag_pipeline_variables: []

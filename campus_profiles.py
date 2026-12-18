@@ -17,6 +17,7 @@ import campus_analysis
 import campus_files
 import campus_intake
 import campus_operations
+import campus_portrait
 
 LABELS = {
     "login": "账号",
@@ -473,6 +474,8 @@ def query_plan(user, question, today):
     A policy question is left to the other paths.
     """
     question = question.strip()
+    if user["role"] == "teacher" and (portrait := campus_portrait.plan(question)):
+        return portrait
     full = FULL_PROFILE.search(question)
     if full and not POLICY_WORDS.search(question):
         subject = question[:full.start()].rstrip().removesuffix("的").rstrip()
@@ -719,6 +722,8 @@ def lookup(db, scope, plan):
     uid = rows[0][0]
     if scope["role"] == "teacher":
         allowed.intersection_update(rows[0][1])
+        if plan.get("portrait"):
+            return campus_portrait.collect(db, uid, allowed, plan["focus"])
     full = scope["role"] == "teacher" and plan.get("full_profile") is True
     contact_details = {}
     blocked = [ALL_KINDS[field] for field in fields if field not in allowed]

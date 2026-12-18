@@ -156,6 +156,29 @@ class Security(unittest.TestCase):
             self.assertEqual(c.post("/api/questions", json={"text": text, "account_id": 2}).status_code, 403)
         self.assertEqual(c.post("/api/questions", json={"text": "查询成绩"}).status_code, 422)
 
+    def test_growth_portrait(self):
+        import campus_portrait
+        from fastapi.encoders import jsonable_encoder
+        teacher = self.users[self.t]
+        with security.connect_as(teacher) as db:
+            snapshot = self.ask(db, teacher, "张甲的成长画像，重点关注课程成绩")
+            self.assertEqual(snapshot["focus"], ["学业进展"])
+            self.assertEqual(snapshot["uid"], self.users[self.a]["account_id"])
+            self.assertEqual(snapshot["name"], "张甲")
+            self.assertEqual({r["类别"] for r in snapshot["facts"]}, {"课程成绩","学分","选课","荣誉"})
+            self.assertTrue(all(r["学期"] == "2026-1" for r in snapshot["facts"]))
+            self.assertNotIn("张甲", str(snapshot["facts"]))
+            self.assertNotIn("数学", str(snapshot["facts"]))
+            self.assertNotIn("处分", str(snapshot))
+            self.assertEqual(jsonable_encoder(snapshot), snapshot)
+            by_id = self.ask(db, teacher, "学号" + self.a + "的成长轨迹")
+            self.assertEqual(by_id["evidence"], snapshot["evidence"])
+            with self.assertRaises(HTTPException):
+                self.ask(db, teacher, "王丙的成长画像")
+            with self.assertRaises(HTTPException):
+                campus_portrait.render(snapshot, {"observations":[{"text":"越界引用", "refs":[9999]}]})
+        self.assertFalse((profiles.query_plan(self.users[self.a], "我的成长画像", date.today()) or {}).get("portrait"))
+
     def test_complete_profile(self):
         teacher = self.users[self.t]
         with security.connect_as(teacher) as db:
@@ -229,7 +252,7 @@ class Security(unittest.TestCase):
             self.assertCountEqual(visible(db), [(c, field) for field in five])
 
     def test_callback(self):
-        for login, text in [(self.a, "我的成绩"), (self.t, "查询学生 张甲 的全部资料"), (self.t, "学号" + self.a + "的成绩和处分")]:
+        for login, text in [(self.a, "我的成绩"), (self.t, "张甲的成长画像"), (self.t, "查询学生 张甲 的全部资料"), (self.t, "学号" + self.a + "的成绩和处分")]:
             actor = self.users[login]
             with security.connect_as(actor) as db:
                 handle = campus_context.issue(db, user=actor, app=actor["role"] + "_chat")
@@ -531,6 +554,7 @@ class Security(unittest.TestCase):
                                          {"target": {"name": "张甲"}, "fields": ["grades", "discipline"], "term": ""})
                 self.assertEqual(answer["status"], "clarify")
                 self.assertEqual(answer["pending_fields"], ["学号"])
+                self.assertEqual(self.ask(db, teacher, "张甲的成长画像")["status"], "clarify")
                 self.assertEqual(self.ask(db, teacher, "张甲的全部资料")["status"], "clarify")
                 self.assertNotIn("数学", answer["answer"])
                 by_login = self.ask(db, teacher, "学号" + self.a + "的成绩和处分")
@@ -555,6 +579,8 @@ class Security(unittest.TestCase):
             fixture.execute("ANALYZE campus_student_records")
         with security.connect_as(self.users[self.t]) as db:
             result = self.ask(db, self.users[self.t], "李乙的全部资料")
+            history = self.ask(db, self.users[self.t], "李乙的成长轨迹")
+            self.assertEqual([r["学期"] for r in history["facts"] if r["类别"] == "课程成绩"], ["2024-2", "2026-1"])
             self.assertIn("样本10000", result["answer"])
             self.assertEqual(result["answer"].count("成绩 · 样本"), 10000)
         for login in [self.a, self.t]:

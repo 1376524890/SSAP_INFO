@@ -12,6 +12,7 @@ from urllib.parse import quote, unquote
 
 import campus_dify
 import campus_profiles
+import campus_portrait
 import campus_security as security
 import httpx
 import campus_audit
@@ -1966,6 +1967,22 @@ def answer_question(item, request, user):
     # Who may be asked about is decided here, by rule, before anything reaches a model; those refusals stand.
     rule = campus_profiles.query_plan(user, question, campus_store.today())
     attached = bool(item.attachments or item.attachment_ids)
+    if rule and rule.get("portrait"):
+        if attached or item.analysis is not None:
+            raise HTTPException(422, "成长画像仅使用已入档记录，请单独提问。")
+        campus_progress.report("正在核实学生身份和可查阅的成长记录")
+        snapshot = ask_profile(request, user, rule)
+        if snapshot is None:
+            raise HTTPException(403, "无法核实查询对象或查档权限")
+        if snapshot.get("status") == "clarify":
+            return snapshot
+        proposal = campus_portrait.analyse(snapshot)
+        campus_progress.report("正在核对分析依据和资料来源")
+        with security.connect_as(user) as db:
+            locked_session(db, request, user)
+            if campus_profiles.lookup(db, campus_store.profile(db, user), rule) != snapshot:
+                raise HTTPException(409, "档案或查阅权限已变化，请重新查询。")
+        return campus_portrait.render(snapshot, proposal)
     if rule and rule.get("full_profile") and not attached and item.analysis is None:
         # An explicit dossier request has one authoritative source. A name miss or a
         # clarification must never trigger a search of unrelated knowledge bases.

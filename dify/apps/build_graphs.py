@@ -2214,3 +2214,53 @@ def validity_review_graph():
     return {"nodes": [start, review, normalise, end], "edges": [
         edge("start", "review", stype="start", dtype="llm"), edge("review", "normalise", stype="llm", dtype="code"),
         edge("normalise", "end", stype="code", dtype="end")], "viewport": {"x": 0, "y": 0, "zoom": 0.8}}
+
+
+PORTRAIT_INSTRUCTIONS = """你是高校辅导员的学生成长分析助手。阅读一名学生已授权的分学期记录，用教师与学生谈话前可以直接阅读的中文写作。
+优先回应关注方向。跨学期同名条目编号仅代表标题相同，不能确认一定是同一项目，正文不写编号。选出最有信息量的一段经历开篇，写明具体学期、具体经历及其含义。每段围绕一个观察，用一到三句自然的话。避免罗列字段、空泛表扬、固定套话和综合评分。
+时间按学期先后组织。只有同类记录跨学期且口径可比时才能比较。课程组合、记录数量和覆盖面变化需要说明。数字成绩均值只代表所登记课程，不能推断绩点、排名或学习能力。登记学分不代表毕业要求。
+多领域同期出现时，指出哪些经历可以一起了解，区分同期事实和因果关系。材料关键词只说明文字出现，不能推断已完成论文、获奖、独立承担任务或转专业。不得编造培养要求、群体比较、个性、家庭情况、就业意向或风险。
+只有荣誉时，说明荣誉名称、类别和评价侧重点，明确还有哪些具体经历需要了解。获奖与资金发放分开，不能认定到账。若只有一个学期，不推断长期趋势，平台会单独提示时间范围。资料缺失不代表学生没有参与。只指出最相关的资料缺口。
+结尾只给教师一个可以直接向学生提出的开放问题，从具体项目、获奖经历或一次变化切入，询问实际分工、遇到的困难或下一步希望获得的支持。
+只输出 JSON 对象，observations 是1至4个对象组成的数组，每个对象含 text（350字以内纯文本）、refs（支撑本段的分组记录整数id数组）。question 为180字以内直接问学生的话。不得输出链接、Markdown、引用编号或姓名。"""
+
+PORTRAIT_CHECK = r'''import json
+
+def main(text: str, schema: str) -> dict:
+    answer = text.strip()
+    if answer.startswith("```"):
+        answer = answer.split("\n", 1)[1].removesuffix("```").strip()
+    result = json.loads(answer)
+    known = {row["id"] for row in json.loads(schema)["分组记录"]}
+    rows = result["observations"]
+    if not isinstance(rows, list) or not 1 <= len(rows) <= 4:
+        raise ValueError("缺少成长观察")
+    for row in rows:
+        refs = row["refs"]
+        if not isinstance(refs, list) or not refs or any(type(i) is not int or i not in known for i in refs):
+            raise ValueError("引用超出已授权记录")
+        if not isinstance(row["text"], str) or not 0 < len(row["text"].strip()) <= 350:
+            raise ValueError("观察正文无效")
+    if not isinstance(result["question"], str) or not 0 < len(result["question"].strip()) <= 180:
+        raise ValueError("谈话问题无效")
+    return {"proposal": json.dumps({"observations": rows, "question": result["question"]}, ensure_ascii=False)}
+'''
+
+
+def growth_portrait_graph():
+    start = node("start", "start", 30, 300, title="读取分学期成长记录", variables=[
+        {"variable": "schema", "label": "去标识化的学期摘要", "type": "paragraph", "required": True,
+         "max_length": 48000, "options": []}])
+    analyse = node("analyse", "llm", 320, 300, title="分析经历联系与变化", model=MODEL,
+                   context={"enabled": False, "variable_selector": []}, vision={"enabled": False},
+                   prompt_template=[{"role": "system", "text": PORTRAIT_INSTRUCTIONS},
+                                    {"role": "user", "text": "{{#start.schema#}}"}])
+    check = node("check", "code", 610, 300, title="核对每段引用的记录", code_language="python3",
+                 code=PORTRAIT_CHECK, variables=[{"variable": "text", "value_selector": ["analyse", "text"]},
+                                               {"variable": "schema", "value_selector": ["start", "schema"]}],
+                 outputs={"proposal": {"type": "string"}})
+    end = node("end", "end", 880, 300, title="返回成长观察与谈话问题", outputs=[
+        {"variable": "proposal", "value_selector": ["check", "proposal"], "value_type": "string"}])
+    return {"nodes": [start, analyse, check, end], "edges": [
+        edge("start", "analyse", stype="start", dtype="llm"), edge("analyse", "check", stype="llm", dtype="code"),
+        edge("check", "end", stype="code", dtype="end")], "viewport": {"x": 0, "y": 0, "zoom": 0.8}}
