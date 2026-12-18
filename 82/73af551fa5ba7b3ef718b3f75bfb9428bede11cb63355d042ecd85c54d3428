@@ -1,0 +1,19 @@
+demo.py
+  s_a0038d0a5b631b::t_c4dedb48080467 1883-1906,1927
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8-2612172125.163",
+  "base_commit_sha": "8273af551fa5ba7b3ef718b3f75bfb9428bede11cb63355d042ecd85c54d3428",
+  "prompts": {},
+  "sessions": {
+    "s_a0038d0a5b631b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2c81bf9e-97da-4ee3-b5ec-7829b7ca4b00",
+        "model": "unknown"
+      },
+      "human_author": "MarkTom <plk161211@163.com>"
+    }
+  }
+}
