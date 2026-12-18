@@ -114,12 +114,7 @@ async function routeTables() {
       try { routed.value[file.name] = await api<Routed>('/api/staff/materials/route', {method:'POST', body}) }
       catch (failure) { routed.value[file.name] = {kind:'material', sheets:[], roster:null, records:[], reason:(failure as Error).message} }
     }
-    // A teacher cannot import accounts; the roster is taken out of this batch rather than sent to the library.
-    const blocked = management ? [] : files.value.filter(file => sheetsOf(file, 'roster').length)
-    if (blocked.length) {
-      files.value = files.value.filter(file => !blocked.includes(file))
-      note.value = '账号名册（' + blocked.map(file => file.name).join('、') + '）只能由管理员在「账号管理」导入，已从本批移除。'
-    }
+    // A teacher's roster goes to the students of the teacher's own college (ssap_roster_import decides).
   } finally { routing.value = false }
 }
 async function previewRoster(file: File) {
@@ -127,7 +122,7 @@ async function previewRoster(file: File) {
   try {
     const body = new FormData()
     body.set('file', file)
-    rosterPreview.value[file.name] = await api<ImportPreview>('/api/admin/import?preview=true&default_department=' + department(), {method:'POST', body})
+    rosterPreview.value[file.name] = await api<ImportPreview>((management ? '/api/admin/import' : '/api/staff/roster/import') + '?preview=true' + (management ? '&default_department=' + department() : ''), {method:'POST', body})
   } catch (failure) { report((failure as Error).message) } finally { importing.value = '' }
 }
 async function confirmRoster(file: File) {
@@ -137,8 +132,8 @@ async function confirmRoster(file: File) {
   try {
     const body = new FormData()
     body.set('file', file)
-    const result = await api<{count:number}>('/api/admin/import?preview=false&default_department=' + department() + '&confirmation=' + encodeURIComponent(preview.confirmation), {method:'POST', body})
-    note.value = '已导入 ' + result.count + ' 个账号（' + file.name + '）。'
+    const result = await api<{count:number; changed?:number}>((management ? '/api/admin/import' : '/api/staff/roster/import') + '?preview=false' + (management ? '&default_department=' + department() : '') + '&confirmation=' + encodeURIComponent(preview.confirmation), {method:'POST', body})
+    note.value = '已导入 ' + (result.changed ?? result.count) + ' 个账号（' + file.name + (management ? '' : '，学生归入本学院') + '）。'
     finish(file, 'roster')
   } catch (failure) { report((failure as Error).message) } finally { importing.value = '' }
 }
@@ -386,7 +381,7 @@ onBeforeUnmount(() => controller.abort())
           <button type="button" :disabled="busy" :aria-pressed="directory" @click="setMode(true)">目录采集</button>
         </div>
         <template v-if="mixed">
-          <p class="submit-hint">支持 ZIP、RAR、7Z、Word、PDF 等资料。压缩包自动展开，按文件逐项审核。每份资料单独查重并核对版本。网页中的同站文档附件将单独采集。<span v-if="canImportTables">Excel 和 CSV 先识别：账号名册进账号导入（管理员），记录表进档案入库，其余按知识资料整理并在审核工单中确认入库。</span></p>
+          <p class="submit-hint">支持 ZIP、RAR、7Z、Word、PDF 等资料。压缩包自动展开，按文件逐项审核。每份资料单独查重并核对版本。网页中的同站文档附件将单独采集。<span v-if="canImportTables">Excel 和 CSV 先识别：账号名册进账号导入（教师只能导本学院学生），记录表进档案入库，其余按知识资料整理并在审核工单中确认入库。</span></p>
           <label>文档附件与表格
             <FilePicker multiple label="选择资料文件" :name="files.length ? '已选 ' + files.length + ' 个文件' : ''"
               :accept="canImportTables ? accept + ',.xlsx,.csv' : accept" :disabled="busy || unpacking" @change="addFiles" />
@@ -396,8 +391,8 @@ onBeforeUnmount(() => controller.abort())
           <div v-for="file in files.filter(f => routed[f.name] && routed[f.name].kind !== 'material')" :key="'route-' + file.name" class="submit-route">
             <template v-if="sheetsOf(file, 'roster').length && !done[file.name]?.roster">
               <p><strong>账号名册</strong>（{{ routed[file.name].roster?.role === 'teacher' ? '教师' : '学生' }} · {{ routed[file.name].roster?.rows }} 行）不进知识库，只用来建立或补充账号。
-                <template v-if="management"><button type="button" class="link-button" :disabled="!!importing" @click="previewRoster(file)">{{ rosterPreview[file.name] ? '重新预览' : '预览账号导入' }}</button></template>
-                <template v-else>由管理员在「账号管理」导入。</template></p>
+                <button type="button" class="link-button" :disabled="!!importing" @click="previewRoster(file)">{{ rosterPreview[file.name] ? '重新预览' : '预览账号导入' }}</button>
+                <span v-if="!management" class="submit-hint">教师导入的名册只建本学院的学生账号，不改动已有账号的密码和授权。</span></p>
               <div v-if="rosterPreview[file.name]" class="scroll">
                 <p class="submit-hint">识别到 {{ rosterPreview[file.name].count }} 条，尚未写入。<span v-if="rosterPreview[file.name].sheet">读取工作表「{{ rosterPreview[file.name].sheet }}」。</span><span v-if="rosterPreview[file.name].unread?.length">未读取：{{ rosterPreview[file.name]?.unread?.join('、') }}。</span></p>
                 <table><thead><tr><th>姓名</th><th>学号 / 工号</th><th>处理</th><th>变更</th></tr></thead>
