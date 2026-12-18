@@ -544,6 +544,7 @@ def semantic_plan(question):
                        "name": str(target.get("name") or "")[:40], "login": str(target.get("login") or "")[:24]},
             "fields": [key for key in proposal.get("records") or [] if key in ALL_KINDS and key != "activities"]
             if isinstance(proposal.get("records"), list) else [],
+            "term": str(proposal.get("term") or "") if re.fullmatch(r"20\d\d-[12]", str(proposal.get("term") or "")) else "",
             "activities": proposal.get("activities") is True, "statistics": proposal.get("statistics") is True,
             "library": proposal.get("library") is True, "reason": str(proposal.get("reason") or "")[:120],
             "named": named, "item": str(proposal.get("award") or "").strip()[:40],

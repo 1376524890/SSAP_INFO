@@ -1902,23 +1902,35 @@ def combined_plan(user, question, rule, semantic):
         # A list question: the award it names is the router's reading, carried into the list.
         return {"plan": dict(rule, **({"item": semantic["item"]} if semantic.get("item") else {})),
                 "library": library, "statistics": statistics}
+    # Who is asked about is the router's reading (the rule's regex only knows a name at the head of a
+    # sentence); whether that person may be read is decided here by role, as always.
+    if user["role"] == "student" and target.get("kind") in ("name", "login"):
+        raise HTTPException(403, "只能查看本人档案")
+    semantic_target = None
+    if target.get("kind") == "login" and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", target.get("login") or ""):
+        semantic_target = {"login": target["login"]}
+    elif target.get("kind") == "name" and target.get("name"):
+        semantic_target = {"name": target["name"], "weak": False}
+    elif target.get("kind") == "self" and user["role"] == "student":
+        semantic_target = {}
     plan = dict(rule) if rule is not None else None
-    if plan is None and target.get("kind") in ("self", "name", "login"):
-        if target["kind"] == "login" and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", target.get("login") or ""):
-            plan = {"target": {"login": target["login"]}, "fields": list(semantic.get("fields") or []), "term": ""}
-        elif target["kind"] == "name" and target.get("name"):
-            plan = {"target": {"name": target["name"], "weak": False}, "fields": list(semantic.get("fields") or []), "term": ""}
-        elif target["kind"] == "self" and user["role"] == "student":
-            plan = {"target": {}, "fields": list(semantic.get("fields") or []), "term": ""}
-        if plan is not None:
-            if user["role"] == "student" and plan["target"]:
-                raise HTTPException(403, "只能查看本人档案")
-            plan["fields"] = plan["fields"] or list(STRUCTURED_DEFAULT)
-            plan["quiet"] = True
+    if plan is not None and semantic_target is not None:
+        plan["target"] = semantic_target   # the router's reading, for a name anywhere in the sentence
+        plan.pop("term_error", None)
+    if plan is None and semantic_target is not None:
+        # No field word matched, but the router saw who is asked about: every readable field is read and
+        # only what has a record is told.
+        plan = {"target": semantic_target, "fields": list(semantic.get("fields") or []),
+                "term": semantic.get("term") or "", "quiet": True}
     if plan is not None:
+        plan["fields"] = [key for key in plan["fields"] if key in campus_profiles.ALL_KINDS]
         for key in [*(semantic.get("fields") or []), *(["activities"] if semantic.get("activities") else [])]:
             if key not in plan["fields"]:
                 plan["fields"].append(key)
+        if not plan["fields"]:
+            plan["fields"] = list(STRUCTURED_DEFAULT)
+        if semantic.get("term") and not plan.get("term"):
+            plan["term"] = semantic["term"]
         # The award the question names, as the router read it; the rule has no word list for this.
         if semantic.get("item"):
             plan["item"] = semantic["item"]

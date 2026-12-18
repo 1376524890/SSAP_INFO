@@ -98,6 +98,8 @@ workflow:
 
             records 是需要的成长记录类别的英文键数组，只能取自 catalog.records 的键。
 
+            term：问题指定的学期（YYYY-N，9 月至次年 1 月为第一学期，2 至 8 月为第二学期；「这学期」「上学期」按今天所在学期推算）；没指定时填空字符串。
+
             award：问题里点名的奖项、奖学金或助学金的完整名称，只写名称本身，不带人名、动词和范围词（「张三有没有获得国家励志奖学金」填 国家励志奖学金；「本学院哪些同学获得全面发展奖学金」填 全面发展奖学金）；只说了「奖学金」「助学金」这类统称或没有点名时填空字符串。
 
             activities：是否需要时效性活动安排（考场、考试时间地点、重修或上课时间地点、讲座、活动日程）。
@@ -108,7 +110,7 @@ workflow:
 
             判断要点：问到某个人的既成事实（得过什么、多少分、有没有发、什么时候考、在哪考、怎么联系）属于 records 或 activities；问到规定、怎么办、有什么要求、什么时候截止、怎么安排属于 library；问「多少、几个、什么比例」属于 statistics。一个问题可以同时需要多路。拿不准时宁可多选：多查一路只是多花时间，漏查会答不全。reason 用不超过 40 字说明判断依据。
 
-            只输出一个 JSON 对象，不要代码围栏，不要解释：{"target":{"kind":"self|name|login|none","name":"","login":""},"records":[],"activities":false,"statistics":false,"library":false,"award":"","stats":null,"unsupported":false,"reason":""}。stats 的形状：{"metric":"<catalog.statistics 的键>","months":[],"status":"","major":"","award":"","basis":""}'
+            只输出一个 JSON 对象，不要代码围栏，不要解释：{"target":{"kind":"self|name|login|none","name":"","login":""},"records":[],"term":"","activities":false,"statistics":false,"library":false,"award":"","stats":null,"unsupported":false,"reason":""}。stats 的形状：{"metric":"<catalog.statistics 的键>","months":[],"status":"","major":"","award":"","basis":""}'
         - role: user
           text: '{{#start.schema#}}'
     - id: normalise
@@ -130,8 +132,8 @@ workflow:
         desc: ''
         selected: false
         code_language: python3
-        code: "import json, re\n\ndef main(text: str) -> dict:\n    raw = (text or \"\").strip()\n    raw = re.sub(r\"^```(?:json)?\\s*|\\s*```$\", \"\", raw, flags=re.S)\n    start, end = raw.find(\"{\"), raw.rfind(\"}\")\n    plan = {}\n    if 0 <= start < end:\n        try:\n            plan = json.loads(raw[start:end + 1])\n        except Exception:\n            plan = {}\n    if not isinstance(plan, dict):\n        plan = {}\n    target = plan.get(\"target\") if isinstance(plan.get(\"target\"), dict) else {}\n    kind = target.get(\"kind\") if target.get(\"kind\") in (\"self\", \"name\", \"login\", \"none\") else \"none\"\n    fields = plan.get(\"records\") if isinstance(plan.get(\"records\"), list) else []\n    clean = {\"target\": {\"kind\": kind, \"name\": str(target.get(\"name\") or \"\")[:40], \"login\": str(target.get(\"login\") or \"\")[:24]},\n             \"records\": [str(f)[:24] for f in fields if isinstance(f, str)][:16],\n             \"activities\": plan.get(\"activities\"\
-          ) is True, \"statistics\": plan.get(\"statistics\") is True,\n             \"library\": plan.get(\"library\") is True, \"award\": str(plan.get(\"award\") or \"\").strip()[:40],\n             \"unsupported\": plan.get(\"unsupported\") is True,\n             \"stats\": ({k: (v if k == \"months\" and isinstance(v, list) else str(v or \"\")[:80]) for k, v in stats.items()\n                        if k in (\"metric\", \"months\", \"status\", \"major\", \"award\", \"basis\")} if isinstance((stats := plan.get(\"stats\")), dict) else None),\n             \"reason\": str(plan.get(\"reason\") or \"\")[:120]}\n    return {\"proposal\": json.dumps(clean, ensure_ascii=False)}\n"
+        code: "import json, re\n\ndef main(text: str) -> dict:\n    raw = (text or \"\").strip()\n    raw = re.sub(r\"^```(?:json)?\\s*|\\s*```$\", \"\", raw, flags=re.S)\n    start, end = raw.find(\"{\"), raw.rfind(\"}\")\n    plan = {}\n    if 0 <= start < end:\n        try:\n            plan = json.loads(raw[start:end + 1])\n        except Exception:\n            plan = {}\n    if not isinstance(plan, dict):\n        plan = {}\n    target = plan.get(\"target\") if isinstance(plan.get(\"target\"), dict) else {}\n    kind = target.get(\"kind\") if target.get(\"kind\") in (\"self\", \"name\", \"login\", \"none\") else \"none\"\n    fields = plan.get(\"records\") if isinstance(plan.get(\"records\"), list) else []\n    term = str(plan.get(\"term\") or \"\").strip()\n    clean = {\"target\": {\"kind\": kind, \"name\": str(target.get(\"name\") or \"\")[:40], \"login\": str(target.get(\"login\") or \"\")[:24]},\n             \"records\": [str(f)[:24] for f in fields if isinstance(f, str)][:16],\n\
+          \             \"term\": term if re.fullmatch(r\"20\\d\\d-[12]\", term) else \"\",\n             \"activities\": plan.get(\"activities\") is True, \"statistics\": plan.get(\"statistics\") is True,\n             \"library\": plan.get(\"library\") is True, \"award\": str(plan.get(\"award\") or \"\").strip()[:40],\n             \"unsupported\": plan.get(\"unsupported\") is True,\n             \"stats\": ({k: (v if k == \"months\" and isinstance(v, list) else str(v or \"\")[:80]) for k, v in stats.items()\n                        if k in (\"metric\", \"months\", \"status\", \"major\", \"award\", \"basis\")} if isinstance((stats := plan.get(\"stats\")), dict) else None),\n             \"reason\": str(plan.get(\"reason\") or \"\")[:120]}\n    return {\"proposal\": json.dumps(clean, ensure_ascii=False)}\n"
         variables:
         - variable: text
           value_selector:
