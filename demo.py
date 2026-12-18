@@ -1617,6 +1617,16 @@ def review_batch(item: BatchReview, request: Request, user=Depends(staff_member)
     return dict(result, run_id=run_id)
 
 
+@app.post("/api/staff/materials/route")
+def route_upload(file: UploadFile = File(), user=Depends(staff_member)):
+    """What each sheet of an uploaded table is (account roster, records, or plain material), so the one
+    upload entry can send it where it belongs. Reads the file only: no database, no model."""
+    raw = file.file.read(campus_files.MAX_FILE + 1)
+    if len(raw) > campus_files.MAX_FILE:
+        raise HTTPException(413, f"文件不能超过 {campus_files.MAX_FILE // 1024 // 1024} MiB")
+    return campus_records.classify_upload(raw, file.filename or "")
+
+
 @app.post("/api/staff/materials/unpack")
 def unpack_materials(request: Request, file: UploadFile = File(), limit: int = Form(40, ge=1, le=40),
                      user=Depends(staff_member)):

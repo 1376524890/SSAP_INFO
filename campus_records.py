@@ -627,6 +627,61 @@ def takes(day, current):
     return day > source_date or source != "student" and day >= source_date
 
 
+ACCOUNT_ONLY = {"department", "grade", "major", "class_name", "work", "is_committee", "committee", "staff_title"}
+
+
+def roster_role(grid):
+    """Whether a sheet is an account roster (a 学号 or 工号 column beside 姓名) and for which role;
+    also whether it carries columns only an account has (学院、年级、专业、班级…), which tells a roster
+    with phone numbers apart from a table of contact records."""
+    for row in grid[:campus_admin.ACCOUNT_HEADER_ROWS]:
+        keys = ["".join(str(cell or "").split()) for cell in row]
+        named = any(campus_admin.HEADERS.get(key) == "name" for key in keys)
+        role = ("student" if campus_admin.STUDENT_HEADERS.intersection(keys)
+                else "teacher" if campus_admin.STAFF_HEADERS.intersection(keys) else None)
+        if named and role:
+            fields = {campus_admin.HEADERS.get(key) for key in keys} - {None}
+            return role, bool(fields & ACCOUNT_ONLY or fields & set(campus_profiles.ROSTER_FIELDS))
+    return None, False
+
+
+def classify_upload(raw, filename):
+    """What an uploaded table is, sheet by sheet, so that the one upload entry can send each part where it
+    belongs: an account roster to the account import (it never goes to the knowledge library), a table of
+    records to the record intake, the rest on to the review queue. Reads only; asks no model."""
+    name = (filename or "").lower()
+    if not name.endswith((".xlsx", ".xlsm", ".csv")):
+        return {"kind": "material", "sheets": [], "roster": None, "records": [],
+                "reason": "旧版 Excel 请先另存为 .xlsx" if name.endswith(".xls") else ""}
+    try:
+        book = list(sheets(filename, raw))
+    except (ValueError, OSError, KeyError, TypeError) as error:
+        return {"kind": "material", "sheets": [], "roster": None, "records": [],
+                "reason": f"表格无法读取，按附件整理：{error}"[:200]}
+    result = {"kind": "material", "sheets": [], "roster": None, "records": [], "reason": ""}
+    day = today()
+    for title, grid in book:
+        found, columns = identify(grid)
+        role, account_columns = roster_role(grid)
+        # A roster that also lists phone numbers is still a roster; a bare list of contacts is a record table.
+        roster = bool(role) and (not found or found == "contact" and account_columns)
+        sheet = {"title": title, "kind": "material", "role": None, "records": None, "rows": 0, "reason": ""}
+        if roster:
+            sheet.update(kind="roster", role=role,
+                         rows=max(sum(1 for row in grid if any(text(cell) for cell in row)) - 1, 0))
+            result["roster"] = result["roster"] or {"sheet": title, "role": role, "rows": sheet["rows"]}
+        elif found:
+            sheet.update(kind="records", records=found, rows=len(rows_of_sheet(grid, found, columns, day)))
+            result["records"].append({"sheet": title, "kind": found, "rows": sheet["rows"]})
+        elif isinstance(columns, str):
+            sheet["reason"] = columns
+        result["sheets"].append(sheet)
+    kinds = {sheet["kind"] for sheet in result["sheets"]}
+    result["kind"] = ("mixed" if {"roster", "records"} <= kinds else "roster" if "roster" in kinds
+                      else "records" if "records" in kinds else "material")
+    return result
+
+
 def stage(db, *, kind, filename, marks, data_date, department, created_by, source=None, note="", automatic=False,
           operator="system"):
     """Match every row to a student by 学号, compare it with what is already on record, and store the

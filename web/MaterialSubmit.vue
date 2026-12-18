@@ -87,7 +87,88 @@ async function addFiles(event: Event) {
   } catch (reason) {
     if (!controller.signal.aborted) report((reason as Error).message)
   } finally { unpacking.value = false }
+  void routeTables()
 }
+// One upload entry: each table is read first and sent where it belongs — an account roster to the
+// account import (never to the knowledge library), a table of records to the record intake, the rest
+// on to the review queue as before.
+interface RoutedSheet { title:string; kind:'roster'|'records'|'material'; role?:string|null; records?:string|null; rows:number; reason?:string }
+interface Routed { kind:'roster'|'records'|'mixed'|'material'; sheets:RoutedSheet[]; roster:{sheet:string; role:string; rows:number}|null; records:{sheet:string; kind:string; rows:number}[]; reason:string }
+interface ImportRow { login:string; name:string; role:string; department:string; action:string; changes:string[] }
+interface ImportPreview { count:number; sheet?:string; unread?:string[]; confirmation:string; rows:ImportRow[] }
+const KIND_NAMES: Record<string,string> = { awards:'获奖', grades:'成绩', credits:'学分', courses:'选课', competitions:'竞赛', research:'科研',
+  student_work:'学生工作', practice:'实习实践', hardship:'困难认定', funding:'资助申请与审核', disbursement:'实际发放', discipline:'处分', contact:'联系方式' }
+const routed = ref<Record<string, Routed>>({})
+const done = ref<Record<string, {roster?:boolean; records?:boolean}>>({})
+const rosterPreview = ref<Record<string, ImportPreview>>({})
+const routing = ref(false), importing = ref(''), note = ref('')
+const sheetsOf = (file: File, kind: 'roster'|'records') => routed.value[file.name]?.sheets.filter(sheet => sheet.kind === kind) || []
+const department = () => encodeURIComponent(draft.value.department || departments.value[0] || '')
+async function routeTables() {
+  routing.value = true
+  try {
+    for (const file of files.value) {
+      if (routed.value[file.name] || !/\.(xlsx|xlsm|csv)$/i.test(file.name)) continue
+      const body = new FormData()
+      body.set('file', file)
+      try { routed.value[file.name] = await api<Routed>('/api/staff/materials/route', {method:'POST', body}) }
+      catch (failure) { routed.value[file.name] = {kind:'material', sheets:[], roster:null, records:[], reason:(failure as Error).message} }
+    }
+    // A teacher cannot import accounts; the roster is taken out of this batch rather than sent to the library.
+    const blocked = management ? [] : files.value.filter(file => sheetsOf(file, 'roster').length)
+    if (blocked.length) {
+      files.value = files.value.filter(file => !blocked.includes(file))
+      note.value = '账号名册（' + blocked.map(file => file.name).join('、') + '）只能由管理员在「账号管理」导入，已从本批移除。'
+    }
+  } finally { routing.value = false }
+}
+async function previewRoster(file: File) {
+  importing.value = file.name
+  try {
+    const body = new FormData()
+    body.set('file', file)
+    rosterPreview.value[file.name] = await api<ImportPreview>('/api/admin/import?preview=true&default_department=' + department(), {method:'POST', body})
+  } catch (failure) { report((failure as Error).message) } finally { importing.value = '' }
+}
+async function confirmRoster(file: File) {
+  const preview = rosterPreview.value[file.name]
+  if (!preview) return
+  importing.value = file.name
+  try {
+    const body = new FormData()
+    body.set('file', file)
+    const result = await api<{count:number}>('/api/admin/import?preview=false&default_department=' + department() + '&confirmation=' + encodeURIComponent(preview.confirmation), {method:'POST', body})
+    note.value = '已导入 ' + result.count + ' 个账号（' + file.name + '）。'
+    finish(file, 'roster')
+  } catch (failure) { report((failure as Error).message) } finally { importing.value = '' }
+}
+async function stageRecords(file: File) {
+  importing.value = file.name
+  try {
+    const body = new FormData()
+    body.set('file', file)
+    const result = await api<{id:string; counts:Record<string,number>; others?:{sheet?:string|null; waiting:number}[]; unread?:string[]}>(
+      '/api/admin/record-intake/workbook?data_date=' + today(), {method:'POST', body})
+    const waiting = Object.entries(result.counts || {}).filter(([state]) => ['new','update','conflict','same','unmatched','invalid'].includes(state)).reduce((n, [,v]) => n + Number(v), 0)
+      + (result.others || []).reduce((n, other) => n + other.waiting, 0)
+    note.value = '已为「' + file.name + '」生成 ' + (1 + (result.others?.length || 0)) + ' 份变更清单，' + waiting + ' 行待核对，到「档案入库」确认后写入。'
+    finish(file, 'records')
+  } catch (failure) { report((failure as Error).message) } finally { importing.value = '' }
+}
+// A workbook may hold a roster sheet and record sheets: each part goes its way, and the file leaves the
+// list only when nothing of it is left to handle, so it is never sent to the knowledge library.
+function finish(file: File, part: 'roster'|'records') {
+  const state = done.value[file.name] = { ...(done.value[file.name] || {}), [part]: true }
+  const left = routed.value[file.name]?.sheets.some(sheet => sheet.kind === 'roster' && !state.roster || sheet.kind === 'records' && !state.records)
+  if (!left) files.value = files.value.filter(item => item !== file)
+}
+function keepAsMaterial(file: File) {
+  const result = routed.value[file.name]
+  if (!result) return
+  result.kind = 'material'
+  result.sheets.forEach(sheet => { sheet.kind = 'material' })
+}
+
 const entries = computed<Entry[]>(() => [
   ...files.value.map(file => ({label:file.name, file, status:'等待处理'})),
   ...(pasted.value.trim() ? [{label:'粘贴正文', text:pasted.value.trim(), status:'等待处理'}] : []),
@@ -213,6 +294,9 @@ function prepareSubmit() {
   if (mixed.value && materialCount.value > 1 && document.value.trim()) return report('已填写原资料编号。请清空编号或单独提交该资料。')
   if (mixed.value && entries.value.length > 40) return report('每批最多提交 40 项资料。')
   if (mixed.value && !props.canImportTables && files.value.some(table)) return report('当前账号没有表格导入权限。请移除表格后继续。')
+  const pending = files.value.find(file => routed.value[file.name] && routed.value[file.name].kind !== 'material'
+    && routed.value[file.name].sheets.some(sheet => sheet.kind === 'roster' && !done.value[file.name]?.roster || sheet.kind === 'records' && !done.value[file.name]?.records))
+  if (pending) return report('「' + pending.name + '」识别为账号名册或记录表，请先处理（或选择仍按知识资料提交）。')
   materialConfirm.value?.show()
 }
 
@@ -302,12 +386,30 @@ onBeforeUnmount(() => controller.abort())
           <button type="button" :disabled="busy" :aria-pressed="directory" @click="setMode(true)">目录采集</button>
         </div>
         <template v-if="mixed">
-          <p class="submit-hint">支持 ZIP、RAR、7Z、Word、PDF 等资料。压缩包自动展开，按文件逐项审核。每份资料单独查重并核对版本。网页中的同站文档附件将单独采集。<span v-if="canImportTables">提交后自动整理 Excel 和 CSV 的全部可见工作表，在审核工单中确认入库。</span></p>
+          <p class="submit-hint">支持 ZIP、RAR、7Z、Word、PDF 等资料。压缩包自动展开，按文件逐项审核。每份资料单独查重并核对版本。网页中的同站文档附件将单独采集。<span v-if="canImportTables">Excel 和 CSV 先识别：账号名册进账号导入（管理员），记录表进档案入库，其余按知识资料整理并在审核工单中确认入库。</span></p>
           <label>文档附件与表格
             <FilePicker multiple label="选择资料文件" :name="files.length ? '已选 ' + files.length + ' 个文件' : ''"
               :accept="canImportTables ? accept + ',.xlsx,.csv' : accept" :disabled="busy || unpacking" @change="addFiles" />
           </label>
-          <p v-if="unpacking" role="status">正在展开压缩包并检查文件…</p>
+          <p v-if="unpacking || routing" role="status">{{ unpacking ? '正在展开压缩包并检查文件…' : '正在识别表格是账号名册、记录表还是知识资料…' }}</p>
+          <p v-if="note" class="submit-note" role="status">{{ note }}</p>
+          <div v-for="file in files.filter(f => routed[f.name] && routed[f.name].kind !== 'material')" :key="'route-' + file.name" class="submit-route">
+            <template v-if="sheetsOf(file, 'roster').length && !done[file.name]?.roster">
+              <p><strong>账号名册</strong>（{{ routed[file.name].roster?.role === 'teacher' ? '教师' : '学生' }} · {{ routed[file.name].roster?.rows }} 行）不进知识库，只用来建立或补充账号。
+                <template v-if="management"><button type="button" class="link-button" :disabled="!!importing" @click="previewRoster(file)">{{ rosterPreview[file.name] ? '重新预览' : '预览账号导入' }}</button></template>
+                <template v-else>由管理员在「账号管理」导入。</template></p>
+              <div v-if="rosterPreview[file.name]" class="scroll">
+                <p class="submit-hint">识别到 {{ rosterPreview[file.name].count }} 条，尚未写入。<span v-if="rosterPreview[file.name].sheet">读取工作表「{{ rosterPreview[file.name].sheet }}」。</span><span v-if="rosterPreview[file.name].unread?.length">未读取：{{ rosterPreview[file.name]?.unread?.join('、') }}。</span></p>
+                <table><thead><tr><th>姓名</th><th>学号 / 工号</th><th>处理</th><th>变更</th></tr></thead>
+                  <tbody><tr v-for="(row,i) in rosterPreview[file.name].rows.slice(0,8)" :key="i"><td>{{ row.name }}</td><td>{{ row.login }}</td><td>{{ row.action }}</td><td>{{ row.changes.join('，') }}</td></tr></tbody></table>
+                <button type="button" class="button" :disabled="!!importing" @click="confirmRoster(file)">{{ importing === file.name ? '正在导入…' : '确认导入账号' }}</button>
+              </div>
+            </template>
+            <p v-if="sheetsOf(file, 'records').length && !done[file.name]?.records"><strong>记录表</strong>：{{ sheetsOf(file, 'records').map(s => (KIND_NAMES[s.records || ''] || s.records) + ' ' + s.rows + ' 行').join('、') }}
+              <template v-if="management">→ 写入学生档案。<button type="button" class="link-button" :disabled="!!importing" @click="stageRecords(file)">生成变更清单</button><button type="button" class="link-button" @click="keepAsMaterial(file)">仍按知识资料提交</button></template>
+              <template v-else>→ 审核通过后自动进入档案入库。</template></p>
+            <p v-if="routed[file.name]?.sheets.some(s => s.kind === 'material' && s.reason)" class="submit-hint">{{ routed[file.name]?.sheets.filter(s => s.kind === 'material' && s.reason).map(s => '「' + s.title + '」' + s.reason).join('；') }}</p>
+          </div>
           <p v-if="ignored.length" class="review-message">已跳过空文件或暂不支持的格式 · {{ ignored.join('、') }}</p>
           <div v-for="(entry,i) in files" :key="i" class="batch-item">
             <span>{{ table(entry) ? '表格' : '附件' }} · {{ entry.name }} · {{ size(entry.size) }}</span>
@@ -418,6 +520,9 @@ onBeforeUnmount(() => controller.abort())
 </template>
 
 <style scoped>
+.submit-route { display:grid; gap:8px; padding:10px 12px; border:1px solid var(--border); border-radius:8px; background:#f8fafd; font-size:.85rem; }
+.submit-route p { margin:0; line-height:1.6; }
+.submit-route table { font-size:.8rem; }
 .batch-summary { margin-top:14px; padding:14px 18px; background:var(--tint); border-radius:12px; }
 .batch-summary p { white-space:pre-line; line-height:1.7; overflow-wrap:anywhere; }
 .batch-item { display:flex; align-items:center; justify-content:space-between; gap:12px; overflow-wrap:anywhere; padding:10px 0; border-bottom:1px solid var(--border); font-size:.85rem; }
