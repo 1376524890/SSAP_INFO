@@ -768,10 +768,13 @@ class Security(unittest.TestCase):
                                                 created_by=admin_user["account_id"], automatic=True)
             self.assertTrue(created)
             unbound.commit()   # the unattended run commits its staged list before applying it
+            # As the loop calls it: no session, no rows named (it cannot read them), no account.
             result = unbound.execute("SELECT ssap_apply_records(%s,%s)", (key, Jsonb({
-                "automatic": True, "account_id": admin_user["account_id"], "operator": "test",
-                "rows": [{"id": row["id"]} for row in rows_of({"id": key})]}))).fetchone()[0]
+                "automatic": True, "operator": "test"}))).fetchone()[0]
             self.assertEqual((result["applied"], result["skipped"]), (2, 1))
+            # A list an administrator made is not the unattended run's to apply.
+            with self.assertRaises(psycopg.Error), unbound.transaction():
+                unbound.execute("SELECT ssap_apply_records(%s,%s)", (awards["id"], Jsonb({"automatic": True})))
             self.assertEqual(unbound.execute("SELECT * FROM campus_record_rows").fetchall(), [])
             self.assertEqual(unbound.execute("SELECT * FROM campus_record_imports").fetchall(), [])
             with self.assertRaises(psycopg.Error):   # refused: not an administrator session

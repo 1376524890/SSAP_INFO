@@ -1221,11 +1221,10 @@ def automatic(db):
                                                       automatic=True)
             if not created:
                 return True
-            rows = [row[0] for row in db.execute("SELECT id FROM campus_record_rows WHERE import_id=%s", (import_id,)).fetchall()]
-            owner = db.execute("""SELECT created_by FROM campus_record_imports WHERE id=%s""", (import_id,)).fetchone()[0]
+            # No session here, so the list's rows are hidden by row-level security: the function takes them
+            # itself (it runs as the owner) and only writes what the unattended rules allow.
             result = db.execute("SELECT ssap_apply_records(%s,%s)", (import_id, Jsonb({
-                "rows": [{"id": row_id} for row_id in rows], "automatic": True, "account_id": owner,
-                "operator": "record-intake"}))).fetchone()[0]
+                "automatic": True, "operator": "record-intake"}))).fetchone()[0]
             logger.info("档案入库：资料 %s 的变更清单 %s，自动处理 %s", ticket_id, import_id, result)
     except HTTPException as error:
         # Not a table, or nothing a student can be matched to: say so once and do not read it again.

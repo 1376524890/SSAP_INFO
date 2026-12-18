@@ -526,7 +526,7 @@ $$;
 CREATE OR REPLACE FUNCTION ssap_apply_records(import uuid, payload jsonb) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER
 SET search_path=pg_catalog,public,pg_temp AS $$
 DECLARE
- head_ campus_record_imports%ROWTYPE; r jsonb; w campus_record_rows%ROWTYPE;
+ head_ campus_record_imports%ROWTYPE; r jsonb; w campus_record_rows%ROWTYPE; ids bigint[]; rid bigint;
  cur record;  -- the student's record as it is now (campus_student_records)
  con record;  -- the student's contact detail as it is now (campus_contacts)
  act campus_student_activities%ROWTYPE;
@@ -538,11 +538,20 @@ BEGIN
  SELECT * INTO head_ FROM campus_record_imports WHERE id=import FOR UPDATE;
  IF NOT FOUND THEN RAISE EXCEPTION '资料导入记录不存在'; END IF;
  IF is_auto THEN
-   IF head_.created_by IS DISTINCT FROM who_id OR NOT head_.automatic THEN RAISE EXCEPTION '只有自动生成的变更清单可以自动处理'; END IF;
+   IF NOT head_.automatic OR (who_id IS NOT NULL AND head_.created_by IS DISTINCT FROM who_id) THEN
+     RAISE EXCEPTION '只有自动生成的变更清单可以自动处理'; END IF;
  ELSIF ssap_admin() IS NOT TRUE THEN RAISE EXCEPTION '需要管理员确认'; END IF;
  data_day := head_.data_date;
- FOR r IN SELECT value FROM jsonb_array_elements(payload->'rows') LOOP
-  SELECT * INTO w FROM campus_record_rows WHERE id=(r->>'id')::bigint AND import_id=import FOR UPDATE;
+ -- The unattended run holds no session, and row-level security hides the list from it: it names no rows
+ -- and this function, which runs as the owner, takes every row of the list. An administrator names rows.
+ IF is_auto AND jsonb_typeof(payload->'rows') IS DISTINCT FROM 'array' THEN
+   SELECT array_agg(id ORDER BY id) INTO ids FROM campus_record_rows WHERE import_id=import;
+ ELSE
+   SELECT array_agg((value->>'id')::bigint ORDER BY ordinality) INTO ids
+     FROM jsonb_array_elements(payload->'rows') WITH ORDINALITY AS named;
+ END IF;
+ FOR rid IN SELECT unnest(coalesce(ids, ARRAY[]::bigint[])) LOOP
+  SELECT * INTO w FROM campus_record_rows WHERE id=rid AND import_id=import FOR UPDATE;
   IF NOT FOUND OR w.person_id IS NULL OR w.state NOT IN ('new','same','update','conflict')
      OR is_auto AND (w.state='conflict' OR w.field=ANY(ARRAY['hardship','funding','disbursement'])) THEN
    n_skipped := n_skipped + 1; CONTINUE;

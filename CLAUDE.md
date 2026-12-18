@@ -285,6 +285,8 @@ python scripts/auto_approve_reviews.py retry       # 重新排队「失败 · �
 
 **按用户的 token 用量**：`ai_usage` 增加账号列（`account_id/login/role/kind/app`），`record_usage(..., account=, kind=, app=)`；问答每轮在 `demo.answer_question` 里记到提问的账号，`/api/admin/ai/usage` 的 `users` 按账号汇总。只覆盖问答主运行；工具工作流、对话命名、信息 Agent 的用量是 Dify 侧另外的运行，没有记到人。
 
+**无人值守入库的连接没有会话**（2026-12-18 修）：`campus_record_imports` / `campus_record_rows` 只有管理员能读，后台循环生成清单后自己去 `SELECT id …` 只会得到空集和 `None`（首个候选出现时每轮抛 TypeError，清单永远停在待确认）。现在循环只传 `{automatic: true}`，`ssap_apply_records` 在自动模式下自己取清单的全部行；显式传 rows 仍然只给管理员用。
+
 **教师查档按学院默认授权**（2026-12-18 用户口径）：`ssap_students` = 本学院全部学生 × 全部字段（含受限三类和 activities），学院为空的教师没有默认授权；`campus_profile_grants` 只表示外学院的额外授权（`department` 填外学院，`class_name` 留空为整个学院）。`save_account` 对与本学院相同的授权行直接跳过；管理端教师表单的「额外授权」要填学院。`ssap_record_lists()` 对有学院的教师恒真。写测试时不要再假设「同学院另一个班看不见」。
 
 **问答分流是「规则 ∪ 语义」**（`demo.combined_plan`）：规则（`query_plan`）决定能不能问、问到谁，拒绝不让步；语义计划来自 `question-router` 工作流（`campus_profiles.semantic_plan`，只送问题文本和来源目录），只能增加来源和字段。只有语义认出对象时 `plan["quiet"]=True`、字段取全部可读类别，`lookup` 只报有记录的。知识库在语义要、词表命中、要统计、或结构化不完整时读；答复末尾有「已查/未查」一行（`compose_answer`）。`DIFY_QUESTION_ROUTER_KEY` 由 `dify_deploy.py` 注入；没有配置时语义计划为空，退回纯规则。
