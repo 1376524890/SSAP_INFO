@@ -1,0 +1,27 @@
+campus.sql
+  s_a0038d0a5b631b::t_5819a4cc356ea2 918-947
+campus_profiles.py
+  s_a0038d0a5b631b::t_82ed7313f00ca9 46-47,60-61,587,624-625,633-647
+campus_records.py
+  s_a0038d0a5b631b::t_d594334c8e5969 88,142-147,452-472,528-535,1243-1259,1266
+migrations/001_profiles.sql
+  s_a0038d0a5b631b::t_293902adf99f6e 116,427-458,518,552-566,629,633-634
+web/RecordIntake.vue
+  s_a0038d0a5b631b::t_7b883bd1e3771b 11
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8-2612172125.163",
+  "base_commit_sha": "b63d0cc9961ff6bb95f44505ab7b31caf4cb0dd4da63900aaf08b548232ce563",
+  "prompts": {},
+  "sessions": {
+    "s_a0038d0a5b631b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2c81bf9e-97da-4ee3-b5ec-7829b7ca4b00",
+        "model": "unknown"
+      },
+      "human_author": "MarkTom <plk161211@163.com>"
+    }
+  }
+}
