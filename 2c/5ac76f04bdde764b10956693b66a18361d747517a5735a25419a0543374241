@@ -1,0 +1,41 @@
+campus.sql
+  s_a0038d0a5b631b::t_9a290d0747faa7 918-939
+campus_records.py
+  s_a0038d0a5b631b::t_35e61b8a7d4ac0 40,474-502,996-997,1008,1102-1112,1125-1129,1131-1132
+campus_tasks.py
+  s_a0038d0a5b631b::t_07e302026b17c4 24,369-373
+demo.py
+  s_a0038d0a5b631b::t_e797ddab1e5ec2 45,81-82,96-97
+dify/apps/build_graphs.py
+  s_a0038d0a5b631b::t_7dba5154cd2e43 1824-1828
+dify/apps/table-schema.app.yaml
+  s_a0038d0a5b631b::t_08e5bd9a7c4b9a 83-84
+migrations/001_profiles.sql
+  s_a0038d0a5b631b::t_9fe1f1ec2bdc9e 128,199-259
+tests/python/test_records.py
+  s_a0038d0a5b631b::t_93ead2965ad2d9 262
+web/Admin.vue
+  s_a0038d0a5b631b::t_df938422e66914 14,25,55,616
+web/Staff.vue
+  s_a0038d0a5b631b::t_0915c93935afd3 13,75-76,78,304,317
+web/Unplaced.vue
+  s_a0038d0a5b631b::t_9d512a18b8d088 1-81
+campus_unplaced.py
+  s_a0038d0a5b631b::t_723ef3bd9f1a59 1-165
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8-2612172125.163",
+  "base_commit_sha": "2c5ac76f04bdde764b10956693b66a18361d747517a5735a25419a0543374241",
+  "prompts": {},
+  "sessions": {
+    "s_a0038d0a5b631b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2c81bf9e-97da-4ee3-b5ec-7829b7ca4b00",
+        "model": "unknown"
+      },
+      "human_author": "MarkTom <plk161211@163.com>"
+    }
+  }
+}
