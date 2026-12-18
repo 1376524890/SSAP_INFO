@@ -350,7 +350,7 @@ def accounts(
         a.must_change,a.info,c.department,c.position,c.insights,
         COALESCE((SELECT jsonb_agg(g) FROM (
             SELECT department, class_name, array_agg(field ORDER BY field) AS fields FROM campus_profile_grants
-            WHERE teacher_id=a.id AND class_name<>'' AND field<>'list' GROUP BY department, class_name
+            WHERE teacher_id=a.id AND field<>'list' GROUP BY department, class_name
         ) g),'[]') AS profile_grants,
         EXISTS (SELECT 1 FROM campus_profile_grants g WHERE g.teacher_id=a.id AND g.department=c.department
                 AND g.class_name='' AND g.field='list') AS list_records,
