@@ -627,7 +627,8 @@ def teacher_roster_import(request: Request, file: UploadFile, preview: bool = Tr
     if any(r.role != "student" for r in records):
         raise HTTPException(422, "教师只能导入学生名册；教师账号请由管理员导入")
     with security.connect_as(user) as db:
-        locked_session(db, request, user)
+        if identity.session_user(db, request, lock=True) != user:
+            raise HTTPException(401, "登录已失效")
         if user["role"] == "teacher" and not campus_store.profile(db, user)["department"]:
             raise HTTPException(403, "当前账号没有所属学院，不能导入名册")
         token = campus_profiles.receipt(raw, [[r.login, r.name] for r in records], columns)
