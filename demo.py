@@ -1893,7 +1893,7 @@ LIBRARY_WORDS = re.compile(r"如何|怎么|规定|政策|要求|流程|需要注
 # When only the router saw who is asked about, every field the caller may read is read; the ones without a
 # record are not mentioned (campus_profiles.lookup, quiet).
 STRUCTURED_DEFAULT = [key for key in campus_profiles.ALL_KINDS
-                      if key not in campus_profiles.RESTRICTED and key not in ("contact",)]
+                      if key not in campus_profiles.RESTRICTED and key not in ("contact", "roster")]
 
 
 def combined_plan(user, question, rule, semantic):
@@ -1966,6 +1966,13 @@ def answer_question(item, request, user):
     # Who may be asked about is decided here, by rule, before anything reaches a model; those refusals stand.
     rule = campus_profiles.query_plan(user, question, campus_store.today())
     attached = bool(item.attachments or item.attachment_ids)
+    if rule and rule.get("full_profile") and not attached and item.analysis is None:
+        # An explicit dossier request has one authoritative source. A name miss or a
+        # clarification must never trigger a search of unrelated knowledge bases.
+        answer = ask_profile(request, user, rule)
+        if answer is None:
+            raise HTTPException(403, "无法核实查询对象或查档权限")
+        return answer
     # What the question needs is judged by the router from the question text; it only adds to the rule.
     semantic = {} if attached or item.analysis is not None else campus_profiles.semantic_plan(question)
     combined = combined_plan(user, question, rule, semantic)

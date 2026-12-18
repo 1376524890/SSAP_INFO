@@ -156,6 +156,25 @@ class Security(unittest.TestCase):
             self.assertEqual(c.post("/api/questions", json={"text": text, "account_id": 2}).status_code, 403)
         self.assertEqual(c.post("/api/questions", json={"text": "查询成绩"}).status_code, 422)
 
+    def test_complete_profile(self):
+        teacher = self.users[self.t]
+        with security.connect_as(teacher) as db:
+            for question in ("查询学生 张甲 的全部资料", "查询张甲的个人档案", "学号" + self.a + "的完整档案"):
+                plan = profiles.query_plan(teacher, question, date.today())
+                self.assertCountEqual(plan["fields"], profiles.ALL_KINDS)
+                result = profiles.lookup(db, security.current_principal(db), plan)
+                self.assertEqual(result["status"], "answered")
+                for value in ("姓名：张甲", "学号：" + self.a, "学院：" + self.dep, "班级：" + self.room,
+                              "成绩 · 数学", "获奖 · 数学", "处分 · 数学", "暂无记录"):
+                    self.assertIn(value, result["answer"])
+                self.assertNotIn("李乙", result["answer"])
+            self.assertNotIn("学号：", self.ask(db, teacher, "张甲的全部获奖记录")["answer"])
+            self.assertIn("姓名：李乙", self.ask(db, teacher, "查询学生 李乙 的全部资料")["answer"])
+            with self.assertRaises(HTTPException):
+                self.ask(db, teacher, "查询学生 王丙 的全部资料")
+        with security.connect_as(self.users[self.b]) as db:
+            self.assertIsNone(db.execute("SELECT ssap_roster_of(%s)", (self.users[self.a]["account_id"],)).fetchone()[0])
+
     def test_teacher(self):
         """A teacher reads every record of every student of the college the teacher belongs to, with no
         grant (2026-12-18); another college only through what an administrator grants, per class or whole,
@@ -190,6 +209,11 @@ class Security(unittest.TestCase):
             with self.assertRaises(HTTPException):
                 self.ask(db, teacher, "学号" + self.c + "的处分")
             self.assertIn((c, "grades"), visible(db))
+            self.assertIsNone(db.execute("SELECT ssap_roster_of(%s)", (c,)).fetchone()[0])
+            limited = self.ask(db, teacher, "王丙的全部资料")
+            self.assertEqual(limited["status"], "partial")
+            self.assertIn("成绩 · 数学", limited["answer"])
+            self.assertNotIn(self.c, limited["answer"])
             # Granted the whole college for another field.
             with security.connect_as(self.manager) as admin:
                 admin.execute("INSERT INTO campus_profile_grants VALUES(%s,'商学院','','credits')", (teacher["account_id"],))
@@ -205,7 +229,7 @@ class Security(unittest.TestCase):
             self.assertCountEqual(visible(db), [(c, field) for field in five])
 
     def test_callback(self):
-        for login, text in [(self.a, "我的成绩"), (self.t, "学号" + self.a + "的成绩和处分")]:
+        for login, text in [(self.a, "我的成绩"), (self.t, "查询学生 张甲 的全部资料"), (self.t, "学号" + self.a + "的成绩和处分")]:
             actor = self.users[login]
             with security.connect_as(actor) as db:
                 handle = campus_context.issue(db, user=actor, app=actor["role"] + "_chat")
@@ -334,6 +358,10 @@ class Security(unittest.TestCase):
         for principal in (actor, self.users[self.t]):
             with security.connect_as(principal) as db:
                 self.assertIsNone(db.execute("SELECT details FROM campus_roster_profiles").fetchone())
+        with security.connect_as(self.users[self.t]) as db:
+            details = self.ask(db, self.users[self.t], "学号" + login + "的全部资料")["answer"]
+            for value in (qq, "班号：005", "政治面貌：合成标记", "专业：合成专业"):
+                self.assertIn(value, details)
         self.assertNotIn(qq, client.get("/api/profile").text)
 
     def test_an_account_is_never_created_twice(self):
@@ -503,6 +531,7 @@ class Security(unittest.TestCase):
                                          {"target": {"name": "张甲"}, "fields": ["grades", "discipline"], "term": ""})
                 self.assertEqual(answer["status"], "clarify")
                 self.assertEqual(answer["pending_fields"], ["学号"])
+                self.assertEqual(self.ask(db, teacher, "张甲的全部资料")["status"], "clarify")
                 self.assertNotIn("数学", answer["answer"])
                 by_login = self.ask(db, teacher, "学号" + self.a + "的成绩和处分")
                 self.assertEqual(by_login["status"], "answered")   # both kinds are the college's to read
@@ -524,6 +553,10 @@ class Security(unittest.TestCase):
                 (self.users[self.b]["account_id"], uid))
         with psycopg.connect(os.environ["SSAP_MIGRATION_URL"]) as fixture:
             fixture.execute("ANALYZE campus_student_records")
+        with security.connect_as(self.users[self.t]) as db:
+            result = self.ask(db, self.users[self.t], "李乙的全部资料")
+            self.assertIn("样本10000", result["answer"])
+            self.assertEqual(result["answer"].count("成绩 · 样本"), 10000)
         for login in [self.a, self.t]:
             with security.connect_as(self.users[login]) as db:
                 for label, query, params in [

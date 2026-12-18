@@ -57,7 +57,7 @@ $$ SELECT (public.ssap_principal()->>'account_id')::bigint $$;
 CREATE OR REPLACE FUNCTION ssap_admin() RETURNS boolean LANGUAGE sql STABLE AS
 $$ SELECT public.ssap_principal()->>'role'='admin' $$;
 
--- No exposure of student info, password hashes or contact fields to teachers.
+-- Teachers access profile data through the scoped functions below.
 -- 2026-12-18, the owner's rule: a teacher reads every record of every student of the college the teacher
 -- belongs to, without any grant; what an administrator grants beyond that is another college (a class of
 -- it, or the whole college), field by field. Students and administrators never come through here.
@@ -573,11 +573,11 @@ GRANT EXECUTE ON FUNCTION ssap_roster_import(text,jsonb,text,boolean) TO ssap_ap
 CREATE OR REPLACE FUNCTION ssap_roster_of(person bigint) RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER
 SET search_path=pg_catalog,public,pg_temp AS $$
  SELECT coalesce(jsonb_build_object(
-   'basic', (SELECT to_jsonb(a) - 'salt' - 'digest' FROM accounts a WHERE a.id=person),
+   'basic', (SELECT jsonb_build_object('login',a.login,'name',a.name,'info',a.info) FROM accounts a WHERE a.id=person),
    'department', (SELECT department FROM campus_access WHERE account_id=person),
    'roster', (SELECT details FROM campus_roster_profiles WHERE person_id=person)), '{}'::jsonb)
  WHERE person = ssap_uid() OR ssap_admin()
-    OR (SELECT ssap_principal()->>'role'='teacher' AND EXISTS (SELECT 1 FROM ssap_students(NULL,NULL) s WHERE s.person_id=person))
+    OR (SELECT ssap_principal()->>'role'='teacher' AND EXISTS (SELECT 1 FROM ssap_students(NULL,NULL) s WHERE s.person_id=person AND s.field='roster'))
 $$;
 REVOKE ALL ON FUNCTION ssap_roster_of(bigint) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION ssap_roster_of(bigint) TO ssap_app;
