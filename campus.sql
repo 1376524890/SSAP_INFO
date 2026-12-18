@@ -620,6 +620,14 @@ CREATE TABLE IF NOT EXISTS ai_usage (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, recorded_at timestamptz NOT NULL DEFAULT now(),
     provider text NOT NULL, model text NOT NULL, prompt bigint, completion bigint, cost numeric, currency text
 );
+-- Who spent it (2026-12-18): a chat turn is recorded under the signed-in account; a model test an
+-- administrator runs has the kind but no account. Rows written before this have neither.
+ALTER TABLE ai_usage ADD COLUMN IF NOT EXISTS account_id bigint;
+ALTER TABLE ai_usage ADD COLUMN IF NOT EXISTS login text;
+ALTER TABLE ai_usage ADD COLUMN IF NOT EXISTS role text;
+ALTER TABLE ai_usage ADD COLUMN IF NOT EXISTS kind text;
+ALTER TABLE ai_usage ADD COLUMN IF NOT EXISTS app text;
+CREATE INDEX IF NOT EXISTS ai_usage_account ON ai_usage(account_id, recorded_at);
 CREATE OR REPLACE FUNCTION ssap_next_daily(at_time time) RETURNS timestamptz
 LANGUAGE sql STABLE AS $$
     SELECT (local_now::date + at_time + CASE WHEN local_now::time >= at_time

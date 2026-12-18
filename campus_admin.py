@@ -1057,10 +1057,14 @@ def configure(item: Model, ctx=admin_context):
     return {"saved": True}
 
 
-def record_usage(db, provider, model, usage, rates=None, peak=None):
+def record_usage(db, provider, model, usage, rates=None, peak=None, *, account=None, kind=None, app=None):
     """rates is (input_rate, output_rate) in CNY per million tokens; peak is the optional
     (peak_input_rate, peak_output_rate, peak_start, peak_end). The tier follows the request's Beijing
-    time, so an off-peak call is never billed at the peak rate."""
+    time, so an off-peak call is never billed at the peak rate.
+
+    ``account`` is the signed-in user the tokens were spent for (the principal of a chat turn), so that
+    the usage can be followed per user; ``kind`` says what the call was (chat, test) and ``app`` which
+    application made it."""
     prompt, completion = usage.get("prompt_tokens"), usage.get("completion_tokens")
     cost, currency = usage.get("total_price"), usage.get("currency")
     if provider == "OpenRouter" and usage.get("cost") is not None:
@@ -1072,8 +1076,8 @@ def record_usage(db, provider, model, usage, rates=None, peak=None):
         if chosen and any(chosen):
             cost, currency = (chosen[0] * prompt + chosen[1] * completion) / 1_000_000, "CNY"
     db.execute(
-        """INSERT INTO ai_usage(provider,model,prompt,completion,cost,currency)
-        VALUES(%s,%s,%s,%s,%s,%s)""",
+        """INSERT INTO ai_usage(provider,model,prompt,completion,cost,currency,account_id,login,role,kind,app)
+        VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
         (
             provider,
             model,
@@ -1081,6 +1085,11 @@ def record_usage(db, provider, model, usage, rates=None, peak=None):
             completion,
             cost or (0 if cost == 0 else None),
             currency,
+            account.get("account_id") if account else None,
+            account.get("login") if account else None,
+            account.get("role") if account else None,
+            kind,
+            app,
         ),
     )
 
@@ -1132,11 +1141,23 @@ def usage_report(
               AND (%(model)s='' OR model=%(model)s)
             GROUP BY provider,model,currency ORDER BY calls DESC, provider,model
         """, params).fetchall()
+        # Who spent it: every recorded chat turn carries the signed-in account (2026-12-18 onward).
+        users = cur.execute("""
+            SELECT u.account_id, coalesce(a.login, u.login) AS login, a.name, coalesce(a.role, u.role) AS role,
+                   u.app, u.currency, count(*) AS calls, sum(u.prompt) AS prompt,
+                   sum(u.completion) AS completion, sum(u.cost) AS cost
+            FROM ai_usage u LEFT JOIN accounts a ON a.id=u.account_id
+            WHERE u.account_id IS NOT NULL AND u.recorded_at>=(((now() AT TIME ZONE 'Asia/Shanghai')::date-(%(days)s-1))
+                    ::timestamp AT TIME ZONE 'Asia/Shanghai')
+              AND (%(model)s='' OR u.model=%(model)s)
+            GROUP BY u.account_id, a.login, a.name, a.role, u.login, u.role, u.app, u.currency
+            ORDER BY coalesce(sum(u.prompt),0)+coalesce(sum(u.completion),0) DESC, u.account_id LIMIT 200
+        """, params).fetchall()
     rate_info = None
     if any(str(r["currency"]).upper() == "USD" and r["cost"] is not None for r in providers):
         db.commit()  # No writes; avoid retaining the session lock during exchange-rate lookup.
         _, rate_info = campus_ai_billing.status(campus_ai_billing.usd_to_cny)
-    for r in providers:
+    for r in providers + users:
         currency = str(r.pop("currency")).upper()
         cost = r.pop("cost")
         r["cost_cny"] = None
@@ -1147,7 +1168,7 @@ def usage_report(
             r["cost_cny"] = cost * rate_info[0]
             r["converted"] = True
         r["cost_unconverted"] = cost is not None and r["cost_cny"] is None
-    return {"model_options": model_options, "daily": daily, "providers": providers,
+    return {"model_options": model_options, "daily": daily, "providers": providers, "users": users,
             "fx_date": rate_info[1] if rate_info else None}
 
 
@@ -1211,7 +1232,8 @@ def inspect_provider(provider: str, item: Model, kind: Literal["models", "test"]
             usage = data.get("usage")
             record_usage(db, provider, item.model, usage if isinstance(usage,dict) else {},
                          (item.input_rate, item.output_rate),
-                         (item.peak_input_rate, item.peak_output_rate, item.peak_start, item.peak_end))
+                         (item.peak_input_rate, item.peak_output_rate, item.peak_start, item.peak_end),
+                         account=ctx[1], kind="test")
             response_text = data["choices"][0]["message"].get("content")
             if not isinstance(response_text,str) or not response_text.strip():
                 raise ValueError("empty completion")
@@ -1279,7 +1301,7 @@ def query(
             }
         message = data["choices"][0]["message"]["content"]
         record_usage(db, provider, row[0], data.get("usage") or {}, (row[2], row[3]),
-                     (row[5], row[6], row[7], row[8]))
+                     (row[5], row[6], row[7], row[8]), account=ctx[1], kind="test")
         db.execute(
             "UPDATE admin_ai SET checked_at=now(),connected=true WHERE provider=%s",
             (provider,),

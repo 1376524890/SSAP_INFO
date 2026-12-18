@@ -798,7 +798,8 @@ def ask_via_dify(item, request, user, question):
         run = result.pop("run", None) or {}
         stopped_answer = result["answer"]
         if run.get("usage"):
-            campus_admin.record_usage(db, "Dify", user["role"], run["usage"])
+            campus_admin.record_usage(db, "Dify", user["role"], run["usage"], account=user, kind="chat",
+                                      app=user["role"] + "_chat")
         elapsed = result.pop("elapsed", 0.0)
         ttft = result.pop("ttft", None)
         reason = result.pop("reason", "")
