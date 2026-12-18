@@ -1,0 +1,23 @@
+campus_admin.py
+  s_a0038d0a5b631b::t_47e86aa2145210 30,74-82,605-653
+migrations/001_profiles.sql
+  s_a0038d0a5b631b::t_d25406bf479095 424-507
+web/MaterialSubmit.vue
+  s_a0038d0a5b631b::t_e9c61aca6e8bf5 117,125,135-136,384,394-395
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8-2612172125.163",
+  "base_commit_sha": "4dfa40136f7afa273f896b11bb296b4cce183794666c870f33eaf17b01f2221e",
+  "prompts": {},
+  "sessions": {
+    "s_a0038d0a5b631b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2c81bf9e-97da-4ee3-b5ec-7829b7ca4b00",
+        "model": "unknown"
+      },
+      "human_author": "MarkTom <plk161211@163.com>"
+    }
+  }
+}
