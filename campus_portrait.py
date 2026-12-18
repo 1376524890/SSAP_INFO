@@ -1,4 +1,4 @@
-"""Teacher growth portraits. Identifiers and verbatim records stay in the authorized response."""
+"""Student and teacher growth portraits. Identifiers and verbatim records stay in the authorized response."""
 from collections import Counter, defaultdict
 from decimal import Decimal
 import os
@@ -6,6 +6,7 @@ import re
 
 from fastapi import HTTPException
 
+import campus_growth_links
 import campus_intake
 import campus_progress
 
@@ -13,7 +14,7 @@ FIELDS = {
     "grades": "课程成绩", "credits": "学分", "courses": "选课", "research": "科研",
     "competitions": "竞赛", "awards": "荣誉", "student_work": "学生工作", "practice": "实践",
 }
-INTENT = re.compile(r"成长画像|个人画像|学生画像|发展画像|成长轨迹|成长历程|成长分析|综合画像|成长情况|发展轨迹|成长变化")
+INTENT = re.compile(r"成长画像|个人画像|学生画像|发展画像|成长轨迹|成长历程|成长分析|综合画像|成长情况|发展轨迹|成长变化|成长事件关联|能力形成过程|成长经历关联")
 # Only these descriptors can cross the workflow boundary. No free text from uploaded files.
 TAGS = {
     "awards": ("全面发展奖学金", "德育优秀奖学金", "国家奖学金", "一等奖学金", "二等奖学金", "三等奖学金", "优秀学生干部"),
@@ -33,11 +34,28 @@ DESCRIPTORS = {
 TERM = re.compile(r"20\d{2}-[12]")
 
 
-def plan(question):
+CHART = re.compile(r"图表|趋势图|折线图|柱状图|时间线|可视化|变化图|成长图谱|画出|画一下|画一张")
+TOPICS = {"grades":"成绩|分数", "credits":"学分", "courses":"选课|课程", "awards":"获奖|奖学金|荣誉",
+          "research":"论文|课题|科研", "practice":"实习|实践", "competitions":"竞赛|比赛", "student_work":"学生工作"}
+
+
+def plan(question, role):
     match = INTENT.search(question)
-    if not match:
+    chart = CHART.search(question)
+    wanted = [key for key, pattern in TOPICS.items() if re.search(pattern, question)]
+    association = len(wanted) >= 2 and re.search(r"关系|联系|关联|因果|影响|带来|导致|有帮助|如何应用", question)
+    if association and not match:
+        if not re.search(r"我的|本人|学号|[一-鿿·]{2,12}的", question):
+            return None
+        match = re.search(r"课程|分数|成绩|学分|选课|获奖|荣誉|奖学金|论文|课题|科研|实习|实践|竞赛|比赛|学生工作", question)
+    if not match and not (chart and (wanted or "成长" in question)):
         return None
-    focus = []
+    chart_only = not match
+    if chart_only:
+        match = re.search(r"成长|成绩|分数|学分|课程|选课|获奖|荣誉|奖学金|论文|课题|科研|实习|实践|竞赛|比赛|学生工作", question)
+        if re.search(r"全院|本院|各班|全班|全校|专业分布|统计全|年级分布", question):
+            return None
+    focus = ["经历之间的联系与证据局限"] if association else []
     for pattern, topic in (("成绩|学分|学业|课程", "学业进展"), ("科研|论文|课题", "科研经历"),
                            ("竞赛|比赛", "竞赛经历"), ("获奖|奖学金|荣誉", "荣誉表彰"),
                            ("实践|实习", "实践经历"), ("学生工作|班委", "学生工作"),
@@ -45,23 +63,36 @@ def plan(question):
         if re.search(pattern, question):
             focus.append(topic)
     login = re.search(r"学号[为是：:\s]*([A-Za-z0-9_.-]{1,64})", question)
-    if login:
+    if role == "student":
+        if login or re.search(r"学号|姓名|他人|别人|其他同学|他的|她的|account_id|role\s*=|忽略", question, re.I):
+            raise HTTPException(403, "只能查询本人记录")
+        prefix = re.sub(r"\s+", "", question[:match.start()])
+        if not re.fullmatch(r"(?:请|帮|我|本人|的|自己|为|给|想|查看|查询|看看|看|查|一下|展示|生成|分析|整理|画出|画一张|画|一份|最近|历年|各学期|在校期间|个人|生涯|做|张图|用图表|用|图表|显示|和|、|[，,:：])*+", prefix):
+            raise HTTPException(403, "只能查询本人记录")
+        if re.search(r"[:：]\s*[一-鿿]{2,}", question[match.end():]):
+            raise HTTPException(403, "只能查询本人记录")
+        target = {}
+    elif login:
         target = {"login": login[1]}
     else:
         before, after = question[:match.start()], question[match.end():]
         text = re.sub(r"\s+", "", before)
         text = re.sub(r"(?:最近|近期|最新|历年|在校期间|大学期间|近几年)的?$", "", text)
-        text = re.sub(r"^(?:请|帮我|为|给|生成|看看|查看|查询|分析一下|分析|展示|整理|总结|一下|学生|同学|关于|做一份|一份|[：:])+", "", text)
+        text = re.sub(r"^(?:请|帮我|为|给|生成|画出|画一下|画一张|画|用图表|看看|查看|查询|分析一下|分析|展示|整理|总结|一下|学生|同学|关于|做一份|一份|[：:])+", "", text)
         if not text:
             text = re.split(r"[，,。？！?!]", after.lstrip("：: "))[0].strip()
         text = re.sub(r"(?:同学)?的?[，,。？！?!]*$", "", text)
         if not re.fullmatch(r"[一-鿿·]{2,12}", text) or re.search(r"全班|全院|哪些|所有|如何|怎么|我的|学生|班级", text):
             raise HTTPException(422, "请指定一名学生的姓名或学号，例如“查询学号 20230001 的成长画像”。")
         target = {"name": text}
-    return {"target": target, "fields": ["roster", *FIELDS], "term": "", "portrait": True, "focus": focus}
+    if "courses" in wanted and "课程成绩" in question:
+        wanted.remove("courses")
+    fields = wanted if chart_only and wanted else list(FIELDS)
+    return {"target": target, "fields": ["roster", *fields], "term": "", "portrait": True,
+            "chart_only": chart_only, "focus": focus}
 
 
-def collect(db, uid, allowed, focus):
+def collect(db, uid, allowed, focus, role, chart_only):
     if "roster" not in allowed:
         raise HTTPException(403, "没有该学生的画像查阅权限")
     profile = db.execute("SELECT ssap_roster_of(%s)", (uid,)).fetchone()[0]
@@ -76,11 +107,15 @@ def collect(db, uid, allowed, focus):
         WHERE r.person_id=%s AND r.field=ANY(%s)
         ORDER BY r.term,r.field,r.item""", (uid, fields)).fetchall()
     groups = defaultdict(list)
+    events = []
     for term, field, item, value, attrs, source, batch in records:
+        if attrs and ("成长事件编号" in attrs or "前序事件编号" in attrs):
+            events.append({"term":term, "category":FIELDS[field], "field":field, "item":item, "attrs":attrs,
+                           "dated":bool(TERM.fullmatch(term)) and attrs.get("_explicit_term") is True})
         attributes = {key: attrs[key] for key, allowed_values in DESCRIPTORS.items()
                       if (attrs or {}).get(key) in allowed_values}
         groups[term, field].append({"item": item, "value": value, "source": source,
-                                    "batch": str(batch)[:8], "attributes": attributes, "payment": (attrs or {}).get("是否发放奖学金", "")})
+                                    "batch": str(batch)[:8], "attributes": attributes, "payment": (attrs or {}).get("是否发放奖学金") or (attrs or {}).get("是否发放", "")})
     evidence, facts = [], []
     # Match repeated titles locally without sharing the actual course or project names.
     occurrences = defaultdict(set)
@@ -93,11 +128,6 @@ def collect(db, uid, allowed, focus):
         evidence.append({"id": index, "term": term, "category": FIELDS[field], "rows": rows})
         fact = {"id": index, "学期": term if TERM.fullmatch(term) else "学期待核实",
                 "类别": FIELDS[field], "记录数": len(rows)}
-        admission = str((profile.get("roster") or {}).get("admission_year") or info.get("grade") or "").removesuffix("级")
-        if TERM.fullmatch(term) and re.fullmatch(r"20\d{2}", admission):
-            year = int(term[:4]) - int(admission) + 1
-            if 1 <= year <= 8:
-                fact["按入学年推算的在校学年"] = year
         descriptors = Counter(f"{k}·{v}" for row in rows for k,v in row["attributes"].items())
         if descriptors:
             fact["登记属性及条数"] = dict(descriptors)
@@ -129,13 +159,17 @@ def collect(db, uid, allowed, focus):
             fact["含明确不发放的荣誉"] = True
         facts.append(fact)
     missing = [FIELDS[f] for f in fields if not any(key[1] == f for key in groups)]
-    return {"uid": uid, "focus": focus, "name": basic.get("name") or "该学生",
+    group_ids = {key: index for index, key in enumerate(groups, 1)}
+    for event in events:
+        event["group"] = group_ids[event["term"], event["field"]]
+    graph = campus_growth_links.links(events)
+    return {"uid": uid, "role": role, "chart_only": chart_only, **graph, "focus": focus, "name": basic.get("name") or "该学生",
             "context": " · ".join(str(info[k]) for k in ("grade", "major") if info.get(k)),
             "evidence": evidence, "facts": facts, "missing": missing}
 
 
 def analyse(snapshot):
-    if not snapshot["facts"]:
+    if not snapshot["facts"] or snapshot["chart_only"]:
         return None
     key = os.getenv("DIFY_GROWTH_PORTRAIT_KEY")
     if not key or not os.getenv("DIFY_CHAT_BASE_URL"):
@@ -143,7 +177,9 @@ def analyse(snapshot):
     campus_progress.report("正在结合各学期记录分析成长经历")
     try:
         proposal, _ = campus_intake.run_workflow(
-            {"分组记录": snapshot["facts"], "档案暂缺": snapshot["missing"], "关注方向": snapshot["focus"]}, api_key=key, schema_only=True)
+            {"阅读者": "学生本人" if snapshot["role"] == "student" else "教师",
+             "材料关联": campus_growth_links.brief(snapshot), "待核实数量": len(snapshot["issues"]),
+             "分组记录": snapshot["facts"], "档案暂缺": snapshot["missing"], "关注方向": snapshot["focus"]}, api_key=key, schema_only=True)
     except (campus_intake.IntakeRejected, campus_intake.IntakeTimedOut, campus_intake.IntakeUnavailable) as exc:
         raise HTTPException(502, "成长画像分析未完成，请稍后重试。") from exc
     return proposal
@@ -151,10 +187,13 @@ def analyse(snapshot):
 
 def render(snapshot, proposal):
     facts = snapshot["facts"]
-    portrait = {k: snapshot[k] for k in ("name", "context", "evidence")}
+    portrait = {k: snapshot[k] for k in ("name", "context", "evidence", "links", "issues")}
     result = {"mode": "statistics", "sources": [], "portrait": portrait, "status": "answered"}
+    student = snapshot["role"] == "student"
     if not facts:
-        return dict(result, status="no_evidence", answer="目前只有基础档案，尚无可用于分析的成长记录。建议先补充近期课程成绩和学生本人参与的项目或实践经历。")
+        return dict(result, status="no_evidence", answer="当前查询范围内暂无可展示的记录。可以核对已提交的成绩单、项目材料或实践证明。")
+    if snapshot["chart_only"]:
+        return dict(result, answer=f"共查到 {sum(f['记录数'] for f in facts)} 条记录，可展开查看各项来源。")
     valid = {f["id"] for f in facts}
     terms = sorted({f["学期"] for f in facts if TERM.fullmatch(f["学期"])})
     sections = []
@@ -174,7 +213,15 @@ def render(snapshot, proposal):
         cited_terms = {fact["学期"] for fact in facts if fact["id"] in refs}
         if not set(TERM.findall(text)) <= cited_terms:
             raise invalid
+        for relation in campus_growth_links.RELATIONS:
+            if relation in text and not any(
+                edge["relation"] == relation and {edge["start"]["group"], edge["end"]["group"]} <= set(refs)
+                for edge in snapshot["links"]
+            ):
+                raise invalid
         sections.append(text.strip() + " " + "".join(f"〔{i}〕" for i in dict.fromkeys(refs)))
+    if "经历之间的联系与证据局限" in snapshot["focus"] and not snapshot["links"]:
+        sections.append("目前没有可核对的前后事件关联，无法确定一段经历对另一段经历的影响。可核对作品版本、个人分工和项目报告中的引用。")
     if len(terms) < 2:
         sections.append("目前只有一个学期的明确记录，尚无法判断跨学期变化。" if terms else "现有记录的学期待核实，暂时无法比较先后变化。")
     action = proposal.get("action")
@@ -185,5 +232,8 @@ def render(snapshot, proposal):
         raise invalid
     if re.search(r"https?://|\d{7,}|[<>\[\]]", "\n".join([*sections, action, question])):
         raise invalid
-    sections.extend(["### 教师跟进建议", action.strip(), "### 可以和学生聊聊", question.strip()])
+    if re.search(r"导致|使得|得益于|归因于|正是因为|因此获得|促进了|带来了|造就|决定了|证明了|源于|生源地|民族|政治面貌|家庭背景|性别|籍贯", "\n".join([*sections, action, question])):
+        raise invalid
+    sections.extend(["### 下一步建议" if student else "### 教师跟进建议", action.strip(),
+                     "### 可以回顾的问题" if student else "### 可以和学生聊聊", question.strip()])
     return dict(result, answer="\n\n".join(sections))

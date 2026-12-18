@@ -35,6 +35,7 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
 import campus_admin
+import campus_growth_links
 import campus_dify
 import campus_indexing
 import campus_unplaced
@@ -172,6 +173,9 @@ DOCUMENT = {
     "practice": {"by": ("实习单位", "实践项目"), "item": (("实习单位", "实践项目", "活动名称", "项目名称"), ""),
                  "value": (("岗位", "职务"), "参加", False)},
 }
+for _event_kind in ("credits", "courses", "grades", "research", "competitions", "awards", "student_work", "practice"):
+    SPECS[_event_kind]["attrs"].update(campus_growth_links.COLUMNS)
+
 # More synonyms for a site's own wording can be added without a code change:
 # SSAP_RECORD_HEADERS='{"awards": {"item": ["奖励项目"], "attrs": {"级别": ["层次"]}}}'.
 try:
@@ -543,6 +547,8 @@ def rows_of_sheet(grid, kind, columns, data_date):
             continue
         attrs = {key: cell(index)[:120] for key, index in columns["attrs"].items()
                  if index is not None and cell(index) and cell(index) not in NOISE}
+        if "成长事件编号" in attrs or "前序事件编号" in attrs:
+            attrs["_explicit_term"] = bool(re.fullmatch(r"20\d{2}-[12]", cell(columns.get("term")).strip()))
         item, value = cell(columns.get("item")).replace("\n", " ")[:300], cell(columns.get("value"))
         term = term_of(cell(columns.get("term")), default_term)
         if kind == "disbursement":

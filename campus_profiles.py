@@ -474,7 +474,7 @@ def query_plan(user, question, today):
     A policy question is left to the other paths.
     """
     question = question.strip()
-    if user["role"] == "teacher" and (portrait := campus_portrait.plan(question)):
+    if user["role"] in ("teacher", "student") and (portrait := campus_portrait.plan(question, user["role"])):
         return portrait
     full = FULL_PROFILE.search(question)
     if full and not POLICY_WORDS.search(question):
@@ -592,7 +592,7 @@ def _answer(status, lines):
 
 
 def _describe(attrs):
-    return "，".join(f"{key} {value}" for key, value in (attrs or {}).items() if value not in ("", None)) if attrs else ""
+    return "，".join(f"{key} {value}" for key, value in (attrs or {}).items() if not key.startswith("_") and value not in ("", None)) if attrs else ""
 
 
 def list_records(db, scope, plan):
@@ -722,8 +722,8 @@ def lookup(db, scope, plan):
     uid = rows[0][0]
     if scope["role"] == "teacher":
         allowed.intersection_update(rows[0][1])
-        if plan.get("portrait"):
-            return campus_portrait.collect(db, uid, allowed, plan["focus"])
+    if plan.get("portrait"):
+        return campus_portrait.collect(db, uid, allowed, plan["focus"], scope["role"], plan.get("chart_only", False))
     full = scope["role"] == "teacher" and plan.get("full_profile") is True
     contact_details = {}
     blocked = [ALL_KINDS[field] for field in fields if field not in allowed]

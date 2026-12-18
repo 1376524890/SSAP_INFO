@@ -79,6 +79,12 @@ export interface AnalysisQuery {metric: string; months: string[]; category: stri
 
 export interface Answer {
   portrait?: {
+    links?: Array<{
+      start:{group:number; item:string; term:string; category:string}
+      end:{group:number; item:string; term:string; category:string}
+      relation:string; basis:string; task:string; skill:string
+    }>
+    issues?: Array<{group:number; item:string; reason:string}>
     name: string
     context: string
     evidence: Array<{id:number; term:string; category:string; mean?:number; credits?:number; rows:Array<{

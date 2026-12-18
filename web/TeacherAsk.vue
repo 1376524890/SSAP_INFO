@@ -162,7 +162,8 @@ function answerTitle(answer: Answer) { return (answer.status && outcomeTitles[an
             </header>
             <h2 v-else>{{ answerTitle(turn.answer) }}</h2>
             <AnswerText :text="turn.answer.answer" />
-            <PortraitCharts v-if="turn.answer.portrait?.evidence.length" :groups="turn.answer.portrait.evidence" />
+            <PortraitCharts v-if="turn.answer.portrait?.evidence.length" :groups="turn.answer.portrait.evidence"
+              :links="turn.answer.portrait.links" :issues="turn.answer.portrait.issues" />
             <AnalysisResult v-if="turn.answer.analysis" :result="turn.answer.analysis" :answer="turn.answer.answer" />
             <p v-if="turn.answer.pending_fields?.length" class="answer-to-verify">待核：{{ turn.answer.pending_fields.join('、') }}</p>
             <details v-if="turn.answer.sources.length" class="teacher-sources" open><summary>依据与出处 · {{ turn.answer.sources.length }} 项</summary>

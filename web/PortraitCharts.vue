@@ -3,7 +3,12 @@ import { computed, defineAsyncComponent, ref } from 'vue'
 import type { Answer } from './api'
 const Trend = defineAsyncComponent(() => import('./Trend.vue'))
 type Group = NonNullable<Answer['portrait']>['evidence'][number]
-const props = defineProps<{ groups:Group[] }>()
+type Portrait = NonNullable<Answer['portrait']>
+const props = defineProps<{ groups:Group[]; links?:Portrait['links']; issues?:Portrait['issues'] }>()
+function showSource(id:number) {
+  const group = props.groups.find(g => g.id===id)
+  if (group) reveal(group)
+}
 const selected = ref<number>()
 const terms = computed(() => [...new Set(props.groups.map(g => g.term).filter(t => /^20\d{2}-[12]$/.test(t)))].sort())
 const categories = computed(() => [...new Set(props.groups.map(g => g.category))])
@@ -39,6 +44,21 @@ function reveal(group:Group) {
 <template>
   <section class="growth" aria-label="成长图表与依据">
     <header><h3>档案记录分布</h3><span>{{ count }} 条记录 · {{ categories.length }} 个领域 · {{ terms.length }} 个明确学期</span></header>
+    <section v-if="links?.length || issues?.length" class="relationships">
+      <h4>成长经历之间的联系</h4>
+      <article v-for="(link,i) in links" :key="i">
+        <div class="path">
+          <button type="button" @click="showSource(link.start.group)">{{ link.start.term }} · {{ link.start.category }}<strong>{{ link.start.item }}</strong></button>
+          <span>{{ link.relation }}</span>
+          <button type="button" @click="showSource(link.end.group)">{{ link.end.term }} · {{ link.end.category }}<strong>{{ link.end.item }}</strong></button>
+        </div>
+        <p v-if="link.task">个人任务 · {{ link.task }}</p>
+        <p v-if="link.skill">涉及能力 · {{ link.skill }}</p>
+        <small>关联依据 · {{ link.basis }}</small>
+      </article>
+      <div v-for="(issue,i) in issues" :key="i"><button type="button" @click="showSource(issue.group)">待核实 · {{ issue.item }} · {{ issue.reason }}</button></div>
+    </section>
+    <small v-if="categories.length>1 || links?.length || terms.length>1">时间先后和材料关联只能说明经历的联系，尚无法确定其中的因果关系。</small>
     <div v-if="categories.length>1" class="bars">
       <div v-for="item in groupsByCategory" :key="item.category" class="bar">
         <span>{{ item.category }}</span>
@@ -46,6 +66,13 @@ function reveal(group:Group) {
         <b>{{ item.total }} 条</b>
       </div>
       <small>按已入档条数统计，记录数量不代表能力水平。</small>
+    </div>
+    <div v-if="categories.length===1 && !charts.length && !highlights.length" class="bars">
+      <div v-for="group in groups" :key="group.id" class="bar">
+        <button type="button" @click="reveal(group)">{{ group.term }}</button>
+        <div><i :style="{width:100*group.rows.length/count+'%'}"></i></div>
+        <b>{{ group.category }} · {{ group.rows.length }} 条</b>
+      </div>
     </div>
     <div v-if="highlights.length" class="honours">
       <h4>荣誉时间线</h4>
@@ -104,7 +131,15 @@ details.active[open] { box-shadow:inset 3px 0 #3875b3 }
 summary { cursor:pointer; color:var(--blue); font-weight:600 }
 ul { padding-left:22px; max-height:18rem; overflow:auto }
 li { margin-bottom:10px }
+ .relationships article { padding:12px; margin:8px 0; background:var(--surface); border-radius:10px }
+.path { display:grid; grid-template-columns:minmax(0,1fr) auto minmax(0,1fr); align-items:center; gap:8px }
+.path span { color:#14665b; font-weight:600 }
+.path button { border:1px solid var(--border); border-radius:8px; padding:8px; text-align:left; background:white; overflow-wrap:anywhere }
+.path strong { display:block; margin-top:4px }
+.relationships p { margin:8px 0 0 }
 @media(max-width:550px) {
+  .path { grid-template-columns:1fr }
+  .path span { text-align:center }
   .honours button { grid-template-columns:1fr }
   .honours small { grid-column:auto }
 }

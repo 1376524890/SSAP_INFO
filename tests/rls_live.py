@@ -182,7 +182,21 @@ class Security(unittest.TestCase):
                 self.ask(db, teacher, "王丙的成长画像")
             with self.assertRaises(HTTPException):
                 campus_portrait.render(snapshot, {"observations":[{"text":"越界引用", "refs":[9999]}]})
-        self.assertFalse((profiles.query_plan(self.users[self.a], "我的成长画像", date.today()) or {}).get("portrait"))
+        student = self.users[self.a]
+        with security.connect_as(student) as db:
+            own = self.ask(db, student, "我的成长画像")
+            self.assertEqual(own["uid"], student["account_id"])
+            self.assertEqual(own["role"], "student")
+            self.assertEqual(own["evidence"], snapshot["evidence"])
+            self.assertTrue(self.ask(db, student, "我的论文和竞赛有什么联系")["focus"])
+            chart = self.ask(db, student, "画出我的成绩趋势图")
+            self.assertEqual([g["category"] for g in chart["evidence"]], ["课程成绩"])
+            self.assertIsNone(campus_portrait.analyse(chart))
+            self.assertEqual(campus_portrait.render(chart, None)["portrait"]["evidence"], chart["evidence"])
+            for question in ("李乙的成长画像", "查看学号"+self.b+"的成长画像", "画出李乙的成绩趋势图"):
+                with self.assertRaises(HTTPException) as blocked:
+                    self.ask(db, student, question)
+                self.assertEqual(blocked.exception.status_code, 403)
 
     def test_complete_profile(self):
         teacher = self.users[self.t]
@@ -257,7 +271,7 @@ class Security(unittest.TestCase):
             self.assertCountEqual(visible(db), [(c, field) for field in five])
 
     def test_callback(self):
-        for login, text in [(self.a, "我的成绩"), (self.t, "张甲的成长画像"), (self.t, "查询学生 张甲 的全部资料"), (self.t, "学号" + self.a + "的成绩和处分")]:
+        for login, text in [(self.a, "我的成绩"), (self.a, "我的成长画像"), (self.t, "张甲的成长画像"), (self.t, "查询学生 张甲 的全部资料"), (self.t, "学号" + self.a + "的成绩和处分")]:
             actor = self.users[login]
             with security.connect_as(actor) as db:
                 handle = campus_context.issue(db, user=actor, app=actor["role"] + "_chat")
@@ -832,6 +846,36 @@ class Security(unittest.TestCase):
         self.assertEqual(apply(second)["result"]["applied"], 1)
         self.assertEqual(one("SELECT value FROM campus_student_records WHERE person_id=%s AND field='grades' AND item='线性代数'",
                              a["account_id"]), ("95",))
+
+        # Link evidence is local to the student, with an explicit term on both records.
+        apply(stage([["学号","姓名","课程名称","成绩","学期","成长事件编号"],
+                     [self.a,"张甲","程序设计","88","2024-1","C01"]],date(2026,11,1)))
+        apply(stage([["学号","姓名","竞赛名称","学期","成长事件编号","前序事件编号","关联方式","关联依据","个人任务","能力主题"],
+                     [self.a,"张甲","作品赛","2025-1","E01","C01","课程应用","作品说明第3页","算法实现","程序设计"],
+                     [self.a,"张甲","同学期比赛","2024-1","E02","C01","课程应用","材料第2页","",""],
+                     [self.a,"张甲","时间不详的比赛","","E03","C01","课程应用","材料第2页","",""],
+                     [self.b,"李乙","作品赛","2025-1","E01","C01","课程应用","作品说明第1页","",""]],date(2026,11,2)))
+        import campus_growth_links
+        with security.connect_as(a) as db:
+            growth = self.ask(db, a, "我的成长画像")
+            self.assertEqual(len(growth["links"]), 1)
+            self.assertEqual(growth["links"][0]["basis"], "作品说明第3页")
+            self.assertEqual(growth["links"][0]["task"], "算法实现")
+            self.assertEqual(len(growth["issues"]), 2)
+            self.assertNotIn("作品说明", str(campus_growth_links.brief(growth)))
+            from dify.apps.build_graphs import PORTRAIT_CHECK
+            code = {}
+            exec(PORTRAIT_CHECK, code)
+            schema = json.dumps({"分组记录": growth["facts"], "材料关联": campus_growth_links.brief(growth)})
+            with self.assertRaisesRegex(ValueError, "关联缺少两端材料"):
+                code["main"](json.dumps({"observations": [{"text": "课程应用", "refs": [
+                    growth["links"][0]["start"]["group"]]}]}), schema)
+        with security.connect_as(b) as db:
+            other = self.ask(db, b, "我的成长画像")
+            self.assertEqual(other["links"], [])
+            self.assertEqual(len(other["issues"]), 1)
+        with security.connect_as(teacher) as db:
+            self.assertEqual(self.ask(db, teacher, "张甲的成长画像")["links"], growth["links"])
 
         # The unattended run may stage a list without a session and apply only what its rules allow.
         with psycopg.connect(os.environ["DATABASE_URL"]) as unbound:

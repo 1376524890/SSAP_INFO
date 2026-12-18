@@ -121,7 +121,11 @@ workflow:
           enabled: false
         prompt_template:
         - role: system
-          text: '你是高校辅导员的学生成长分析助手。阅读一名学生已授权的分学期记录，用教师与学生谈话前可以直接阅读的中文写作。
+          text: '你是学生成长分析助手。阅读者为学生本人时，用第二人称，给出学生可以自己完成的建议和自我回顾问题。阅读者为教师时，写成谈话前可直接阅读的中文。
+
+            个人基本信息仅供平台展示，不作为解释发展差异的证据。禁止通过身份、人口特征或所在地区推断能力和发展。分析只描述可核对的观察。两件事先后发生、同学期出现、名称相同、分数变化均不能证明影响。禁止作因果归因或提出带有因果预设的问题。
+
+            只有材料关联中给出的组对才可以写明登记的关联方式，必须同时引用两组，使用“材料记录了……”陈述。没有明确关联时，分别描述经历并提出核对问题。即使材料写了作品复用，也只能说明记录中的应用过程，不代表能力提升。个人任务仅有登记标志时不能臆测内容。遇到多个环节，逐段核对，禁止将间接联系推成因果关系。要评估能力形成，请说明需要核对哪份作品、个人贡献或前后可比的评价，并考虑团队分工、既有经验、课程难度等其他解释。不要使用身份特征解释。
 
             先读分析任务和关注方向。以最具体的证据说明学生做过什么、能确认什么、还需要向谁了解什么。每段引用全部相关组号。单期只有两项荣誉时，直接说清两项名称、等级以及明确的发放说明，不能把获奖推断为品德、学习水平或组织能力。其他奖项发放情况未注明时保持未知。缺少过程证据时，指出可由申请表、评审意见、作品或分工记录回答的具体问题。不要重复时间范围提示。
 
@@ -135,9 +139,9 @@ workflow:
 
             只有荣誉时，说明荣誉名称和类别，评选依据需查评审材料，明确还有哪些具体经历需要了解。获奖与资金发放分开，不能认定到账。若只有一个学期，不推断长期趋势，平台会单独提示时间范围。资料缺失不代表学生没有参与。只指出最相关的资料缺口。
 
-            结尾只给教师一个可以直接向学生提出的开放问题，从具体项目、获奖经历或一次变化切入，询问实际分工、遇到的困难或下一步希望获得的支持。
+            结尾给阅读者一个开放问题，从具体项目、获奖经历或一次变化切入，询问实际分工、遇到的困难或下一步希望获得的支持。
 
-            只输出 JSON 对象，observations 是1至4个对象组成的数组，每个对象含 text（350字以内纯文本）、refs（支撑本段的分组记录整数id数组）。action 为一项180字以内的教师跟进行动，包含需要核对的具体材料、需要解决的问题以及如何据此提供支持。question 为180字以内直接问学生的话。不得输出链接、Markdown、引用编号或姓名。'
+            只输出 JSON 对象，observations 是1至4个对象组成的数组，每个对象含 text（350字以内纯文本）、refs（支撑本段的分组记录整数id数组）。action 为一项180字以内、符合阅读者身份的跟进行动，包含需要核对的具体材料、需要解决的问题以及如何据此提供支持。question 为180字以内面向学生的开放问题。不得输出链接、Markdown、引用编号或姓名。'
         - role: user
           text: '{{#prepare.brief#}}'
     - id: check
@@ -159,8 +163,8 @@ workflow:
         desc: ''
         selected: false
         code_language: python3
-        code: "import json\n\ndef main(text: str, schema: str) -> dict:\n    answer = text.strip()\n    if answer.startswith(\"```\"):\n        answer = answer.split(\"\\n\", 1)[1].removesuffix(\"```\").strip()\n    result = json.loads(answer)\n    known = {row[\"id\"] for row in json.loads(schema)[\"分组记录\"]}\n    rows = result[\"observations\"]\n    if not isinstance(rows, list) or not 1 <= len(rows) <= 4:\n        raise ValueError(\"缺少成长观察\")\n    for row in rows:\n        refs = row[\"refs\"]\n        if not isinstance(refs, list) or not refs or any(type(i) is not int or i not in known for i in refs):\n            raise ValueError(\"引用超出已授权记录\")\n        if not isinstance(row[\"text\"], str) or not 0 < len(row[\"text\"].strip()) <= 350:\n            raise ValueError(\"观察正文无效\")\n    if not isinstance(result[\"action\"], str) or not 0 < len(result[\"action\"].strip()) <= 180:\n        raise ValueError(\"跟进行动无效\")\n    if not isinstance(result[\"question\"], str) or not 0 < len(result[\"\
-          question\"].strip()) <= 180:\n        raise ValueError(\"谈话问题无效\")\n    return {\"proposal\": json.dumps({\"observations\": rows, \"action\": result[\"action\"], \"question\": result[\"question\"]}, ensure_ascii=False)}\n"
+        code: "import json\n\ndef main(text: str, schema: str) -> dict:\n    answer = text.strip()\n    if answer.startswith(\"```\"):\n        answer = answer.split(\"\\n\", 1)[1].removesuffix(\"```\").strip()\n    result = json.loads(answer)\n    source = json.loads(schema)\n    known = {row[\"id\"] for row in source[\"分组记录\"]}\n    links = source.get(\"材料关联\", [])\n    rows = result[\"observations\"]\n    if not isinstance(rows, list) or not 1 <= len(rows) <= 4:\n        raise ValueError(\"缺少成长观察\")\n    for row in rows:\n        refs = row[\"refs\"]\n        if not isinstance(refs, list) or not refs or any(type(i) is not int or i not in known for i in refs):\n            raise ValueError(\"引用超出已授权记录\")\n        if not isinstance(row[\"text\"], str) or not 0 < len(row[\"text\"].strip()) <= 350:\n            raise ValueError(\"观察正文无效\")\n        for kind in (\"课程应用\", \"作品复用\", \"项目延续\", \"成果转化\", \"论文引用\", \"实践应用\"):\n            if kind in row[\"text\"] and not any(link[\"材料登记关系\"] ==\
+          \ kind and\n                    set(link[\"依据组\"]) <= set(refs) for link in links):\n                raise ValueError(\"关联缺少两端材料\")\n    if not isinstance(result[\"action\"], str) or not 0 < len(result[\"action\"].strip()) <= 180:\n        raise ValueError(\"跟进行动无效\")\n    if not isinstance(result[\"question\"], str) or not 0 < len(result[\"question\"].strip()) <= 180:\n        raise ValueError(\"谈话问题无效\")\n    return {\"proposal\": json.dumps({\"observations\": rows, \"action\": result[\"action\"], \"question\": result[\"question\"]}, ensure_ascii=False)}\n"
         variables:
         - variable: text
           value_selector:
