@@ -285,6 +285,8 @@ python scripts/auto_approve_reviews.py retry       # 重新排队「失败 · �
 
 **按用户的 token 用量**：`ai_usage` 增加账号列（`account_id/login/role/kind/app`），`record_usage(..., account=, kind=, app=)`；问答每轮在 `demo.answer_question` 里记到提问的账号，`/api/admin/ai/usage` 的 `users` 按账号汇总。只覆盖问答主运行；工具工作流、对话命名、信息 Agent 的用量是 Dify 侧另外的运行，没有记到人。
 
+**问答分流是「规则 ∪ 语义」**（`demo.combined_plan`）：规则（`query_plan`）决定能不能问、问到谁，拒绝不让步；语义计划来自 `question-router` 工作流（`campus_profiles.semantic_plan`，只送问题文本和来源目录），只能增加来源和字段。只有语义认出对象时 `plan["quiet"]=True`、字段取全部可读类别，`lookup` 只报有记录的。知识库在语义要、词表命中、要统计、或结构化不完整时读；答复末尾有「已查/未查」一行（`compose_answer`）。`DIFY_QUESTION_ROUTER_KEY` 由 `dify_deploy.py` 注入；没有配置时语义计划为空，退回纯规则。
+
 **不构建镜像、不起第二套栈跑 CI 的 Python 检查**：`tests/isolated/run.sh [镜像]` 把工作区挂进已有镜像（依赖和已构建的前端都在里面），起一次性网络和 PostgreSQL，按 CI 顺序跑迁移、`render_dsl --check`、`compileall`、`check_docs`、`tests/rls_live.py`、容器内起应用后的 `tests/python`，退出时删掉容器和网络。`tests/isolated/keep.sh up|run|down` 是同一环境的常驻版本，供反复迭代（源码树用 rsync 同步到 `~/ssap-qa-work/record-intake-src`）。踩过的坑：`pg_isready -U demo` 走 unix socket，在入口脚本的初始化阶段就返回就绪，要加 `-h 127.0.0.1` 等 TCP；`SSAP_MIGRATION_URL=postgresql://demo@db/demo` 依赖 `PGPASSWORD`；`DOCKER="sudo -n docker"` 要拆成数组再展开；`tests/python` 用 `unittest discover -s tests/python` 跑（`fixture_session` 在那个目录里），且像 CI 一样用 `DATABASE_URL=postgresql://demo@db/demo` 的所有者连接。RLS 套件里 `/api/questions` 对他人档案的 403 不依赖 Dify。cyber1080 根分区 98%（2026-12-18，1.9G 可用），再构建镜像前先看 `docker system df`。
 
 ## 6. 验证链路（真实 Dify）

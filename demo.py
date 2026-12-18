@@ -1883,25 +1883,51 @@ def ask(item: Question, request: Request, user=Depends(signed_in)):
 LIBRARY_WORDS = re.compile(r"如何|怎么|规定|政策|要求|流程|需要注意|安排|时间|地点|什么时候|在哪|申请|办理|材料|条件|截止|区别|影响")
 
 
-def with_library(records, item, request, user, question):
-    """按需多路: the answer from the records stands; when the question also asks about a rule, a procedure or
-    an arrangement, the knowledge library is read as well and both parts are shown under their own headings.
-    Each part keeps to its own permissions: the records by the caller's grants, the library by the
-    visibility rules the platform enforces when it authorises a citation."""
-    chat = request.app.state.dify_chat
-    if item.attachments or item.attachment_ids or not LIBRARY_WORDS.search(question) or not (chat and chat.keys.get(user["role"])):
-        return records
-    try:
-        library = ask_via_dify(item, request, user, question)
-    except HTTPException:
-        return records
-    text = (library.get("answer") or "").strip()
-    if library.get("status") in (None, "unavailable", "unanswered", "clarify") or not text or text == campus_dify_chat.UNAVAILABLE_ANSWER:
-        return records
-    states = {records.get("status"), library.get("status")}
-    status = "answered" if states <= {"answered"} else "partial" if states & {"answered", "partial"} else library.get("status")
-    return {**library, "status": status,
-            "answer": "【学生档案】\n" + records["answer"].rstrip() + "\n\n【知识库】\n" + text}
+# When only the router saw who is asked about, every field the caller may read is read; the ones without a
+# record are not mentioned (campus_profiles.lookup, quiet).
+STRUCTURED_DEFAULT = [key for key in campus_profiles.ALL_KINDS
+                      if key not in campus_profiles.RESTRICTED and key not in ("contact",)]
+
+
+def combined_plan(user, question, rule, semantic):
+    """规则计划与语义计划的并集。规则定下的对象、字段和类别一定保留，语义计划只增不减：它认出的对象和
+    字段并进来，它认为还要读知识库或统计的也并进来。只有语义计划认出对象时，把该人所有可读字段查一遍。
+    Returns ``{"plan", "library", "statistics"}``; ``plan`` is a personal plan, a list plan, or None."""
+    target = semantic.get("target") or {}
+    library = bool(semantic.get("library")) or bool(LIBRARY_WORDS.search(question))
+    statistics = bool(semantic.get("statistics"))
+    if rule is not None and rule.get("kind") == "list":
+        return {"plan": rule, "library": library, "statistics": statistics}
+    plan = dict(rule) if rule is not None else None
+    if plan is None and target.get("kind") in ("self", "name", "login"):
+        if target["kind"] == "login" and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", target.get("login") or ""):
+            plan = {"target": {"login": target["login"]}, "fields": list(semantic.get("fields") or []), "term": ""}
+        elif target["kind"] == "name" and target.get("name"):
+            plan = {"target": {"name": target["name"], "weak": False}, "fields": list(semantic.get("fields") or []), "term": ""}
+        elif target["kind"] == "self":
+            plan = {"target": {}, "fields": list(semantic.get("fields") or []), "term": ""}
+        if plan is not None:
+            if user["role"] == "student" and plan["target"]:
+                raise HTTPException(403, "只能查看本人档案")
+            plan["fields"] = plan["fields"] or list(STRUCTURED_DEFAULT)
+            plan["quiet"] = True
+    if plan is not None:
+        for key in [*(semantic.get("fields") or []), *(["activities"] if semantic.get("activities") else [])]:
+            if key not in plan["fields"]:
+                plan["fields"].append(key)
+    return {"plan": plan, "library": library, "statistics": statistics}
+
+
+def compose_answer(parts, checked, skipped):
+    """The parts of one answer, each under its own heading, and a last line saying which sources were read
+    and which were not, so that a missing one can be seen and said."""
+    last = parts[-1][1]
+    states = {part.get("status") for _, part in parts}
+    status = "answered" if states <= {"answered"} else "partial" if states & {"answered", "partial"} else last.get("status")
+    answer = (last.get("answer") or "").rstrip() if len(parts) == 1 else "\n\n".join(
+        f"【{name}】\n{(part.get('answer') or '').rstrip()}" for name, part in parts)
+    note = "已查：" + "、".join(checked) + "。" + ("未查：" + "、".join(skipped) + "。" if skipped else "")
+    return {**last, "status": status, "answer": answer + "\n\n---\n" + note}
 
 
 def answer_question(item, request, user):
@@ -1913,18 +1939,48 @@ def answer_question(item, request, user):
         raise HTTPException(422, "问题使用了平台保留标记")
     if item.attachments and user["role"] != "student":
         raise HTTPException(403, "教师附件须使用对话上传接口")
-    plan = campus_profiles.query_plan(user, question, campus_store.today())
-    if plan and not (item.attachments or item.attachment_ids or item.analysis):
-        # Records answer from PostgreSQL under the caller's grants, not from the knowledge base: a
-        # personal question from the student's record, a list question from the classes the teacher
-        # may list. A name the teacher's students do not confirm is not a records question.
-        if plan.get("kind") == "list":
-            with security.connect_as(user) as db:
-                locked_session(db, request, user)
-                return campus_profiles.list_records(db, campus_store.profile(db, user), plan)
-        answered = ask_profile(request, user, plan)
-        if answered is not None:
-            return with_library(answered, item, request, user, question)
+    # Who may be asked about is decided here, by rule, before anything reaches a model; those refusals stand.
+    rule = campus_profiles.query_plan(user, question, campus_store.today())
+    attached = bool(item.attachments or item.attachment_ids)
+    # What the question needs is judged by the router from the question text; it only adds to the rule.
+    semantic = {} if attached or item.analysis is not None else campus_profiles.semantic_plan(question)
+    combined = combined_plan(user, question, rule, semantic)
+    plan = combined["plan"]
+    chat = request.app.state.dify_chat
+    dify_ready = bool(chat and chat.keys.get(user["role"]))
+    if plan is not None or (semantic and dify_ready):
+        # 按需多路: the records answer from PostgreSQL under the caller's grants, a list from the classes the
+        # teacher may list, and the library when the question also asks about rules or arrangements, when a
+        # figure is wanted, or when the records did not answer it completely. Each part keeps to its own
+        # permissions; the answer says which sources were read.
+        parts, checked, skipped = [], [], []
+        if plan is not None and not attached:
+            if plan.get("kind") == "list":
+                with security.connect_as(user) as db:
+                    locked_session(db, request, user)
+                    parts.append(("学生档案（名单）", campus_profiles.list_records(db, campus_store.profile(db, user), plan)))
+            else:
+                answered = ask_profile(request, user, plan)
+                if answered is None:
+                    skipped.append("学生档案（授权范围内没有这名学生）")
+                else:
+                    parts.append(("学生档案", answered))
+            if parts:
+                checked.append("学生档案" + ("（含活动安排）" if "activities" in plan.get("fields", []) else ""))
+        if item.analysis is not None:
+            return ask_about_data(item, request, user, question)
+        # Complete: everything asked was answered, or nothing was on record for a question about records
+        # alone (the library holds no personal facts, so reading it would only cost time). A question that
+        # also asked about arrangements, or got only part of what it asked, goes on to the library.
+        signals = combined["library"] or combined["statistics"] or "activities" in (plan or {}).get("fields", [])
+        complete = bool(parts) and all(part.get("status") == "answered" or (part.get("status") == "no_evidence" and not signals)
+                                       for _, part in parts)
+        if attached or combined["library"] or combined["statistics"] or not complete:
+            parts.append(("知识库", ask_via_dify(item, request, user, question)))
+            checked.append("知识库")
+        else:
+            skipped.append("知识库（学生档案已完整回答）")
+        return compose_answer(parts, checked, skipped)
     if item.analysis is not None:
         return ask_about_data(item, request, user, question)
     if item.attachment_ids:

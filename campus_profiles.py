@@ -1,6 +1,7 @@
 """Account-backed profiles and authorized academic records. No personal embeddings."""
 
 import json
+import logging
 import os
 import re
 from datetime import datetime
@@ -47,6 +48,15 @@ MORE_KINDS = {"competitions": "竞赛", "research": "科研", "student_work": "�
               "activities": "活动安排"}
 ALL_KINDS = {**KINDS, **MORE_KINDS}
 RESTRICTED = ("hardship", "funding", "disbursement")
+logger = logging.getLogger(__name__)
+# What the question router may choose from: the catalogue it is shown beside the question text.
+ROUTER_CATALOG = json.dumps({
+    "records": {key: label for key, label in MORE_KINDS.items() if key not in ("activities", "contact")}
+                | {"credits": "学分", "courses": "选课", "grades": "成绩", "awards": "获奖", "discipline": "处分"},
+    "activities": "时效性活动安排：考场、考试时间地点、重修或上课时间地点、讲座、活动日程",
+    "statistics": "汇总数量：人数、金额合计、比例、条数",
+    "library": "知识库：政策、规定、通知、办事指引、流程、材料、公开资料",
+}, ensure_ascii=False)
 FIELD_PATTERNS = {
     "credits": "学分", "courses": "选课|选修|课表", "grades": "成绩|分数|考了多少|考得",
     "awards": "获奖|奖项|得奖|奖学金|获得的荣誉|拿过.*奖|得过.*奖|获.*奖|荣誉表彰",
@@ -509,6 +519,33 @@ def query_plan(user, question, today):
     return {"kind": "list", "fields": fields, "term": term_value}
 
 
+def semantic_plan(question):
+    """Which sources a question needs, judged by the question router workflow from the question text and a
+    catalogue alone (never a student's data). It is asked which sources to read; the platform still decides
+    what the caller may read, and a field it names that the caller may not read is left out there. Empty
+    when the router is not deployed or gave no usable plan."""
+    key = os.getenv("DIFY_QUESTION_ROUTER_KEY", "")
+    if not key or not os.getenv("DIFY_CHAT_BASE_URL") or len(question) < 2:
+        return {}
+    try:
+        proposal, _ = campus_intake.run_workflow({"question": question[:2000], "catalog": ROUTER_CATALOG},
+                                                 api_key=key, schema_only=True)
+    except (campus_intake.IntakeTimedOut, campus_intake.IntakeRejected, campus_intake.IntakeUnavailable) as error:
+        logger.warning("问题分流工作流没有给出计划：%s", error)
+        return {}
+    if not isinstance(proposal, dict):
+        return {}
+    target = proposal.get("target") if isinstance(proposal.get("target"), dict) else {}
+    named = (f"{target.get('login') or ''} {target.get('name') or ''}").strip()
+    return {"target": {"kind": target.get("kind") if target.get("kind") in ("self", "name", "login", "none") else "none",
+                       "name": str(target.get("name") or "")[:40], "login": str(target.get("login") or "")[:24]},
+            "fields": [key for key in proposal.get("records") or [] if key in ALL_KINDS and key != "activities"]
+            if isinstance(proposal.get("records"), list) else [],
+            "activities": proposal.get("activities") is True, "statistics": proposal.get("statistics") is True,
+            "library": proposal.get("library") is True, "reason": str(proposal.get("reason") or "")[:120],
+            "named": named}
+
+
 def _answer(status, lines):
     return {"status": status, "mode": "statistics", "sources": [], "answer": "\n\n".join(lines)}
 
@@ -625,6 +662,7 @@ def lookup(db, scope, plan):
             allowed.add("activities")   # any grant on the student lets the teacher read their activities
     blocked = [ALL_KINDS[field] for field in fields if field not in allowed]
     found, empty, lines = [], [], []   # field keys: the summary lines below name them through ALL_KINDS
+    quiet = bool(plan.get("quiet"))   # every field was read on the router's say-so: only what has a record is told
     complete = not blocked
     for field in fields:
         if field not in allowed:
@@ -643,7 +681,8 @@ def lookup(db, scope, plan):
                         f" · {key} {value}" for key, value in (detail or {}).items() if value and not key.startswith("_")))
             else:
                 empty.append(field)
-                lines.append(f"{title}暂无可核实的记录。")
+                if not quiet:
+                    lines.append(f"{title}暂无可核实的记录。")
             continue
         if field == "contact":
             shown = db.execute("""
@@ -655,7 +694,8 @@ def lookup(db, scope, plan):
                     f"{ {'phone': '手机', 'email': '邮箱', 'qq': 'QQ'}.get(channel, channel)} {value}" for channel, value in shown) + "。")
             else:
                 empty.append(field)
-                lines.append(f"{title}暂无可核实的记录。")
+                if not quiet:
+                    lines.append(f"{title}暂无可核实的记录。")
             continue
         records = db.execute(
             """SELECT term,item,value,attrs,b.source,b.id FROM campus_student_records r
@@ -665,7 +705,8 @@ def lookup(db, scope, plan):
         ).fetchall()
         if not records:
             empty.append(field)
-            lines.append(f"{term + ' ' if term else ''}{title}暂无可核实的记录。")
+            if not quiet:
+                lines.append(f"{term + ' ' if term else ''}{title}暂无可核实的记录。")
             continue
         if len(records) > 100:
             lines.append(f"{title}超过 100 条，请指定学期。")
@@ -679,6 +720,10 @@ def lookup(db, scope, plan):
             + f"（来源 {source}，批次 {str(batch_id)[:8]}）"
             for t, item, value, attrs, source, batch_id in records
         )
+    if quiet:
+        # Read because the question was about this person, not because a field was named: an empty field is
+        # not news, and the question goes on to the other sources.
+        return (_answer("answered", lines) if found else _answer("no_evidence", ["学生档案里没有与这个问题相关的记录。"]))
     if blocked:
         lines.append("未授权查阅：" + "、".join(blocked) + "。")
     # Say plainly what is confirmed, what is missing although the student is in the grant, and what is not granted.
