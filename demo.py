@@ -2009,8 +2009,6 @@ def answer_question(item, request, user):
         return ask_about_data(item, request, user, question)
     if item.attachment_ids:
         return ask_via_dify(item, request, user, question)
-    if user["role"] == "teacher" and request.app.state.dify_chat and request.app.state.dify_chat.keys.get("teacher"):
-        return ask_via_dify(item, request, user, question)
     if user["role"] == "teacher" and (semantic.get("stats") or semantic.get("unsupported")):
         return ask_about_statistics(item, request, user, question, semantic)
     if user["role"] == "teacher" and not semantic and "奖学金" in question and any(
@@ -2031,6 +2029,8 @@ def answer_question(item, request, user):
                 return ask_about_data(item.model_copy(update={"analysis": query}), request, user, question)
             return {"mode": "unanswered", "status": "clarify", "sources": [],
                     "pending_fields": ["统计月份"], "answer": "请提供完整的统计月份，例如 2026-10 和 2026-11。"}
+    if user["role"] == "teacher" and request.app.state.dify_chat and request.app.state.dify_chat.keys.get("teacher"):
+        return ask_via_dify(item, request, user, question)
     return ask_via_dify(item, request, user, question)
 
 
