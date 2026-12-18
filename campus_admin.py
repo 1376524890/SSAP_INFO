@@ -154,9 +154,11 @@ def update_profile(item: Contact, request: Request, user=current_user):
 
 
 class ProfileGrant(BaseModel):
-    class_name: str = Field(min_length=1, max_length=80, pattern=r"\S")
-    # Every record kind, the contact details, and (an administrator's decision per teacher) the right
-    # to list the students of the classes the teacher is granted.
+    # A grant beyond what a teacher's own college already gives (2026-12-18): another college
+    # (``department``; empty is the teacher's own and then changes nothing), a class of it (``class_name``;
+    # empty is the whole college), and the fields. Own-college records are read by default.
+    department: str = Field(default="", max_length=100)
+    class_name: str = Field(default="", max_length=80, pattern=r"^$|\S")
     fields: list[Literal["credits","grades","courses","awards","discipline","competitions","research","student_work",
                          "practice","hardship","funding","disbursement","contact","activities"]] = Field(min_length=1, max_length=14)
 
@@ -229,15 +231,19 @@ def save_account(ctx, item, uid=None):
                 (uid, item.department),
             )
     if item.role == "teacher":
-        db.execute("DELETE FROM campus_profile_grants WHERE teacher_id=%s AND department<>%s",
-                   (uid, item.department))
-        if item.profile_grants is not None:
-            db.execute("DELETE FROM campus_profile_grants WHERE teacher_id=%s", (uid,))
+        if item.profile_grants is None:
+            db.execute("DELETE FROM campus_profile_grants WHERE teacher_id=%s AND department<>%s",
+                       (uid, item.department))
+        else:
+            db.execute("DELETE FROM campus_profile_grants WHERE teacher_id=%s AND field<>'list'", (uid,))
             for grant in item.profile_grants:
+                college = grant.department.strip() or item.department
+                if college == item.department:
+                    continue   # the teacher's own college is read by default; there is nothing to grant
                 for field in grant.fields:
                     db.execute("""INSERT INTO campus_profile_grants VALUES(%s,%s,%s,%s)
-                                  ON CONFLICT DO NOTHING""", (uid, item.department, grant.class_name.strip(), field))
-        db.execute("DELETE FROM campus_profile_grants WHERE teacher_id=%s AND class_name=''", (uid,))
+                                  ON CONFLICT DO NOTHING""", (uid, college, grant.class_name.strip(), field))
+        db.execute("DELETE FROM campus_profile_grants WHERE teacher_id=%s AND class_name='' AND field='list'", (uid,))
         if item.list_records:
             db.execute("""INSERT INTO campus_profile_grants VALUES(%s,%s,'','list') ON CONFLICT DO NOTHING""",
                        (uid, item.department))
@@ -343,8 +349,8 @@ def accounts(
         f"""SELECT a.id,a.login,a.role,a.name,a.active,a.created_at,
         a.must_change,a.info,c.department,c.position,c.insights,
         COALESCE((SELECT jsonb_agg(g) FROM (
-            SELECT class_name,array_agg(field ORDER BY field) AS fields FROM campus_profile_grants
-            WHERE teacher_id=a.id AND department=c.department AND class_name<>'' GROUP BY class_name
+            SELECT department, class_name, array_agg(field ORDER BY field) AS fields FROM campus_profile_grants
+            WHERE teacher_id=a.id AND class_name<>'' AND field<>'list' GROUP BY department, class_name
         ) g),'[]') AS profile_grants,
         EXISTS (SELECT 1 FROM campus_profile_grants g WHERE g.teacher_id=a.id AND g.department=c.department
                 AND g.class_name='' AND g.field='list') AS list_records,

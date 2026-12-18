@@ -157,26 +157,52 @@ class Security(unittest.TestCase):
         self.assertEqual(c.post("/api/questions", json={"text": "查询成绩"}).status_code, 422)
 
     def test_teacher(self):
+        """A teacher reads every record of every student of the college the teacher belongs to, with no
+        grant (2026-12-18); another college only through what an administrator grants, per class or whole,
+        per field."""
         teacher = self.users[self.t]
+        a, b, c = (self.users[key]["account_id"] for key in (self.a, self.b, self.c))
+        five = ("credits", "courses", "grades", "awards", "discipline")
+        own = [(person, field) for person in (a, b) for field in five]
+
+        def visible(db):
+            # test_plans left ten thousand sample grades on one of these students for its timings; they are
+            # the college's to read as well, but they are not what this test counts.
+            return db.execute("SELECT DISTINCT person_id,field FROM campus_student_records WHERE item NOT LIKE '样本%' ORDER BY 1,2").fetchall()
+
         with security.connect_as(teacher) as db:
-            self.assertEqual(db.execute("SELECT person_id,field FROM campus_student_records").fetchall(),
-                             [(self.users[self.a]["account_id"], "grades")])
+            self.assertCountEqual(visible(db), own)
             self.assertIn("数学", self.ask(db, teacher, "学号" + self.a + "的成绩")["answer"])
             mixed = self.ask(db, teacher, "学号" + self.a + "的成绩和处分")
-            self.assertEqual(mixed["status"], "partial")
+            self.assertEqual(mixed["status"], "answered")
             self.assertIn("数学", mixed["answer"])
-            self.assertIn("未授权查阅：处分。", mixed["answer"])
-            self.assertEqual(mixed["answer"].count("数学"), 1)
-            self.assertNotIn("处分暂无", mixed["answer"])
-            for target, kind in [(self.b, "成绩"), (self.c, "成绩"), (self.a, "处分")]:
-                with self.assertRaises(HTTPException):
-                    self.ask(db, teacher, "学号" + target + "的" + kind)
+            self.assertNotIn("未授权", mixed["answer"])
+            self.assertIn("档案里已确认：成绩、处分。", mixed["answer"])   # both are the college's to read, and both are on record
+            self.assertIn("2026-1 · 成绩 · 数学 · 2", self.ask(db, teacher, "学号" + self.b + "本学期的成绩")["answer"])   # the other class of the same college
+            for kind in ("成绩", "学分"):
+                with self.assertRaises(HTTPException) as denied:
+                    self.ask(db, teacher, "学号" + self.c + "的" + kind)   # another college: nothing without a grant
+                self.assertEqual(denied.exception.status_code, 403)
+            # Granted beyond the college: one class of it, one field.
+            with security.connect_as(self.manager) as admin:
+                admin.execute("INSERT INTO campus_profile_grants VALUES(%s,'商学院',%s,'grades')", (teacher["account_id"], self.room))
+            self.assertIn("数学", self.ask(db, teacher, "学号" + self.c + "的成绩")["answer"])
+            with self.assertRaises(HTTPException):
+                self.ask(db, teacher, "学号" + self.c + "的处分")
+            self.assertIn((c, "grades"), visible(db))
+            # Granted the whole college for another field.
+            with security.connect_as(self.manager) as admin:
+                admin.execute("INSERT INTO campus_profile_grants VALUES(%s,'商学院','','credits')", (teacher["account_id"],))
+            self.assertIn("学分合计", self.ask(db, teacher, "学号" + self.c + "的学分")["answer"])
+            with self.assertRaises(HTTPException):
+                self.ask(db, teacher, "学号" + self.c + "的处分")
             with security.connect_as(self.manager) as admin:
                 admin.execute("DELETE FROM campus_profile_grants WHERE teacher_id=%s", (teacher["account_id"],))
-            self.assertFalse(db.execute("SELECT * FROM campus_student_records").fetchall())
+            self.assertCountEqual(visible(db), own)
+            with self.assertRaises(HTTPException):
+                self.ask(db, teacher, "学号" + self.c + "的学分")
         with security.connect_as(self.users[self.u]) as db:
-            self.assertEqual(db.execute("SELECT person_id,field FROM campus_student_records").fetchall(),
-                             [(self.users[self.c]["account_id"], "credits")])
+            self.assertCountEqual(visible(db), [(c, field) for field in five])
 
     def test_callback(self):
         for login, text in [(self.a, "我的成绩"), (self.t, "学号" + self.a + "的成绩和处分")]:
@@ -479,8 +505,8 @@ class Security(unittest.TestCase):
                 self.assertEqual(answer["pending_fields"], ["学号"])
                 self.assertNotIn("数学", answer["answer"])
                 by_login = self.ask(db, teacher, "学号" + self.a + "的成绩和处分")
-                self.assertEqual(by_login["status"], "partial")
-                self.assertIn("未授权查阅：处分。", by_login["answer"])
+                self.assertEqual(by_login["status"], "answered")   # both kinds are the college's to read
+                self.assertNotIn("未授权", by_login["answer"])
         finally:
             with security.connect_as(self.manager) as admin:
                 admin.execute("DELETE FROM campus_profile_grants WHERE teacher_id=%s AND class_name='二班'",
@@ -580,11 +606,6 @@ class Security(unittest.TestCase):
             with security.connect_as(admin_user) as admin:
                 return admin.execute(sql, args).fetchone()
 
-        with security.connect_as(admin_user) as admin:
-            for kind in ("grades", "awards", "hardship", "contact"):
-                admin.execute("INSERT INTO campus_profile_grants VALUES(%s,%s,%s,%s) ON CONFLICT DO NOTHING",
-                              (teacher["account_id"], self.dep, room, kind))
-
         # 2. 成绩更正：the correction replaces the mark and keeps the old one; the same file again adds nothing.
         first = stage([["学号", "姓名", "课程名称", "成绩", "学期"], [self.a, "张甲", "高等数学", "78", "2026-1"],
                        [self.b, "李乙", "高等数学", "88", "2026-1"]], date(2026, 10, 9))
@@ -641,25 +662,22 @@ class Security(unittest.TestCase):
                          ["disbursement", "funding", "hardship"])
         with security.connect_as(teacher) as db:
             self.assertIn("特别困难", self.ask(db, teacher, "张甲的困难认定")["answer"])
-            for text in ("张甲有没有获得国家助学金", "张甲的助学金发放了吗", "李乙的手机号是多少"):
-                with self.assertRaises(HTTPException) as denied:
-                    self.ask(db, teacher, text)
-                self.assertEqual(denied.exception.status_code, 403)
-            # Granted, but nothing on record: said as "no record", not as "no permission".
+            self.assertIn("国家助学金", self.ask(db, teacher, "张甲有没有获得国家助学金")["answer"])
+            self.assertIn("13600000004", self.ask(db, teacher, "李乙的手机号是多少")["answer"])   # the other class of the college
+            # Read, but nothing on record: said as "no record", not as "no permission".
             mixed = self.ask(db, teacher, "张甲的手机号是多少")
             self.assertEqual(mixed["status"], "no_evidence")
             self.assertIn("联系方式暂无可核实的记录", mixed["answer"])
             self.assertNotIn("未授权", mixed["answer"])
-            # A kind the teacher is not granted is named as such, next to the ones that were answered.
+            # A kind with nothing on record is named as such, next to the ones that were answered.
             both = self.ask(db, teacher, "张甲得过哪些奖学金和竞赛奖")
-            self.assertIn("未授权查阅：竞赛。", both["answer"])
-            self.assertIn("数学", both["answer"])
+            self.assertIn("没有记录（已授权，档案中未登记）：竞赛。", both["answer"])
             self.assertIn("档案里已确认：获奖。", both["answer"])
         with security.connect_as(a) as db:
             self.assertIn("未授权查阅：困难认定。", self.ask(db, a, "我的困难认定")["answer"])
         with security.connect_as(self.users[self.u]) as db:
-            with self.assertRaises(HTTPException):
-                self.ask(db, self.users[self.u], "王丙的困难认定")
+            # The other college's teacher reads every student of that college, hardship included.
+            self.assertIn("困难认定暂无可核实的记录", self.ask(db, self.users[self.u], "王丙的困难认定")["answer"])
 
         # 4. 获奖名单入档：merged cells are filled, a 学号 that matches nobody is listed apart and does
         # not block the rest; the knowledge base is not involved, so the record answers at once.
@@ -673,16 +691,13 @@ class Security(unittest.TestCase):
         done = apply(awards)
         self.assertEqual((done["result"]["applied"], done["result"]["skipped"]), (2, 0))   # the unmatched row is not even sent
         self.assertEqual(done["status"], "applied")
-        # Granted for awards and for funding, with an award but no funding on record: said in three parts.
-        with security.connect_as(admin_user) as admin:
-            for kind in ("awards", "funding"):
-                admin.execute("INSERT INTO campus_profile_grants VALUES(%s,%s,'二班',%s) ON CONFLICT DO NOTHING",
-                              (teacher["account_id"], self.dep, kind))
+        # An award but no funding on record: said in three parts. The list of the college's students is the teacher's too.
         with security.connect_as(teacher) as db:
             self.assertIn("涌金留学奖励基金", self.ask(db, teacher, "张甲获得过哪些奖学金")["answer"])
-            with self.assertRaises(HTTPException) as denied:
-                profiles.list_records(db, campus_store.profile(db, teacher), {"kind": "list", "fields": ["awards"], "term": ""})
-            self.assertEqual(denied.exception.status_code, 403)
+            listed = profiles.list_records(db, campus_store.profile(db, teacher), {"kind": "list", "fields": ["awards"], "term": ""})
+            self.assertEqual(listed["status"], "answered")
+            for name in ("张甲", "李乙"):
+                self.assertIn(name, listed["answer"])
             # 「已通过的奖学金金额有多少」 asks for a figure, not for a student called 已通过: the
             # question goes past the records to the statistics path instead of being refused.
             figure = self.clients[self.t].post("/api/questions", json={"text": "已通过的奖学金金额有多少？"})
@@ -692,17 +707,11 @@ class Security(unittest.TestCase):
                              "没有记录（已授权，档案中未登记）：资助申请与审核。",
                              "有获奖记录，但没有资助申请与审核的记录：金额和是否发放无法从档案确认。"):
                 self.assertIn(expected, both["answer"])
-        with security.connect_as(admin_user) as admin:   # the list below is asked for the first class only
-            admin.execute("DELETE FROM campus_profile_grants WHERE teacher_id=%s AND class_name='二班'", (teacher["account_id"],))
-        self.assertEqual(self.clients[self.t].post("/api/questions", json={"text": "本班有哪些同学获得奖学金"}).status_code, 403)
-        with security.connect_as(admin_user) as admin:
-            admin.execute("INSERT INTO campus_profile_grants VALUES(%s,%s,'','list') ON CONFLICT DO NOTHING",
-                          (teacher["account_id"], self.dep))
         listed = self.clients[self.t].post("/api/questions", json={"text": "本班有哪些同学获得奖学金"}).json()
         self.assertEqual(listed["status"], "answered")
-        self.assertIn("张甲", listed["answer"])
-        self.assertIn("涌金留学奖励基金", listed["answer"])
-        self.assertNotIn("李乙", listed["answer"])
+        for text in ("张甲", "李乙", "涌金留学奖励基金", "学术科研与创新优秀奖学金"):
+            self.assertIn(text, listed["answer"])
+        self.assertNotIn("王丙", listed["answer"])   # another college's student is not listed
         with security.connect_as(a) as db:
             own = self.ask(db, a, "我有没有获得奖学金")
             self.assertEqual((own["status"], "档案里已确认：获奖。" in own["answer"]), ("answered", True))

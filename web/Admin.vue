@@ -122,7 +122,7 @@ const blank = () => ({
   is_committee: '',
   committee: '',
   staff_title: '',
-  profile_grants: [] as { class_name: string; fields: string[] }[],
+  profile_grants: [] as { department: string; class_name: string; fields: string[] }[],
   phone: '',
   email: '',
   insights: false,
@@ -359,7 +359,7 @@ function edit(row?: Person) {
       position: row.position || '',
       insights: !!row.insights,
       list_records: !!row.list_records,
-      profile_grants: row.profile_grants.map(g => ({ class_name: g.class_name, fields: [...g.fields] })),
+      profile_grants: row.profile_grants.map(g => ({ department: g.department || '', class_name: g.class_name, fields: [...g.fields] })),
     })
   editing.value = row?.id
   editor.value = true
@@ -688,17 +688,18 @@ onMounted(() => {
               >
             </div>
             <fieldset v-if="form.role === 'teacher'">
-              <legend>个人查档授权 · 仅限所属学院</legend>
+              <legend>额外授权 · 本学院的学生档案默认可查，这里为其他学院授权</legend>
               <label>岗位说明（不授予权限）<input v-model.trim="form.staff_title" maxlength="80" /></label>
-              <label class="record-list-flag"><input type="checkbox" v-model="form.list_records" />名单查询（可列出所负责班级的学生名单，本身不授予查档）</label>
+              <p class="submit-hint">教师默认可查本学院全部学生的成长记录、活动安排与名单；其他学院须在这里按学院（可再限定班级）和字段授权。</p>
               <div v-for="(grant,index) in form.profile_grants" :key="index" class="line">
-                <input aria-label="负责班级" placeholder="完整班级名称" v-model.trim="grant.class_name" required />
+                <input aria-label="学院" placeholder="其他学院" v-model.trim="grant.department" required maxlength="100" />
+                <input aria-label="班级（留空为整个学院）" placeholder="班级（留空为整个学院）" v-model.trim="grant.class_name" maxlength="80" />
                 <label v-for="(label, field) in profileFields" :key="field">
                   <input type="checkbox" v-model="grant.fields" :value="field" />{{ label }}
                 </label>
                 <button type="button" @click="form.profile_grants.splice(index,1)">移除授权</button>
               </div>
-              <button type="button" @click="form.profile_grants.push({class_name:'',fields:[]})">添加负责班级</button>
+              <button type="button" @click="form.profile_grants.push({department:'',class_name:'',fields:[]})">添加其他学院授权</button>
             </fieldset>
             <button class="primary" :disabled="busy || form.profile_grants.some(g => !g.fields.length)">保存账号</button>
             <button type="button" @click="editor = false">取消</button>

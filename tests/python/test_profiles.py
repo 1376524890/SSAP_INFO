@@ -199,13 +199,12 @@ class Profiles(unittest.TestCase):
             "department": self.department,
         }
         self.assertIn("3.5", ask(teacher, "查询李明本学期学分")["answer"])
-        with self.assertRaises(HTTPException):
-            ask(teacher, "查询李明的处分")
+        # Every record of the college's students is the teacher's to read (2026-12-18); nothing on record is said so.
+        self.assertIn("处分暂无可核实的记录", ask(teacher, "查询李明的处分")["answer"])
         self.import_people(self.headers, ["S" + self.login, *self.row[1:]])
         self.assertEqual(ask(teacher, "查询李明的学分")["status"], "clarify")
         self.import_people(self.headers, [self.login, "李明", "网络二班"])
-        with self.assertRaises(HTTPException):
-            ask(teacher, "学号" + self.login + "的学分")
+        self.assertIn("3.5", ask(teacher, "学号" + self.login + "本学期的学分")["answer"])   # another class of the same college
 
     def test_committee_change_and_term_selection(self):
         self.import_people(["学号", "姓名", "是否班委", "班委职务"], [self.login, "李明", "否", None])

@@ -58,16 +58,28 @@ CREATE OR REPLACE FUNCTION ssap_admin() RETURNS boolean LANGUAGE sql STABLE AS
 $$ SELECT public.ssap_principal()->>'role'='admin' $$;
 
 -- No exposure of student info, password hashes or contact fields to teachers.
+-- 2026-12-18, the owner's rule: a teacher reads every record of every student of the college the teacher
+-- belongs to, without any grant; what an administrator grants beyond that is another college (a class of
+-- it, or the whole college), field by field. Students and administrators never come through here.
 CREATE OR REPLACE FUNCTION ssap_students(wanted_login text,wanted_name text)
 RETURNS TABLE(person_id bigint,field text) LANGUAGE sql STABLE SECURITY DEFINER
 SET search_path=pg_catalog,public,pg_temp AS $$
- WITH actor AS MATERIALIZED (SELECT ssap_principal() p)
- SELECT a.id,g.field FROM actor JOIN campus_profile_grants g
- ON p->>'role'='teacher' AND g.teacher_id=(p->>'account_id')::bigint
- AND g.department=p->>'department' AND g.department<>'' AND g.class_name<>''
- JOIN campus_access c ON c.department=g.department
- JOIN accounts a ON a.id=c.account_id AND a.active AND a.role='student' AND a.info->>'class_name'=g.class_name
- WHERE (wanted_login IS NULL AND wanted_name IS NULL OR a.login=wanted_login OR a.name=wanted_name)
+ WITH actor AS MATERIALIZED (SELECT ssap_principal() p),
+ own AS (
+  SELECT a.id AS person_id, f.field FROM actor
+  JOIN campus_access c ON p->>'role'='teacher' AND c.department=p->>'department' AND p->>'department'<>''
+  JOIN accounts a ON a.id=c.account_id AND a.active AND a.role='student'
+  CROSS JOIN LATERAL unnest(ARRAY['credits','courses','grades','awards','discipline','competitions','research',
+                                 'student_work','practice','hardship','funding','disbursement','contact','activities']) AS f(field)
+  WHERE wanted_login IS NULL AND wanted_name IS NULL OR a.login=wanted_login OR a.name=wanted_name),
+ given AS (
+  SELECT a.id AS person_id, g.field FROM actor JOIN campus_profile_grants g
+  ON p->>'role'='teacher' AND g.teacher_id=(p->>'account_id')::bigint AND g.department<>'' AND g.field<>'list'
+  JOIN campus_access c ON c.department=g.department
+  JOIN accounts a ON a.id=c.account_id AND a.active AND a.role='student'
+       AND (g.class_name='' OR a.info->>'class_name'=g.class_name)
+  WHERE wanted_login IS NULL AND wanted_name IS NULL OR a.login=wanted_login OR a.name=wanted_name)
+ SELECT DISTINCT person_id, field FROM (SELECT * FROM own UNION ALL SELECT * FROM given) every_
 $$;
 CREATE INDEX IF NOT EXISTS ssap_department ON campus_access(department,account_id);
 CREATE INDEX IF NOT EXISTS ssap_batch ON campus_student_records(batch);
@@ -405,9 +417,9 @@ $$;
 -- Whether a teacher of the current session holds the list permission (the grant row with field 'list').
 CREATE OR REPLACE FUNCTION ssap_record_lists() RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER
 SET search_path=pg_catalog,public,pg_temp AS $$
- SELECT EXISTS(SELECT 1 FROM campus_profile_grants g, ssap_principal() p
-   WHERE p->>'role'='teacher' AND g.teacher_id=(p->>'account_id')::bigint AND g.department=p->>'department'
-     AND g.class_name='' AND g.field='list')
+ SELECT EXISTS(SELECT 1 FROM ssap_principal() p WHERE p->>'role'='teacher' AND coalesce(p->>'department','')<>'')
+     OR EXISTS(SELECT 1 FROM campus_profile_grants g, ssap_principal() p
+   WHERE p->>'role'='teacher' AND g.teacher_id=(p->>'account_id')::bigint AND g.class_name='' AND g.field='list')
 $$;
 -- Students who may be the one a row names without a 学号: the name (a pattern where a masked character
 -- stands for one character) inside the college, class, major and grade the row states; an empty scope
@@ -440,7 +452,9 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp A
         OR (p->>'role'='teacher' AND ssap_uid() IS NOT NULL AND a.person_id IS NOT NULL
             AND a.person_id IN (SELECT person_id FROM ssap_students(NULL,NULL)))
         OR (p->>'role'='teacher' AND ssap_uid() IS NOT NULL AND a.person_id IS NULL
-            AND coalesce(a.scope->>'班级','') IN (SELECT class_name FROM campus_profile_grants WHERE teacher_id=ssap_uid() AND class_name<>'')))
+            AND (coalesce(a.scope->>'学院','') IN ('', p->>'department')
+                 OR coalesce(a.scope->>'班级','') IN (SELECT class_name FROM campus_profile_grants
+                        WHERE teacher_id=ssap_uid() AND class_name<>''))))
  ORDER BY a.event_at DESC NULLS LAST, a.id
 $$;
 -- Archive what is a week past, drop what was archived a year ago. For the unattended loop.

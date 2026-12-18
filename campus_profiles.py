@@ -606,7 +606,7 @@ def list_records(db, scope, plan):
     if not shown:
         lines.append("所负责班级的档案里没有" + "、".join(ALL_KINDS[field] for field in fields if field in allowed) + "的记录。")
     else:
-        lines.insert(0, f"以下是所负责班级已入档的记录{('（' + term + '）') if term else ''}。名单来自学生档案，未入档的不会出现。")
+        lines.insert(0, f"以下是本学院及获授权范围已入档的记录{('（' + term + '）') if term else ''}。名单来自学生档案，未入档的不会出现。")
     missing = [ALL_KINDS[field] for field in fields if field in allowed and field not in shown and field not in capped]
     if missing:
         lines.append("有查档授权但没有记录：" + "、".join(missing) + "。")
