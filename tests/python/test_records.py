@@ -299,19 +299,17 @@ class QuestionRouting(unittest.TestCase):
         plan = profiles.query_plan(teacher, "马艺萌有没有获得奖学金", DAY)
         self.assertEqual(plan["target"], {"name": "马艺萌", "weak": False})
         self.assertEqual(plan["fields"], ["awards"])
-        self.assertEqual(profiles.query_plan(teacher, "一共都有哪些同学有奖学金", DAY), {"kind": "list", "fields": ["awards"], "term": "", "item": ""})
+        self.assertEqual(profiles.query_plan(teacher, "一共都有哪些同学有奖学金", DAY), {"kind": "list", "fields": ["awards"], "term": ""})
         self.assertEqual(profiles.query_plan(teacher, "本学院有哪些同学得了奖学金", DAY)["kind"], "list")
-        # An award named in a list question cuts the list down to it; the words around it are not part of the name.
-        self.assertEqual(profiles.query_plan(teacher, "本学院有哪些同学获得全面发展奖学金", DAY)["item"], "全面发展奖学金")
-        self.assertEqual(profiles.query_plan(teacher, "哪些同学拿到了国家助学金", DAY)["item"], "国家助学金")
-        self.assertEqual(profiles.query_plan(teacher, "本班有哪些同学获得奖学金", DAY)["item"], "")
+        # Which award a list question names is the router's judgement (semantic_plan), not a rule's.
+        self.assertNotIn("item", profiles.query_plan(teacher, "本学院有哪些同学获得全面发展奖学金", DAY))
         self.assertEqual(profiles.query_plan(teacher, "马艺萌的奖学金发放了吗", DAY)["fields"], ["awards", "disbursement"])
         self.assertEqual(profiles.query_plan(teacher, "学号 2023312349 的获奖记录", DAY)["target"], {"login": "2023312349"})
         # A figure with dates in it names nobody in particular: not refused here, the name is confirmed later.
         figure = profiles.query_plan(teacher, "对比 2026-05 和 2026-06 的奖学金金额", DAY)
         self.assertEqual((figure["target"], figure["term_error"]), ({"name": "对比", "weak": False}, "请指定一个学期，例如 2026-1"))
         self.assertEqual(profiles.query_plan(teacher, "本班2026年有哪些同学获得奖学金", DAY),
-                         {"kind": "list", "fields": ["awards"], "term": "", "item": ""})
+                         {"kind": "list", "fields": ["awards"], "term": ""})
         # A 学号 or the student themself is asked about: a year without its term is refused at once.
         for certain in (teacher, student):
             with self.assertRaises(HTTPException) as refused:
@@ -319,9 +317,7 @@ class QuestionRouting(unittest.TestCase):
             self.assertEqual(refused.exception.status_code, 422)
         for text in ("张三如何申请奖学金", "最近有哪些实习招聘", "学生活动申请教室"):
             self.assertIsNone(profiles.query_plan(teacher, text, DAY), text)
-        self.assertEqual(profiles.query_plan(student, "我有没有获得奖学金", DAY), {"target": {}, "fields": ["awards"], "term": "", "item": ""})
-        self.assertEqual(profiles.query_plan(student, "我获得过全面发展奖学金吗", DAY)["item"], "全面发展奖学金")
-        self.assertEqual(profiles.query_plan(teacher, "马艺萌的助学金发放了吗", DAY)["item"], "")
+        self.assertEqual(profiles.query_plan(student, "我有没有获得奖学金", DAY), {"target": {}, "fields": ["awards"], "term": ""})
         with self.assertRaises(HTTPException):
             profiles.query_plan(student, "张三有没有获得奖学金", DAY)
 

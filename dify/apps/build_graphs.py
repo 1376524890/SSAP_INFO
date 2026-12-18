@@ -2123,6 +2123,8 @@ QUESTION_ROUTER_INSTRUCTIONS = (
     "target 是问题在问谁：self 表示提问者本人（学生问「我」）；name 表示问题里点名的某位学生姓名（照抄，含掩码符号）；"
     "login 表示给出了学号（照抄）；none 表示没有具体对象。\n"
     "records 是需要的成长记录类别的英文键数组，只能取自 catalog.records 的键。\n"
+    "award：问题里点名的奖项、奖学金或助学金的完整名称，只写名称本身，不带人名、动词和范围词（「张三有没有获得国家励志奖学金」填 国家励志奖学金；"
+    "「本学院哪些同学获得全面发展奖学金」填 全面发展奖学金）；只说了「奖学金」「助学金」这类统称或没有点名时填空字符串。\n"
     "activities：是否需要时效性活动安排（考场、考试时间地点、重修或上课时间地点、讲座、活动日程）。\n"
     "statistics：是否需要汇总数量（人数、金额合计、比例、条数）。\n"
     "library：是否需要知识库（政策、规定、通知、办事指引、流程、材料、条件、公开资料）。\n"
@@ -2130,7 +2132,7 @@ QUESTION_ROUTER_INSTRUCTIONS = (
     "问到规定、怎么办、有什么要求、什么时候截止、怎么安排属于 library；问「多少、几个、什么比例」属于 statistics。"
     "一个问题可以同时需要多路。拿不准时宁可多选：多查一路只是多花时间，漏查会答不全。reason 用不超过 40 字说明判断依据。\n"
     "只输出一个 JSON 对象，不要代码围栏，不要解释：{\"target\":{\"kind\":\"self|name|login|none\",\"name\":\"\",\"login\":\"\"},"
-    "\"records\":[],\"activities\":false,\"statistics\":false,\"library\":false,\"reason\":\"\"}"
+    "\"records\":[],\"activities\":false,\"statistics\":false,\"library\":false,\"award\":\"\",\"reason\":\"\"}"
 )
 QUESTION_ROUTER_NORMALISE = r'''import json, re
 
@@ -2152,7 +2154,8 @@ def main(text: str) -> dict:
     clean = {"target": {"kind": kind, "name": str(target.get("name") or "")[:40], "login": str(target.get("login") or "")[:24]},
              "records": [str(f)[:24] for f in fields if isinstance(f, str)][:16],
              "activities": plan.get("activities") is True, "statistics": plan.get("statistics") is True,
-             "library": plan.get("library") is True, "reason": str(plan.get("reason") or "")[:120]}
+             "library": plan.get("library") is True, "award": str(plan.get("award") or "").strip()[:40],
+             "reason": str(plan.get("reason") or "")[:120]}
     return {"proposal": json.dumps(clean, ensure_ascii=False)}
 '''
 
