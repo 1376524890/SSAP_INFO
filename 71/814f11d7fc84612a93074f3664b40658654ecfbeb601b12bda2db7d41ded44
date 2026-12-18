@@ -1,0 +1,41 @@
+CLAUDE.md
+  s_a0038d0a5b631b::t_345f7066d08bb2 275-285
+campus_admin.py
+  s_a0038d0a5b631b::t_19eaa7b68f586d 209,256-311,448-455,467-469,500,522-527,538-561,579,581-586
+campus_profiles.py
+  s_a0038d0a5b631b::t_0ae3b7cab8f8bb 38-40,149,160-175,179,183,231,236-244,258
+campus_records.py
+  s_a0038d0a5b631b::t_7673da775351c0 55-56,737,746-747,780-784,787-788,795,799,815,818,821-824,829-836,838-839,918-920,926-949
+docs/account-profiles.md
+  s_a0038d0a5b631b::t_e8828c0c450547 7-9
+docs/student-records.md
+  s_a0038d0a5b631b::t_bcdc49995c2053 11,68
+tests/python/test_profiles.py
+  s_a0038d0a5b631b::t_d2bd308976c47d 84-162
+tests/python/test_records.py
+  s_a0038d0a5b631b::t_8de48ad46b2663 238-266
+tests/rls_live.py
+  s_a0038d0a5b631b::t_c313c54f798756 313-398,698-728
+web/Admin.vue
+  s_a0038d0a5b631b::t_612bfc017d28ae 212,336,342-350,380-384,627,640
+web/RecordIntake.vue
+  s_a0038d0a5b631b::t_4ba4cd429b26f5 26,36,40-44,156,159-168,176,254
+web/admin.css
+  s_a0038d0a5b631b::t_67ed44dcfc10c4 357
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8-2612172125.163",
+  "base_commit_sha": "71814f11d7fc84612a93074f3664b40658654ecfbeb601b12bda2db7d41ded44",
+  "prompts": {},
+  "sessions": {
+    "s_a0038d0a5b631b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2c81bf9e-97da-4ee3-b5ec-7829b7ca4b00",
+        "model": "unknown"
+      },
+      "human_author": "MarkTom <plk161211@163.com>"
+    }
+  }
+}
