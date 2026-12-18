@@ -516,7 +516,18 @@ def query_plan(user, question, today):
                 **({"term_error": "请指定一个学期，例如 2026-1"} if ambiguous else {})}
     if not LIST_WORDS.search(question) or not LIST_ABOUT.search(question) or POLICY_WORDS.search(question):
         return None
-    return {"kind": "list", "fields": fields, "term": term_value}
+    # 「哪些同学获得全面发展奖学金」 names the award: the list is cut down to it.
+    return {"kind": "list", "fields": fields, "term": term_value, "item": named_award(question)}
+
+
+def named_award(question):
+    """The award a list question names (「全面发展奖学金」), without the words of the question around it;
+    empty when it names none."""
+    found = re.search(r"[一-鿿]{2,10}(?:奖学金|助学金)", _subject(question))
+    if not found:
+        return ""
+    item = re.sub(r"^(?:请问|查询|一下|一共|总共|都|哪些|多少|几个|几名|同学|学生|本班|本学院|本|学院|获得|得过|拿到|拿了|得了|获|得|拿|有|的|了|年)+", "", found[0])
+    return "" if item in ("奖学金", "助学金") else item   # the kind itself, not a name
 
 
 def semantic_plan(question):
@@ -555,7 +566,8 @@ def _describe(attrs):
 
 
 def list_records(db, scope, plan):
-    """Which students of the classes a teacher may list have records of the asked kinds.
+    """Which students of the classes a teacher may list have records of the asked kinds, cut down to the
+    award the question names when it names one (``plan["item"]``).
 
     The list permission is the teacher's own (``ssap_record_lists``); the students and kinds are those
     of the teacher's per-class field grants, so a list never shows more than a personal query would.
@@ -563,7 +575,7 @@ def list_records(db, scope, plan):
     """
     if scope["role"] != "teacher" or not db.execute("SELECT ssap_record_lists()").fetchone()[0]:
         raise HTTPException(403, "没有名单查询权限")
-    fields, term = plan["fields"], plan.get("term", "")
+    fields, term, item = plan["fields"], plan.get("term", ""), plan.get("item", "")
     allowed = {kind for (kind,) in db.execute(
         "SELECT DISTINCT field FROM ssap_students(NULL,NULL) WHERE field=ANY(%s)", (fields,)).fetchall()}
     if not allowed:
@@ -583,9 +595,9 @@ def list_records(db, scope, plan):
             rows = db.execute("""
                 SELECT r.person_id, n.name, n.class_name, r.term, r.item, r.value, r.attrs FROM campus_student_records r
                 JOIN ssap_student_names(""" + people + """) n ON n.person_id=r.person_id
-                WHERE r.field=%s AND (%s='' OR r.term=%s)
+                WHERE r.field=%s AND (%s='' OR r.term=%s) AND (%s='' OR r.item LIKE '%%' || %s || '%%')
                   AND (r.person_id,r.field) IN (SELECT * FROM ssap_students(NULL,NULL))
-                ORDER BY 3,2,1,r.term DESC,r.item LIMIT 301""", (field, field, term, term)).fetchall()
+                ORDER BY 3,2,1,r.term DESC,r.item LIMIT 301""", (field, field, term, term, item, item)).fetchall()
 
             def describe(row):
                 attrs = [f"{key} {value}" for key, value in (row[6] or {}).items() if value]
@@ -603,10 +615,11 @@ def list_records(db, scope, plan):
                 lines.append(f"- {row[2] + ' ' if row[2] else ''}{row[1]}：")
                 last = row[0]
             lines.append(f"  - {describe(row)}")
+    named = f"名称含「{item}」的" if item else ""
     if not shown:
-        lines.append("所负责班级的档案里没有" + "、".join(ALL_KINDS[field] for field in fields if field in allowed) + "的记录。")
+        lines.append("本学院及获授权范围的档案里没有" + named + "、".join(ALL_KINDS[field] for field in fields if field in allowed) + "记录。")
     else:
-        lines.insert(0, f"以下是本学院及获授权范围已入档的记录{('（' + term + '）') if term else ''}。名单来自学生档案，未入档的不会出现。")
+        lines.insert(0, f"以下是本学院及获授权范围已入档的{named}记录{('（' + term + '）') if term else ''}。名单来自学生档案，未入档的不会出现。")
     missing = [ALL_KINDS[field] for field in fields if field in allowed and field not in shown and field not in capped]
     if missing:
         lines.append("有查档授权但没有记录：" + "、".join(missing) + "。")
