@@ -623,13 +623,16 @@ def teacher_roster_import(request: Request, file: UploadFile, preview: bool = Tr
     campus_material_review.check_origin(request)
     columns, meta = {}, {}
     raw = file.file.read(campus_profiles.IMPORT_MAX_BYTES + 1)
-    records = parse_account_workbook(raw, "", columns, meta)
-    if any(r.role != "student" for r in records):
-        raise HTTPException(422, "教师只能导入学生名册；教师账号请由管理员导入")
     with security.connect_as(user) as db:
-        locked_session(db, request, user)
-        if user["role"] == "teacher" and not campus_store.profile(db, user)["department"]:
+        if identity.session_user(db, request, lock=True) != user:
+            raise HTTPException(401, "登录已失效")
+        # The teacher's own college stands in where the sheet names none (and overrides what it names).
+        default = campus_store.profile(db, user)["department"] if user["role"] == "teacher" else ""
+        if user["role"] == "teacher" and not default:
             raise HTTPException(403, "当前账号没有所属学院，不能导入名册")
+        records = parse_account_workbook(raw, default, columns, meta)
+        if any(r.role != "student" for r in records):
+            raise HTTPException(422, "教师只能导入学生名册；教师账号请由管理员导入")
         token = campus_profiles.receipt(raw, [[r.login, r.name] for r in records], columns)
         rows = roster_rows_with_credentials(records)
         result = db.execute("SELECT ssap_roster_import(%s,%s,%s,%s)",
@@ -637,7 +640,8 @@ def teacher_roster_import(request: Request, file: UploadFile, preview: bool = Tr
         if preview:
             labels = campus_profiles.LABELS | campus_profiles.ROSTER_FIELDS
             private = {labels[k] for k in campus_profiles.PRIVATE_PREVIEW_FIELDS}
-            shown = [{**row, "changes": [c.partition(" ")[0] + "（新增或更新）" if c.partition(" ")[0] in private else c for c in row["changes"]]}
+            shown = [{**row, "changes": [c.partition(" ")[0] + "（新增或更新）" if c.partition(" ")[0] in private else c
+                                     for c in row["changes"] if c]}
                      for row in result["rows"][:campus_profiles.PREVIEW_ROWS]]
             db.rollback()
             return {"count": len(result["rows"]), "rows": shown, "confirmation": token, "changed": result["changed"],
