@@ -1,0 +1,23 @@
+demo.py
+  s_a0038d0a5b631b::t_b097466c04d53c 1620-1629
+campus_records.py
+  s_a0038d0a5b631b::t_5c2068a9c86793 630-684
+web/MaterialSubmit.vue
+  s_a0038d0a5b631b::t_1369798e8d2457 90,92-171,297-299,389,394-412,523-525
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8-2612172125.163",
+  "base_commit_sha": "52d4456bda38b571241fef40ea1ff0223d99dcc7ac33fec20d375cca97b899b9",
+  "prompts": {},
+  "sessions": {
+    "s_a0038d0a5b631b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2c81bf9e-97da-4ee3-b5ec-7829b7ca4b00",
+        "model": "unknown"
+      },
+      "human_author": "MarkTom <plk161211@163.com>"
+    }
+  }
+}
