@@ -2039,7 +2039,8 @@ def keyword_statistics(question):
     question router. Only the奖学金 figures are recognised; everything else asks the caller to say."""
     stats = {"metric": "", "months": sorted({f"{year}-{int(month):02d}" for year, month in
                                               re.findall(r"(20[0-9]{2})(?:-|年)(1[0-2]|0?[1-9])(?=月|\D|$)", question)}),
-             "status": "已通过" if any(word in question for word in ("审核通过", "通过审核", "审批通过")) else "",
+             "status": next((state for state in campus_analysis.REVIEW_STATES if state in question),
+                            "已通过" if any(word in question for word in ("审核通过", "通过审核", "审批通过")) else ""),
              "basis": "申请" if any(word in question for word in ("申请人数", "申请了", "提交", "待审核")) else ""}
     people = any(word in question for word in ("人数", "多少人", "几个人", "几人"))
     money = any(word in question for word in ("金额", "多少钱", "多少元", "总额"))
