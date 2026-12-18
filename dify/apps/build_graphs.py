@@ -2126,13 +2126,20 @@ QUESTION_ROUTER_INSTRUCTIONS = (
     "award：问题里点名的奖项、奖学金或助学金的完整名称，只写名称本身，不带人名、动词和范围词（「张三有没有获得国家励志奖学金」填 国家励志奖学金；"
     "「本学院哪些同学获得全面发展奖学金」填 全面发展奖学金）；只说了「奖学金」「助学金」这类统称或没有点名时填空字符串。\n"
     "activities：是否需要时效性活动安排（考场、考试时间地点、重修或上课时间地点、讲座、活动日程）。\n"
-    "statistics：是否需要汇总数量（人数、金额合计、比例、条数）。\n"
+    "statistics：是否需要汇总数量。需要时再给 stats 对象：metric 只能取自 catalog.statistics 的键，按问题的对象和口径选最贴近的一个"
+    "（学生人数、活动场次、报名人次、到场人次、到场率、奖学金的记录数/金额/人数等；没有贴切的就留空字符串并说明）；"
+    "months 为涉及的月份（YYYY-MM，最多 12 个；问题说了「上月」「今年」「本学期」等相对时间而无法确定具体月份时留空数组）；"
+    "status 为审核状态（草稿、待辅导员审核、待学院审核、待学校审核、审核中、已通过、未通过、已退回之一，只对有审核流程的统计有意义，没说则空字符串）；"
+    "major 为专业名称（没说则空字符串）；award 为奖学金等类别的名称（没点名则空字符串，与顶层 award 一致）；"
+    "basis 是口径说明（如「申请/提交人数」；没有则空字符串）；"
+    "unsupported：问题要的是分布、分组、排名、平均、人均、比例等目录里没有的统计时为 true。不需要统计时 stats 为 null。\n"
     "library：是否需要知识库（政策、规定、通知、办事指引、流程、材料、条件、公开资料）。\n"
     "判断要点：问到某个人的既成事实（得过什么、多少分、有没有发、什么时候考、在哪考、怎么联系）属于 records 或 activities；"
     "问到规定、怎么办、有什么要求、什么时候截止、怎么安排属于 library；问「多少、几个、什么比例」属于 statistics。"
     "一个问题可以同时需要多路。拿不准时宁可多选：多查一路只是多花时间，漏查会答不全。reason 用不超过 40 字说明判断依据。\n"
     "只输出一个 JSON 对象，不要代码围栏，不要解释：{\"target\":{\"kind\":\"self|name|login|none\",\"name\":\"\",\"login\":\"\"},"
-    "\"records\":[],\"activities\":false,\"statistics\":false,\"library\":false,\"award\":\"\",\"reason\":\"\"}"
+    "\"records\":[],\"activities\":false,\"statistics\":false,\"library\":false,\"award\":\"\","
+    "\"stats\":null,\"unsupported\":false,\"reason\":\"\"}。stats 的形状：{\"metric\":\"<catalog.statistics 的键>\",\"months\":[],\"status\":\"\",\"major\":\"\",\"award\":\"\",\"basis\":\"\"}"
 )
 QUESTION_ROUTER_NORMALISE = r'''import json, re
 
@@ -2155,6 +2162,9 @@ def main(text: str) -> dict:
              "records": [str(f)[:24] for f in fields if isinstance(f, str)][:16],
              "activities": plan.get("activities") is True, "statistics": plan.get("statistics") is True,
              "library": plan.get("library") is True, "award": str(plan.get("award") or "").strip()[:40],
+             "unsupported": plan.get("unsupported") is True,
+             "stats": ({k: (v if k == "months" and isinstance(v, list) else str(v or "")[:80]) for k, v in stats.items()
+                        if k in ("metric", "months", "status", "major", "award", "basis")} if isinstance((stats := plan.get("stats")), dict) else None),
              "reason": str(plan.get("reason") or "")[:120]}
     return {"proposal": json.dumps(clean, ensure_ascii=False)}
 '''
