@@ -846,6 +846,29 @@ class Security(unittest.TestCase):
                     db.execute("SELECT 1/0")
                 self.assertIsNone(security.current_principal(db))
 
+    def test_unplaced_queue(self):
+        import campus_unplaced
+        client = self.clients[self.t]
+        url = "/api/staff/unplaced"
+        with security.connect_as(self.users[self.t]) as db:
+            key = campus_unplaced.register(db, origin="record_column", filename="成绩.xlsx",
+                evidence="课程分数：", seen={"headers": ["课程分数"]}, reason="表头未识别")
+        self.assertIsNotNone(key)
+        self.assertIn(key, [row["id"] for row in client.get(url).json()["items"]])
+        self.assertNotIn(key, [row["id"] for row in self.clients[self.u].get(url).json()["items"]])
+        self.assertEqual(client.post(url, json={"ids": [], "action": "dismiss"}).status_code, 422)
+        self.assertEqual(self.clients[self.u].post(url, json={"ids":[key], "action":"dismiss"}).status_code, 409)
+        response = client.post(url, json={"ids":[key], "action":"reask"})
+        self.assertEqual(response.json()["decided"], 1)
+        with identity.connect() as db:
+            security._sign(db, "unplaced", "suggest")
+            self.assertIsNotNone(db.execute("SELECT id FROM intake_unplaced WHERE id=%s FOR UPDATE SKIP LOCKED",
+                                             (key,)).fetchone())
+            self.assertEqual(db.execute("UPDATE intake_unplaced SET suggestion=%s WHERE id=%s",
+                (Jsonb({"kind":"grades","header":"课程分数","role":"value","placement":"records"}), key)).rowcount, 1)
+        self.assertEqual(client.post(url, json={"ids":[key], "action":"accept"}).json()["placed"], 1)
+        self.assertIn(key, [row["id"] for row in client.get(url + "?state=accepted").json()["items"]])
+
     def test_z_disable(self):
         actor = self.users[self.a]
         with security.connect_as(actor) as db:

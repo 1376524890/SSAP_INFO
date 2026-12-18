@@ -200,7 +200,14 @@ CREATE POLICY ssap_remove ON request_contexts FOR DELETE TO ssap_app USING (
 -- may decide for what they can see; the writes go through the two functions below, as the owner, which
 -- check the caller's college themselves (the collection loop holds no session and only registers).
 CREATE POLICY ssap_read ON intake_unplaced FOR SELECT TO ssap_app USING (
- (SELECT ssap_admin()) OR ((SELECT ssap_principal()->>'role'='teacher') AND department IN ('', (SELECT ssap_principal()->>'department'))));
+ (SELECT ssap_admin()) OR ((SELECT ssap_principal()->>'role'='teacher') AND department<>''
+  AND department=(SELECT ssap_principal()->>'department'))
+ OR (state='pending' AND (SELECT ssap_claim('unplaced'))='suggest'));
+DROP POLICY IF EXISTS ssap_suggest ON intake_unplaced;
+CREATE POLICY ssap_suggest ON intake_unplaced FOR UPDATE TO ssap_app
+ USING (state='pending' AND suggestion='{}'::jsonb AND (SELECT ssap_claim('unplaced'))='suggest')
+ WITH CHECK (state='pending' AND (SELECT ssap_claim('unplaced'))='suggest');
+GRANT UPDATE(suggestion) ON intake_unplaced TO ssap_app;
 GRANT SELECT ON intake_unplaced TO ssap_app;
 CREATE OR REPLACE FUNCTION ssap_unplaced_register(item jsonb) RETURNS bigint LANGUAGE plpgsql SECURITY DEFINER
 SET search_path=pg_catalog,public,pg_temp AS $$
@@ -240,15 +247,15 @@ BEGIN
   IF action='dismiss' THEN
    UPDATE intake_unplaced SET state='dismissed', decided_by=who_id, decided_at=now(), note=coalesce(decision_note,'') WHERE id=r.id; n := n + 1;
   ELSIF action='reask' THEN
-   UPDATE intake_unplaced SET suggestion='{}'::jsonb WHERE id=r.id;
+   UPDATE intake_unplaced SET suggestion='{}'::jsonb, note='' WHERE id=r.id; n := n + 1;
   ELSIF r.origin='record_column' AND coalesce(r.suggestion->>'kind','')<>'' AND coalesce(r.suggestion->>'header','')<>'' THEN
    INSERT INTO campus_record_headers(kind, role, header) VALUES (r.suggestion->>'kind', coalesce(r.suggestion->>'role','attrs'), left(r.suggestion->>'header',80))
     ON CONFLICT DO NOTHING;
-   UPDATE intake_unplaced SET state='accepted', decided_by=who_id, decided_at=now(), intake_unplaced.note='已记下这一列的表头词，下次同类表格直接识别' WHERE id=r.id;
+   UPDATE intake_unplaced SET state='accepted', decided_by=who_id, decided_at=now(), note='已记下这一列的表头词，下次同类表格直接识别' WHERE id=r.id;
    learned := learned + 1; n := n + 1;
   ELSE
    left_ := array_append(left_, r.id);
-   UPDATE intake_unplaced SET intake_unplaced.note='平台无法自动归置：' || coalesce(r.suggestion->>'reason','Agent 没有给出可执行的建议') || '；请人工处理' WHERE id=r.id;
+   UPDATE intake_unplaced SET note='平台无法自动归置：' || coalesce(r.suggestion->>'reason','Agent 没有给出可执行的建议') || '；请人工处理' WHERE id=r.id;
    n := n + 1;
   END IF;
  END LOOP;

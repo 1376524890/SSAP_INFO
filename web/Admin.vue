@@ -569,6 +569,7 @@ onMounted(() => {
           </p>
           <MaterialSubmit />
         </template>
+        <Unplaced v-if="view === 'unplaced'" />
         <MaterialReview v-if="view === 'review'" />
         <KnowledgeMaintenance v-if="view === 'materials'" @refreshed="load" />
         <RecordIntake v-if="view === 'records'" />
