@@ -319,7 +319,9 @@ class QuestionRouting(unittest.TestCase):
             self.assertEqual(refused.exception.status_code, 422)
         for text in ("张三如何申请奖学金", "最近有哪些实习招聘", "学生活动申请教室"):
             self.assertIsNone(profiles.query_plan(teacher, text, DAY), text)
-        self.assertEqual(profiles.query_plan(student, "我有没有获得奖学金", DAY), {"target": {}, "fields": ["awards"], "term": ""})
+        self.assertEqual(profiles.query_plan(student, "我有没有获得奖学金", DAY), {"target": {}, "fields": ["awards"], "term": "", "item": ""})
+        self.assertEqual(profiles.query_plan(student, "我获得过全面发展奖学金吗", DAY)["item"], "全面发展奖学金")
+        self.assertEqual(profiles.query_plan(teacher, "马艺萌的助学金发放了吗", DAY)["item"], "")
         with self.assertRaises(HTTPException):
             profiles.query_plan(student, "张三有没有获得奖学金", DAY)
 
