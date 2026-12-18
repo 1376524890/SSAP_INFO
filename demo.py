@@ -1880,6 +1880,30 @@ def ask(item: Question, request: Request, user=Depends(signed_in)):
     return answer_question(item, request, user)
 
 
+LIBRARY_WORDS = re.compile(r"如何|怎么|规定|政策|要求|流程|需要注意|安排|时间|地点|什么时候|在哪|申请|办理|材料|条件|截止|区别|影响")
+
+
+def with_library(records, item, request, user, question):
+    """按需多路: the answer from the records stands; when the question also asks about a rule, a procedure or
+    an arrangement, the knowledge library is read as well and both parts are shown under their own headings.
+    Each part keeps to its own permissions: the records by the caller's grants, the library by the
+    visibility rules the platform enforces when it authorises a citation."""
+    chat = request.app.state.dify_chat
+    if item.attachments or item.attachment_ids or not LIBRARY_WORDS.search(question) or not (chat and chat.keys.get(user["role"])):
+        return records
+    try:
+        library = ask_via_dify(item, request, user, question)
+    except HTTPException:
+        return records
+    text = (library.get("answer") or "").strip()
+    if library.get("status") in (None, "unavailable", "unanswered", "clarify") or not text or text == campus_dify_chat.UNAVAILABLE_ANSWER:
+        return records
+    states = {records.get("status"), library.get("status")}
+    status = "answered" if states <= {"answered"} else "partial" if states & {"answered", "partial"} else library.get("status")
+    return {**library, "status": status,
+            "answer": "【学生档案】\n" + records["answer"].rstrip() + "\n\n【知识库】\n" + text}
+
+
 def answer_question(item, request, user):
     campus_progress.report("正在检查提问与访问权限")
     question = item.text.strip()
@@ -1900,7 +1924,7 @@ def answer_question(item, request, user):
                 return campus_profiles.list_records(db, campus_store.profile(db, user), plan)
         answered = ask_profile(request, user, plan)
         if answered is not None:
-            return answered
+            return with_library(answered, item, request, user, question)
     if item.analysis is not None:
         return ask_about_data(item, request, user, question)
     if item.attachment_ids:
