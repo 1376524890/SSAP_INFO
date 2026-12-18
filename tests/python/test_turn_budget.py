@@ -367,11 +367,12 @@ class GuardTest(unittest.TestCase):
 
     def test_a_run_nobody_reads_any_more_is_stopped(self):
         # The reader gives up (here on its read timeout) while the run is still going: that run must
-        # not keep spending tokens, so the platform stops it even though no rule tripped.
+        # not keep spending tokens, so the platform stops it even though no rule tripped. The shorter
+        # timeout is in place before the reader starts: it is read when the request is made.
         import campus_dify_chat
         self.server.mode = "stalled"
-        box, thread = self.ask()
         with patch.object(campus_dify_chat, "TIMEOUT", 0.5):
+            box, thread = self.ask()
             thread.join(timeout=8)
         self.assertNotIn("stream", box)
         self.assertIsInstance(box.get("error"), ChatError)
