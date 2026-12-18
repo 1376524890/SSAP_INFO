@@ -1899,7 +1899,9 @@ def combined_plan(user, question, rule, semantic):
     library = bool(semantic.get("library")) or bool(LIBRARY_WORDS.search(question))
     statistics = bool(semantic.get("statistics"))
     if rule is not None and rule.get("kind") == "list":
-        return {"plan": rule, "library": library, "statistics": statistics}
+        # A list question: the award it names is the router's reading, carried into the list.
+        return {"plan": dict(rule, **({"item": semantic["item"]} if semantic.get("item") else {})),
+                "library": library, "statistics": statistics}
     plan = dict(rule) if rule is not None else None
     if plan is None and target.get("kind") in ("self", "name", "login"):
         if target["kind"] == "login" and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", target.get("login") or ""):
