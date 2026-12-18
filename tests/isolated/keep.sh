@@ -20,7 +20,9 @@ up() {
   "${D[@]}" run -d --name "$DB" --network "$NET" --network-alias db \
       -e POSTGRES_DB=demo -e POSTGRES_USER=demo -e POSTGRES_PASSWORD=demo postgres:16-alpine >/dev/null
   "${D[@]}" run -d --name "$APP" --network "$NET" -v "$SRC:/src" -w /src --entrypoint sleep "$IMAGE" infinity >/dev/null
-  "${D[@]}" exec "$APP" ln -sfn /app/static /src/static
+  # The client is built into the image at /app/static. A `static` directory of the mounted tree (a fresh
+  # build copied there) takes the place of the image's.
+  "${D[@]}" exec "$APP" sh -c '[ -e /src/static ] || ln -s /app/static /src/static'
   until "${D[@]}" exec "$DB" pg_isready -h 127.0.0.1 -U demo >/dev/null 2>&1; do sleep 1; done
   hex() { head -c "$1" /dev/urandom | od -An -tx1 | tr -d ' \n'; }
   APP_PASSWORD="$(hex 24 | cut -c1-48)"

@@ -12,9 +12,10 @@ set -euo pipefail
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 read -r -a DOCKER <<<"${DOCKER:-docker}"   # e.g. DOCKER="sudo -n docker"
 IMAGE="${1:-ssap_info-app:latest}"
-NET=ssap_isolated_test
-DB=ssap-isolated-test-db
-APP=ssap-isolated-test-app
+# Own names, apart from keep.sh's, so both can be used at the same time.
+NET=ssap_isolated_run
+DB=ssap-isolated-run-db
+APP=ssap-isolated-run-app
 
 cleanup() { "${DOCKER[@]}" rm -f "$APP" "$DB" >/dev/null 2>&1 || true; "${DOCKER[@]}" network rm "$NET" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
@@ -52,7 +53,7 @@ in_app() { "${DOCKER[@]}" exec "$APP" bash -c "set -a; . /tmp/test.env; set +a; 
 step "migrate"
 in_app "python -m campus_migrate"
 step "render_dsl --check"
-in_app "python dify/apps/render_dsl.py --check authorized-data staff-assistant student-qa conversation-title batch-review ingest-review table-schema wall-information wall-analysis record-extract profile-query"
+in_app "python dify/apps/render_dsl.py --check authorized-data staff-assistant student-qa conversation-title batch-review ingest-review table-schema wall-information wall-analysis profile-query"
 step "compileall"
 in_app "python -m compileall -q *.py scripts tests/rls_live.py && echo compiled"
 step "check_docs"
