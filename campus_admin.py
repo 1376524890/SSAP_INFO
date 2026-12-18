@@ -158,7 +158,7 @@ class ProfileGrant(BaseModel):
     # Every record kind, the contact details, and (an administrator's decision per teacher) the right
     # to list the students of the classes the teacher is granted.
     fields: list[Literal["credits","grades","courses","awards","discipline","competitions","research","student_work",
-                         "practice","hardship","funding","disbursement","contact"]] = Field(min_length=1, max_length=13)
+                         "practice","hardship","funding","disbursement","contact","activities"]] = Field(min_length=1, max_length=14)
 
 
 class Account(Contact):

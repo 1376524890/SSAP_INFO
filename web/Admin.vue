@@ -206,7 +206,7 @@ const recordMode = ref(false)
 const profileFields = {
   credits: '学分', courses: '选课', grades: '成绩', awards: '获奖', discipline: '处分', competitions: '竞赛',
   research: '科研', student_work: '学生工作', practice: '实习实践', hardship: '困难认定', funding: '资助申请与审核',
-  disbursement: '实际发放', contact: '联系方式',
+  disbursement: '实际发放', contact: '联系方式', activities: '活动安排',
 }
 type ImportPreview = { count: number; columns: string[]; confirmation: string; mapping?: Record<string,string>
   sheet?: string; unread?: string[]

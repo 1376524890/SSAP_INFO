@@ -820,6 +820,15 @@ BEGIN
             CHECK (field = ANY (ARRAY['credits','courses','grades','awards','discipline','competitions','research',
                                         'student_work','practice','hardship','funding','disbursement','contact','list']));
     END IF;
+    -- 活动安排 (2026-12-18) is granted like a record kind: a teacher may be given a class's exam rooms and
+    -- retake arrangements without any growth record.
+    IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='campus_profile_grants'::regclass
+               AND conname='campus_profile_grants_field_check' AND strpos(pg_get_constraintdef(oid),'activities')=0) THEN
+        ALTER TABLE campus_profile_grants DROP CONSTRAINT campus_profile_grants_field_check;
+        ALTER TABLE campus_profile_grants ADD CONSTRAINT campus_profile_grants_field_check
+            CHECK (field = ANY (ARRAY['credits','courses','grades','awards','discipline','competitions','research',
+                                        'student_work','practice','hardship','funding','disbursement','contact','activities','list']));
+    END IF;
 END $$;
 CREATE TABLE IF NOT EXISTS campus_student_competitions PARTITION OF campus_student_records FOR VALUES IN ('competitions');
 CREATE TABLE IF NOT EXISTS campus_student_research PARTITION OF campus_student_records FOR VALUES IN ('research');
