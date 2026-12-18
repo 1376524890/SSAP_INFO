@@ -502,7 +502,7 @@ def query_plan(user, question, today):
             raise HTTPException(422, "请明确是否查询本人档案，例如“查询我的成绩”")
         if ambiguous:
             raise HTTPException(422, "请指定一个学期，例如 2026-1")
-        return {"target": {}, "fields": fields, "term": term_value, "item": named_award(question)}
+        return {"target": {}, "fields": fields, "term": term_value}
     if user["role"] != "teacher":
         return None
     if target:
@@ -512,36 +512,40 @@ def query_plan(user, question, today):
             raise HTTPException(422, "请指定一个学期，例如 2026-1")
         # 「对比 2026 年 5 月和 6 月的奖学金金额」 names nobody in particular: the refusal waits until the
         # teacher's students confirm the name (ask_profile), so a figure can still go to the statistics.
-        return {"target": target, "fields": fields, "term": term_value, "item": named_award(question),
+        return {"target": target, "fields": fields, "term": term_value,
                 **({"term_error": "请指定一个学期，例如 2026-1"} if ambiguous else {})}
     if not LIST_WORDS.search(question) or not LIST_ABOUT.search(question) or POLICY_WORDS.search(question):
         return None
     # 「哪些同学获得全面发展奖学金」 names the award: the list is cut down to it.
-    return {"kind": "list", "fields": fields, "term": term_value, "item": named_award(question)}
+    return {"kind": "list", "fields": fields, "term": term_value}
 
 
-AWARD_NAME = re.compile(r"[一-鿿]{2,10}(?:奖学金|助学金|奖励基金)")
-# Where an award's name may begin. A question's own words never begin with one of these, so the name is
-# the longest stretch from the last such beginning to 奖学金 / 助学金 (「张三有没有获得国家励志奖学金」→ 国家励志奖学金).
-AWARD_HEAD = r"(?:国家|校级|学院|中央财经大学|社会性奖助基金|学业|全面发展|组织管理|德育|体育|美育|劳动|创新|科研|社会实践|优秀|单项|综合|专项|新生|毕业|宝钢|中信银行|泸州老窖|暖新|涌金|光华|毕马威|龙马|鸿基世业|助学|勤工|临时|困难|奖助)"
-
-
-def named_award(question):
-    """The award a question names, without the person, verbs and scope words before it; empty when it
-    names none or only the kind itself (奖学金, 助学金)."""
-    subject = _subject(question)
-    best = ""
-    for match in re.finditer(r"(" + AWARD_HEAD + r")?[一-鿿]{0,10}(奖学金|助学金|奖励基金)", subject):
-        name = match[0]
-        # The tail without a recognisable head is a name only when nothing but the kind's own word is left.
-        head = re.search(AWARD_HEAD, name)
-        if not head:
-            name = re.sub(r"^.*?(?=" + AWARD_HEAD + r")", "", name) if re.search(AWARD_HEAD, name) else ""
-        if head:
-            name = name[head.start():]
-        if name and len(name) > len(best) and name not in ("奖学金", "助学金", "奖励基金"):
-            best = name
-    return best
+def semantic_plan(question):
+    """Which sources a question needs, judged by the question router workflow from the question text and a
+    catalogue alone (never a student's data): who is asked about, which record kinds, whether activities,
+    figures or the library are wanted, and the award named when one is named. It is asked, never obeyed, on
+    matters of access: the platform decides what the caller may read. Empty when the router is not
+    deployed or gave no usable plan."""
+    key = os.getenv("DIFY_QUESTION_ROUTER_KEY", "")
+    if not key or not os.getenv("DIFY_CHAT_BASE_URL") or len(question) < 2:
+        return {}
+    try:
+        proposal, _ = campus_intake.run_workflow({"question": question[:2000], "catalog": ROUTER_CATALOG},
+                                                 api_key=key, schema_only=True)
+    except (campus_intake.IntakeTimedOut, campus_intake.IntakeRejected, campus_intake.IntakeUnavailable) as error:
+        logger.warning("问题分流工作流没有给出计划：%s", error)
+        return {}
+    if not isinstance(proposal, dict):
+        return {}
+    target = proposal.get("target") if isinstance(proposal.get("target"), dict) else {}
+    named = (f"{target.get('login') or ''} {target.get('name') or ''}").strip()
+    return {"target": {"kind": target.get("kind") if target.get("kind") in ("self", "name", "login", "none") else "none",
+                       "name": str(target.get("name") or "")[:40], "login": str(target.get("login") or "")[:24]},
+            "fields": [key for key in proposal.get("records") or [] if key in ALL_KINDS and key != "activities"]
+            if isinstance(proposal.get("records"), list) else [],
+            "activities": proposal.get("activities") is True, "statistics": proposal.get("statistics") is True,
+            "library": proposal.get("library") is True, "reason": str(proposal.get("reason") or "")[:120],
+            "named": named, "item": str(proposal.get("award") or "").strip()[:40]}
 
 
 def _answer(status, lines):

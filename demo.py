@@ -1917,6 +1917,9 @@ def combined_plan(user, question, rule, semantic):
         for key in [*(semantic.get("fields") or []), *(["activities"] if semantic.get("activities") else [])]:
             if key not in plan["fields"]:
                 plan["fields"].append(key)
+        # The award the question names, as the router read it; the rule has no word list for this.
+        if semantic.get("item"):
+            plan["item"] = semantic["item"]
     return {"plan": plan, "library": library, "statistics": statistics}
 
 
