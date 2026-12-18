@@ -712,6 +712,15 @@ class Security(unittest.TestCase):
         for text in ("张甲", "李乙", "涌金留学奖励基金", "学术科研与创新优秀奖学金"):
             self.assertIn(text, listed["answer"])
         self.assertNotIn("王丙", listed["answer"])   # another college's student is not listed
+        # A grant asked about by name that was filed as an award (no Dify here: the plan is given by hand).
+        with security.connect_as(teacher) as db:
+            found = profiles.list_records(db, campus_store.profile(db, teacher),
+                                          {"kind": "list", "fields": ["funding", "disbursement"], "term": "", "item": "涌金留学奖励基金"})
+            self.assertIn("按名称在获奖记录里找到", found["answer"])
+            self.assertIn("涌金留学奖励基金", found["answer"])
+            none = profiles.list_records(db, campus_store.profile(db, teacher),
+                                         {"kind": "list", "fields": ["funding"], "term": "", "item": "宝钢教育奖学金"})
+            self.assertIn("没有名称含「宝钢教育奖学金」", none["answer"])
         with security.connect_as(a) as db:
             own = self.ask(db, a, "我有没有获得奖学金")
             self.assertEqual((own["status"], "档案里已确认：获奖。" in own["answer"]), ("answered", True))

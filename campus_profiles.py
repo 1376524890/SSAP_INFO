@@ -604,7 +604,7 @@ def list_records(db, scope, plan):
                 JOIN ssap_student_names(""" + people + """) n ON n.person_id=r.person_id
                 WHERE r.field='awards' AND r.item LIKE '%%' || %s || '%%' AND (%s='' OR r.term=%s)
                   AND (r.person_id,'awards') IN (SELECT * FROM ssap_students(NULL,NULL))
-                ORDER BY 3,2,1,r.term DESC,r.item LIMIT 301""", (item, term, term)).fetchall()
+                ORDER BY 3,2,1,r.term DESC,r.item LIMIT 301""", (field, item, term, term)).fetchall()
             if rows:
                 shown.append(field)
                 lines.append(f"**{ALL_KINDS[field]}**（按名称在获奖记录里找到 {len({row[0] for row in rows})} 人，{len(rows)} 条；"
