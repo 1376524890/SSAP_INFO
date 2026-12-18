@@ -1,0 +1,27 @@
+tests/python/test_records.py
+  s_a0038d0a5b631b::t_5adf60577774c3 154
+campus_records.py
+  s_a0038d0a5b631b::t_45f5435105172c 492,525-571,575-584,586-600,608,610-612,846-849
+dify/apps/render_dsl.py
+  s_a0038d0a5b631b::t_5a7bfbb2cb4ee5 51-52
+docs/student-records.md
+  s_a0038d0a5b631b::t_12ed9403fd0a1b 29
+scripts/dify_deploy.py
+  s_a0038d0a5b631b::t_27131ddae0ba71 802
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8-2612172125.163",
+  "base_commit_sha": "1169e828da83ecd1f3d46bbe12aa7f703c3841b723acf2f9ac2925788fecda60",
+  "prompts": {},
+  "sessions": {
+    "s_a0038d0a5b631b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2c81bf9e-97da-4ee3-b5ec-7829b7ca4b00",
+        "model": "unknown"
+      },
+      "human_author": "MarkTom <plk161211@163.com>"
+    }
+  }
+}
