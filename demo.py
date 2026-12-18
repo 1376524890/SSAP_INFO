@@ -1068,6 +1068,8 @@ def ask_profile(request, user, plan):
     """One records question through the one-time profile handle; None when the named student is not
     one the teacher may ask about, so the question goes on to the other paths."""
     target = plan["target"]
+    if user["role"] != "student" and not (target.get("name") or target.get("login")):
+        return None   # a teacher or an administrator has no record of their own to read here
     if target.get("name") and not target.get("login"):
         with security.connect_as(user) as db:
             locked_session(db, request, user)
@@ -1904,7 +1906,7 @@ def combined_plan(user, question, rule, semantic):
             plan = {"target": {"login": target["login"]}, "fields": list(semantic.get("fields") or []), "term": ""}
         elif target["kind"] == "name" and target.get("name"):
             plan = {"target": {"name": target["name"], "weak": False}, "fields": list(semantic.get("fields") or []), "term": ""}
-        elif target["kind"] == "self":
+        elif target["kind"] == "self" and user["role"] == "student":
             plan = {"target": {}, "fields": list(semantic.get("fields") or []), "term": ""}
         if plan is not None:
             if user["role"] == "student" and plan["target"]:
@@ -1978,6 +1980,8 @@ def answer_question(item, request, user):
         if attached or combined["library"] or combined["statistics"] or not complete:
             parts.append(("知识库", ask_via_dify(item, request, user, question)))
             checked.append("知识库")
+        elif parts[0][1].get("status") == "no_evidence":
+            skipped.append("知识库（档案里没有相关记录，知识库不含个人事实）")
         else:
             skipped.append("知识库（学生档案已完整回答）")
         return compose_answer(parts, checked, skipped)
