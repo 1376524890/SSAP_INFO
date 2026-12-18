@@ -421,6 +421,90 @@ SET search_path=pg_catalog,public,pg_temp AS $$
      OR EXISTS(SELECT 1 FROM campus_profile_grants g, ssap_principal() p
    WHERE p->>'role'='teacher' AND g.teacher_id=(p->>'account_id')::bigint AND g.class_name='' AND g.field='list')
 $$;
+-- A teacher imports a roster of their own college's students (2026-12-18, the owner's rule). The
+-- whole comparison and every write happen here, as the owner: the caller's session may read neither
+-- accounts nor access rows. The caller must be a teacher with a college (or an administrator, who
+-- names the college); every row becomes a student of that college, whatever its own column says;
+-- an account of another role, another person or another college is refused as a whole; what an
+-- account never had is filled in; passwords, grants and the enabled flag are never touched.
+-- ``dry`` returns what would be written. Credentials for new accounts come from the platform (scrypt).
+CREATE OR REPLACE FUNCTION ssap_roster_import(department text, rows jsonb, filename text, dry boolean)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
+DECLARE
+ actor jsonb := ssap_principal(); who_id bigint := ssap_uid(); is_admin boolean := ssap_admin();
+ r jsonb; a accounts%ROWTYPE; c text; stored_roster jsonb; changes jsonb; roster_changes jsonb; uid bigint;
+ known boolean; n integer := 0; result jsonb := '[]'; seen text[] := '{}'; batch_ uuid; old text;
+BEGIN
+ IF actor IS NULL OR who_id IS NULL THEN RAISE EXCEPTION '请重新登录'; END IF;
+ IF NOT is_admin AND (actor->>'role'<>'teacher' OR coalesce(actor->>'department','')='') THEN
+   RAISE EXCEPTION '只有所属学院的教师或管理员可以导入名册'; END IF;
+ IF NOT is_admin THEN department := actor->>'department'; END IF;
+ IF coalesce(department,'')='' THEN RAISE EXCEPTION '请指定学院'; END IF;
+ IF jsonb_typeof(rows)<>'array' OR jsonb_array_length(rows)=0 THEN RAISE EXCEPTION '没有可导入的记录'; END IF;
+ IF jsonb_array_length(rows)>5000 THEN RAISE EXCEPTION '账号表最多 5000 条记录，请拆分后重试'; END IF;
+ FOREACH r IN ARRAY (SELECT value FROM jsonb_array_elements(rows)) LOOP
+  IF r->>'role' IS DISTINCT FROM 'student' THEN RAISE EXCEPTION '教师只能导入学生账号（%）', r->>'login'; END IF;
+  IF coalesce(r->>'login','')='' OR coalesce(r->>'name','')='' THEN RAISE EXCEPTION '每一行都需要学号和姓名'; END IF;
+  IF r->>'login' = ANY(seen) THEN RAISE EXCEPTION '% 在这份表里出现了两次', r->>'login'; END IF;
+  seen := seen || r->>'login';
+  SELECT * INTO a FROM accounts ar WHERE ar.login=r->>'login' FOR UPDATE;
+  known := FOUND;
+  SELECT ac.department INTO c FROM campus_access ac WHERE ac.account_id=a.id;
+  IF known THEN
+   IF a.role<>'student' THEN RAISE EXCEPTION '% 已是% 账号，不能用学生身份重复建立', r->>'login', CASE a.role WHEN 'teacher' THEN '教师' ELSE '管理员' END; END IF;
+   IF coalesce(a.name,'')<>'' AND a.name<>r->>'name' THEN RAISE EXCEPTION '% 已登记为「%」，与本行的「%」不一致', r->>'login', a.name, r->>'name'; END IF;
+   IF coalesce(c,'')<>'' AND c<>department THEN RAISE EXCEPTION '% 已属于%，教师只能导入本学院学生', r->>'login', c; END IF;
+  END IF;
+  SELECT coalesce(jsonb_object_agg(key, value), '{}'::jsonb) INTO changes FROM jsonb_each(coalesce(r->'info','{}'::jsonb))
+   WHERE value<>''::jsonb AND (NOT known OR (a.info->key) IS DISTINCT FROM value);
+  IF NOT known OR coalesce(a.name,'')='' THEN changes := changes || jsonb_build_object('name', r->>'name'); END IF;
+  IF NOT known OR coalesce(c,'')='' THEN changes := changes || jsonb_build_object('department', department); END IF;
+  SELECT details INTO stored_roster FROM campus_roster_profiles WHERE person_id=a.id;
+  SELECT coalesce(jsonb_object_agg(key, value), '{}'::jsonb) INTO roster_changes FROM jsonb_each(coalesce(r->'roster','{}'::jsonb))
+   WHERE value<>''::jsonb AND (NOT known OR coalesce(stored_roster->>key,'') IS DISTINCT FROM value);
+  IF NOT known OR changes<>'{}'::jsonb OR roster_changes<>'{}'::jsonb THEN
+   n := n + 1;
+   uid := a.id;
+   IF NOT dry THEN
+    IF batch_ IS NULL THEN
+     batch_ := gen_random_uuid();
+     INSERT INTO campus_profile_batches(id, source, operator_login) VALUES (batch_, left(filename,200), coalesce(actor->>'login','roster'));
+    END IF;
+    IF NOT known THEN
+     INSERT INTO accounts(login, role, salt, digest, must_change, name)
+     VALUES (r->>'login', 'student', decode(r->>'salt','hex'), decode(r->>'digest','hex'), true, r->>'name') RETURNING id INTO uid;
+     INSERT INTO campus_access(account_id, department) VALUES (uid, department);
+    ELSE
+     UPDATE accounts SET name = CASE WHEN changes ? 'name' THEN changes->>'name' ELSE name END,
+            info = info || (changes - 'name' - 'department') WHERE id=uid;
+     INSERT INTO campus_access(account_id, department) VALUES (uid, department)
+      ON CONFLICT (account_id) DO UPDATE SET department=EXCLUDED.department WHERE campus_access.department='';
+    END IF;
+    IF roster_changes<>'{}'::jsonb THEN
+     INSERT INTO campus_roster_profiles(person_id, details) VALUES (uid, roster_changes)
+      ON CONFLICT (person_id) DO UPDATE SET details=campus_roster_profiles.details||excluded.details;
+    END IF;
+    INSERT INTO campus_profile_changes(batch, person_id, fields)
+     VALUES (batch_, uid, (SELECT array_agg(DISTINCT k) FROM jsonb_object_keys(changes || roster_changes) k));
+    INSERT INTO campus_audit(action, target, operator) VALUES ('roster-import', r->>'login', actor->>'login');
+   END IF;
+   result := result || jsonb_build_object('login', r->>'login', 'name', r->>'name', 'department', department,
+     'action', CASE WHEN known THEN '更新' ELSE '新建' END,
+     'changes', (SELECT coalesce(jsonb_agg(txt), '[]'::jsonb) FROM (
+        SELECT key || ' ' || coalesce(a.info->>key,'空') || ' → ' || (changes->>key) AS txt FROM jsonb_each(changes)
+         WHERE key NOT IN ('name','department') AND (changes->>key) IS NOT NULL
+        UNION ALL SELECT CASE WHEN changes ? 'name' THEN '姓名 空 → ' || (changes->>'name') END
+        UNION ALL SELECT CASE WHEN changes ? 'department' THEN '学院 空 → ' || department END
+        UNION ALL SELECT key || ' ' || coalesce(stored_roster->>key,'空') || ' → ' || (roster_changes->>key) FROM jsonb_each(roster_changes)) t));
+  ELSE
+   result := result || jsonb_build_object('login', r->>'login', 'name', r->>'name', 'department', department, 'action', '无变化', 'changes', '[]'::jsonb);
+  END IF;
+ END LOOP;
+ RETURN jsonb_build_object('rows', result, 'changed', n, 'batch', batch_);
+END $$;
+REVOKE ALL ON FUNCTION ssap_roster_import(text,jsonb,text,boolean) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION ssap_roster_import(text,jsonb,text,boolean) TO ssap_app;
+
 -- Students who may be the one a row names without a 学号: the name (a pattern where a masked character
 -- stands for one character) inside the college, class, major and grade the row states; an empty scope
 -- value does not filter. For the intake, which also runs unattended: fixed statements only.

@@ -27,6 +27,7 @@ import campus_security as security
 from campus_ai_billing import BEIJING, PROVIDERS
 import campus_analysis
 import campus_material_review
+import campus_store
 import campus_operations
 import campus_maintenance
 from campus_store import today
@@ -68,6 +69,15 @@ def initialize(db):
 
 admin_user = Depends(identity.require_role("admin"))
 current_user = Depends(identity.current)
+
+
+def staff(user=Depends(identity.current)):
+    """A teacher or an administrator; a student has no business importing a roster."""
+    if not user:
+        raise HTTPException(401, "请登录")
+    if user["role"] not in ("teacher", "admin"):
+        raise HTTPException(403, "需要教师或管理权限")
+    return user
 
 
 def authorized(request: Request, user=admin_user):
@@ -590,6 +600,55 @@ def import_accounts(
     if preview:
         result.update(sheet=meta["sheet"], unread=meta["unread"])
     return result
+
+
+def roster_rows_with_credentials(records):
+    rows, salts = [], []
+    for r in records:
+        salt = secrets.token_bytes(16)
+        rows.append({"login": r.login, "role": r.role, "name": r.name,
+                     "info": {k: v for k, v in r.model_dump(include={"is_committee", "committee", "staff_title", "phone", "email",
+                                                                     "grade", "major", "class_name", "work"}).items() if v},
+                     "roster": dict(r.roster), "salt": salt.hex(), "digest": identity.password_hash(r.login, salt).hex()})
+    return rows
+
+
+@router.post("/staff/roster/import")
+def teacher_roster_import(request: Request, file: UploadFile, preview: bool = True, confirmation: str = "",
+                          user=Depends(staff)):
+    """A teacher imports a roster of their own college's students: the same workbook, the same
+    de-duplication, through ``ssap_roster_import``, which does the comparison and every write as the
+    owner and refuses another college's student or a non-student row. Only the college's students; no
+    grant, password or enabled flag of an existing account is touched."""
+    campus_material_review.check_origin(request)
+    columns, meta = {}, {}
+    raw = file.file.read(campus_profiles.IMPORT_MAX_BYTES + 1)
+    records = parse_account_workbook(raw, "", columns, meta)
+    if any(r.role != "student" for r in records):
+        raise HTTPException(422, "教师只能导入学生名册；教师账号请由管理员导入")
+    with security.connect_as(user) as db:
+        locked_session(db, request, user)
+        if user["role"] == "teacher" and not campus_store.profile(db, user)["department"]:
+            raise HTTPException(403, "当前账号没有所属学院，不能导入名册")
+        token = campus_profiles.receipt(raw, [[r.login, r.name] for r in records], columns)
+        rows = roster_rows_with_credentials(records)
+        result = db.execute("SELECT ssap_roster_import(%s,%s,%s,%s)",
+                            ("", Jsonb(rows), (file.filename or "名册.xlsx")[:200], True)).fetchone()[0]
+        if preview:
+            labels = campus_profiles.LABELS | campus_profiles.ROSTER_FIELDS
+            private = {labels[k] for k in campus_profiles.PRIVATE_PREVIEW_FIELDS}
+            shown = [{**row, "changes": [c.partition(" ")[0] + "（新增或更新）" if c.partition(" ")[0] in private else c for c in row["changes"]]}
+                     for row in result["rows"][:campus_profiles.PREVIEW_ROWS]]
+            db.rollback()
+            return {"count": len(result["rows"]), "rows": shown, "confirmation": token, "changed": result["changed"],
+                    "sheet": meta["sheet"], "unread": meta["unread"], "department": user.get("department") or "",
+                    "columns": [f"{key} → {labels.get(value, '忽略')}" for key, value in columns.items()]}
+        if confirmation != token:
+            raise HTTPException(409, "请重新预览名册后确认")
+        done = db.execute("SELECT ssap_roster_import(%s,%s,%s,%s)",
+                          ("", Jsonb(rows), (file.filename or "名册.xlsx")[:200], False)).fetchone()[0]
+        audit((db, user), "roster-import", f"{file.filename}:{done['changed']}")
+    return {"count": len(done["rows"]), "changed": done["changed"]}
 
 
 @router.post("/admin/records")
