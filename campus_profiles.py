@@ -502,7 +502,7 @@ def query_plan(user, question, today):
             raise HTTPException(422, "请明确是否查询本人档案，例如“查询我的成绩”")
         if ambiguous:
             raise HTTPException(422, "请指定一个学期，例如 2026-1")
-        return {"target": {}, "fields": fields, "term": term_value}
+        return {"target": {}, "fields": fields, "term": term_value, "item": named_award(question)}
     if user["role"] != "teacher":
         return None
     if target:
@@ -512,7 +512,7 @@ def query_plan(user, question, today):
             raise HTTPException(422, "请指定一个学期，例如 2026-1")
         # 「对比 2026 年 5 月和 6 月的奖学金金额」 names nobody in particular: the refusal waits until the
         # teacher's students confirm the name (ask_profile), so a figure can still go to the statistics.
-        return {"target": target, "fields": fields, "term": term_value,
+        return {"target": target, "fields": fields, "term": term_value, "item": named_award(question),
                 **({"term_error": "请指定一个学期，例如 2026-1"} if ambiguous else {})}
     if not LIST_WORDS.search(question) or not LIST_ABOUT.search(question) or POLICY_WORDS.search(question):
         return None
@@ -520,41 +520,28 @@ def query_plan(user, question, today):
     return {"kind": "list", "fields": fields, "term": term_value, "item": named_award(question)}
 
 
+AWARD_NAME = re.compile(r"[一-鿿]{2,10}(?:奖学金|助学金|奖励基金)")
+# Where an award's name may begin. A question's own words never begin with one of these, so the name is
+# the longest stretch from the last such beginning to 奖学金 / 助学金 (「张三有没有获得国家励志奖学金」→ 国家励志奖学金).
+AWARD_HEAD = r"(?:国家|校级|学院|中央财经大学|社会性奖助基金|学业|全面发展|组织管理|德育|体育|美育|劳动|创新|科研|社会实践|优秀|单项|综合|专项|新生|毕业|宝钢|中信银行|泸州老窖|暖新|涌金|光华|毕马威|龙马|鸿基世业|助学|勤工|临时|困难|奖助)"
+
+
 def named_award(question):
-    """The award a list question names (「全面发展奖学金」), without the words of the question around it;
-    empty when it names none."""
-    found = re.search(r"[一-鿿]{2,10}(?:奖学金|助学金)", _subject(question))
-    if not found:
-        return ""
-    item = re.sub(r"^(?:请问|查询|一下|一共|总共|都|哪些|多少|几个|几名|同学|学生|本班|本学院|本|学院|获得|得过|拿到|拿了|得了|获|得|拿|有|的|了|年)+", "", found[0])
-    return "" if item in ("奖学金", "助学金") else item   # the kind itself, not a name
-
-
-def semantic_plan(question):
-    """Which sources a question needs, judged by the question router workflow from the question text and a
-    catalogue alone (never a student's data). It is asked which sources to read; the platform still decides
-    what the caller may read, and a field it names that the caller may not read is left out there. Empty
-    when the router is not deployed or gave no usable plan."""
-    key = os.getenv("DIFY_QUESTION_ROUTER_KEY", "")
-    if not key or not os.getenv("DIFY_CHAT_BASE_URL") or len(question) < 2:
-        return {}
-    try:
-        proposal, _ = campus_intake.run_workflow({"question": question[:2000], "catalog": ROUTER_CATALOG},
-                                                 api_key=key, schema_only=True)
-    except (campus_intake.IntakeTimedOut, campus_intake.IntakeRejected, campus_intake.IntakeUnavailable) as error:
-        logger.warning("问题分流工作流没有给出计划：%s", error)
-        return {}
-    if not isinstance(proposal, dict):
-        return {}
-    target = proposal.get("target") if isinstance(proposal.get("target"), dict) else {}
-    named = (f"{target.get('login') or ''} {target.get('name') or ''}").strip()
-    return {"target": {"kind": target.get("kind") if target.get("kind") in ("self", "name", "login", "none") else "none",
-                       "name": str(target.get("name") or "")[:40], "login": str(target.get("login") or "")[:24]},
-            "fields": [key for key in proposal.get("records") or [] if key in ALL_KINDS and key != "activities"]
-            if isinstance(proposal.get("records"), list) else [],
-            "activities": proposal.get("activities") is True, "statistics": proposal.get("statistics") is True,
-            "library": proposal.get("library") is True, "reason": str(proposal.get("reason") or "")[:120],
-            "named": named}
+    """The award a question names, without the person, verbs and scope words before it; empty when it
+    names none or only the kind itself (奖学金, 助学金)."""
+    subject = _subject(question)
+    best = ""
+    for match in re.finditer(r"(" + AWARD_HEAD + r")?[一-鿿]{0,10}(奖学金|助学金|奖励基金)", subject):
+        name = match[0]
+        # The tail without a recognisable head is a name only when nothing but the kind's own word is left.
+        head = re.search(AWARD_HEAD, name)
+        if not head:
+            name = re.sub(r"^.*?(?=" + AWARD_HEAD + r")", "", name) if re.search(AWARD_HEAD, name) else ""
+        if head:
+            name = name[head.start():]
+        if name and len(name) > len(best) and name not in ("奖学金", "助学金", "奖励基金"):
+            best = name
+    return best
 
 
 def _answer(status, lines):
@@ -605,6 +592,26 @@ def list_records(db, scope, plan):
         if len(rows) > 300:
             capped.append(ALL_KINDS[field])
             continue
+        if not rows and field in ("funding", "disbursement") and item:
+            # A published list of grants and scholarships files them as awards: a grant asked about by
+            # name is found there, and said to be filed as an award.
+            rows = db.execute("""
+                SELECT r.person_id, n.name, n.class_name, r.term, r.item, r.value, r.attrs FROM campus_student_records r
+                JOIN ssap_student_names(""" + people + """) n ON n.person_id=r.person_id
+                WHERE r.field='awards' AND r.item LIKE '%%' || %s || '%%' AND (%s='' OR r.term=%s)
+                  AND (r.person_id,'awards') IN (SELECT * FROM ssap_students(NULL,NULL))
+                ORDER BY 3,2,1,r.term DESC,r.item LIMIT 301""", (item, term, term)).fetchall()
+            if rows:
+                shown.append(field)
+                lines.append(f"**{ALL_KINDS[field]}**（按名称在获奖记录里找到 {len({row[0] for row in rows})} 人，{len(rows)} 条；"
+                             "公布的名单按获奖入档，没有单独的申请与发放记录）")
+                last = None
+                for row in rows:
+                    if row[0] != last:
+                        lines.append(f"- {row[2] + ' ' if row[2] else ''}{row[1]}：")
+                        last = row[0]
+                    lines.append(f"  - {describe(row)}")
+                continue
         if not rows:
             continue
         shown.append(field)
@@ -716,6 +723,16 @@ def lookup(db, scope, plan):
             AND (%s='' OR term=%s) ORDER BY term DESC,item LIMIT 101""",
             (uid, field, term, term),
         ).fetchall()
+        if not records and field in ("funding", "disbursement") and plan.get("item"):
+            # A published list of grants and scholarships files them as awards.
+            awards = db.execute("""SELECT term,item,value,attrs FROM campus_student_records
+                WHERE person_id=%s AND field='awards' AND item LIKE '%%' || %s || '%%' ORDER BY term DESC,item LIMIT 20""",
+                (uid, plan["item"])).fetchall()
+            if awards:
+                lines.append(f"获奖记录里有名称含「{plan['item']}」的条目（公布的名单按获奖入档，没有单独的申请与发放记录）：")
+                lines.extend(f"- {t} · 获奖 · {item} · {value}" + (f"（{_describe(attrs)}）" if attrs else "") for t, item, value, attrs in awards)
+                complete = False
+                continue
         if not records:
             empty.append(field)
             if not quiet:
