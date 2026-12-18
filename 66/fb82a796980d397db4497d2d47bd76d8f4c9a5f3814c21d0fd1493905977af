@@ -1,0 +1,19 @@
+tests/teacher-chat.spec.cjs
+  s_a0038d0a5b631b::t_a87c19eaae731c 21-23,25
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8-2612172125.163",
+  "base_commit_sha": "66fb82a796980d397db4497d2d47bd76d8f4c9a5f3814c21d0fd1493905977af",
+  "prompts": {},
+  "sessions": {
+    "s_a0038d0a5b631b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2c81bf9e-97da-4ee3-b5ec-7829b7ca4b00",
+        "model": "unknown"
+      },
+      "human_author": "MarkTom <plk161211@163.com>"
+    }
+  }
+}
