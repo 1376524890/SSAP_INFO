@@ -13,6 +13,7 @@ interface Task {
   articles?:number; errors?:number; scope?:string; board?:string; run_id?:string
   operation?:'archive'|'cleanup'|'both'; trigger_kind?:string; archived?:number; removed?:number; requeued?:number; finished?:string
   result_id?:string; collection_status?:string
+  category?:string; version?:string; document?:string; requested_by?:string
 }
 interface Page {
   id:number; title:string; url:string; parent_url?:string; stage:string; issued?:string; ticket?:number; checked?:string
@@ -26,8 +27,15 @@ const labels:Record<string,string> = {
   pending:'待审核', needs_edit:'已退回', rejected:'已拒绝', approved:'审核通过',
   archived:'已归档', published:'已发布', superseded:'已替换', withdrawn:'已撤回'
 }
-const kinds = props.teacher ? ['信息采集'] : ['全部','信息采集','数据分析','态势研判','知识归档','过期清理','维护记录']
+const kinds = props.teacher ? ['全部','信息采集','索引入库'] : ['全部','信息采集','索引入库','数据分析','态势研判','知识归档','过期清理','维护记录']
 const filter = ref(!props.teacher && new URLSearchParams(location.search).get('kind')==='maintenance' ? '维护记录' : kinds[0])
+// 审核通过 → 上传到知识库 → 建立索引 → 可检索: the states of a material on its way into the libraries.
+const indexLabels:Record<string,string> = {queued:'排队中', pending:'待生效', running:'建立索引中', failed:'索引失败', done:'已可检索'}
+const indexCounts = computed(() => {
+  const count = {queued:0, running:0, failed:0, done:0, total:0}
+  for (const row of data.value?.items || []) if (row.kind==='索引入库') { count.total++; if (row.state in count) count[row.state as keyof typeof count]++ }
+  return count
+})
 const selected = ref(Number(new URLSearchParams(location.search).get('selected')) || 0)
 const data = ref<Queue>()
 const rows = computed(() => data.value?.items.filter(row => filter.value === '全部' || filter.value === row.kind ||
@@ -118,6 +126,10 @@ onBeforeUnmount(() => { clearInterval(timer); sequence++ })
       <button v-for="kind in kinds" :key="kind" :aria-pressed="filter===kind" @click="filter=kind">{{ kind }}</button>
       <button class="refresh" @click="refresh">刷新</button>
     </div>
+    <p v-if="indexCounts.total && ['全部','索引入库'].includes(filter)" class="queue-index-summary">
+      资料入库与索引：排队 {{ indexCounts.queued }} · 建立索引中 {{ indexCounts.running }} · 失败 {{ indexCounts.failed }} · 24 小时内可检索 {{ indexCounts.done }}
+      <template v-if="filter==='全部'">（在「索引入库」里查看）</template>
+    </p>
     <p v-if="error" role="alert">{{ error }}</p>
     <p v-else-if="!rows" role="status">正在读取任务…</p>
     <p v-else-if="!rows.length">暂无相关任务。</p>
@@ -129,6 +141,7 @@ onBeforeUnmount(() => { clearInterval(timer); sequence++ })
           <small v-if="row.operation">任务 #{{ row.id }} · {{ row.trigger_kind==='scheduled'?'定时执行':'手动执行' }}
             <template v-if="row.finished"> · 结束于 {{ stamp(row.finished) }}</template>
           </small>
+          <small v-if="row.kind==='索引入库'">版本 {{ row.version }} · {{ row.category }}<template v-if="row.requested_by"> · 发起 {{ row.requested_by }}</template><template v-if="row.state==='done'"> · 审核通过 {{ stamp(row.started) }}</template></small>
           <small v-if="row.kind==='信息采集'">任务 #{{ row.id }} ·
             <template v-if="row.single_page">单页附件</template>
             <template v-else>深度 {{ row.depth || '不限' }} · {{ row.page_limit ? '最多 ' + row.page_limit + ' 页' : '页数不限' }}</template>
@@ -137,7 +150,7 @@ onBeforeUnmount(() => { clearInterval(timer); sequence++ })
           <small v-if="row.daily">每日 {{ row.daily_time }}（UTC+8）<span v-if="['done','partial','failed'].includes(row.state) && row.next_run"> · 下次 {{ stamp(row.next_run) }}</span></small>
         </div>
         <div>
-          <strong :data-state="row.state">{{ labels[row.state] }}</strong> {{ row.phase }}
+          <strong :data-state="row.state">{{ row.kind==='索引入库' ? indexLabels[row.state] : labels[row.state] }}</strong> {{ row.phase }}
           <template v-if="row.total">
             <progress :max="row.total" :value="row.completed"></progress>
             <small>{{ row.completed }} / {{ row.total }} 项
@@ -163,6 +176,10 @@ onBeforeUnmount(() => { clearInterval(timer); sequence++ })
             <button v-if="row.state==='failed'" :disabled="pending" @click="retry(row)">重新执行</button>
           </div>
         </div>
+        <div class="actions" v-else-if="row.kind==='索引入库'">
+          <a v-if="!teacher" :href="'?view=materials&q=' + encodeURIComponent(row.document || '')">数据维护</a>
+          <a v-else href="/staff/materials">工作资料库</a>
+        </div>
         <div class="actions" v-else-if="row.kind==='态势研判'">
           <button v-if="row.state==='timeout'" :disabled="pending" @click="change(row,'index-retry')">重试索引</button>
           <button v-if="row.state==='failed' && row.collection_status==='complete'" :disabled="pending" @click="change(row,'analysis-retry')">重试研判</button>
@@ -187,6 +204,7 @@ onBeforeUnmount(() => { clearInterval(timer); sequence++ })
 .queue{padding:clamp(16px,3vw,32px);overflow:auto;min-width:0;color:#192b41}
 .toolbar,.actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .toolbar{margin-bottom:18px}
+.queue-index-summary{margin:0 0 14px;font-size:13px;color:#596a7e}
 .refresh{margin-left:auto}
 button,.actions a{padding:7px 12px;border:1px solid #dce3ea;background:white;border-radius:10px;font:inherit;font-size:14px;color:inherit;cursor:pointer}
 button.danger{color:#a43626}

@@ -281,6 +281,10 @@ python scripts/auto_approve_reviews.py retry       # 重新排队「失败 · �
 - **读不成文本表格的文档不再交给信息 Agent**。`agent_rows` 与从未部署过的「档案提取」工作流已删：学生记录的正文不送模型，无人值守的循环遇到这类文档写一条 `record-intake-skipped` 后不再读。此前工作区里的未提交改动删了函数却留着调用点，`NameError` 会让循环每 30 秒报一次。
 - **线上镜像 `pr55-f371681` 带着一处回归**：资料整理运行超时时保留工单的路径引用了已删除的变量（`campus_intake.submit` 的 `whole`，PR #55 CI 的 2 个 error 就是它）。修复在 `feat/student-record-intake`，部署该分支即消除。
 
+**任务中心的「索引入库」**（`campus_tasks.indexing`）：按资料版本汇总 `campus_dify_index`——`ready` 全真为「已可检索」；有 `last_error` 且未就绪为「索引失败」（带原因和 `next_attempt`）；有 `document_id` 未就绪为「建立索引中」；否则「排队中」。没有索引行的版本只在审核通过后 24 小时内显示（刚通过的资料要能看见它走完），已就绪的也是。教师按 `material_review_grants` 的审核范围看。`queue()` 的 profile 从 `campus_store.profile` 来才有 `insights`，测试里直接传字典时用 `.get`。
+
+**按用户的 token 用量**：`ai_usage` 增加账号列（`account_id/login/role/kind/app`），`record_usage(..., account=, kind=, app=)`；问答每轮在 `demo.answer_question` 里记到提问的账号，`/api/admin/ai/usage` 的 `users` 按账号汇总。只覆盖问答主运行；工具工作流、对话命名、信息 Agent 的用量是 Dify 侧另外的运行，没有记到人。
+
 **不构建镜像、不起第二套栈跑 CI 的 Python 检查**：`tests/isolated/run.sh [镜像]` 把工作区挂进已有镜像（依赖和已构建的前端都在里面），起一次性网络和 PostgreSQL，按 CI 顺序跑迁移、`render_dsl --check`、`compileall`、`check_docs`、`tests/rls_live.py`、容器内起应用后的 `tests/python`，退出时删掉容器和网络。`tests/isolated/keep.sh up|run|down` 是同一环境的常驻版本，供反复迭代（源码树用 rsync 同步到 `~/ssap-qa-work/record-intake-src`）。踩过的坑：`pg_isready -U demo` 走 unix socket，在入口脚本的初始化阶段就返回就绪，要加 `-h 127.0.0.1` 等 TCP；`SSAP_MIGRATION_URL=postgresql://demo@db/demo` 依赖 `PGPASSWORD`；`DOCKER="sudo -n docker"` 要拆成数组再展开；`tests/python` 用 `unittest discover -s tests/python` 跑（`fixture_session` 在那个目录里），且像 CI 一样用 `DATABASE_URL=postgresql://demo@db/demo` 的所有者连接。RLS 套件里 `/api/questions` 对他人档案的 403 不依赖 Dify。cyber1080 根分区 98%（2026-12-18，1.9G 可用），再构建镜像前先看 `docker system df`。
 
 ## 6. 验证链路（真实 Dify）

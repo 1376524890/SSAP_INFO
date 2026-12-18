@@ -1,5 +1,6 @@
 """Persistent directory traversal and a permission-scoped view of existing work."""
 import asyncio
+from datetime import datetime
 from hashlib import sha256
 import logging
 from io import BytesIO
@@ -402,6 +403,63 @@ def calculate(db, scope, metric, *args, **kwargs):
         raise
 
 
+def indexing(db, administrator, account):
+    """Every material still on its way into the libraries, and those that arrived within a day, as rows
+    of the task centre: 审核通过 → 上传到知识库 → 建立索引 → 可检索, with the reason when it failed and
+    when the loop tries again. An administrator sees all of them; a teacher the tickets within their
+    review scope. A version without an index row is shown only while its approval is a day old."""
+    with db.cursor(row_factory=dict_row) as cur:
+        rows = cur.execute("""
+            SELECT v.id, v.title, v.version, v.category, v.state AS version_state, v.document,
+                   t.reviewed_at, t.submitted_at, i.ready, i.document_id IS NOT NULL AS uploaded,
+                   i.last_error, i.next_attempt, i.requested_by
+            FROM campus_versions v
+            LEFT JOIN material_review_tickets t ON t.version_id=v.id
+            LEFT JOIN campus_dify_index i ON i.version_id=v.id
+            WHERE v.state IN ('pending','published','archived')
+              AND (i.version_id IS NULL AND t.reviewed_at>=now()-interval '24 hours'
+                   OR i.version_id IS NOT NULL AND (NOT i.ready OR t.reviewed_at>=now()-interval '24 hours'))
+              AND (%s OR EXISTS (SELECT 1 FROM material_review_grants g WHERE g.account_id=%s
+                    AND (g.department='' OR (g.department=coalesce(t.material->>'department','')
+                         AND (g.position='' OR g.position=coalesce(t.material->>'position',''))))))
+            ORDER BY v.id DESC LIMIT 400""", (administrator, account)).fetchall()
+    versions, order = {}, []
+    for row in rows:
+        entry = versions.get(row["id"])
+        if entry is None:
+            entry = versions[row["id"]] = dict(row, parts=[])
+            order.append(row["id"])
+        entry["parts"].append({"ready": row["ready"], "uploaded": row["uploaded"], "error": row["last_error"],
+                               "next": row["next_attempt"]})
+    jobs = []
+    for version_id in order:
+        entry = versions[version_id]
+        waiting = [part for part in entry["parts"] if part["ready"] is not True]
+        if not waiting:
+            state = "done"
+        elif entry["version_state"] == "pending":
+            state = "pending"
+        elif any(part["error"] for part in waiting):
+            state = "failed"
+        elif any(part["uploaded"] for part in waiting):
+            state = "running"
+        else:
+            state = "queued"
+        retry = min((part["next"] for part in waiting if part["next"]), default=None)
+        phase = {"done": "已迁入过期资料库" if entry["version_state"] == "archived" else "知识库可检索",
+                 "pending": "到期生效后进入知识库",
+                 "running": "知识库正在建立索引",
+                 "queued": "等待索引循环上传到知识库",
+                 "failed": "将自动重试" + (f"，下次 {retry.astimezone(campus_store.CAMPUS_TIME):%m-%d %H:%M}" if retry else "")
+                 }[state]
+        jobs.append({"id": version_id, "kind": "索引入库", "title": entry["title"], "state": state,
+                     "started": entry["reviewed_at"] or entry["submitted_at"] or datetime.now(campus_store.CAMPUS_TIME),
+                     "phase": phase, "message": (next((part["error"] for part in waiting if part["error"]), "") or "")[:300],
+                     "category": entry["category"], "version": entry["version"], "document": entry["document"],
+                     "requested_by": entry["requested_by"]})
+    return jobs
+
+
 def queue(db, profile, selected=None):
     admin = profile.get('role') == 'admin'
     account, department = profile['account_id'], profile['department']
@@ -441,7 +499,7 @@ def queue(db, profile, selected=None):
                 CASE operation WHEN 'archive' THEN '归档到期与陈旧资料' WHEN 'cleanup' THEN '清理超期档案与残留索引'
                     ELSE '知识库定期检查与维护' END AS title
                 FROM knowledge_runs ORDER BY started DESC LIMIT 100""").fetchall())
-        if admin or (profile['insights'] and department and not profile.get('collections_only')):
+        if admin or (profile.get('insights') and department and not profile.get('collections_only')):
             jobs.extend(cur.execute("""SELECT a.id,'数据分析' AS kind,coalesce(r.result->>'label',a.metric) AS title,
                 a.started,CASE WHEN a.state='running' AND a.started<now()-interval '10 minutes'
                 THEN 'interrupted' ELSE a.state END AS state,a.result_id
@@ -464,5 +522,7 @@ def queue(db, profile, selected=None):
                 attempts,status AS collection_status
                 FROM campus_wall_observations WHERE %s OR scope IN ('全校',%s) ORDER BY observed_at DESC LIMIT 100""",
                                     (admin, department)).fetchall())
+        # Materials on their way into the libraries, for whoever may see the tickets.
+        jobs.extend(indexing(db, admin, account))
     return {'items': sorted(jobs, key=lambda j: j['started'], reverse=True), 'pages': details, 'history': history,
             'today': campus_store.today()}
