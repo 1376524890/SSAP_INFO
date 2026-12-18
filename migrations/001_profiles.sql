@@ -70,7 +70,7 @@ SET search_path=pg_catalog,public,pg_temp AS $$
   JOIN campus_access c ON p->>'role'='teacher' AND c.department=p->>'department' AND p->>'department'<>''
   JOIN accounts a ON a.id=c.account_id AND a.active AND a.role='student'
   CROSS JOIN LATERAL unnest(ARRAY['credits','courses','grades','awards','discipline','competitions','research',
-                                 'student_work','practice','hardship','funding','disbursement','contact','activities']) AS f(field)
+                                 'student_work','practice','hardship','funding','disbursement','contact','activities','roster']) AS f(field)
   WHERE wanted_login IS NULL AND wanted_name IS NULL OR a.login=wanted_login OR a.name=wanted_name),
  given AS (
   SELECT a.id AS person_id, g.field FROM actor JOIN campus_profile_grants g
@@ -566,6 +566,21 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION ssap_roster_import(text,jsonb,text,boolean) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION ssap_roster_import(text,jsonb,text,boolean) TO ssap_app;
+
+-- The roster fields of one student (campus_roster_profiles + the account's own basic profile), for the
+-- question path: an administrator reads anyone's, a teacher any student of the college (or granted), a
+-- student only their own. Narrow and fixed; the caller passes a person_id it already resolved.
+CREATE OR REPLACE FUNCTION ssap_roster_of(person bigint) RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path=pg_catalog,public,pg_temp AS $$
+ SELECT coalesce(jsonb_build_object(
+   'basic', (SELECT to_jsonb(a) - 'salt' - 'digest' FROM accounts a WHERE a.id=person),
+   'department', (SELECT department FROM campus_access WHERE account_id=person),
+   'roster', (SELECT details FROM campus_roster_profiles WHERE person_id=person)), '{}'::jsonb)
+ WHERE person = ssap_uid() OR ssap_admin()
+    OR (SELECT ssap_principal()->>'role'='teacher' AND EXISTS (SELECT 1 FROM ssap_students(NULL,NULL) s WHERE s.person_id=person))
+$$;
+REVOKE ALL ON FUNCTION ssap_roster_of(bigint) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION ssap_roster_of(bigint) TO ssap_app;
 
 -- Students who may be the one a row names without a 学号: the name (a pattern where a masked character
 -- stands for one character) inside the college, class, major and grade the row states; an empty scope

@@ -45,7 +45,7 @@ KINDS = {"credits": "学分", "courses": "选课", "grades": "成绩", "awards":
 # student. 「联系方式」 is granted per class like a record kind.
 MORE_KINDS = {"competitions": "竞赛", "research": "科研", "student_work": "学生工作", "practice": "实习实践",
               "hardship": "困难认定", "funding": "资助申请与审核", "disbursement": "实际发放", "contact": "联系方式",
-              "activities": "活动安排"}
+              "activities": "活动安排", "roster": "名册"}
 ALL_KINDS = {**KINDS, **MORE_KINDS}
 RESTRICTED = ("hardship", "funding", "disbursement")
 logger = logging.getLogger(__name__)
@@ -68,6 +68,8 @@ FIELD_PATTERNS = {
     "funding": "资助|助学金|助学贷款|补助|勤工助学",
     "disbursement": "发放|到账|打款|发了|发没发|发了没|到账没",
     "contact": "手机号|手机|联系方式|联系电话|电话|邮箱|联系",
+    # The account's basic profile and the roster's extended fields (性别、民族、生源地、政治面貌…).
+    "roster": "名册|基本信息|个人资料|全部资料|档案资料|性别|民族|生源地|政治面貌|出生|毕业中学|校区|录取|学制|培养",
     # Time-sensitive facts kept apart from the records: where and when an exam, a retake class, a talk is.
     "activities": "考场|考试安排|考试时间|考试地点|重修安排|重修时间|上课时间|上课地点|讲座|活动安排|日程",
 }
@@ -682,6 +684,7 @@ def lookup(db, scope, plan):
         ).fetchall()
         # The restricted business fields are not shown to the student: they read as not granted.
         allowed.difference_update(RESTRICTED)
+        allowed.add("roster")
     elif scope["role"] == "teacher" and scope["department"] and target:
         # Resolve the person before intersecting grants, so a field filter cannot
         # silently choose between visible students with the same name.
@@ -701,8 +704,9 @@ def lookup(db, scope, plan):
     uid = rows[0][0]
     if scope["role"] == "teacher":
         allowed.intersection_update(rows[0][1])
-        if "activities" in fields and rows[0][1]:
+        if rows[0][1]:
             allowed.add("activities")   # any grant on the student lets the teacher read their activities
+            allowed.add("roster")       # and the roster's fields
     blocked = [ALL_KINDS[field] for field in fields if field not in allowed]
     found, empty, lines = [], [], []   # field keys: the summary lines below name them through ALL_KINDS
     quiet = bool(plan.get("quiet"))   # every field was read on the router's say-so: only what has a record is told
@@ -711,6 +715,22 @@ def lookup(db, scope, plan):
         if field not in allowed:
             continue
         title = ALL_KINDS[field]
+        if field == "roster":
+            # The account's basic profile and the roster's extended fields, read under the caller's own
+            # right (ssap_roster_of); given as they are stored, not through a model.
+            data = db.execute("SELECT ssap_roster_of(%s)", (uid,)).fetchone()[0] or {}
+            basic, roster = (data.get("basic") or {}), (data.get("roster") or {})
+            info = basic.get("info") or {}
+            shown = [(LABELS[key], info[key]) for key in ("grade", "major", "class_name", "committee", "work", "email") if info.get(key)]
+            shown += [(ROSTER_FIELDS[key], roster[key]) for key in ROSTER_FIELDS if roster.get(key)]
+            if shown:
+                found.append(field)
+                lines.append(f"名册：{'，'.join(f'{k} {v}' for k, v in shown)}。")
+            else:
+                empty.append(field)
+                if not quiet:
+                    lines.append("名册里除账号、学院外没有登记其他资料。")
+            continue
         if field == "activities":
             # Published ones only: a week after the event they are archived and no longer recalled.
             shown = db.execute("SELECT kind,title,detail,event_at,event_end FROM ssap_activities_visible(%s)", (uid,)).fetchall()
