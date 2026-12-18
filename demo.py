@@ -2078,8 +2078,10 @@ def ask_about_statistics(item, request, user, question, semantic):
     months = plan["months"]
     if len(months) > 12:
         return notice("clarify", "一次最多核验 12 个完整的统计月份。", ("统计月份",))
-    if not months:
+    if not months and re.search(r"20[0-9]{2}|[0-9一二三四五六七八九十]+月|上月|本月|今年|去年|学期", question):
+        # A period was asked for but could not be pinned down to months.
         return notice("clarify", "请明确统计月份，例如 2026-10。", ("统计月份",))
+    # No period at all: the tables that carry no period label are checked, as before.
     scholarship = metric.startswith("scholarship_")
     category, status = plan["category"], plan["status"]
     if not scholarship:
