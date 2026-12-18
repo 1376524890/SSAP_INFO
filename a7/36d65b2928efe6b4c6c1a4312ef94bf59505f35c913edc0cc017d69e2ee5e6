@@ -1,0 +1,41 @@
+.github/workflows/demo.yml
+  s_a0038d0a5b631b::t_7bf65d95dbc8cd 39
+CLAUDE.md
+  s_a0038d0a5b631b::t_dcad57e0e7e5b8 288-289
+campus_profiles.py
+  s_a0038d0a5b631b::t_e05ab0cb705eb1 4,51-59,522-548,665,684-685,697-698,708-709,723-726
+compose.yaml
+  s_a0038d0a5b631b::t_eb67a49abb888a 72
+demo.py
+  s_a0038d0a5b631b::t_7d85fb3ae15ef4 1886-1930,1942-1983
+dify/apps/build_graphs.py
+  s_a0038d0a5b631b::t_0620b0f26a3a4e 2116-2178
+dify/apps/question-router.app.yaml
+  s_a0038d0a5b631b::t_2a0ad310b8d7ac 1-206
+dify/apps/render_dsl.py
+  s_a0038d0a5b631b::t_05085974996fc9 22,28,53-54
+dify/deploy/manifest.yml
+  s_a0038d0a5b631b::t_9a5d51f13879cd 94
+docs/student-records.md
+  s_a0038d0a5b631b::t_56fd02aed1b528 44,46-54
+scripts/dify_deploy.py
+  s_a0038d0a5b631b::t_e10a1d0c9143ae 801,839
+tests/isolated/run.sh
+  s_a0038d0a5b631b::t_6efd57e0915515 56
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8-2612172125.163",
+  "base_commit_sha": "a736d65b2928efe6b4c6c1a4312ef94bf59505f35c913edc0cc017d69e2ee5e6",
+  "prompts": {},
+  "sessions": {
+    "s_a0038d0a5b631b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2c81bf9e-97da-4ee3-b5ec-7829b7ca4b00",
+        "model": "unknown"
+      },
+      "human_author": "MarkTom <plk161211@163.com>"
+    }
+  }
+}
