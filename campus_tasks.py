@@ -403,11 +403,16 @@ def calculate(db, scope, metric, *args, **kwargs):
         raise
 
 
+INDEX_DONE_SHOWN = 30   # materials that arrived lately, shown after the ones still waiting
+
+
 def indexing(db, administrator, account):
     """Every material still on its way into the libraries, and those that arrived within a day, as rows
     of the task centre: 审核通过 → 上传到知识库 → 建立索引 → 可检索, with the reason when it failed and
-    when the loop tries again. An administrator sees all of them; a teacher the tickets within their
-    review scope. A version without an index row is shown only while its approval is a day old."""
+    when the loop tries again. What is still waiting comes first and the thirty that arrived most
+    recently follow, so a night of approvals does not bury the queue. An administrator sees all of them;
+    a teacher the tickets within their review scope. A version without an index row is shown only while
+    its approval is a day old."""
     with db.cursor(row_factory=dict_row) as cur:
         rows = cur.execute("""
             SELECT v.id, v.title, v.version, v.category, v.state AS version_state, v.document,
@@ -422,7 +427,7 @@ def indexing(db, administrator, account):
               AND (%s OR EXISTS (SELECT 1 FROM material_review_grants g WHERE g.account_id=%s
                     AND (g.department='' OR (g.department=coalesce(t.material->>'department','')
                          AND (g.position='' OR g.position=coalesce(t.material->>'position',''))))))
-            ORDER BY v.id DESC LIMIT 400""", (administrator, account)).fetchall()
+            ORDER BY (i.ready IS NOT DISTINCT FROM true), v.id DESC LIMIT 400""", (administrator, account)).fetchall()
     versions, order = {}, []
     for row in rows:
         entry = versions.get(row["id"])
@@ -452,6 +457,8 @@ def indexing(db, administrator, account):
                  "queued": "等待索引循环上传到知识库",
                  "failed": "将自动重试" + (f"，下次 {retry.astimezone(campus_store.CAMPUS_TIME):%m-%d %H:%M}" if retry else "")
                  }[state]
+        if state == "done" and sum(job["state"] == "done" for job in jobs) >= INDEX_DONE_SHOWN:
+            continue   # what arrived lately is a footnote; what is still waiting is the list
         jobs.append({"id": version_id, "kind": "索引入库", "title": entry["title"], "state": state,
                      "started": entry["reviewed_at"] or entry["submitted_at"] or datetime.now(campus_store.CAMPUS_TIME),
                      "phase": phase, "message": (next((part["error"] for part in waiting if part["error"]), "") or "")[:300],
