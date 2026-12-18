@@ -1075,6 +1075,8 @@ def ask_profile(request, user, plan):
             # taken as named, and the lookup then says whether it may be read.
             if not db.execute("SELECT 1 FROM ssap_students(NULL,%s) LIMIT 1", (target["name"],)).fetchone():
                 return None
+    if plan.get("term_error"):
+        raise HTTPException(422, plan["term_error"])
     key = os.getenv("DIFY_PROFILE_QUERY_KEY")
     base = os.getenv("DIFY_CHAT_BASE_URL", "").rstrip("/")
     if not key or not base:

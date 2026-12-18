@@ -459,9 +459,9 @@ def query_plan(user, question, today):
     # A 学号 is ten digits and holds a year inside it: it is not a date of the question.
     period = question.replace(target["login"], "") if target and target.get("login") else question
     term = re.search(r"(20\d\d)-([12])\b", period, re.ASCII)
-    if (re.search(r"20\d\d|上学年|本学年|去年|今年", period) and not term) or len(
-            re.findall(r"20\d\d-[12]", period)) > 1:
-        raise HTTPException(422, "请指定一个学期，例如 2026-1")
+    # A year without a term cannot be resolved to one term. Who is asked about decides when that is said.
+    ambiguous = bool((re.search(r"20\d\d|上学年|本学年|去年|今年", period) and not term) or len(
+        re.findall(r"20\d\d-[12]", period)) > 1)
     year = today.year - (today.month < 9)
     part = 2 if 2 <= today.month <= 8 else 1
     if "上学期" in question:
@@ -487,13 +487,20 @@ def query_plan(user, question, today):
             return None
         if not re.search("我|本人", _subject(question)):
             raise HTTPException(422, "请明确是否查询本人档案，例如“查询我的成绩”")
+        if ambiguous:
+            raise HTTPException(422, "请指定一个学期，例如 2026-1")
         return {"target": {}, "fields": fields, "term": term_value}
     if user["role"] != "teacher":
         return None
     if target:
         if target.get("name") and re.search("全班|全院|统计|学生的|我班|平均|人数", question):
             return None
-        return {"target": target, "fields": fields, "term": term_value}
+        if ambiguous and target.get("login"):
+            raise HTTPException(422, "请指定一个学期，例如 2026-1")
+        # 「对比 2026 年 5 月和 6 月的奖学金金额」 names nobody in particular: the refusal waits until the
+        # teacher's students confirm the name (ask_profile), so a figure can still go to the statistics.
+        return {"target": target, "fields": fields, "term": term_value,
+                **({"term_error": "请指定一个学期，例如 2026-1"} if ambiguous else {})}
     if not LIST_WORDS.search(question) or not LIST_ABOUT.search(question) or POLICY_WORDS.search(question):
         return None
     return {"kind": "list", "fields": fields, "term": term_value}
