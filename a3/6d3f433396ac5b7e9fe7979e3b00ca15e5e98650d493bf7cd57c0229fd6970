@@ -1,0 +1,21 @@
+campus_profiles.py
+  s_a0038d0a5b631b::t_c8b2b1b5e59415 48,71-72,687,707,709,718-733
+migrations/001_profiles.sql
+  s_a0038d0a5b631b::t_5bb03c8c8ba39c 73,570-584
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8-2612172125.163",
+  "base_commit_sha": "a36d3f433396ac5b7e9fe7979e3b00ca15e5e98650d493bf7cd57c0229fd6970",
+  "prompts": {},
+  "sessions": {
+    "s_a0038d0a5b631b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2c81bf9e-97da-4ee3-b5ec-7829b7ca4b00",
+        "model": "unknown"
+      },
+      "human_author": "MarkTom <plk161211@163.com>"
+    }
+  }
+}
