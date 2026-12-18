@@ -54,7 +54,8 @@ ROUTER_CATALOG = json.dumps({
     "records": {key: label for key, label in MORE_KINDS.items() if key not in ("activities", "contact")}
                 | {"credits": "学分", "courses": "选课", "grades": "成绩", "awards": "获奖", "discipline": "处分"},
     "activities": "时效性活动安排：考场、考试时间地点、重修或上课时间地点、讲座、活动日程",
-    "statistics": "汇总数量：人数、金额合计、比例、条数",
+    # The platform's own metric table: a new metric is one line in campus_analysis.METRICS.
+    "statistics": {key: {"label": label, "definition": definition} for key, (label, _, definition) in campus_analysis.METRICS.items()},
     "library": "知识库：政策、规定、通知、办事指引、流程、材料、公开资料",
 }, ensure_ascii=False)
 FIELD_PATTERNS = {
@@ -543,9 +544,27 @@ def semantic_plan(question):
                        "name": str(target.get("name") or "")[:40], "login": str(target.get("login") or "")[:24]},
             "fields": [key for key in proposal.get("records") or [] if key in ALL_KINDS and key != "activities"]
             if isinstance(proposal.get("records"), list) else [],
+            "term": str(proposal.get("term") or "") if re.fullmatch(r"20\d\d-[12]", str(proposal.get("term") or "")) else "",
             "activities": proposal.get("activities") is True, "statistics": proposal.get("statistics") is True,
             "library": proposal.get("library") is True, "reason": str(proposal.get("reason") or "")[:120],
-            "named": named, "item": str(proposal.get("award") or "").strip()[:40]}
+            "named": named, "item": str(proposal.get("award") or "").strip()[:40],
+            "unsupported": proposal.get("unsupported") is True,
+            "stats": proposal.get("stats") if isinstance(proposal.get("stats"), dict) else None}
+
+
+def statistics_plan(semantic):
+    """The statistics the router chose, checked against the platform's catalogue: ``{"metric", "months",
+    "status", "major", "category", "unsupported", "clarify"}``. A metric, a month or a status the platform
+    does not have is not run; it is said instead."""
+    stats = semantic.get("stats") or {}
+    metric = stats.get("metric") if stats.get("metric") in campus_analysis.METRICS else ""
+    raw_months = stats.get("months") if isinstance(stats.get("months"), list) else []
+    months = sorted({m for m in raw_months if isinstance(m, str) and re.fullmatch(r"20\d\d-(0[1-9]|1[0-2])", m)})
+    status = stats.get("status") if stats.get("status") in campus_analysis.REVIEW_STATES else ""
+    return {"metric": metric, "months": months, "status": status, "major": str(stats.get("major") or "").strip()[:80],
+            "category": str(semantic.get("item") or stats.get("award") or "").strip()[:80],
+            "unsupported": semantic.get("unsupported") is True,
+            "unknown_months": [m for m in raw_months if m not in months]}
 
 
 def _answer(status, lines):

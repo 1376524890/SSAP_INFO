@@ -1902,23 +1902,35 @@ def combined_plan(user, question, rule, semantic):
         # A list question: the award it names is the router's reading, carried into the list.
         return {"plan": dict(rule, **({"item": semantic["item"]} if semantic.get("item") else {})),
                 "library": library, "statistics": statistics}
+    # Who is asked about is the router's reading (the rule's regex only knows a name at the head of a
+    # sentence); whether that person may be read is decided here by role, as always.
+    if user["role"] == "student" and target.get("kind") in ("name", "login"):
+        raise HTTPException(403, "只能查看本人档案")
+    semantic_target = None
+    if target.get("kind") == "login" and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", target.get("login") or ""):
+        semantic_target = {"login": target["login"]}
+    elif target.get("kind") == "name" and target.get("name"):
+        semantic_target = {"name": target["name"], "weak": False}
+    elif target.get("kind") == "self" and user["role"] == "student":
+        semantic_target = {}
     plan = dict(rule) if rule is not None else None
-    if plan is None and target.get("kind") in ("self", "name", "login"):
-        if target["kind"] == "login" and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", target.get("login") or ""):
-            plan = {"target": {"login": target["login"]}, "fields": list(semantic.get("fields") or []), "term": ""}
-        elif target["kind"] == "name" and target.get("name"):
-            plan = {"target": {"name": target["name"], "weak": False}, "fields": list(semantic.get("fields") or []), "term": ""}
-        elif target["kind"] == "self" and user["role"] == "student":
-            plan = {"target": {}, "fields": list(semantic.get("fields") or []), "term": ""}
-        if plan is not None:
-            if user["role"] == "student" and plan["target"]:
-                raise HTTPException(403, "只能查看本人档案")
-            plan["fields"] = plan["fields"] or list(STRUCTURED_DEFAULT)
-            plan["quiet"] = True
+    if plan is not None and semantic_target is not None:
+        plan["target"] = semantic_target   # the router's reading, for a name anywhere in the sentence
+        plan.pop("term_error", None)
+    if plan is None and semantic_target is not None:
+        # No field word matched, but the router saw who is asked about: every readable field is read and
+        # only what has a record is told.
+        plan = {"target": semantic_target, "fields": list(semantic.get("fields") or []),
+                "term": semantic.get("term") or "", "quiet": True}
     if plan is not None:
+        plan["fields"] = [key for key in plan["fields"] if key in campus_profiles.ALL_KINDS]
         for key in [*(semantic.get("fields") or []), *(["activities"] if semantic.get("activities") else [])]:
             if key not in plan["fields"]:
                 plan["fields"].append(key)
+        if not plan["fields"]:
+            plan["fields"] = list(STRUCTURED_DEFAULT)
+        if semantic.get("term") and not plan.get("term"):
+            plan["term"] = semantic["term"]
         # The award the question names, as the router read it; the rule has no word list for this.
         if semantic.get("item"):
             plan["item"] = semantic["item"]
@@ -1997,12 +2009,13 @@ def answer_question(item, request, user):
         return ask_about_data(item, request, user, question)
     if item.attachment_ids:
         return ask_via_dify(item, request, user, question)
-    if user["role"] == "teacher" and request.app.state.dify_chat and request.app.state.dify_chat.keys.get("teacher"):
-        return ask_via_dify(item, request, user, question)
-    if user["role"] == "teacher" and "奖学金" in question and any(
+    if user["role"] == "teacher" and (semantic.get("stats") or semantic.get("unsupported")):
+        return ask_about_statistics(item, request, user, question, semantic)
+    if user["role"] == "teacher" and not semantic and "奖学金" in question and any(
             word in question for word in ("金额", "人数", "多少", "条数", "记录数", "跨期", "对比")):
-        return ask_about_scholarships(item, request, user, question)
-    if user["role"] == "teacher" and any(word in question for word in ("表格", "数据表", "名册", "报名表", "签到表")):
+        # No router deployed (CI, or the workflow is down): the figures are read from the words, as before.
+        return ask_about_statistics(item, request, user, question, keyword_statistics(question))
+    if user["role"] == "teacher" and not semantic and any(word in question for word in ("表格", "数据表", "名册", "报名表", "签到表")):
         months = sorted({f"{year}-{int(month):02d}" for year, month in
                          re.findall(r"(20[0-9]{2})(?:-|年)(1[0-2]|0?[1-9])(?=月|\D|$)", question)})
         metric = next((key for name, key in (
@@ -2016,10 +2029,35 @@ def answer_question(item, request, user):
                 return ask_about_data(item.model_copy(update={"analysis": query}), request, user, question)
             return {"mode": "unanswered", "status": "clarify", "sources": [],
                     "pending_fields": ["统计月份"], "answer": "请提供完整的统计月份，例如 2026-10 和 2026-11。"}
+    if user["role"] == "teacher" and request.app.state.dify_chat and request.app.state.dify_chat.keys.get("teacher"):
+        return ask_via_dify(item, request, user, question)
     return ask_via_dify(item, request, user, question)
 
 
-def ask_about_scholarships(item, request, user, question):
+def keyword_statistics(question):
+    """The statistics parameters read from the words of the question, for a deployment without the
+    question router. Only the奖学金 figures are recognised; everything else asks the caller to say."""
+    stats = {"metric": "", "months": sorted({f"{year}-{int(month):02d}" for year, month in
+                                              re.findall(r"(20[0-9]{2})(?:-|年)(1[0-2]|0?[1-9])(?=月|\D|$)", question)}),
+             "status": next((state for state in campus_analysis.REVIEW_STATES if state in question),
+                            "已通过" if any(word in question for word in ("审核通过", "通过审核", "审批通过")) else ""),
+             "basis": "申请" if any(word in question for word in ("申请人数", "申请了", "提交", "待审核")) else ""}
+    people = any(word in question for word in ("人数", "多少人", "几个人", "几人"))
+    money = any(word in question for word in ("金额", "多少钱", "多少元", "总额"))
+    if people and not money:
+        stats["metric"] = "scholarship_students"
+    elif money and not people:
+        stats["metric"] = "scholarship_amount"
+    elif any(word in question for word in ("记录", "几条", "条数", "记录数", "多少条")):
+        stats["metric"] = "scholarship_records"
+    return {"stats": stats, "unsupported": False}
+
+
+def ask_about_statistics(item, request, user, question, semantic):
+    """Figures with the parameters the question router read from the question, checked against the
+    platform's own metric catalogue (campus_analysis.METRICS: students, activities, registrations,
+    attendance, scholarships…; a new metric is a line there, not here). The platform decides what may be
+    computed and for whom; the router only says what was asked."""
     with security.connect_as(user) as db:
         locked_session(db, request, user)
         campus_store.profile(db, user, insights=True)
@@ -2027,49 +2065,43 @@ def ask_about_scholarships(item, request, user, question):
     def notice(status, answer, fields=()):
         return {"mode": "unanswered", "status": status, "answer": answer, "sources": [], "pending_fields": list(fields)}
 
-    if any(term in question for term in ("实发", "实际发放", "发放金额", "到账", "已打款")):
+    plan = campus_profiles.statistics_plan(semantic)
+    if plan["unsupported"] or not plan["metric"]:
+        offered = "、".join(label for label, _, _ in campus_analysis.METRICS.values())
+        return notice("clarify", "平台可核验的统计有：" + offered + "。请说明要其中哪一项、哪个统计月份。", ("统计指标", "统计月份"))
+    metric = plan["metric"]
+    basis = (semantic.get("stats") or {}).get("basis") or ""
+    if metric == "scholarship_students" and any(word in basis for word in ("申请", "提交", "报名")):
+        return notice("no_evidence", "目前去重人数按审核通过且评定获奖的记录核验，没有申请或提交人数。", ("统计口径",))
+    if metric in ("scholarship_amount", "scholarship_approved_amount") and any(
+            word in question for word in ("实发", "实际发放", "到账", "已打款")):
         return notice("no_evidence", "奖学金评定表提供记录金额，核验实际发放需要财务发放记录。")
-    if any(term in question for term in ("分布", "分别", "分组", "分学院", "按学院", "每类", "各类", "排名",
-                                        "通过率", "平均", "人均", "最高", "最低", "比例")):
-        return notice("clarify", "请选择一个奖学金类别和所需指标进行核验。", ("奖学金类别", "统计指标"))
-    months = sorted({f"{year}-{int(month):02d}" for year, month in
-                     re.findall(r"(20[0-9]{2})(?:-|年)(1[0-2]|0?[1-9])(?=月|\D|$)", question)})
-    if len(months) > 12 or (len(months) < 2 and any(word in question for word in ("跨期", "对比", "同比", "环比"))):
-        return notice("clarify", "跨期核验需给出 2 至 12 个完整的统计月份。", ("统计月份",))
-    if not months and (re.search(r"20[0-9]{2}|[0-9一二三四五六七八九十]+月", question)
-                       or any(word in question for word in ("上月", "本月", "今年", "去年", "学期"))):
+    months = plan["months"]
+    if len(months) > 12:
+        return notice("clarify", "一次最多核验 12 个完整的统计月份。", ("统计月份",))
+    if not months and re.search(r"20[0-9]{2}|[0-9一二三四五六七八九十]+月|上月|本月|今年|去年|学期", question):
+        # A period was asked for but could not be pinned down to months.
         return notice("clarify", "请明确统计月份，例如 2026-10。", ("统计月份",))
-    money = any(word in question for word in ("金额", "多少钱", "多少元", "总额"))
-    people = any(word in question for word in ("人数", "多少人", "几个人", "几人"))
-    records = any(word in question for word in ("记录", "几条", "条数", "多少条"))
-    if sum((money, people, records)) > 1:
-        return notice("clarify", "请选择一项指标，记录数、金额和人数分别核验。", ("统计指标",))
-    if people and any(word in question for word in ("申请人数", "申请了", "提交", "待审核")):
-        return notice("no_evidence", "目前去重人数按审核通过且评定获奖的记录核验。", ("统计口径",))
-    filters = [state for state in campus_analysis.REVIEW_STATES if state in question]
-    if len(filters) > 1:
-        return notice("clarify", "请选择一个审核状态。", ("审核状态",))
-    review_status = next(iter(filters), "")
-    if not review_status and any(word in question for word in ("审核通过", "通过审核", "审批通过")):
-        review_status = "已通过"
-    major = re.search(r'专业[：:\s]*[「“《]([^」”》]{1,80})[」”》]', question)
-    category = re.search(r'(?:类别[：:\s]*|[「“《])([^」”》：:，。？?]{2,75}奖学金)(?:[」”》]|[，。？?]|$)', question)
+    # No period at all: the tables that carry no period label are checked, as before.
+    scholarship = metric.startswith("scholarship_")
+    category, status = plan["category"], plan["status"]
+    if not scholarship:
+        category, status = "", ""
     with security.connect_as(user) as db:
         locked_session(db, request, user)
         scope = campus_store.profile(db, user, insights=True)
-        names = campus_analysis.mentioned_awards(db, scope, question, months)
-    if not category and len(names) > 1:
-        return notice("clarify", "请指定一个奖学金名称进行核验。", ("奖学金名称",))
-    award = category.group(1).strip() if category else next(iter(names), "")
-    if people:
-        metric = "scholarship_students"
-    elif money:
-        metric = "scholarship_approved_amount" if review_status == "已通过" else "scholarship_amount"
-    else:
-        metric = "scholarship_approved_records" if review_status == "已通过" else "scholarship_records"
-    analysis = AnalysisRequest(metric=metric, months=months, category=award, review_status=review_status,
-                               major=major.group(1) if major else "")
-    return ask_about_data(item.model_copy(update={"analysis": analysis}), request, user, question)
+        if scholarship:
+            names = campus_analysis.mentioned_awards(db, scope, question, months)
+            if category and category not in names:
+                category = ""   # not a category the caller's tables hold: the platform decides, not the model
+            if not category and len(names) > 1:
+                return notice("clarify", "请指定一个奖学金名称进行核验。", ("奖学金名称",))
+            category = category or next(iter(names), "")
+    analysis = AnalysisRequest(metric=metric, months=months, category=category, review_status=status, major=plan["major"])
+    answer = ask_about_data(item.model_copy(update={"analysis": analysis}), request, user, question)
+    if plan["unknown_months"]:
+        answer["answer"] = "（有些月份没能识别：" + "、".join(plan["unknown_months"]) + "，已按能识别的月份核验）\n" + answer.get("answer", "")
+    return answer
 
 
 def ask_about_data(item, request, user, question):
