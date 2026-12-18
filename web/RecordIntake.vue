@@ -126,6 +126,8 @@ function accept(value: Detail) {
     outcome.value = ''
   }
   if (filter.value && filter.value !== 'all' && !(value.counts[filter.value] > 0)) filter.value = ''
+  // A row without a 学号 that named exactly one student comes with that student's 学号 to confirm.
+  for (const row of value.rows) if (row.state === 'unmatched' && row.old_value && !logins.value[row.id]) logins.value[row.id] = row.old_value
   detail.value = value
   offset = value.rows.length
 }

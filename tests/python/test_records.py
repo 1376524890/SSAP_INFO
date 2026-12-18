@@ -95,10 +95,18 @@ class ReadingSheets(unittest.TestCase):
             records.parse_workbook(raw, "x.xlsx", DAY)
         self.assertIn("没有可识别", refused.exception.detail)
         self.assertEqual(records.parse_workbook(raw, "x.xlsx", DAY, kind="research")[0], "research")
-        # A sheet with no 学号 column cannot be matched to students.
+        # A list published without 学号 is read all the same and matched by 姓名 when it is staged.
+        kind, rows, _, _ = records.parse_workbook(book([["姓名", "课程", "成绩", "学院"], ["张甲", "高数", "78", "信息学院"]]), "x.xlsx", DAY)
+        self.assertEqual((kind, rows[0]["login"], rows[0]["name"], rows[0]["scope"]), ("grades", "", "张甲", {"学院": "信息学院"}))
+        # Without 学号 or 姓名 there is nothing to match a student by.
         with self.assertRaises(HTTPException) as refused:
-            records.parse_workbook(book([["姓名", "课程", "成绩"], ["张甲", "高数", "78"]]), "x.xlsx", DAY)
+            records.parse_workbook(book([["课程", "成绩"], ["高数", "78"]]), "x.xlsx", DAY)
         self.assertIn("学号", refused.exception.detail)
+        # A masked name stands for one character each; an unmasked name only matches itself.
+        self.assertEqual(records.name_pattern("张*三"), "^张.三$")
+        self.assertEqual(records.name_pattern("欧阳＊＊"), "^欧阳..$")
+        self.assertEqual(records.name_pattern("李乙"), "^李乙$")
+        self.assertEqual(records.name_pattern("*"), "")
         # A row without a result stays invalid; the mark is not made up.
         rows = rows_of(book([["学号", "姓名", "课程名称", "成绩"], ["2023000001", "张甲", "高数", None]]))
         self.assertEqual((rows[0]["state"], rows[0]["value"]), ("invalid", ""))
@@ -255,7 +263,7 @@ class OtherShapesOfTheSameTable(unittest.TestCase):
                          [("awards", "获奖名单"), ("grades", "成绩")])
         self.assertEqual(len(unread), 1)
         self.assertIn("「个人信息」", unread[0])
-        self.assertIn("学号", unread[0])
+        self.assertIn("记录列", unread[0])
         # Asked for one kind or one sheet, the others are left alone; nothing that reads is a 422 that names every sheet.
         self.assertEqual(records.parse_workbook(raw, "个人信息.xlsx", DAY)[2], "获奖名单")
         self.assertEqual(records.parse_workbook(raw, "个人信息.xlsx", DAY, sheet="成绩")[0], "grades")

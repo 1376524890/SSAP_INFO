@@ -409,6 +409,21 @@ SET search_path=pg_catalog,public,pg_temp AS $$
    WHERE p->>'role'='teacher' AND g.teacher_id=(p->>'account_id')::bigint AND g.department=p->>'department'
      AND g.class_name='' AND g.field='list')
 $$;
+-- Students who may be the one a row names without a 学号: the name (a pattern where a masked character
+-- stands for one character) inside the college, class, major and grade the row states; an empty scope
+-- value does not filter. For the intake, which also runs unattended: fixed statements only.
+CREATE OR REPLACE FUNCTION ssap_roster_find(pattern text, department text, class_name text, major text, grade text,
+ lim integer) RETURNS TABLE(person_id bigint, login text, name text, department text, class_name text, major text, grade text)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
+ SELECT a.id,a.login,a.name,c.department,coalesce(a.info->>'class_name',''),coalesce(a.info->>'major',''),coalesce(a.info->>'grade','')
+ FROM accounts a JOIN campus_access c ON c.account_id=a.id
+ WHERE a.role='student' AND a.active AND a.name ~ pattern AND pattern<>''
+   AND (department IS NULL OR department='' OR c.department=department)
+   AND (class_name IS NULL OR class_name='' OR a.info->>'class_name'=class_name)
+   AND (major IS NULL OR major='' OR a.info->>'major'=major)
+   AND (grade IS NULL OR grade='' OR a.info->>'grade'=grade)
+ ORDER BY a.id LIMIT greatest(coalesce(lim,1),1)
+$$;
 -- Write a change list. The platform has parsed, matched and compared the rows before this call;
 -- the function only stores them. Nothing here touches a student's record. The same file staged
 -- again gives the list already made for it ('existing:…'), so a re-upload never doubles anything.
@@ -562,7 +577,9 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp A
 $$;
 REVOKE ALL ON FUNCTION ssap_roster_lookup(text[]),ssap_records_of(bigint[],text[]),ssap_contacts_of(bigint[]),ssap_student_names(bigint[]),
  ssap_record_lists(),ssap_stage_records(jsonb),ssap_apply_records(uuid,jsonb),
- ssap_record_candidates(integer,timestamptz),ssap_record_source(bigint),ssap_record_headers() FROM PUBLIC;
+ ssap_record_candidates(integer,timestamptz),ssap_record_source(bigint),ssap_record_headers(),
+ ssap_roster_find(text,text,text,text,text,integer) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION ssap_roster_lookup(text[]),ssap_records_of(bigint[],text[]),ssap_contacts_of(bigint[]),ssap_student_names(bigint[]),
  ssap_record_lists(),ssap_stage_records(jsonb),ssap_apply_records(uuid,jsonb),
- ssap_record_candidates(integer,timestamptz),ssap_record_source(bigint),ssap_record_headers() TO ssap_app;
+ ssap_record_candidates(integer,timestamptz),ssap_record_source(bigint),ssap_record_headers(),
+ ssap_roster_find(text,text,text,text,text,integer) TO ssap_app;

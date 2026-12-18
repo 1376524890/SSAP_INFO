@@ -60,6 +60,9 @@ LOGIN = ("学号", "学生学号", "学生编号", "学籍号")
 NAME = ("姓名", "学生姓名", "名字")
 TERM = ("学年", "学期", "获奖学年", "获奖年度", "认定学年", "认定年度", "评定年度", "年度", "起止时间")
 NOISE = ("", "无", "-", "—", "/", "否", "不填写", "0")
+# Columns that say where a student belongs; a row without 学号 is matched inside them.
+SCOPE_COLUMNS = {"学院": ("学院", "院系", "所属学院", "单位"), "专业": ("专业", "专业名称"), "班级": ("班级", "行政班", "教学班"),
+                 "年级": ("年级",)}
 DATE_WORD = re.compile(r"日期|时间|年月|年月日")
 
 HEADER_WORDS = {    "awards": {"by": ("获奖名称", "奖项名称", "获奖等级", "奖项"), "item": (("获奖名称", "奖项名称", "获奖项目"), ""),
@@ -309,7 +312,13 @@ def identify(grid, extra=None):
             headers, login = row, locate(row, LOGIN)
             break
     if headers is None:
-        return None, "表头里没有「学号」列，无法按学号关联学生"
+        # A list published without 学号 (a notice on the web site) is matched by 姓名 instead.
+        for row in grid[:12]:
+            if locate(row, NAME) is not None:
+                headers, login = row, None
+                break
+    if headers is None:
+        return None, "表头里没有「学号」或「姓名」列，无法关联学生"
     columns = {"login": login, "name": locate(headers, NAME), "headers": headers, "term": locate(headers, TERM)}
     scores = {}
     for kind, spec in SPECS.items():
@@ -443,21 +452,28 @@ def rows_of_sheet(grid, kind, columns, data_date):
     for number, row in enumerate(grid[start + 1:], start + 2):
         if not any(text(cell) for cell in row):
             continue
-        head_login = squash(row[columns["login"]]) if columns["login"] < len(row) else ""
+        head_login = squash(row[columns["login"]]) if columns["login"] is not None and columns["login"] < len(row) else ""
         if normal(head_login) in LOGIN_WORDS:
             continue   # the header repeats on a later page of the sheet
         cell = lambda index: text(row[index], index is not None and DATE_WORD.search(text(headers[index]))) \
             if index is not None and index < len(row) else ""
         evidence = " | ".join(f"{text(header).splitlines()[0] if text(header) else '第 ' + str(index + 1) + ' 列'} {cell(index)}"
                               for index, header in enumerate(headers) if cell(index))[:2000]
-        entry = {"locator": f"工作表第 {number} 行", "evidence": evidence, "name": cell(columns.get("name"))[:80]}
-        raw_login = cell(columns["login"])
+        entry = {"locator": f"工作表第 {number} 行", "evidence": evidence, "name": cell(columns.get("name"))[:80],
+                 # What the row says about the student's place, for matching a row that has no 学号.
+                 "scope": {label: cell(locate(headers, names))[:40] for label, names in SCOPE_COLUMNS.items()
+                           if locate(headers, names) is not None and cell(locate(headers, names))}}
+        raw_login = cell(columns["login"]) if columns["login"] is not None else ""
         login = squash(raw_login)
-        if normal(login) in NOT_A_RECORD:
+        if login and normal(login) in NOT_A_RECORD:
             rows.append(dict(entry, login=raw_login[:40], field=kind, item="", value="", state="invalid",
                              message="合计或说明行，不是学生记录"))
             continue
-        if not re.fullmatch(r"[A-Za-z0-9_-]{4,24}", login):
+        if columns["login"] is None and len(entry["name"]) < 2:
+            rows.append(dict(entry, login="", field=kind, item="", value="", state="invalid",
+                             message="没有学号，也没有姓名，无法关联学生"))
+            continue
+        if login and not re.fullmatch(r"[A-Za-z0-9_-]{4,24}", login):
             rows.append(dict(entry, login=raw_login[:40], field=kind, item="", value="", state="invalid",
                              message="学号缺失或不是文本学号（须为 4–24 位字母数字，保留前导零）"))
             continue
@@ -682,6 +698,28 @@ def classify_upload(raw, filename):
     return result
 
 
+SUGGESTIONS = 6
+
+
+def name_pattern(name):
+    """「张*三」 matches 张X三 and 「张**」 any two characters after 张; an unmasked name only itself."""
+    clean = re.sub(r"[＊✱×]", "*", text(name))
+    if not 2 <= len(clean) <= 8:
+        return ""
+    return "^" + ".".join(re.escape(part) for part in clean.split("*")) + "$"
+
+
+def suggest(db, row, department):
+    """Students who may be the one a row names without a 学号."""
+    pattern = name_pattern(row.get("name"))
+    if not pattern:
+        return []
+    scope = row.get("scope") or {}
+    return db.execute("SELECT person_id,login,name,department,class_name,major FROM ssap_roster_find(%s,%s,%s,%s,%s,%s)",
+                      (pattern, scope.get("学院") or department or "", scope.get("班级") or "", scope.get("专业") or "",
+                       scope.get("年级") or "", SUGGESTIONS)).fetchall()
+
+
 def stage(db, *, kind, filename, marks, data_date, department, created_by, source=None, note="", automatic=False,
           operator="system"):
     """Match every row to a student by 学号, compare it with what is already on record, and store the
@@ -701,13 +739,27 @@ def stage(db, *, kind, filename, marks, data_date, department, created_by, sourc
     contacts = {(row[0], row[1]): (row[2], row[3], row[4]) for row in db.execute(
         "SELECT person_id,channel,value,source,source_date FROM ssap_contacts_of(%s)", (ids,)).fetchall()}
     for row in marks:
-        person = people.get(row["login"])
+        person = people.get(row["login"]) if row.get("login") else None
         if person:
             row["person_id"] = person[0]
         if row["state"] == "invalid":
             continue
         if not person:
-            row.update(state="unmatched", message="学号不在学生账号里，或该学生没有所属学院")
+            # No 学号 on the row: the name, masked or not, inside the college, class, major and grade the
+            # row states. One candidate is offered for confirmation (never written unattended); several
+            # are listed for the administrator to choose from.
+            found = suggest(db, row, department) if not row.get("login") else []
+            if len(found) == 1:
+                where = "，".join(part for part in (found[0][3], found[0][4] or found[0][5]) if part)
+                row.update(state="unmatched", old_value=found[0][1],
+                           message=f"没有学号，按姓名「{row.get('name', '')}」找到唯一候选：{found[0][2]}（{found[0][1]}）"
+                                   + (f"，{where}" if where else "") + "；请确认")
+            elif found:
+                row.update(state="unmatched", message="没有学号，按姓名找到" + ("至少 " if len(found) >= SUGGESTIONS else "")
+                           + str(len(found)) + " 个候选，请指定学号：" + "、".join(f"{one[2]} {one[1]}" for one in found))
+            else:
+                row.update(state="unmatched", message="学号不在学生账号里，或该学生没有所属学院" if row.get("login")
+                           else "没有学号，按姓名也没有找到学生")
             continue
         person_id, _, name, college, _, active = person
         if not active:
