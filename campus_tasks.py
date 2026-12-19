@@ -344,7 +344,9 @@ def process(db, job, page, url, depth, filename='', parent='', issued=None, capt
                             [(job['id'], link, depth+1) for link in links])
             if oa:
                 metadata = []
-                for row, link in zip(rows, links):
+                by_id = {row["id"]: row for row in rows}
+                for link in links:
+                    row = by_id[campus_oa.notice_id(link)]
                     date = re.search(r'\b\d{4}-\d{2}-\d{2}\b', row['info'])
                     metadata.append((row['title'], date[0] if date else None, job['id'], link))
                 cur.executemany("UPDATE web_pages SET title=%s,issued=%s WHERE job=%s AND url=%s", metadata)

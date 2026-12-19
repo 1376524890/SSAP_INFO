@@ -1,21 +1,26 @@
 """One ephemeral browser context per authenticated SSAP dialog."""
 import asyncio
 import base64
+import json
+import logging
 import re
 import os
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from time import monotonic
-from urllib.parse import quote, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 from fastapi import FastAPI, HTTPException, Response
-from playwright.async_api import BrowserContext, Error, Page, async_playwright
+from playwright.async_api import BrowserContext, Error, Page, Response as BrowserResponse, async_playwright
 
 OA = "https://oa.cufe.edu.cn"
 AUTH = "https://authserver.cufe.edu.cn"
 GATEWAY = "https://ywwg.cufe.edu.cn"
 PORTAL = "https://i.cufe.edu.cn"
 INDEX = OA + "/seeyon/bulData.do?method=bulIndex"
+NOTICE = PORTAL + "/ywtb-portal/standard/index.html#/notice"
+AJAX = OA + "/seeyon/ajax.do?method=ajaxAction&managerName=bulDataManager"
+LOG = logging.getLogger("uvicorn.error")
 WIDTH, HEIGHT = 1100, 740
 MAX_FILE = 32 * 1024 * 1024
 SESSIONS = {}
@@ -28,7 +33,11 @@ class Session:
     page: Page
     started: float = field(default_factory=monotonic)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    bulletin_response: BrowserResponse | None = None
+    login_ok: bool | None = None
+    query: dict = field(default_factory=dict)
     notices: dict = field(default_factory=dict)
+    total: int = 0
     submitted: bool = False
     bound: bool = False
     root: str = INDEX
@@ -42,11 +51,15 @@ async def dispose(key, session):
         await session.context.close()
 
 
+def expired(session):
+    return monotonic() - session.started > (3600 if session.bound else 900)
+
+
 async def expire():
     while True:
         await asyncio.sleep(10)
         for key, session in list(SESSIONS.items()):
-            if not session.bound and monotonic() - session.started > 900 and not session.lock.locked():
+            if expired(session) and not session.lock.locked():
                 async with session.lock:
                     await dispose(key, session)
 
@@ -106,6 +119,8 @@ def waiting(session):
         reason = "已到达学校站点，尚未完成统一身份认证"
     else:
         reason = "学校站点尚未返回可识别的认证页面"
+    LOG.info("School navigation status=%d blocked=%s reason=%s",
+             session.navigation_status, session.blocked_navigation, reason)
     return {"stage": "waiting", "reason": reason}
 
 
@@ -141,6 +156,16 @@ async def open_session(key, root=INDEX):
                     await route.abort()
 
             def observe(response):
+                if trusted(response.url, OA):
+                    path = urlsplit(response.url).path
+                    if path == "/seeyon/main.do" and "loginok" in response.headers:
+                        session.login_ok = response.headers["loginok"].lower() == "ok"
+                    if not session.bound and is_bulletin(response.request):
+                        session.bulletin_response = response
+                    if path in ("/seeyon/openOAPage.do", "/seeyon/login/sso", "/seeyon/main.do",
+                                "/seeyon/bulData.do") and response.request.is_navigation_request():
+                        LOG.info("OA navigation path=%s status=%d login_ok=%s",
+                                 path, response.status, session.login_ok)
                 if response.request.is_navigation_request() and response.frame.parent_frame is None:
                     session.navigation_status = response.status
                     session.blocked_navigation = False
@@ -163,19 +188,7 @@ async def navigate(page, url):
 
 async def start(session):
     page = session.page
-    await navigate(page, INDEX if trusted(session.root, OA) else session.root)
-    # Leave the original redirect chain intact while the gateway initializes.
-    if trusted(page.url, OA):
-        for _ in range(20):
-            if not trusted(page.url, OA) or await page.locator("#listData").count():
-                return
-            sso = page.get_by_text(re.compile(r"^(统一身份认证(登录)?|统一认证登录|单点登录)$")).first
-            if await sso.is_visible():
-                await sso.click()
-                return
-            await page.wait_for_timeout(250)
-        if trusted(page.url, OA) and page.url.startswith(INDEX):
-            await navigate(page, OA + "/seeyon/")
+    await navigate(page, PORTAL + "/" if trusted(session.root, OA) else session.root)
 
 
 async def login_form(page):
@@ -233,14 +246,103 @@ async def challenge(page, data):
     await page.wait_for_timeout(500)
 
 
-def parse_rows(rows):
-    result = {}
-    for handler, title, info in rows:
-        match = re.fullmatch(r"""bulView\(['"](-?[0-9]{1,20})['"]\);?""", handler or "")
-        if match and title.strip():
-            key = match[1]
-            result[key] = {"id": key, "title": title.strip()[:180], "info": info[:180]}
-    return result
+def is_bulletin(request):
+    parts = urlsplit(request.url)
+    params = parse_qs(parts.query)
+    return (request.method == "POST" and trusted(request.url, OA)
+            and parts.path == "/seeyon/ajax.do" and params.get("method") == ["ajaxAction"]
+            and params.get("managerName") == ["bulDataManager"]
+            and parse_qs(request.post_data or "").get("managerMethod") == ["findBulDatas"])
+
+
+def first_query(body):
+    # Keep the dates and filters selected by the school for this session.
+    args = parse_qs(body).get("arguments", [])
+    if len(args) != 1:
+        raise HTTPException(422, "公告查询参数缺失")
+    data = json.loads(args[0])
+    if not (isinstance(data, list) and len(data) == 1 and isinstance(data[0], dict)
+            and str(data[0].get("pageNo")) == "1" and str(data[0].get("pageSize")) == "20"):
+        raise HTTPException(422, "公告首页参数已变化")
+    return data[0]
+
+
+def parse_page(data, number):
+    if not isinstance(data, dict) or not isinstance(data.get("list"), list):
+        raise HTTPException(409, "未取得公告列表，请重新认证")
+    size = data.get("size")
+    if type(size) is not int or size < 0 or data.get("pageNo") != number:
+        raise HTTPException(422, "公告总数或页码异常")
+    items = {}
+    for row in data["list"]:
+        if not isinstance(row, dict):
+            raise HTTPException(422, "公告记录格式异常")
+        key = str(row.get("id"))
+        title = row.get("title")
+        if not re.fullmatch(r"-?[0-9]{1,20}", key) or not isinstance(title, str) or not title.strip():
+            raise HTTPException(422, "公告编号或标题缺失")
+        info = f"{row.get('publishDate') or ''} {row.get('showPublishName') or ''}"
+        items[key] = {"id": key, "title": title.strip()[:180], "info": info.strip()[:180]}
+    if len(items) != len(data["list"]) or len(items) != min(20, size - 20 * (number - 1)):
+        raise HTTPException(422, "公告分页数量异常")
+    return size, items
+
+
+async def index(session, limit):
+    # The queue counts the root and needs one extra item to detect truncation.
+    target = min(limit, session.total) if limit else session.total
+    found = dict(session.notices)
+    number = 1
+    while len(found) < target:
+        number += 1
+        query = dict(session.query, pageNo=number)
+        response = await session.context.request.post(
+            AJAX, headers={"RequestType": "AJAX", "Referer": session.page.url, "Origin": OA},
+            form={"managerMethod": "findBulDatas", "arguments": json.dumps([query])},
+            max_redirects=0, timeout=10000)
+        try:
+            LOG.info("OA page=%d status=%d", number, response.status)
+            if response.status != 200:
+                raise HTTPException(409 if response.status in (301, 302, 303, 307, 308, 401, 403)
+                                    else 502, "公告分页请求失败")
+            total, items = parse_page(await response.json(), number)
+        finally:
+            await response.dispose()
+        if total != session.total or found.keys() & items.keys():
+            raise HTTPException(422, "公告列表已变化或分页重复，请重新采集")
+        found.update(items)
+    return {"items": list(found.values())[:target]}
+
+
+async def oa_state(session, page):
+    if trusted(page.url, PORTAL):
+        # Do not interrupt the portal callback before it finishes setting its own session.
+        if urlsplit(page.url).path != urlsplit(NOTICE).path:
+            return waiting(session)
+        if urlsplit(page.url).fragment.split("?")[0] != "/notice":
+            await navigate(page, NOTICE)
+            return {"stage": "waiting", "reason": "正在打开门户通知公告"}
+        more = page.locator(".notice-card .sys_title:visible").filter(
+            has_text=re.compile(r"^\s*学校公文\s*更多\s*$")).locator("a")
+        if not await more.is_visible():
+            return {"stage": "waiting", "reason": "正在等待门户显示学校公文入口"}
+        async with page.expect_popup() as popup:
+            await more.click()
+        session.page = await popup.value
+        return waiting(session)
+    response = session.bulletin_response
+    parts = urlsplit(page.url)
+    if not (trusted(page.url, OA) and parts.path == "/seeyon/bulData.do"
+            and parse_qs(parts.query).get("method") == ["bulIndex"] and response
+            and response.frame.page is page):
+        return waiting(session)
+    LOG.info("OA page=1 status=%d login_ok=%s", response.status, session.login_ok)
+    if session.login_ok is False or response.status != 200:
+        raise HTTPException(409, "学校公告授权失败")
+    session.query = first_query(response.request.post_data)
+    session.total, session.notices = parse_page(await response.json(), 1)
+    LOG.info("OA list total=%d count=%d", session.total, len(session.notices))
+    return {"stage": "list"}
 
 
 async def portal_login(page):
@@ -252,7 +354,7 @@ async def portal_login(page):
 
 async def state(session):
     page = auth_page(session)
-    if trusted(page.url, PORTAL) and not session.submitted:
+    if trusted(page.url, PORTAL) and not session.submitted and not trusted(session.root, OA):
         await portal_login(page)
     if login_page(page.url):
         if not session.submitted:
@@ -265,21 +367,8 @@ async def state(session):
     if not trusted(session.root, OA) and trusted(page.url, session.root) and session.submitted:
         if not await page.locator("input[type=password]").count():
             return {"stage": "list"}
-    if session.submitted and trusted(page.url, PORTAL):
-        # The OA entry redirects through the new portal; once unified authentication is done,
-        # go back to the OA index to pick up the session there.
-        await navigate(page, INDEX)
-    if trusted(page.url, OA):
-        if session.submitted and not page.url.startswith(INDEX):
-            await navigate(page, INDEX)
-        if await page.locator("#listData").count():
-            rows = await page.locator("#listData .content_title").evaluate_all(
-                """items => items.map(e => [e.getAttribute('onclick'), e.innerText,
-                e.closest('.list_infos')?.innerText.split('\\n')[1] || ''])""")
-            session.notices = parse_rows(rows)
-            if session.notices:
-                return {"stage": "list", "items": list(session.notices.values()),
-                        "more": await page.get_by_text("更多公告", exact=True).first.is_visible()}
+    if trusted(session.root, OA):
+        return await oa_state(session, page)
     return waiting(session)
 
 
@@ -329,7 +418,7 @@ async def action(data: dict):
                     return {}
                 raise HTTPException(410, "本次认证已结束，请重新打开")
             async with session.lock:
-                if SESSIONS.get(key) is not session or (not session.bound and monotonic() - session.started > 900):
+                if SESSIONS.get(key) is not session or expired(session):
                     raise HTTPException(410, "本次认证已结束，请重新打开")
                 if command == "close":
                     await dispose(key, session)
@@ -348,26 +437,7 @@ async def action(data: dict):
                 elif command == "read":
                     return await read(session, data["notice"])
                 elif command == "index" and session.bound:
-                    limit = max(1, data["limit"] - 1) if data["limit"] else 0
-                    found = dict(session.notices)
-                    while not limit or len(found) <= limit:
-                        more = session.page.get_by_text("更多公告", exact=True).first
-                        if not await more.is_visible():
-                            break
-                        previous = list(session.notices)
-                        await more.click()
-                        for _ in range(20):
-                            await session.page.wait_for_timeout(250)
-                            view = await state(session)
-                            if view["stage"] == "verify":
-                                raise HTTPException(409, "请重新登录")
-                            if list(session.notices) != previous:
-                                break
-                        if list(session.notices) == previous:
-                            raise HTTPException(422, "公告翻页失败")
-                        found.update(session.notices)
-                    session.notices = found
-                    return {"items": list(found.values())}
+                    return await index(session, data["limit"])
                 view = await state(session)
                 if view["stage"] == "list":
                     target = data["target"]
@@ -379,7 +449,14 @@ async def action(data: dict):
                     SESSIONS[target] = session
                     return {"stage": "ready"}
                 return view
-    except (Error, TimeoutError):
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        LOG.warning("OA invalid response action=%s", command)
+        raise HTTPException(409, "公告数据无效，请重新认证") from None
+    except HTTPException as exc:
+        LOG.warning("OA action=%s status=%d reason=%s", command, exc.status_code, exc.detail)
+        raise
+    except (Error, TimeoutError) as exc:
+        LOG.warning("OA action=%s error=%s", command, type(exc).__name__)
         if session and command in ("open", "login"):
             await dispose(key, session)
         message = ("未取得公告原件，请检查原文档下载权限或重新登录" if command == "read"
