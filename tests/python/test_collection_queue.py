@@ -15,10 +15,17 @@ import identity
 class DirectoryRules(unittest.TestCase):
     def test_normalization(self):
         root = crawler.directory('https://SSAP.cyberpioneer.club/staff')
-        self.assertEqual(root, 'https://ssap.cyberpioneer.club/staff/')
-        self.assertEqual(crawler.canonical(root+'./materials?view=submit#top'), root+'materials?view=submit')
-        self.assertFalse(crawler.canonical(root+'%2e%2e/').startswith(root))
-        self.assertFalse(crawler.canonical(root.rstrip('/')+'-private/').startswith(root))
+        self.assertEqual(root, 'https://ssap.cyberpioneer.club/staff')
+        child = crawler.canonical(root + '/./materials?view=submit#top')
+        self.assertEqual(child, root + '/materials?view=submit')
+        self.assertTrue(crawler.in_scope(child, root))
+        self.assertTrue(crawler.in_scope(child, root + '/'))
+        self.assertFalse(crawler.in_scope(crawler.canonical(root + '/%2e%2e/'), root))
+        self.assertFalse(crawler.in_scope(crawler.canonical(root + '-private/'), root))
+        endpoint = 'https://oa.cufe.edu.cn/seeyon/bulData.do?method=bulIndex'
+        self.assertEqual(crawler.directory(endpoint), endpoint)
+        self.assertTrue(crawler.in_scope(endpoint + '&page=2', endpoint))
+        self.assertFalse(crawler.in_scope('https://oa.cufe.edu.cn/seeyon/', endpoint))
 
     def test_invalid_addresses(self):
         for address in ('file:///', 'https://localhost/', 'https://user@ssap.cyberpioneer.club/',

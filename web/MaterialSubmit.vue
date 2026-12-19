@@ -280,7 +280,7 @@ const confirmationRows = computed(() => {
   }
   const rows = [{label:'提交方式',value:'目录采集'},
     {label:'资料来源',value:sources.value.find(s => s.source_id===sourceId.value)?.name || '自动整理来源'}]
-  rows.push({label:'采集网址',value:rootUrl.value.trim()}, {label:'采集范围',
+  rows.push({label:'根目录网址',value:rootUrl.value.trim()}, {label:'采集范围',
     value:'深度 '+(depth.value || '不限')+' · '+(limit.value ? '最多 '+limit.value+' 页' : '页数不限')+' · '+(daily.value ? '每日 '+dailyTime.value+' 采集':'单次采集')})
   return rows
 })
@@ -421,7 +421,7 @@ onBeforeUnmount(() => controller.abort())
           <label>资料网址<textarea v-model="url" rows="3" :disabled="busy" placeholder="每行一个 http 或 https 网址，重复网址自动合并"></textarea></label>
         </template>
         <template v-else>
-          <label>采集网址<input v-model="rootUrl" type="url" required :disabled="busy" placeholder="https://…"></label>
+          <label>根目录网址<input v-model="rootUrl" type="url" required :disabled="busy" placeholder="https://…"></label>
           <p class="submit-hint">可填写栏目、列表或网页地址。需要学校认证时，请在弹窗中完成登录。深度和网页数分别填 0 表示不限，全部填 0 将持续采集至目录内没有新网址。根目录计入页数，同站文档附件不占页数。</p>
           <div class="collection-fields">
             <label>链接深度<input v-model.number="depth" type="number" min="0" max="2147483647" required></label>
@@ -492,7 +492,7 @@ onBeforeUnmount(() => controller.abort())
       <h3>本次录入 · {{ results.length }} 项</h3>
       <div v-for="(item,i) in results" :key="i" class="batch-item">
         <div><strong>{{ i + 1 }}. {{ item.label }}</strong><p :class="item.failed ? 'review-message' : 'submit-hint'">{{ item.status }}</p></div>
-        <a v-if="item.collection" :href="tasksUrl + item.collection">查看采集进度</a>
+        <a v-if="item.collection" :href="tasksUrl + item.collection">{{ item.status === '等待学校统一身份认证' ? '查看采集进度' : '查看附件进度' }}</a>
         <a v-if="item.shared" :href="'/api/staff/files/' + item.shared" download>下载共享原件</a>
         <a v-if="item.ticket" :href="reviewUrl + encodeURIComponent(item.ticket)">审核工单 {{ item.ticket }}</a>
       </div>
