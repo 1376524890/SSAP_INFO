@@ -308,7 +308,7 @@ def retry(db, args):
         reason = stage.split(" · ", 1)[1]
         address = urlsplit(url).path
         file_address = DOWNLOAD in address or PurePosixPath(unquote(address)).suffix.lower() in FORMATS
-        if reason in AGAIN or reason in AS_FILE and file_address:
+        if reason in AGAIN or reason.split("：", 1)[0] in AGAIN or reason in AS_FILE and file_address:
             jobs.setdefault(job_id, [root, state])
             (convert if file_address and not name else again).append((page_id, job_id, url, root, name or title))
         else:

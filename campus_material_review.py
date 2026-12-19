@@ -313,8 +313,8 @@ def submit(db, item, scopes):
     if evidence["relation"] == "duplicate":
         raise intake_error(409, "duplicate_material", f"正文与已有版本 {evidence['compared_version']} 重复",
                            "请查看已有版本")
-    if evidence["sensitive_hits"] or evidence["readability"]:
-        raise intake_error(422, "material_rejected", evidence["readability"] or "正文疑似含个人信息",
+    if evidence["readability"]:
+        raise intake_error(422, "material_rejected", evidence["readability"],
                            "请修改资料后重新提交")
     # Recheck under the submission lock. A concurrent reviewer may have changed the comparison baseline.
     if evidence["compared_with"] == (item.comparison_base_id or item.compared_with) and item.changes == evidence["changes"]:

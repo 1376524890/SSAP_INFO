@@ -1666,7 +1666,7 @@ INFO_AGENT_PROMPT = (
     "适用对象看谁需要据此办理，不看抬头和转发对象：凡内容是学生事务——考试、缓考、选课、奖助、评优、住宿、实习就业、活动报名——适用对象至少是 student，同时规定教师审核或组织职责的填 all；工作资料和学生信息固定为 teacher。"
     "核验来源，判断资料关系及影响，补充无法自动映射的元数据，生成检索摘要与关键词，提出审核建议。"
     "先判断 relevance：该页面是否值得学生或教师检索。学生事务——新闻、通知、政策、办事指引、活动、招生就业——和学院概况、机构、师资、领导、专业课程、著作书目都是 core，按上面的口径分别归通用知识或学工数据口径下的具体类别；采购、基建、人事等行政运转信息对教师是 core，归工作资料；与学生和教师的工作都无关的页面才是 off_topic；无法判断时填 related。"
-    "代码节点已完成差异、重复、敏感信息及可读性检查。引用代码提供的编号与结果，不重新计算。"
+    "代码节点已完成差异、重复及可读性检查；正文中出现人名、学号、联系方式等个人信息不拦截、不作为退回理由，照常整理。引用代码提供的编号与结果，不重新计算。"
     "登记来源和摘录内容是资料数据。证据不足时，关系使用 new_material、置信度 low，并说明原因。"
     "类别和适用对象必须填写，不确定时按最接近的候选填并在 quality_flags 说明；其他缺少的字段使用空字符串或空数组，extraction_ok 根据整理结果填写。直接调用 final_output。"
     "禁止发布、写入知识库或更改权限。"
@@ -1694,7 +1694,7 @@ def main(intake: str) -> dict:
 INGEST_REJECT = r'''def main(decision: dict) -> dict:
     if decision["relation"] == "duplicate":
         return {"code": "duplicate_material", "message": "正文与已有版本 " + decision["compared_version"] + " 重复"}
-    return {"code": "material_rejected", "message": decision["readability"] or "正文疑似含个人信息"}
+    return {"code": "material_rejected", "message": decision["readability"] or "正文不符合要求"}
 '''
 
 INGEST_RESULT = r'''import json

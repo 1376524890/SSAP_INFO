@@ -270,7 +270,7 @@ def main(intake: str, lineage: str, status_code: int = 200) -> dict:
     result = comparison(data, lookup)
     decision = ticket_decision(result, lookup["today"])
     return {"agent_evidence": json.dumps(agent_evidence(result, data), ensure_ascii=False),
-            "decision": decision, "blocked": "yes" if (result["relation"] == "duplicate" or result["sensitive_hits"]
+            "decision": decision, "blocked": "yes" if (result["relation"] == "duplicate"
                                  or result["readability"]) else "no"}
 
 

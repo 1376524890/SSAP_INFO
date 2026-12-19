@@ -336,7 +336,7 @@ def mask_personal(body):
     """Bare phone and identity numbers on a page read from a public site (2026-12-17: more than
     200 tender notices were refused for a contact number). The page stays filable and the number
     does not: enough is kept to see that there was one. A field that names a person (姓名：…,
-    学号：…) is left as it is, so a roster is still refused."""
+    学号：…) is left as it is; personal information no longer blocks a page (2026-12-19)."""
     phones = identities = 0
 
     def phone(match):
@@ -526,11 +526,12 @@ def submit(db, account_id, *, source_id, version, document, origin, upload=None,
         if phones or identities:
             notes.append("已遮蔽正文中的" + "和".join(name for name, count in (("手机号", phones), ("证件号", identities)) if count)
                          + f"共 {phones + identities} 处")
-    # The same check the workflow makes, on the whole text and before a run is started: a long
-    # material reaches the Agent only in part, and a refused one costs no run.
-    hits, unreadable = scan(body)
-    if hits or unreadable:
-        raise review.intake_error(422, "material_rejected", unreadable or "正文疑似含个人信息", "请按提示修改资料")
+    # The same readability check the workflow makes, on the whole text and before a run is started:
+    # a long material reaches the Agent only in part, and a refused one costs no run. Personal
+    # information in the text is not a reason to refuse a material (2026-12-19, the owner).
+    _, unreadable = scan(body)
+    if unreadable:
+        raise review.intake_error(422, "material_rejected", unreadable, "请按提示修改资料")
     if not collected and not background:
         duplicate = match_upload(db, content, session_lock=True)
         if duplicate:
@@ -586,7 +587,7 @@ def submit(db, account_id, *, source_id, version, document, origin, upload=None,
     }
     intake = workflow_intake(intake)
     if intake.get("document_truncated"):
-        notes.append(f"正文共 {len(intake['document_length']):,} 字，超过信息整理单次读取的长度，摘要、字段和差异按开头和结尾部分整理")
+        notes.append(f"正文共 {intake['document_length']:,} 字，超过信息整理单次读取的长度，摘要、字段和差异按开头和结尾部分整理")
 
     def file():
         """Run the information workflow once: its ticket, whether this run created it, its run and metrics."""
