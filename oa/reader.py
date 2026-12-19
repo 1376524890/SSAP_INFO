@@ -176,15 +176,6 @@ async def open_session(key, root=INDEX):
 
             context.on("response", observe)
             await context.route("**/*", scoped_route)
-
-            async def scoped_socket(socket):
-                url = socket.url.replace("wss://", "https://", 1).replace("ws://", "http://", 1)
-                if school(url):
-                    socket.connect_to_server()
-                else:
-                    await socket.close()
-
-            await context.route_web_socket("**/*", scoped_socket)
             context.set_default_timeout(10000)
             page.on("dialog", lambda dialog: dialog.dismiss())
             SESSIONS[key] = session
