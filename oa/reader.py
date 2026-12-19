@@ -176,7 +176,14 @@ async def open_session(key, root=INDEX):
 
             context.on("response", observe)
             await context.route("**/*", scoped_route)
-            await context.route_web_socket("**/*", lambda socket: socket.close())
+
+            async def scoped_socket(socket):
+                if school(socket.url):
+                    socket.connect_to_server()
+                else:
+                    await socket.close()
+
+            await context.route_web_socket("**/*", scoped_socket)
             context.set_default_timeout(10000)
             page.on("dialog", lambda dialog: dialog.dismiss())
             SESSIONS[key] = session
@@ -513,6 +520,22 @@ def short_url(url):
 async def print_notice(page, button, popups):
     try:
         LOG.info("OA print control html=%s", (await button.evaluate("e => e.outerHTML"))[:300])
+        await button.evaluate("""e => {
+            if (window.__ssapOpenHooked) return;
+            window.__ssapOpenHooked = true;
+            window.__ssapOpens = [];
+            const original = window.open;
+            window.open = function(...args) {
+                try {
+                    const opened = original.apply(this, args);
+                    window.__ssapOpens.push([String(args[0] || '').slice(0, 200), !!opened]);
+                    return opened;
+                } catch (error) {
+                    window.__ssapOpens.push(['error', String(error)]);
+                    throw error;
+                }
+            };
+        }""")
     except Error:
         pass
     target = button.locator("a, button, [onclick], input[type=button], input[type=submit]").first
@@ -548,11 +571,15 @@ async def print_notice(page, button, popups):
             words = ""
         details.append(f"{short_url(frame.url)}={labels}|{words!r}")
     try:
-        source = await page.evaluate("() => typeof toPrintResult === 'function' ? toPrintResult.toString() : 'undefined'")
+        source = await page.evaluate("""() => ({
+            toPrintResult: typeof toPrintResult === 'function' ? toPrintResult.toString() : 'undefined',
+            printResult: typeof printResult === 'function' ? printResult.toString() : 'undefined',
+            opens: window.__ssapOpens || []
+        })""")
     except Error:
-        source = "error"
+        source = {}
     LOG.warning("OA print not found popups=%s frames=%s function=%s",
-                [short_url(p.url) for p in popups], details, str(source)[:400].replace("\n", " "))
+                [short_url(p.url) for p in popups], details, json.dumps(source, ensure_ascii=False)[:1500])
     raise HTTPException(422, "未识别到 OA 网页打印或 WPS 打印设置")
 
 
