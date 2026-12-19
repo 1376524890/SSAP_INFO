@@ -291,7 +291,15 @@ function prepareSubmit() {
   if (mixed.value && !props.canImportTables && files.value.some(table)) return report('当前账号没有表格导入权限。请移除表格后继续。')
   const pending = files.value.find(file => routed.value[file.name] && routed.value[file.name].kind !== 'material'
     && routed.value[file.name].sheets.some(sheet => sheet.kind === 'roster' && !done.value[file.name]?.roster || sheet.kind === 'records' && !done.value[file.name]?.records))
-  if (pending) return report('「' + pending.name + '」识别为账号名册或记录表，请先处理（或选择仍按知识资料提交）。')
+  if (pending) {
+    const kind = sheetsOf(pending, 'roster').length && !done.value[pending.name]?.roster ? '账号名册'
+      : sheetsOf(pending, 'records').length && !done.value[pending.name]?.records ? '记录表' : ''
+    return report('「' + pending.name + '」是' + kind + '，不会作为普通资料提交。'
+      + (kind === '账号名册' ? '请点它旁边的「预览账号导入」，核对后点「确认导入账号」。'
+         : kind === '记录表' ? (management ? '请点它旁边的「生成变更清单」，到「档案入库」确认写入。' : '审核通过后会自动进入档案入库。')
+           : '请先处理它。')
+      + '只想把它当普通资料存进知识库、不建账号不入档案，点「仍按知识资料提交」。')
+  }
   materialConfirm.value?.show()
 }
 
