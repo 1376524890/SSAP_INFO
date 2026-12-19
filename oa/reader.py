@@ -511,7 +511,12 @@ def short_url(url):
 
 
 async def print_notice(page, button, popups):
-    await button.click()
+    try:
+        LOG.info("OA print control html=%s", (await button.evaluate("e => e.outerHTML"))[:300])
+    except Error:
+        pass
+    target = button.locator("a, button, [onclick], input[type=button], input[type=submit]").first
+    await (target if await target.count() else button).click()
     deadline = monotonic() + 12
     while monotonic() < deadline:
         pages = [page] + [popup for popup in popups if not popup.is_closed()]
@@ -529,8 +534,17 @@ async def print_notice(page, button, popups):
                 if visible:
                     return await wps_print(candidate, frame)
         await asyncio.sleep(0.2)
+    details = []
+    for frame in page.frames:
+        try:
+            labels = await frame.locator("button:visible, a:visible, input[type=button]:visible, [onclick]:visible").evaluate_all(
+                """els => els.map(e => (e.innerText || e.value || '').trim().slice(0, 20))
+                    .filter(t => t.includes('打印') || t.includes('下一步') || t.includes('全部')).slice(0, 12)""")
+        except Error:
+            labels = []
+        details.append(f"{short_url(frame.url)}={labels}")
     LOG.warning("OA print not found popups=%s frames=%s",
-                [short_url(p.url) for p in popups], [short_url(f.url) for f in page.frames])
+                [short_url(p.url) for p in popups], details)
     raise HTTPException(422, "未识别到 OA 网页打印或 WPS 打印设置")
 
 
