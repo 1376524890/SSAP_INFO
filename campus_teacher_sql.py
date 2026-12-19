@@ -265,18 +265,41 @@ def table(columns, rows):
 
 
 def numbers(text):
-    """The numbers a text holds, as written there (``39``, ``29.8``), each once, in order of appearance."""
+    """The numbers a text holds, each once, in order of appearance: ``39``, ``29.8``, ``1234``. A number is
+    compared as a value, so ``0.50`` in an answer is the ``0.5`` a query returned."""
     found, digits = {}, []
     for index, char in enumerate(text):
         if "0" <= char <= "9" or (char == "." and digits and "." not in digits):
             digits.append(char)
         elif not (char == "," and digits and index + 1 < len(text) and "0" <= text[index + 1] <= "9"):
             if digits:
-                found.setdefault("".join(digits).rstrip("."), None)
+                number = "".join(digits).rstrip(".")
+                found.setdefault(float(number), number)
             digits = []
     if digits:
-        found.setdefault("".join(digits).rstrip("."), None)
+        number = "".join(digits).rstrip(".")
+        found.setdefault(float(number), number)
     return found
+
+
+def literals(statement):
+    """The text between single quotes in a statement, as SQLite reads it."""
+    out, current, index = [], None, 0
+    while index < len(statement):
+        char = statement[index]
+        if char != "'":
+            if current is not None:
+                current += char
+        elif current is None:
+            current = ""
+        elif index + 1 < len(statement) and statement[index + 1] == "'":
+            current += "'"
+            index += 1
+        else:
+            out.append(current)
+            current = None
+        index += 1
+    return out
 
 
 def place(text, results):
@@ -316,7 +339,7 @@ def answer(request, user, question, check_session):
                    "terms": terms(day), "schema": catalog(local), "steps": []}
         # The agent decides what to query and reads each result before the next step; the platform runs
         # every query here, on this request's copy, and is the one that puts a table into the answer.
-        results = []
+        results, mismatches = [], 0
         for call in range(CALLS):
             campus_progress.report("正在理解问题并查询本院数据" if not any(r and r[1] for r in results)
                                    else "正在核对查询结果并整理答复")
@@ -327,6 +350,20 @@ def answer(request, user, question, check_session):
                 raise HTTPException(502, "本院查询工作流未完成，无法给出答复。") from error
             sql = plan.get("sql", "").strip()
             if sql and len(results) < QUERIES:
+                target = plan.get("target", "").strip()
+                if target and (target not in question
+                               or not any(target in literal for literal in literals(sql))):
+                    # Asked about one student by name or 学号, and the query does not use what the question
+                    # says (「王小明」 was searched as '王明'): it is not run, and the model is told.
+                    payload["feedback"] = {"message": "target 与问题或 SQL 不一致：点名的学生要按问题里的写法原样用在 SQL 条件里。",
+                                           "target": target}
+                    mismatches += 1
+                    if mismatches < 3:
+                        continue
+                    with campus_security.connect_as(user) as db:
+                        check_session(db, request, user)
+                    return {"mode": "statistics", "status": "clarify", "sources": [],
+                            "answer": f"没能按问题里的「{cell(target)}」完成查询，请确认姓名或学号后再问一次。"}
                 step = {"n": len(results) + 1, "purpose": plan.get("purpose", ""), "sql": sql}
                 try:
                     columns, rows = query(local, sql)
@@ -354,18 +391,16 @@ def answer(request, user, question, check_session):
                     break
                 payload["feedback"] = {"message": "没有收到查询、答复或追问，请按三种输出之一回答。"}
                 continue
-            if not results:
-                payload["feedback"] = {"message": "还没有查询数据，请先用 SQL 查询，再根据结果作答。"}
-                continue
             # Every number in the answer has to be one the queries returned (or the schema counts); a
             # ratio or total the model worked out in its head is sent back once to be computed by SQL.
-            known = set(numbers(payload["question"] + " " + payload["today"] + " ".join(payload["terms"].values())
-                                + json.dumps(payload["schema"], ensure_ascii=False)))
+            known = numbers(payload["question"] + " " + payload["today"] + " ".join(payload["terms"].values())
+                            + json.dumps(payload["schema"], ensure_ascii=False))
             for result in results:
                 if result:
                     known.update(numbers(str(len(result[1])) + "".join(
                         " " + str(value) for row in result[1] for value in row if value is not None)))
-            missing = [number for number in numbers(text + plan.get("basis", "")) if number not in known]
+            missing = [known_text for value, known_text in numbers(text + plan.get("basis", "")).items()
+                       if value not in known]
             if missing and "unverified" not in payload.get("feedback", {}):
                 payload["feedback"] = {"unverified": missing[:30]}
                 continue

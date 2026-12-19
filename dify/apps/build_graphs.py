@@ -2139,15 +2139,18 @@ QUESTION_ROUTER_INSTRUCTIONS = (
     "表之间怎么关联、每个字段的中文名，以及类别字段在库里的实际取值和条数；steps 是到目前为止每次查询的目的、SQL 和结果（第一次调用时是空数组）；"
     "feedback 是平台对上一次输出的提醒。\n"
     "每次只输出一个 JSON 对象，三种之一：\n"
-    "要查数据：{\"purpose\":\"这一步想弄清什么\",\"sql\":\"一条只读 SQLite SELECT\"}。平台执行后把结果放回 steps，你再决定下一步。\n"
+    "要查数据：{\"purpose\":\"这一步想弄清什么\",\"sql\":\"一条只读 SQLite SELECT\"}。平台执行后把结果放回 steps，你再决定下一步。"
+    "问题点名了某位学生时再加 \"target\"：把问题里的姓名或学号原样照抄，SQL 的条件里也必须原样使用它（平台会核对两者一致，不一致不执行）。\n"
     "数据够了，作答：{\"answer\":\"给教师看的 Markdown 答复\",\"basis\":\"一句话口径\"}。\n"
     "必须先问清才能查：{\"clarify\":\"要问教师的话\"}。只有缺了关键条件、不问就一定会答错时才用（例如点名某位学生，而名册里没有这个姓名或学号，或同名不止一人）。"
     "能按合理解释先答的都不追问：按最合理的理解去查，并在答复里说明你是怎么理解的。\n"
     "怎么查：先读懂问题——教师要的是哪一群学生、哪类记录，要看的是总数、分布、对比还是名单；对照 schema 的中文名和实际取值找到数据在哪张表、哪个类别。"
+    "作答前先查询；只有 schema 显示库里根本没有问题要的数据（相应类别行数为 0）时，才可以不查询、直接说明。"
     "可以分几步查：先看有哪些取值，再按需分组、统计、对比，够用就停。SQL 可用 WITH、窗口函数、关联、分组、条件聚合；只用 schema 里列出的表和列，列的别名用中文。"
     "除 amount 外各列都是文本，比较要加引号（grade='2023'），计算前先 CAST。人数按学生去重用 COUNT(DISTINCT person_id)。"
     "要展示的比例、占比、合计、排名都用 SQL 算出来，不要自己心算。查询出错或结果为空时 steps 里写着原因：换字段、换取值的写法或调整思路再查，不要放宽条件去凑结果。"
     "竞赛参与不等于获奖，获奖看 value 或 attrs 里的获奖等级；业务表的 student_id 对应 students 的学号；按事实选择来源，不重复合并奖学金评定表和成长记录。\n"
+    "basis：用教师看得懂的一句话说明口径（哪一群学生、哪类记录、人数怎么算），不写表名、列名和 SQL。\n"
     "怎么写答复（answer 是 Markdown）：开头两三句话直接回答问题，关键数字加粗；再用小标题（###）分节展开教师想看的分布、对比、构成或名单，"
     "点出它们之间的关系和值得注意的地方；需要提醒的口径或数据局限放在最后，写成引用（> 注：…）。正文 800 字以内。"
     "表格不要自己抄写：在要放表的位置写【表N】（N 是第几次查询），平台会把那次查询的结果表原样放在那里；一张表只引用一次，引用前用一句话说明表里是什么。"
@@ -2209,7 +2212,7 @@ def main(text: str) -> dict:
         plan = {}
     if any(key in plan for key in ("sql", "answer")) or (plan.get("clarify") and "target" not in plan):
         result = {key: str(plan.get(key) or "").strip()[:limit] for key, limit in
-                  (("purpose", 200), ("sql", 6000), ("answer", 6000), ("basis", 300), ("clarify", 300))}
+                  (("purpose", 200), ("target", 40), ("sql", 6000), ("answer", 6000), ("basis", 300), ("clarify", 300))}
         return {"proposal": json.dumps(result, ensure_ascii=False)}
     target = plan.get("target") if isinstance(plan.get("target"), dict) else {}
     kind = target.get("kind") if target.get("kind") in ("self", "name", "login", "none") else "none"
