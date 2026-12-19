@@ -380,7 +380,7 @@ PRINT_PATH = "/weboffice/office/print.html"
 HTML_PRINT = OA + "/seeyon/common/print/print.jsp"
 
 
-def checked_pdf(content, count):
+def checked_pdf(content, count, exact=True):
     if not content.startswith(b"%PDF-") or len(content) > MAX_FILE:
         raise HTTPException(422, "打印文件格式错误或超过 32 MiB")
     try:
@@ -399,8 +399,11 @@ def checked_pdf(content, count):
     except Exception:
         pages = -1
     if pages != count:
-        LOG.warning("OA PDF check failed: pages=%s expected=%s encrypted=%s bytes=%d",
-                    pages, count, encrypted, len(content))
+        LOG.warning("OA PDF pages=%s expected=%s exact=%s encrypted=%s bytes=%d",
+                    pages, count, exact, encrypted, len(content))
+        if exact:
+            raise HTTPException(422, "打印文件加密或页数不完整")
+    if not 1 <= pages <= 400:
         raise HTTPException(422, "打印文件加密或页数不完整")
     return Response(content, media_type="application/pdf")
 
@@ -487,8 +490,14 @@ async def wps_print(page, viewer):
                     short_url(viewer.url), json.dumps(inputs, ensure_ascii=False)[:1200],
                     visible_text[:600].replace("\n", " | "))
         raise HTTPException(422, "无法确认 WPS 总页数或超过 400 页")
-    await viewer.get_by_text("全部", exact=True).click()
+    all_option = viewer.get_by_text("全部", exact=True)
+    try:
+        await all_option.click(timeout=5000)
+    except Error as error:
+        LOG.warning("OA WPS all click fallback=%s", str(error)[:300].replace("\n", " | "))
+        await all_option.evaluate("e => e.click()")
     LOG.info("OA WPS print range=all pages=%d", count)
+    exact_pages = "/weboffice/office/w/" not in urlsplit(viewer.url).path
     responses = []
 
     # WPS can clear print sheets immediately after the browser's print event.
@@ -525,7 +534,7 @@ async def wps_print(page, viewer):
                     invalid = HTTPException(422, "打印文件超过 32 MiB")
                     continue
                 try:
-                    return checked_pdf(content, count)
+                    return checked_pdf(content, count, exact_pages)
                 except HTTPException as error:
                     invalid = error
                     LOG.warning("OA WPS export invalid url=%s type=%s len=%d body=%s",
@@ -540,7 +549,7 @@ async def wps_print(page, viewer):
                             LOG.warning("OA WPS direct export status=%d type=%s len=%d head=%r",
                                         direct.status, direct.headers.get("content-type"),
                                         len(raw), raw[:24])
-                            return checked_pdf(raw, count)
+                            return checked_pdf(raw, count, exact_pages)
                         except HTTPException as direct_error:
                             invalid = direct_error
                         except Error:
