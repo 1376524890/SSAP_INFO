@@ -80,12 +80,17 @@ def canonical(url):
 
 
 def directory(url):
-    root = canonical(url)
-    if urlsplit(root).query:
-        raise ValueError('根目录不能包含查询参数')
-    if re.search(r'\.(s?html?|aspx?|php|jsp)$', root, re.I):
-        raise ValueError('请填写栏目目录地址，去掉末尾的网页文件名')
-    return root.rstrip('/') + '/'
+    return canonical(url)
+
+
+def in_scope(url, root):
+    base, target = urlsplit(root), urlsplit(url)
+    if (base.scheme, base.netloc) != (target.scheme, target.netloc):
+        return False
+    if base.query or '.' in base.path.rsplit('/', 1)[-1]:
+        # A listing endpoint may paginate by query string. Do not widen to the entire host.
+        return target.path == base.path
+    return target.path == base.path or target.path.startswith(base.path.rstrip('/') + '/')
 
 
 def resolve(host):
@@ -98,25 +103,38 @@ def resolve(host):
     return str(min(addresses, key=lambda ip: ip.version))
 
 
-def download(url, root, *, robots=False, referer=''):
+class AuthenticationRequired(ValueError):
+    pass
+
+
+def download(url, root, *, robots=False, referer='', credentials=None):
     with httpx.Client(trust_env=False, timeout=12) as client:
         host = urlsplit(url).hostname
         address = resolve(host)
         target = httpx.URL(url).copy_with(host=address)
         # Connect to the resolved address, retaining the original TLS and HTTP identity.
         headers = {'Host': host, 'User-Agent': BOT, 'Accept-Encoding': 'identity'}
+        if credentials:
+            client.cookies.update(credentials(url))
         if referer:
             headers['Referer'] = referer
         with client.stream('GET', target, headers=headers, extensions={'sni_hostname': host}) as response:
             if robots and response.status_code == 404:
                 return b'', url
+            if not robots and response.status_code == 401:
+                raise AuthenticationRequired('网站要求登录，请配置该站点的认证方式')
             if response.is_redirect and not robots:
+                destination = urljoin(url, response.headers.get('location', ''))
+                if urlsplit(destination).hostname == 'authserver.cufe.edu.cn':
+                    raise AuthenticationRequired('该页面需要学校认证，请检查采集地址是否支持')
                 url = canonical(urljoin(url, response.headers.get('location', '')))
-                if not url.startswith(root):
+                if not in_scope(url, root):
                     raise ValueError('重定向超出目录')
                 return None, url
             response.raise_for_status()
             html = 'html' in response.headers.get('content-type', '').lower()
+            if referer and html and response.url.path.endswith('/login'):
+                raise AuthenticationRequired('附件需要登录')
             if referer and html:
                 raise ValueError('下载地址返回网页，请检查附件权限')
             if not robots and not referer and not html:
@@ -140,16 +158,19 @@ def robots_cache(root, hour):
     return rules
 
 
-def fetch(url, root, *, referer=''):
+def fetch(url, root, *, referer='', credentials=None):
     rules = robots_cache(root, int(time.time() // 3600))
     for _ in range(5):
-        if not url.startswith(root) or not rules.can_fetch(BOT, url):
+        if not in_scope(url, root) or not rules.can_fetch(BOT, url):
             raise ValueError('网站限制采集或链接超出目录')
         delay = rules.crawl_delay(BOT) or 1
         if delay > 60:
             raise ValueError('站点要求的访问间隔超过一分钟')
         time.sleep(delay)
-        body, url = download(url, root, referer=referer) if referer else download(url, root)
+        if credentials:
+            body, url = download(url, root, referer=referer, credentials=credentials)
+        else:
+            body, url = download(url, root, referer=referer) if referer else download(url, root)
         if body is not None:
             return body, url
     raise ValueError('重定向次数过多')
@@ -511,6 +532,8 @@ def extract(body, url, root, *, attachments=None, embedded=None):
     if b'\x00' in body:
         raise ValueError('网页含有二进制数据')
     soup = BeautifulSoup(body, 'html.parser')
+    if soup.select_one('input[type="password" i]'):
+        raise AuthenticationRequired('网页要求登录，已停止采集认证页面')
     shown = []
     for tag in soup.select('script,style,noscript,template,iframe,svg,object,embed,[hidden],footer,aside'):
         if tag.name in ('script', 'iframe', 'object', 'embed'):
@@ -536,7 +559,7 @@ def extract(body, url, root, *, attachments=None, embedded=None):
             if attachments is not None and target != url and target.startswith(urljoin(url, '/')):
                 attachments.setdefault(target, name)
             continue
-        if (target.startswith(root) and target != url and
+        if (in_scope(target, root) and target != url and
                 not re.search(r'\.(jpg|jpeg|gif|png|zip|pdf|docx?|xlsx?|mp4|pptx?)$', urlsplit(target).path, re.I)):
             links[target] = None
     for tag in soup.select('nav'):

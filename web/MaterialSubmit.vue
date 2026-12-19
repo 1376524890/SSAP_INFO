@@ -7,7 +7,7 @@ import { api, ApiError } from './api'
 
 const props = withDefaults(defineProps<{canImportTables?:boolean}>(), {canImportTables:true})
 interface Source { source_id: string; name: string; department: string; homepage: string }
-interface Receipt { shared?:boolean; collection_id?:number; attachment_count?:number; ticket_id?: string; created: boolean; run_id: string; document: string; version: string; characters: number; suggestion?: string }
+interface Receipt { auth_required?:boolean; shared?:boolean; collection_id?:number; attachment_count?:number; ticket_id?: string; created: boolean; run_id: string; document: string; version: string; characters: number; suggestion?: string }
 interface SourceList { items: Source[]; departments: string[]; intake_configured: boolean; next_version: string }
 interface SourceDraft { key: string; name: string; owner: string; homepage: string; department: string }
 
@@ -280,7 +280,7 @@ const confirmationRows = computed(() => {
   }
   const rows = [{label:'提交方式',value:'目录采集'},
     {label:'资料来源',value:sources.value.find(s => s.source_id===sourceId.value)?.name || '自动整理来源'}]
-  rows.push({label:'根目录网址',value:rootUrl.value.trim()}, {label:'采集范围',
+  rows.push({label:'采集网址',value:rootUrl.value.trim()}, {label:'采集范围',
     value:'深度 '+(depth.value || '不限')+' · '+(limit.value ? '最多 '+limit.value+' 页' : '页数不限')+' · '+(daily.value ? '每日 '+dailyTime.value+' 采集':'单次采集')})
   return rows
 })
@@ -316,6 +316,11 @@ async function submitEntry(item: Entry) {
     }
     item.ticket = result.ticket_id
     item.collection = result.collection_id
+    if (result.auth_required && result.collection_id) {
+      item.status = '等待学校统一身份认证'
+      if (!management) window.dispatchEvent(new CustomEvent('collection-auth', {detail:result.collection_id}))
+      return
+    }
     const progress = result.collection_id ? '已登记 '+result.attachment_count+' 份附件' : ''
     item.status = result.ticket_id ? [progress, result.created ? '待审核' : '已有工单', result.document, result.version, result.suggestion].filter(Boolean).join(' · ') : progress
   } catch (reason) {
@@ -332,6 +337,8 @@ async function submitMixed() {
   results.value = entries.value.map(item => ({...item}))
   for (const item of results.value) await submitEntry(item)
   await summarize()
+  const waiting = results.value.find(item => item.collection && item.status === '等待学校统一身份认证')
+  if (management && waiting && !results.value.some(item => item.failed)) window.location.assign(tasksUrl + waiting.collection)
   files.value = results.value.flatMap(item => item.failed && item.file ? [item.file] : [])
   url.value = results.value.filter(item => item.failed && item.url).map(item => item.url).join('\n')
   if (!results.value.some(item => item.failed && item.text)) pasted.value = ''
@@ -414,8 +421,8 @@ onBeforeUnmount(() => controller.abort())
           <label>资料网址<textarea v-model="url" rows="3" :disabled="busy" placeholder="每行一个 http 或 https 网址，重复网址自动合并"></textarea></label>
         </template>
         <template v-else>
-          <label>根目录网址<input v-model="rootUrl" type="url" required :disabled="busy" placeholder="https://…/"></label>
-          <p class="submit-hint">目录地址以 / 结尾。单篇文章请使用混合录入。深度和网页数分别填 0 表示不限，全部填 0 将持续采集至目录内没有新网址。根目录计入页数，同站文档附件不占页数。</p>
+          <label>采集网址<input v-model="rootUrl" type="url" required :disabled="busy" placeholder="https://…"></label>
+          <p class="submit-hint">可填写栏目、列表或网页地址。需要学校认证时，请在弹窗中完成登录。深度和网页数分别填 0 表示不限，全部填 0 将持续采集至目录内没有新网址。根目录计入页数，同站文档附件不占页数。</p>
           <div class="collection-fields">
             <label>链接深度<input v-model.number="depth" type="number" min="0" max="2147483647" required></label>
             <label>每次最多采集网页数<input v-model.number="limit" type="number" min="0" max="2147483647" required></label>
@@ -485,7 +492,7 @@ onBeforeUnmount(() => controller.abort())
       <h3>本次录入 · {{ results.length }} 项</h3>
       <div v-for="(item,i) in results" :key="i" class="batch-item">
         <div><strong>{{ i + 1 }}. {{ item.label }}</strong><p :class="item.failed ? 'review-message' : 'submit-hint'">{{ item.status }}</p></div>
-        <a v-if="item.collection" :href="tasksUrl + item.collection">查看附件进度</a>
+        <a v-if="item.collection" :href="tasksUrl + item.collection">查看采集进度</a>
         <a v-if="item.shared" :href="'/api/staff/files/' + item.shared" download>下载共享原件</a>
         <a v-if="item.ticket" :href="reviewUrl + encodeURIComponent(item.ticket)">审核工单 {{ item.ticket }}</a>
       </div>

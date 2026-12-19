@@ -44,7 +44,21 @@ services:
       DEMO_ACCOUNTS_ENABLED: ${DEMO_ACCOUNTS_ENABLED:-true}
       STUDENT_DEMO_PASSWORD: ${STUDENT_DEMO_PASSWORD:?缺少初始化配置}
       TEACHER_DEMO_PASSWORD: ${TEACHER_DEMO_PASSWORD:?缺少初始化配置}
+  oa-reader:
+    build:
+      <<: *build
+      dockerfile: oa/Dockerfile
+    init: true
+    read_only: true
+    tmpfs:
+      - /run/oa:uid=10001,gid=10001,mode=0700,size=512m
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    mem_limit: 2g
+    pids_limit: 512
+    networks: [oa]
   app:
+    networks: [default, oa]
     build: *build
     environment:
       DEMO_ACCOUNTS_ENABLED: ${DEMO_ACCOUNTS_ENABLED:-true}
@@ -92,6 +106,8 @@ services:
     ports:
       - "127.0.0.1:8080:8080"
     depends_on:
+      oa-reader:
+        condition: service_started
       db:
         condition: service_healthy
     healthcheck:
@@ -109,5 +125,7 @@ services:
       # The start skips the per-version retrieval check (about half an hour on a few hundred
       # versions); set SSAP_VALIDITY_CHECK=1 in .env to run it, e.g. after replacing a library.
       SSAP_VALIDITY_CHECK: ${SSAP_VALIDITY_CHECK:-}
+networks:
+  oa:
 volumes:
   feedback:

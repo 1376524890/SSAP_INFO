@@ -11,6 +11,8 @@ from uuid import UUID, uuid4
 from urllib.parse import quote, unquote
 
 import campus_dify
+import campus_oa
+import campus_crawler
 import campus_profiles
 import campus_teacher_sql
 import campus_portrait
@@ -162,6 +164,9 @@ def staff_member(user=Depends(identity.current)):
     if user["role"] not in ("teacher", "admin"):
         raise HTTPException(403, "需要教师或管理权限")
     return user
+
+
+app.include_router(campus_oa.oa_router(staff_member))
 
 
 class SpaceChange(BaseModel):
@@ -1734,8 +1739,21 @@ def staff_material_submit(request: Request,
             if not source_id:
                 raise HTTPException(403, "当前没有可提交资料的已登记来源，请先登记一个来源")
         origin = str(request.base_url).rstrip("/")
+        if not file and campus_oa.supported(url.strip()):
+            task = campus_tasks.create(db, user["account_id"], campus_tasks.Directory(
+                root=url.strip(), source_id=source_id), origin, manual_review=True)
+            return {"collection_id": task["id"], "auth_required": True}
         files = {}
-        original = campus_intake.read_url(url.strip(), attachments=files) if url.strip() and not file else None
+        try:
+            original = campus_intake.read_url(url.strip(), attachments=files) if url.strip() and not file else None
+        except campus_crawler.AuthenticationRequired as exc:
+            if not campus_oa.school(url.strip()):
+                raise HTTPException(422, "尚未配置该网站的身份认证") from exc
+            task = campus_tasks.create(db, user["account_id"], campus_tasks.Directory(
+                root=url.strip(), source_id=source_id, page_limit=1), origin, manual_review=True)
+            db.execute("UPDATE web_collections SET state='paused',message=%s WHERE id=%s",
+                       (campus_oa.WAIT, task["id"]))
+            return {"collection_id": task["id"], "auth_required": True}
         task = {}
         if files:
             job = campus_tasks.collect_files(db, user["account_id"], source_id, origin, url.strip(), files)

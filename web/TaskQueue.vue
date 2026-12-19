@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
+import CollectionAuth from './CollectionAuth.vue'
 import ScheduleDialog from './ScheduleDialog.vue'
 import { api } from './api'
 
@@ -7,6 +8,7 @@ const props = defineProps<{teacher?:boolean}>()
 const endpoint = props.teacher ? '/api/staff/tasks' : '/api/admin/tasks'
 const reviewUrl = props.teacher ? '/staff/materials?view=review&ticket=' : '/admin/?view=review&ticket='
 interface Task {
+  auth_required?:boolean
   id:number; kind:string; title:string; state:string; started:string; phase?:string
   depth?:number; page_limit?:number; single_page?:boolean; reused?:number; added?:number; revised?:number
   total?:number; completed?:number; daily?:boolean; daily_time?:string; next_run?:string; message?:string
@@ -38,6 +40,13 @@ const indexCounts = computed(() => {
 })
 const selected = ref(Number(new URLSearchParams(location.search).get('selected')) || 0)
 const data = ref<Queue>()
+const auth = ref<InstanceType<typeof CollectionAuth>>()
+let prompted = 0
+function requestAuth(event:Event) {
+  selected.value = (event as CustomEvent<number>).detail
+  prompted = 0
+  void refresh()
+}
 const rows = computed(() => data.value?.items.filter(row => filter.value === '全部' || filter.value === row.kind ||
   (filter.value==='维护记录' && row.operation) ||
   (row.operation==='both' && ['知识归档','过期清理'].includes(filter.value))))
@@ -50,7 +59,16 @@ async function refresh() {
   const request = ++sequence
   try {
     const response = await api<Queue>(endpoint+'?selected='+selected.value)
-    if (sequence === request) { data.value = response; error.value = '' }
+    if (sequence === request) {
+      data.value = response
+      error.value = ''
+      const waiting = response.items.find(row => row.auth_required && row.id === selected.value)
+      if (waiting && prompted !== waiting.id) {
+        prompted = waiting.id
+        auth.value?.open(waiting.id)
+      }
+      if (!waiting) prompted = 0
+    }
   } catch (e) {
     if (sequence === request) { data.value = undefined; error.value = (e as Error).message }
   }
@@ -114,13 +132,19 @@ function publication(page:Page) {
   return (page.auto_approved ? '自动通过，未经人工审核' : '审核通过') + ' · '+state+' · '+(page.index_error?'索引异常':page.indexed?'索引就绪':'索引未就绪')
 }
 onMounted(() => {
+  window.addEventListener('collection-auth',requestAuth)
   void refresh()
   timer = window.setInterval(() => { if (!document.hidden && !pending.value) void refresh() }, 5000)
 })
-onBeforeUnmount(() => { clearInterval(timer); sequence++ })
+onBeforeUnmount(() => {
+  window.removeEventListener('collection-auth',requestAuth)
+  clearInterval(timer)
+  sequence++
+})
 </script>
 <template>
   <section class="card queue" aria-label="任务进度">
+    <CollectionAuth ref="auth" @finished="refresh" />
     <ScheduleDialog v-if="!teacher" ref="clock" :save="schedule" />
     <div class="toolbar">
       <button v-for="kind in kinds" :key="kind" :aria-pressed="filter===kind" @click="filter=kind">{{ kind }}</button>
@@ -163,6 +187,7 @@ onBeforeUnmount(() => { clearInterval(timer); sequence++ })
         <div class="actions" v-if="row.kind==='信息采集'">
           <button :aria-expanded="selected===row.id" @click="expand(row.id)">{{ selected===row.id?'收起':'查看明细' }}</button>
           <button v-if="['running','queued'].includes(row.state)" :disabled="pending" @click="change(row,'pause')">暂停后续网页</button>
+          <button v-else-if="row.auth_required" :disabled="pending" @click="auth?.open(row.id)">完成认证</button>
           <button v-else-if="row.state==='paused'" :disabled="pending" @click="change(row,'resume')">继续采集</button>
           <button v-else :disabled="pending" @click="change(row,'restart')">重新采集</button>
           <button v-if="!teacher" :disabled="pending" @click="configure(row)">定时任务配置</button>

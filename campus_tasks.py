@@ -1,6 +1,7 @@
 """Persistent directory traversal and a permission-scoped view of existing work."""
 import asyncio
 from datetime import datetime
+import re
 from hashlib import sha256
 import logging
 from io import BytesIO
@@ -15,6 +16,7 @@ from pydantic import BaseModel, Field
 
 import campus_crawler as crawler
 import campus_checkpoints
+import campus_oa
 import campus_files
 import campus_freshness
 import campus_intake
@@ -48,7 +50,7 @@ def create(db, account, item, origin, *, manual_review=False):
     try:
         root = crawler.directory(item.root.strip())
     except ValueError as exc:
-        raise HTTPException(422, '请输入有效的公开网站栏目目录，地址以 / 结尾') from exc
+        raise HTTPException(422, '请输入有效的 HTTP 或 HTTPS 网址') from exc
     # Left blank, the information Agent judges the source; the site itself is registered when the
     # teacher's scope holds no source to file the pages under.
     source = item.source_id or campus_intake.site_source(db, account, root)
@@ -65,6 +67,9 @@ def create(db, account, item, origin, *, manual_review=False):
     # record what the libraries held before it started (campus_checkpoints.restore).
     if not manual_review:
         campus_checkpoints.create(db, account, f'采集任务 {row[0]} 登记前的知识库', root)
+    if campus_oa.supported(root):
+        db.execute("UPDATE web_collections SET state='paused',message=%s WHERE id=%s",
+                   (campus_oa.WAIT, row[0]))
     return {'id': row[0]}
 
 
@@ -114,7 +119,9 @@ def control(db, account, job, action, *, administrator=False):
         raise HTTPException(404, '任务不可用')
     state, daily = row
     if action == 'cancel':
+        owner, root = db.execute("SELECT account_id,root FROM web_collections WHERE id=%s", (job,)).fetchone()
         cancel(db, job)
+        campus_oa.release(dict(account_id=owner, root=root, id=job))
     elif action == 'pause' and state in ('running', 'queued'):
         db.execute("UPDATE web_collections SET state='paused' WHERE id=%s", (job,))
     elif action == 'resume' and state == 'paused':
@@ -245,11 +252,20 @@ def filed_name(filename, content):
         raise ValueError(str(error)) from None
 
 
+def fetch_for_job(job, url, root, **options):
+    try:
+        return crawler.fetch(url, root, **options)
+    except crawler.AuthenticationRequired:
+        if not campus_oa.school(job["root"]):
+            raise
+    return crawler.fetch(url, root, credentials=lambda link: campus_oa.access(job, link), **options)
+
+
 def file_document(db, job, page, url, title, issued, link, name):
     """A page that only presents one document is filed as that document, under the page's own
     address: the material carries the page's title and date, and a later document at the same
     page replaces it as a new version in the usual way."""
-    content, _ = crawler.fetch(link, urljoin(job['root'], '/'), referer=url)
+    content, _ = fetch_for_job(job, link, urljoin(job['root'], '/'), referer=url)
     name = filed_name(name, content)
     _, _, text = campus_intake.read_upload(UploadFile(BytesIO(content), filename=name), ocr_pages=campus_files.MAX_PAGES)
     text = f'附件：{name}\n附件地址：{link}\n\n{text}'
@@ -261,16 +277,38 @@ def process(db, job, page, url, depth, filename='', parent='', issued=None, capt
     db.execute("UPDATE web_pages SET stage=%s WHERE id=%s", ('下载附件' if filename else '读取网页', page))
     db.commit()
     files, embedded, document = {}, [], None
-    if filename:
-        content, _ = crawler.fetch(url, urljoin(root, '/'), referer=parent)
+    oa = campus_oa.supported(root)
+    if oa and url == campus_oa.INDEX:
+        rows = campus_oa.retrieve(job, url).json()['items']
+        links = [campus_oa.DETAIL + row['id'] + campus_oa.SUFFIX for row in rows]
+        title, text, final = '学校公告', '', url
+    elif oa:
+        result = campus_oa.retrieve(job, url)
+        content = result.content
+        ext = {'application/pdf': '.pdf', 'application/msword': '.doc',
+               'application/vnd.openxmlformats-officedocument.wordprocessingml.document': '.docx'}[result.headers['content-type']]
+        title = caption or '学校公告-' + campus_oa.notice_id(url)
+        filename = filed_name('oa-' + campus_oa.notice_id(url) + ext, content)
+        _, _, text = campus_intake.read_upload(UploadFile(BytesIO(content), filename=filename), ocr_pages=campus_files.MAX_PAGES)
+        final = url
+        if not text.strip():
+            raise ValueError('未取得公告正文')
+    elif filename:
+        content, _ = fetch_for_job(job, url, urljoin(root, '/'), referer=parent)
         filename, previous = filed_name(filename, content), filename
         _, _, text = campus_intake.read_upload(UploadFile(BytesIO(content), filename=filename), ocr_pages=campus_files.MAX_PAGES)
         # A queued file's own name is its title unless a person gave it another one.
         title, final = caption if caption and caption != previous else filename, url
         text = f'来源网页：{parent}\n{text}'
     else:
-        body, final = crawler.fetch(url, urljoin(root, '/') if job['single_page'] else root)
-        links, title, text, issued = crawler.extract(body, final, root, attachments=files, embedded=embedded)
+        body, final = fetch_for_job(job, url, urljoin(root, '/') if job['single_page'] else root)
+        try:
+            links, title, text, issued = crawler.extract(body, final, root, attachments=files, embedded=embedded)
+        except crawler.AuthenticationRequired:
+            if not campus_oa.school(root):
+                raise
+            body, final = crawler.fetch(url, root, credentials=lambda link: campus_oa.access(job, link))
+            links, title, text, issued = crawler.extract(body, final, root, attachments=files, embedded=embedded)
     if not db.execute(f'SELECT 1 FROM web_collections j WHERE id=%s AND {ACCESS}', (job['id'],)).fetchone():
         raise HTTPException(403, '采集权限已失效')
     historical = (not job['single_page'] and not filename
@@ -304,8 +342,14 @@ def process(db, job, page, url, depth, filename='', parent='', issued=None, capt
             cur.executemany("""INSERT INTO web_pages(job,url,depth) VALUES (%s,%s,%s)
                             ON CONFLICT(job,url) DO NOTHING""",
                             [(job['id'], link, depth+1) for link in links])
+            if oa:
+                metadata = []
+                for row, link in zip(rows, links):
+                    date = re.search(r'\b\d{4}-\d{2}-\d{2}\b', row['info'])
+                    metadata.append((row['title'], date[0] if date else None, job['id'], link))
+                cur.executemany("UPDATE web_pages SET title=%s,issued=%s WHERE job=%s AND url=%s", metadata)
     db.execute("UPDATE web_pages SET attachment_name=%s,title=%s,issued=%s,stage='信息整理' WHERE id=%s",
-               (filename, title, issued, page))
+               ('' if oa else filename, title, issued, page))
     db.commit()
     if historical:
         stage, ticket = '跳过十年前的时效性公告', None
@@ -313,7 +357,7 @@ def process(db, job, page, url, depth, filename='', parent='', issued=None, capt
         stage, ticket = file_document(db, job, page, final, title, issued, document, files[document])
     elif filename or (text and not job['single_page']):
         stage, ticket = submit_page(db, job, page, final, title, text, issued,
-                                    content=content if filename else None)
+                                    content=content if filename else None, filename=filename if oa else '')
     else:
         stage, ticket = (f'发现 {len(files)} 份附件' if files else '目录或未识别正文'), None
     db.execute('UPDATE web_pages SET stage=%s,ticket=%s,checked=now() WHERE id=%s', (stage, ticket, page))
@@ -347,10 +391,20 @@ def step():
             note = '达到网页上限' if job['limited'] else f'跳过 {historical} 篇十年前的时效性公告' if historical else '没有取得可审核的正文' if not articles else ''
             db.execute("""UPDATE web_collections SET state=%s,message=%s,next_run=ssap_next_daily(daily_time)
                        WHERE id=%s""", (state, note, key))
+            campus_oa.release(job)
             return True
         db.execute("UPDATE web_collections SET state='running',message='' WHERE id=%s", (key,))
         try:
             process(db, job, *page)
+        except (campus_oa.LoginRequired, crawler.AuthenticationRequired) as auth_error:
+            db.rollback()
+            if not campus_oa.school(job['root']):
+                db.execute("UPDATE web_collections SET state='paused',message=%s WHERE id=%s",
+                           (str(auth_error), key))
+                return True
+            db.execute("UPDATE web_collections SET state='paused',message=%s WHERE id=%s", (campus_oa.WAIT, key))
+            db.execute("UPDATE web_pages SET stage=%s WHERE id=%s", (campus_oa.WAIT, page[0]))
+            return True
         except (ValueError, OSError, httpx.HTTPError, HTTPException, crawler.ParserRejectedMarkup) as exc:
             db.rollback()
             code = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else getattr(exc, 'status_code', '')
@@ -477,7 +531,7 @@ def queue(db, profile, selected=None):
     admin = profile.get('role') == 'admin'
     account, department = profile['account_id'], profile['department']
     with db.cursor(row_factory=dict_row) as cur:
-        jobs = cur.execute(f"""SELECT j.id,j.root AS title,j.depth,j.page_limit,j.single_page,j.state,j.started,j.daily,to_char(j.daily_time,'HH24:MI') AS daily_time,j.next_run,j.message,
+        jobs = cur.execute(f"""SELECT j.id,j.account_id,j.root AS title,j.depth,j.page_limit,j.single_page,j.state,j.started,j.daily,to_char(j.daily_time,'HH24:MI') AS daily_time,j.next_run,j.message,
                 count(p.id) AS total,count(p.checked) AS completed,
                 count(DISTINCT p.ticket) AS articles,
                 count(*) FILTER(WHERE p.stage IN ('未变化','内容重复')) AS reused,
@@ -488,6 +542,7 @@ def queue(db, profile, selected=None):
             WHERE %s OR (j.account_id=%s AND {ACCESS}) GROUP BY j.id ORDER BY j.started DESC""", (admin,account)).fetchall()
         for job in jobs:
             job['kind'] = '信息采集'
+            job['auth_required'] = job.pop('account_id') == account and job['state'] == 'paused' and job['message'] == campus_oa.WAIT
         details = []
         history = []
         if selected in {job['id'] for job in jobs}:

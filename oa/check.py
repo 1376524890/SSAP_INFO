@@ -1,0 +1,26 @@
+"""Run inside the reader image with python check.py."""
+import asyncio
+
+from reader import SESSIONS, app, dispose, lifespan, login_page, open_session, parse_rows
+
+
+async def check():
+    assert login_page("https://authserver.cufe.edu.cn/authserver/login")
+    assert not login_page("https://oa.cufe.edu.cn/authserver/login")
+    assert "-6224377827511548319" in parse_rows([
+        ("bulView('-6224377827511548319')", "2026-2027学年第一学期第16周会议、活动安排表", "学校办公室")
+    ])
+    async with lifespan(app):
+        a = await open_session("first")
+        b = await open_session("second")
+        assert a.context is not b.context
+        assert not await a.context.cookies()
+        await dispose("first", a)
+        assert not b.page.is_closed()
+        await dispose("second", b)
+        assert not SESSIONS
+        print("Chromium", app.state.browser.version, "session isolation and disposal passed")
+
+
+if __name__ == "__main__":
+    asyncio.run(check())

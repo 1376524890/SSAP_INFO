@@ -454,9 +454,13 @@ def read_url(url, *, attachments=None):
             final = r.geturl()
     except HTTPError as error:
         error.close()
+        if error.code == 401:
+            raise campus_crawler.AuthenticationRequired("该网站要求登录") from None
         raise HTTPException(422, f"网址无法读取（HTTP {error.code}）") from None
     except (URLError, TimeoutError, OSError):
         raise HTTPException(422, "网址无法读取，请确认它能从当前环境打开") from None
+    if urlsplit(final).hostname == "authserver.cufe.edu.cn":
+        raise campus_crawler.AuthenticationRequired("需要学校身份认证")
     if not content or len(content) > MAX_URL_BYTES:
         raise HTTPException(422, "网址内容为空或超过 8 MiB")
     filename = os.path.basename(parts.path) or "index.md"
@@ -467,6 +471,8 @@ def read_url(url, *, attachments=None):
             _, title, text, _ = campus_crawler.extract(content, final, final,
                 attachments=attachments if attachments is not None and urlsplit(final).netloc == parts.netloc
                 and urlsplit(final).scheme == parts.scheme else None)
+        except campus_crawler.AuthenticationRequired:
+            raise
         except ValueError as error:
             raise HTTPException(422, "网页正文解析失败") from error
         if attachments and text.strip(' 。.！!\n') in ('', '详见附件', '见附件', '请见附件', '请下载附件'):
