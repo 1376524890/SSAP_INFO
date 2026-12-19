@@ -314,7 +314,11 @@ class Deployment:
         record = self.resources.get(logical)
         item = self.find(endpoint, name)
         if not item and name.startswith("智绘学工-") and endpoint in ("/apps", "/agent"):
-            previous = self.find(endpoint, name.replace("智慧", "智汇", 1))
+            previous = None
+            for prefix in ("智慧", "智汇"):
+                previous = self.find(endpoint, name.replace("智绘", prefix, 1))
+                if previous:
+                    break
             if previous:
                 ident = previous["id"]
                 if (not record or record.get("id") != ident) and OWNER not in (previous.get("description") or ""):
