@@ -457,10 +457,18 @@ count => {
 
 async def wps_print(page, viewer):
     await viewer.get_by_text("打印设置", exact=True).wait_for(state="visible")
-    value = await viewer.locator("input").evaluate_all(
-        r"els => els.map(e => e.value).find(v => /^\s*\d+\s*\/\s*\d+\s*$/.test(v))")
+    inputs = await viewer.locator("input").evaluate_all(
+        "els => els.map(e => ({type: e.type, value: e.value, id: e.id, name: e.name, cls: e.className}))")
+    value = next((item["value"] for item in inputs
+                  if re.fullmatch(r"\s*\d+\s*/\s*\d+\s*", item.get("value") or "")), "")
     count = int(value.split("/")[-1]) if value else 0
     if not 1 <= count <= 400:
+        try:
+            text = (await viewer.locator("body").inner_text())[:600].replace("\n", " | ")
+        except Error:
+            text = ""
+        LOG.warning("OA WPS page count missing frame=%s inputs=%s text=%s",
+                    short_url(viewer.url), json.dumps(inputs, ensure_ascii=False)[:1200], text)
         raise HTTPException(422, "无法确认 WPS 总页数或超过 400 页")
     await viewer.get_by_text("全部", exact=True).click()
     LOG.info("OA WPS print range=all pages=%d", count)
@@ -554,7 +562,13 @@ async def print_notice(page, button, popups):
                 except Error:
                     visible = False
                 if visible:
-                    return await wps_print(candidate, frame)
+                    LOG.info("OA WPS viewer frame=%s", short_url(frame.url))
+                    try:
+                        return await wps_print(candidate, frame)
+                    except (HTTPException, Error, TimeoutError) as error:
+                        LOG.warning("OA WPS print failed frame=%s error=%s traffic=%s",
+                                    short_url(frame.url), str(error)[:200], traffic[-15:])
+                        raise
         await asyncio.sleep(0.2)
     details = []
     for frame in page.frames:
