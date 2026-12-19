@@ -1119,17 +1119,26 @@ def stage(db, *, kind, filename, marks, data_date, department, created_by, sourc
             continue
         if not person:
             # No 学号 on the row: the name, masked or not, inside the college, class, major and grade the
-            # row states. One candidate is offered for confirmation (never written unattended); several
-            # are listed for the administrator to choose from.
+            # row states. When the list itself names the college and the college has one student by that
+            # name, that is the student and the record is written (2026-12-19, the owner: 不要让这些影响流程).
+            # A list that names no college leaves its match for a person to confirm; several are listed.
             found = suggest(db, row, department) if not row.get("login") else []
-            if len(found) == 1:
+            college = (row.get("scope") or {}).get("学院")
+            if college:
+                found = [one for one in found if one[3] == college]   # the list says the college: nobody else is offered
+            if len(found) == 1 and college:
+                person = (found[0][0], found[0][1], found[0][2], found[0][3], found[0][4], True)
+                row.update(login=found[0][1], person_id=found[0][0], message=f"没有学号：名单注明{college}，学院内同名唯一")
+            elif len(found) == 1:
                 where = "，".join(part for part in (found[0][3], found[0][4] or found[0][5]) if part)
                 row.update(state="unmatched", old_value=found[0][1],
                            message=f"没有学号，按姓名「{row.get('name', '')}」找到唯一候选：{found[0][2]}（{found[0][1]}）"
                                    + (f"，{where}" if where else "") + "；请确认")
+                continue
             elif found:
                 row.update(state="unmatched", message="没有学号，按姓名找到" + ("至少 " if len(found) >= SUGGESTIONS else "")
                            + str(len(found)) + " 个候选，请指定学号：" + "、".join(f"{one[2]} {one[1]}" for one in found))
+                continue
             else:
                 row.update(state="unmatched", message="学号不在学生账号里，或该学生没有所属学院" if row.get("login")
                            else "没有学号，按姓名也没有找到学生")
@@ -1162,8 +1171,6 @@ def stage(db, *, kind, filename, marks, data_date, department, created_by, sourc
                 row.update(state="stale", old_value=current[0], message=f"已有{current[2]}的记录「{current[0]}」，这份资料没有覆盖")
             if row["state"] == "update" and data_date < (current[2] or data_date):
                 row.update(state="stale")
-            if row["field"] in RESTRICTED:
-                notes.append("受限字段，须管理员确认")
         row["message"] = "；".join(notes + ([row["message"]] if row.get("message") and row["state"] in ("invalid", "stale", "unmatched") else []))
     payload = {"department": department or "", "kind": "document" if source.get("version_id") and source.get("from_text") else "workbook",
                "filename": filename[:300], "fingerprint": digest, "source": source, "data_date": data_date.isoformat(),

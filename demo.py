@@ -1964,12 +1964,28 @@ def answer_question(item, request, user):
         raise HTTPException(422, "问题使用了平台保留标记")
     if item.attachments and user["role"] != "student":
         raise HTTPException(403, "教师附件须使用对话上传接口")
-    # Who may be asked about is decided here, by rule, before anything reaches a model; those refusals stand.
-    rule = campus_profiles.query_plan(user, question, campus_store.today())
     attached = bool(item.attachments or item.attachment_ids)
+    # The question router reads the question first (the question text and the catalogue alone, never a
+    # student's data): whether a growth portrait is being asked for is its reading, not a list of words.
+    routed = {} if attached or item.analysis is not None else campus_profiles.semantic_plan(question)
+    # Who may be asked about is decided here, by rule, before any record is read; those refusals stand.
+    rule = campus_profiles.query_plan(user, question, campus_store.today(), routed=routed or None)
+    if routed:
+        # The words the rule knows only corroborate the router (「成长档案怎么写」 names no student). Who may
+        # be read is decided after, by role and by grant, as always; for a student that is the router's
+        # reading of whom the question names.
+        asked = routed.get("portrait") or routed.get("chart") or (
+            rule is not None and rule.get("portrait")
+            and (routed.get("target") or {}).get("kind") in ("self", "name", "login"))
+        read = campus_portrait.routed(question, user["role"], routed) if asked else None
+        if read:
+            rule = dict(read, portrait=True)
     if rule and rule.get("portrait"):
-        if attached or item.analysis is not None:
+        if item.analysis is not None:
             raise HTTPException(422, "成长画像仅使用已入档记录，请单独提问。")
+        # An attachment joined to the question is not refused (2026-12-19): the portrait is drawn from the records alone.
+        if user["role"] == "student" and routed and (routed.get("target") or {}).get("kind") in ("name", "login"):
+            raise HTTPException(403, "只能查询本人记录")
         campus_progress.report("正在核实学生身份和可查阅的成长记录")
         snapshot = ask_profile(request, user, rule)
         if snapshot is None:
@@ -1996,7 +2012,7 @@ def answer_question(item, request, user):
             raise HTTPException(403, "无法核实查询对象或查档权限")
         return answer
     # What the question needs is judged by the router from the question text; it only adds to the rule.
-    semantic = {} if attached or item.analysis is not None else campus_profiles.semantic_plan(question)
+    semantic = routed
     combined = combined_plan(user, question, rule, semantic)
     plan = combined["plan"]
     chat = request.app.state.dify_chat

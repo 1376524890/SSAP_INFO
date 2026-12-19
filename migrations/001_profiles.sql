@@ -689,7 +689,8 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp A
 $$;
 -- Apply rows of a change list to the records. One implementation for both callers: an administrator who
 -- confirmed them, and the unattended run, which may only apply what its rules allow (new records, a
--- repeated piece of evidence, an update that is not older than what is there, and no restricted field).
+-- repeated piece of evidence, an update that is not older than what is there). A teacher holds the highest
+-- data permission of the college, so a row of 困难认定, 资助 or 发放 is written like any other (2026-12-19).
 -- Every write keeps the old value. A row whose record changed since the list was made is left as a conflict.
 CREATE OR REPLACE FUNCTION ssap_apply_records(import uuid, payload jsonb) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER
 SET search_path=pg_catalog,public,pg_temp AS $$
@@ -721,7 +722,7 @@ BEGIN
  FOR rid IN SELECT unnest(coalesce(ids, ARRAY[]::bigint[])) LOOP
   SELECT * INTO w FROM campus_record_rows WHERE id=rid AND import_id=import FOR UPDATE;
   IF NOT FOUND OR w.person_id IS NULL OR w.state NOT IN ('new','same','update','conflict')
-     OR is_auto AND (w.state='conflict' OR w.field=ANY(ARRAY['hardship','funding','disbursement'])) THEN
+     OR is_auto AND w.state='conflict' THEN
    n_skipped := n_skipped + 1; CONTINUE;
   END IF;
   write_act := NULL;

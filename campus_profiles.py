@@ -465,7 +465,7 @@ def _person(question):
     return {"name": name[1], "weak": name[1] == subject}
 
 
-def query_plan(user, question, today):
+def query_plan(user, question, today, routed=None):
     """What a question asks of the student records, or None when it is not a records question.
 
     A personal plan names one student and the fields asked about (``{"target", "fields", "term"}``).
@@ -474,7 +474,9 @@ def query_plan(user, question, today):
     A policy question is left to the other paths.
     """
     question = question.strip()
-    if user["role"] in ("teacher", "student") and (portrait := campus_portrait.plan(question, user["role"])):
+    # A growth portrait is the question router's reading when the router is there (``routed``); the words the
+    # rule knows are the way only when it is not (2026-12-19: by words alone 「成长档案怎么写」 was taken for one).
+    if routed is None and user["role"] in ("teacher", "student") and (portrait := campus_portrait.plan(question, user["role"])):
         return portrait
     full = FULL_PROFILE.search(question)
     if full and not POLICY_WORDS.search(question):
@@ -569,6 +571,11 @@ def semantic_plan(question):
             "library": proposal.get("library") is True, "reason": str(proposal.get("reason") or "")[:120],
             "named": named, "item": str(proposal.get("award") or "").strip()[:40],
             "unsupported": proposal.get("unsupported") is True,
+            # A growth portrait is recognised by what the question means (the router's reading), not by a list of words.
+            "portrait": proposal.get("portrait") is True, "chart": proposal.get("chart") is True,
+            "association": proposal.get("association") is True,
+            "focus": [str(topic).strip()[:24] for topic in (proposal.get("focus") or []) if isinstance(topic, str)][:8]
+            if isinstance(proposal.get("focus"), list) else [],
             "stats": proposal.get("stats") if isinstance(proposal.get("stats"), dict) else None}
 
 

@@ -293,6 +293,18 @@ python scripts/auto_approve_reviews.py retry       # 重新排队「失败 · �
 
 **不构建镜像、不起第二套栈跑 CI 的 Python 检查**：`tests/isolated/run.sh [镜像]` 把工作区挂进已有镜像（依赖和已构建的前端都在里面），起一次性网络和 PostgreSQL，按 CI 顺序跑迁移、`render_dsl --check`、`compileall`、`check_docs`、`tests/rls_live.py`、容器内起应用后的 `tests/python`，退出时删掉容器和网络。`tests/isolated/keep.sh up|run|down` 是同一环境的常驻版本，供反复迭代（源码树用 rsync 同步到 `~/ssap-qa-work/record-intake-src`）。踩过的坑：`pg_isready -U demo` 走 unix socket，在入口脚本的初始化阶段就返回就绪，要加 `-h 127.0.0.1` 等 TCP；`SSAP_MIGRATION_URL=postgresql://demo@db/demo` 依赖 `PGPASSWORD`；`DOCKER="sudo -n docker"` 要拆成数组再展开；`tests/python` 用 `unittest discover -s tests/python` 跑（`fixture_session` 在那个目录里），且像 CI 一样用 `DATABASE_URL=postgresql://demo@db/demo` 的所有者连接。RLS 套件里 `/api/questions` 对他人档案的 403 不依赖 Dify。cyber1080 根分区 98%（2026-12-18，1.9G 可用），再构建镜像前先看 `docker system df`。
 
+## 5g. 成长画像、问答分流与名单入档（2026-12-19 实测，用户口径）
+
+**画像由分流 Agent 认，不由词表认**。`question-router` 的输出多了 `portrait / chart / association / focus`；`demo.answer_question` 先问它，再跑规则计划（`query_plan(..., routed=…)` 此时不再按词判画像），`campus_portrait.routed` 把它的读法变成画像计划。词表（`INTENT` 等）只在路由 Agent 不可用时兜底。起因：「成长档案」「帮我分析一下他这几学期的经历」词表认不出，而「成长档案怎么写」被词表截成画像。**谁能查谁仍由规则决定**（学生只查本人；教师的授权在读档时核对）。
+
+**Dify 1.20.0 的 Agent 节点只把工作流变量的前 2003 个字符交给模型**（`workflow_node_executions.inputs` 里量的），模型的单次输出上限 4096 token。表头识别链路（`agent_schema` → 智慧学工-表格字段识别）此前从没通过：13 种记录类型的完整定义排在表头前面，Agent 看不到表头，要么答「没有表头」，要么追问到 110 秒超时。现在表头放最前、类别只列角色名。**给 Agent 的输入把要紧的放前面，并控制在 2000 字符内。**
+
+**让 Agent 报「第几行是什么」不可靠**（行号错位、越过给定内容推算、后续段落直接空答）；**让它原样抄写内容、平台再逐项核对确实在原文里**才稳。`campus_records.flat_table` 据此读 PDF 抽成文字的名单（一条记录一行，合并的获奖等级单独一行）：分段抄写、按顺序核对、未覆盖的行补读一次、合并单元格下延、只答类别不抄记录时重问。创新创业大赛获奖名单 98 条（18/36/44，与通知一致）、新文科 48 条，连读 3 次一致。
+
+**去掉的阻断**（用户：不要让这些影响流程）：学生问本人画像的「礼貌用语」白名单和冒号检查；分析里出现一个词就整份报错（现在只丢那一段）；带附件问画像被拒；画像只给条数不给名称（现在每条记录的名称、结果和记录自带的属性值都交给模型）；困难认定、资助、发放须管理员确认（老师对本学院有最高数据权限，直接写入）。名单只有姓名时，**名单自己注明学院且学院内同名唯一的直接写入**，没写学院的仍留待确认。
+
+**改了 `build_graphs.py` 里的提示词（表头识别、分流、画像）必须重新渲染 DSL**（`cd dify/apps && python3 render_dsl.py`）再 `./start.sh`。
+
 ## 6. 验证链路（真实 Dify）
 
 ```bash

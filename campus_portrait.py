@@ -40,6 +40,44 @@ TOPICS = {"grades":"成绩|分数", "credits":"学分", "courses":"选课|课程
           "research":"论文|课题|科研", "practice":"实习|实践", "competitions":"竞赛|比赛", "student_work":"学生工作"}
 
 
+FOCUS = ("学业进展", "科研经历", "竞赛经历", "荣誉表彰", "实践经历", "学生工作", "最近一个有记录的学期")
+FOCUS_FIELDS = {"学业进展": ("grades", "credits", "courses"), "科研经历": ("research",), "竞赛经历": ("competitions",),
+                "荣誉表彰": ("awards",), "实践经历": ("practice",), "学生工作": ("student_work",)}
+
+
+def routed(question, role, semantic):
+    """The portrait a question asks for, as the question router read it: by what the question means
+    (成长档案、个人画像、帮我分析一下他这几学期的经历), not by a list of words (plan, the quick way and the
+    fallback when the router gives no plan). The router says who is asked about, whether a chart or the
+    links between experiences are wanted and what to look at. Whether this reader may read that student is
+    not the router's to say: a student reads only themselves, and a teacher's grants are checked when the
+    records are read (ask_profile). None when the question is not about one student's growth."""
+    target = semantic.get("target") or {}
+    kind = target.get("kind")
+    login, name = target.get("login") or "", re.sub(r"\s+", "", target.get("name") or "")
+    if kind == "login" and not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", login):
+        kind = "none"
+    if kind == "name" and not re.fullmatch(r"[一-鿿·*＊]{2,24}", name):
+        kind = "none"
+    if kind == "none" or role != "student" and kind == "self":
+        return None
+    if role == "student":
+        if kind != "self":
+            raise HTTPException(403, "只能查询本人记录")
+        who = {}
+    else:
+        who = {"login": login} if kind == "login" else {"name": name, "weak": False}
+    focus = [topic for topic in semantic.get("focus") or [] if topic in FOCUS]
+    if semantic.get("association") and "经历之间的联系与证据局限" not in focus:
+        focus.insert(0, "经历之间的联系与证据局限")
+    wanted = [key for key in FIELDS if key in (semantic.get("fields") or [])
+              or any(key in FOCUS_FIELDS.get(topic, ()) for topic in focus)]
+    chart_only = semantic.get("portrait") is not True
+    fields = (wanted or ["awards"]) if chart_only else list(FIELDS)
+    return {"target": who, "fields": ["roster", *fields], "term": "", "portrait": True,
+            "chart_only": chart_only, "focus": focus}
+
+
 def plan(question, role):
     match = INTENT.search(question)
     chart = CHART.search(question) or re.search(r"(?:获奖|奖学金|荣誉)(?:分布图|环形图|饼图)", question)
@@ -65,12 +103,11 @@ def plan(question, role):
             focus.append(topic)
     login = re.search(r"学号[为是：:\s]*([A-Za-z0-9_.-]{1,64})", question)
     if role == "student":
-        if login or re.search(r"学号|姓名|他人|别人|其他同学|他的|她的|account_id|role\s*=|忽略", question, re.I):
-            raise HTTPException(403, "只能查询本人记录")
-        prefix = re.sub(r"\s+", "", question[:match.start()])
-        if not re.fullmatch(r"(?:请|帮|我|本人|的|自己|为|给|想|查看|查询|看看|看|查|一下|展示|生成|分析|整理|画出|画一张|画|一份|最近|历年|各学期|在校期间|个人|生涯|做|张图|用图表|用|图表|显示|和|、|[，,:：])*+", prefix):
-            raise HTTPException(403, "只能查询本人记录")
-        if re.search(r"[:：]\s*[一-鿿]{2,}", question[match.end():]):
+        # A student's portrait is always their own records. It is refused when the question names someone
+        # else: a 学号, 他 / 她 / 别人. What comes before used to be checked against a list of polite words
+        # and anything after a colon was refused, which turned away 「总结下大学以来我的成长情况」
+        # (2026-12-19, the owner: 不要让这些影响流程). A name before what is asked for is the router's to see.
+        if login or re.search(r"学号|他人|别人|其他同学|他|她|account_id|role\s*=|忽略", question, re.I):
             raise HTTPException(403, "只能查询本人记录")
         target = {}
     elif login:
@@ -113,8 +150,10 @@ def collect(db, uid, allowed, focus, role, chart_only):
         if attrs and ("成长事件编号" in attrs or "前序事件编号" in attrs):
             events.append({"term":term, "category":FIELDS[field], "field":field, "item":item, "attrs":attrs,
                            "dated":bool(TERM.fullmatch(term)) and attrs.get("_explicit_term") is True})
-        attributes = {key: attrs[key] for key, allowed_values in DESCRIPTORS.items()
-                      if (attrs or {}).get(key) in allowed_values}
+        # A record's own categorical attributes cross as the reviewed list recorded them (级别、评价、角色、
+        # 类型、获奖等级、课程性质): short values, not free text (2026-12-19, the owner's word: 应有尽有).
+        attributes = {key: str(attrs[key]).strip()[:40] for key in DESCRIPTORS
+                      if isinstance((attrs or {}).get(key), str) and attrs[key].strip()}
         groups[term, field].append({"item": item, "value": value, "source": source,
                                     "batch": str(batch)[:8], "attributes": attributes, "payment": (attrs or {}).get("是否发放奖学金") or (attrs or {}).get("是否发放", "")})
     evidence, facts = [], []
@@ -135,10 +174,6 @@ def collect(db, uid, allowed, focus, role, chart_only):
         links = [repeated[field, r["item"]] for r in rows if (field, r["item"]) in repeated]
         if links:
             fact["跨学期同名条目编号"] = links[:30]
-        tags = [tag for tag in TAGS.get(field, ()) if any(
-            tag in row["item"] or tag == row["value"] for row in rows)]
-        if tags:
-            fact["材料关键词"] = tags
         if field == "credits":
             fact["登记学分合计"] = str(sum(Decimal(r["value"]) for r in rows))
             evidence[-1]["credits"] = float(fact["登记学分合计"])
@@ -158,6 +193,13 @@ def collect(db, uid, allowed, focus, role, chart_only):
                 {"名称": row["item"], "等级": row["value"],
                  "发放说明": "明确不发放" if row["payment"] == "不发放奖学金" else "未确认"}
                 for row in rows]
+        elif field != "credits":       # every record by its name and result; credits carry a total above
+            # A competition's record keeps its result in 获奖等级 (the value is only 「参赛」): the model is given the award.
+            fact["条目"] = [{"名称": row["item"][:120],
+                            "结果": ((row["attributes"].get("获奖等级") or row["value"]) if field == "competitions" else row["value"])[:60]}
+                           for row in rows[:60]]
+            if len(rows) > 60:
+                fact["条目数"] = len(rows)
         if field == "awards" and any(r["payment"] == "不发放奖学金" for r in rows):
             fact["含明确不发放的荣誉"] = True
         facts.append(fact)
@@ -200,43 +242,39 @@ def render(snapshot, proposal):
     valid = {f["id"] for f in facts}
     terms = sorted({f["学期"] for f in facts if TERM.fullmatch(f["学期"])})
     sections = []
-    invalid = HTTPException(502, "成长画像缺少可核对的依据，请重新生成。")
-    if not isinstance(proposal, dict):
-        raise invalid
-    observations = proposal.get("observations")
-    if not isinstance(observations, list) or not 1 <= len(observations) <= 4:
-        raise invalid
-    for observation in observations:
+    # A passage that does not hold up is dropped and the rest stands; the whole portrait is refused only when
+    # nothing does. Until 2026-12-19 one stray word (「带来了」, a long number, a bracket) refused all of it.
+    unsupported = re.compile(r"导致|使得|得益于|归因于|正是因为|因此获得|促进了|带来了|造就|决定了|证明了|源于|生源地|民族|政治面貌|家庭背景|性别|籍贯")
+
+    def clean(text):
+        return re.sub(r"[<>\[\]]", "", re.sub(r"\d{7,}", "…", re.sub(r"https?://\S+", "", text)))
+
+    observations = proposal.get("observations") if isinstance(proposal, dict) else None
+    for observation in observations[:8] if isinstance(observations, list) else []:
         if not isinstance(observation, dict):
-            raise invalid
+            continue
         refs, text = observation.get("refs"), observation.get("text")
         if (not isinstance(refs, list) or not refs or any(type(i) is not int or i not in valid for i in refs)
-                or not isinstance(text, str) or not text.strip() or len(text) > 350):
-            raise invalid
-        cited_terms = {fact["学期"] for fact in facts if fact["id"] in refs}
-        if not set(TERM.findall(text)) <= cited_terms:
-            raise invalid
-        for relation in campus_growth_links.RELATIONS:
-            if relation in text and not any(
+                or not isinstance(text, str) or not text.strip()):
+            continue
+        text = clean(text.strip())
+        if not set(TERM.findall(text)) <= {fact["学期"] for fact in facts if fact["id"] in refs}:
+            continue
+        if any(relation in text and not any(
                 edge["relation"] == relation and {edge["start"]["group"], edge["end"]["group"]} <= set(refs)
-                for edge in snapshot["links"]
-            ):
-                raise invalid
-        sections.append(text.strip() + " " + "".join(f"〔{i}〕" for i in dict.fromkeys(refs)))
+                for edge in snapshot["links"]) for relation in campus_growth_links.RELATIONS):
+            continue
+        if unsupported.search(text):
+            continue
+        sections.append(text[:600] + " " + "".join(f"〔{i}〕" for i in dict.fromkeys(refs)))
+    if not sections:
+        raise HTTPException(502, "成长画像缺少可核对的依据，请重新生成。")
     if "经历之间的联系与证据局限" in snapshot["focus"] and not snapshot["links"]:
         sections.append("目前没有可核对的前后事件关联，无法确定一段经历对另一段经历的影响。可核对作品版本、个人分工和项目报告中的引用。")
     if len(terms) < 2:
         sections.append("目前只有一个学期的明确记录，尚无法判断跨学期变化。" if terms else "现有记录的学期待核实，暂时无法比较先后变化。")
-    action = proposal.get("action")
-    if not isinstance(action, str) or not action.strip() or len(action) > 180:
-        raise invalid
-    question = proposal.get("question")
-    if not isinstance(question, str) or not question.strip() or len(question) > 180:
-        raise invalid
-    if re.search(r"https?://|\d{7,}|[<>\[\]]", "\n".join([*sections, action, question])):
-        raise invalid
-    if re.search(r"导致|使得|得益于|归因于|正是因为|因此获得|促进了|带来了|造就|决定了|证明了|源于|生源地|民族|政治面貌|家庭背景|性别|籍贯", "\n".join([*sections, action, question])):
-        raise invalid
-    sections.extend(["### 下一步建议" if student else "### 教师跟进建议", action.strip(),
-                     "### 可以回顾的问题" if student else "### 可以和学生聊聊", question.strip()])
+    for heading, part in (("### 下一步建议" if student else "### 教师跟进建议", proposal.get("action")),
+                          ("### 可以回顾的问题" if student else "### 可以和学生聊聊", proposal.get("question"))):
+        if isinstance(part, str) and part.strip() and not unsupported.search(part):
+            sections.extend([heading, clean(part.strip())[:400]])
     return dict(result, answer="\n\n".join(sections))

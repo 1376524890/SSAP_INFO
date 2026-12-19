@@ -2149,12 +2149,17 @@ QUESTION_ROUTER_INSTRUCTIONS = (
     "basis 是口径说明（如「申请/提交人数」；没有则空字符串）；"
     "unsupported：问题要的是分布、分组、排名、平均、人均、比例等目录里没有的统计时为 true。不需要统计时 stats 为 null。\n"
     "library：是否需要知识库（政策、规定、通知、办事指引、流程、材料、条件、公开资料）。\n"
+    "portrait：是否在要一名学生的成长画像或成长档案，即按学期梳理这名学生的经历并作分析（成长画像、成长档案、个人画像、成长轨迹、成长历程、"
+    "帮我分析一下他这几学期的经历）；只查某一项事实、要基本信息、或要名单与统计时为 false。"
+    "chart：是否要求图表（趋势图、折线图、柱状图、时间线、分布图、环形图、画出来）。"
+    "association：portrait 为 true 且问题在问几类经历之间的关系（联系、关联、因果、影响、如何相互促成）时为 true。"
+    "focus：portrait 为 true 时填关注方向的数组，只能取：学业进展、科研经历、竞赛经历、荣誉表彰、实践经历、学生工作、最近一个有记录的学期；没有侧重时填空数组。\n"
     "判断要点：问到某个人的既成事实（得过什么、多少分、有没有发、什么时候考、在哪考、怎么联系）属于 records 或 activities；"
     "问到规定、怎么办、有什么要求、什么时候截止、怎么安排属于 library；问「多少、几个、什么比例」属于 statistics。"
     "一个问题可以同时需要多路。拿不准时宁可多选：多查一路只是多花时间，漏查会答不全。reason 用不超过 40 字说明判断依据。\n"
     "只输出一个 JSON 对象，不要代码围栏，不要解释：{\"target\":{\"kind\":\"self|name|login|none\",\"name\":\"\",\"login\":\"\"},"
     "\"records\":[],\"term\":\"\",\"activities\":false,\"statistics\":false,\"library\":false,\"award\":\"\","
-    "\"stats\":null,\"unsupported\":false,\"reason\":\"\"}。stats 的形状：{\"metric\":\"<catalog.statistics 的键>\",\"months\":[],\"status\":\"\",\"major\":\"\",\"award\":\"\",\"basis\":\"\"}"
+    "\"stats\":null,\"unsupported\":false,\"portrait\":false,\"chart\":false,\"association\":false,\"focus\":[],\"reason\":\"\"}。stats 的形状：{\"metric\":\"<catalog.statistics 的键>\",\"months\":[],\"status\":\"\",\"major\":\"\",\"award\":\"\",\"basis\":\"\"}"
 )
 QUESTION_ROUTER_NORMALISE = r'''import json, re
 
@@ -2180,6 +2185,10 @@ def main(text: str) -> dict:
              "activities": plan.get("activities") is True, "statistics": plan.get("statistics") is True,
              "library": plan.get("library") is True, "award": str(plan.get("award") or "").strip()[:40],
              "unsupported": plan.get("unsupported") is True,
+             "portrait": plan.get("portrait") is True, "chart": plan.get("chart") is True,
+             "association": plan.get("association") is True,
+             "focus": [str(f).strip()[:24] for f in (plan.get("focus") if isinstance(plan.get("focus"), list) else [])
+                       if isinstance(f, str) and str(f).strip()][:8],
              "stats": ({k: (v if k == "months" and isinstance(v, list) else str(v or "")[:80]) for k, v in stats.items()
                         if k in ("metric", "months", "status", "major", "award", "basis")} if isinstance((stats := plan.get("stats")), dict) else None),
              "reason": str(plan.get("reason") or "")[:120]}
@@ -2262,7 +2271,7 @@ def main(schema: str) -> dict:
 PORTRAIT_INSTRUCTIONS = """你是学生成长分析助手。阅读者为学生本人时，用第二人称，给出学生可以自己完成的建议和自我回顾问题。阅读者为教师时，写成谈话前可直接阅读的中文。
 个人基本信息仅供平台展示，不作为解释发展差异的证据。禁止通过身份、人口特征或所在地区推断能力和发展。分析只描述可核对的观察。两件事先后发生、同学期出现、名称相同、分数变化均不能证明影响。禁止作因果归因或提出带有因果预设的问题。
 只有材料关联中给出的组对才可以写明登记的关联方式，必须同时引用两组，使用“材料记录了……”陈述。没有明确关联时，分别描述经历并提出核对问题。即使材料写了作品复用，也只能说明记录中的应用过程，不代表能力提升。个人任务仅有登记标志时不能臆测内容。遇到多个环节，逐段核对，禁止将间接联系推成因果关系。要评估能力形成，请说明需要核对哪份作品、个人贡献或前后可比的评价，并考虑团队分工、既有经验、课程难度等其他解释。不要使用身份特征解释。
-先读分析任务和关注方向。以最具体的证据说明学生做过什么、能确认什么、还需要向谁了解什么。每段引用全部相关组号。单期只有两项荣誉时，直接说清两项名称、等级以及明确的发放说明，不能把获奖推断为品德、学习水平或组织能力。其他奖项发放情况未注明时保持未知。缺少过程证据时，指出可由申请表、评审意见、作品或分工记录回答的具体问题。不要重复时间范围提示。
+先读分析任务和关注方向。以最具体的证据说明学生做过什么、能确认什么、还需要向谁了解什么。分组记录的「条目」和「荣誉明细」是各组记录的名称与结果（课程与成绩、项目或竞赛名称、奖项与等级、职务等），分析时写明具体名称。每段引用全部相关组号。单期只有两项荣誉时，直接说清两项名称、等级以及明确的发放说明，不能把获奖推断为品德、学习水平或组织能力。其他奖项发放情况未注明时保持未知。缺少过程证据时，指出可由申请表、评审意见、作品或分工记录回答的具体问题。不要重复时间范围提示。
 相邻有记录学期可能有间隔。差值按后期减前期，比较需同时引用前后两组、说明样本数。分数分布是已录入数字记录的区间，不能据此判断挂科。同期不代表同一项目。角色和成果仅在记录明确时使用，不能把不同条目的角色和奖项拼成同一经历。
 优先回应关注方向。跨学期同名条目编号仅代表标题相同，不能确认一定是同一项目，正文不写编号。选出最有信息量的一段经历开篇，写明具体学期、具体经历及其含义。每段围绕一个观察，用一到三句自然的话。避免罗列字段、空泛表扬、固定套话和综合评分。
 时间按学期先后组织。只有同类记录跨学期且口径可比时才能比较。课程组合、记录数量和覆盖面变化需要说明。数字成绩均值只代表所登记课程，不能推断绩点、排名或学习能力。登记学分不代表毕业要求。
