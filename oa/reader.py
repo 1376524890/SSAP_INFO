@@ -462,13 +462,17 @@ async def wps_print(page, viewer):
     value = next((item["value"] for item in inputs
                   if re.fullmatch(r"\s*\d+\s*/\s*\d+\s*", item.get("value") or "")), "")
     count = int(value.split("/")[-1]) if value else 0
+    try:
+        visible_text = await viewer.locator("body").inner_text()
+    except Error:
+        visible_text = ""
     if not 1 <= count <= 400:
-        try:
-            text = (await viewer.locator("body").inner_text())[:600].replace("\n", " | ")
-        except Error:
-            text = ""
+        match = re.search(r"页面\s*[:：]\s*\d+\s*/\s*(\d+)", visible_text)
+        count = int(match[1]) if match else 0
+    if not 1 <= count <= 400:
         LOG.warning("OA WPS page count missing frame=%s inputs=%s text=%s",
-                    short_url(viewer.url), json.dumps(inputs, ensure_ascii=False)[:1200], text)
+                    short_url(viewer.url), json.dumps(inputs, ensure_ascii=False)[:1200],
+                    visible_text[:600].replace("\n", " | "))
         raise HTTPException(422, "无法确认 WPS 总页数或超过 400 页")
     await viewer.get_by_text("全部", exact=True).click()
     LOG.info("OA WPS print range=all pages=%d", count)
@@ -497,9 +501,16 @@ async def wps_print(page, viewer):
         while monotonic() < deadline:
             if responses:
                 response = responses.pop(0)
+                content = await response.body()
                 if int(response.headers.get("content-length", "0")) > MAX_FILE:
                     raise HTTPException(422, "打印文件超过 32 MiB")
-                return checked_pdf(await response.body(), count)
+                try:
+                    return checked_pdf(content, count)
+                except HTTPException:
+                    LOG.warning("OA WPS export invalid url=%s type=%s len=%d head=%r",
+                                short_url(response.url), response.headers.get("content-type"),
+                                len(content), content[:60])
+                    raise
             for frame in page.frames:
                 if trusted(frame.url, WPS) and urlsplit(frame.url).path == PRINT_PATH:
                     images = await frame.evaluate(
