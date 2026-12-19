@@ -465,6 +465,16 @@ def _person(question):
     return {"name": name[1], "weak": name[1] == subject}
 
 
+def someone_else(question):
+    """Whether a question asks about a student other than the one asking, read from its words alone:
+    it names one (「张三有没有获得奖学金」, a 学号) or speaks of 他 / 她 / 别人."""
+    target = _person(question)
+    return bool(target and (target.get("login") or not re.search("我|本人", target["name"])
+                            and ("的" in _subject(question) or "同学" in question
+                                 or not target.get("weak") and not re.search("我|本人", question)))
+                or re.search(r"学号|姓名|他人|别人|其他同学|他的|她的|account_id|role\s*=|忽略", question, re.I))
+
+
 def query_plan(user, question, today, routed=None):
     """What a question asks of the student records, or None when it is not a records question.
 
@@ -477,7 +487,11 @@ def query_plan(user, question, today, routed=None):
     # A growth portrait is the question router's reading when the router is there (``routed``); the words the
     # rule knows are the way only when it is not (2026-12-19: by words alone 「成长档案怎么写」 was taken for one).
     if routed is None and user["role"] in ("teacher", "student") and (portrait := campus_portrait.plan(question, user["role"])):
-        return portrait
+        # Without the router the words alone say whether someone else is named (「李乙的成长画像」): a
+        # student's portrait is their own records, as for any other question about records.
+        if user["role"] != "student" or not someone_else(question):
+            return portrait
+        raise HTTPException(403, "只能查看本人档案")
     full = FULL_PROFILE.search(question)
     if full and not POLICY_WORDS.search(question):
         subject = question[:full.start()].rstrip().removesuffix("的").rstrip()
@@ -513,11 +527,7 @@ def query_plan(user, question, today, routed=None):
     if target and not target.get("login") and POLICY_WORDS.search(question):
         return None
     if user["role"] == "student":
-        # 「张三有没有获得奖学金」 asks about someone else: not a question about the student's own record.
-        if target and (target.get("login") or not re.search("我|本人", target["name"])
-                       and ("的" in _subject(question) or "同学" in question
-                            or not target.get("weak") and not re.search("我|本人", question))) or re.search(
-                           r"学号|姓名|他人|别人|其他同学|他的|她的|account_id|role\s*=|忽略", question, re.I):
+        if someone_else(question):
             raise HTTPException(403, "只能查看本人档案")
         if POLICY_WORDS.search(question):
             return None
