@@ -505,20 +505,32 @@ async def wps_print(page, viewer):
         page.remove_listener("response", observe)
 
 
+def short_url(url):
+    parts = urlsplit(url)
+    return f"{parts.hostname}{parts.path}"
+
+
 async def print_notice(page, button, popups):
     await button.click()
     deadline = monotonic() + 12
     while monotonic() < deadline:
-        for popup in popups:
-            if trusted(popup.url, OA) and urlsplit(popup.url).path == "/seeyon/common/print/print.jsp":
-                return await html_print(popup)
-        for frame in page.frames:
-            if (trusted(frame.url, WPS) and frame.parent_frame
-                    and trusted(frame.parent_frame.url, OA)
-                    and urlsplit(frame.parent_frame.url).path == "/seeyon/common/office/webOffice.html"
-                    and await frame.get_by_text("打印设置", exact=True).is_visible()):
-                return await wps_print(page, frame)
+        pages = [page] + [popup for popup in popups if not popup.is_closed()]
+        for candidate in pages:
+            if trusted(candidate.url, OA) and urlsplit(candidate.url).path == "/seeyon/common/print/print.jsp":
+                return await html_print(candidate)
+        for candidate in pages:
+            for frame in candidate.frames:
+                if not trusted(frame.url, WPS):
+                    continue
+                try:
+                    visible = await frame.get_by_text("打印设置", exact=True).is_visible()
+                except Error:
+                    visible = False
+                if visible:
+                    return await wps_print(candidate, frame)
         await asyncio.sleep(0.2)
+    LOG.warning("OA print not found popups=%s frames=%s",
+                [short_url(p.url) for p in popups], [short_url(f.url) for f in page.frames])
     raise HTTPException(422, "未识别到 OA 网页打印或 WPS 打印设置")
 
 
