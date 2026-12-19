@@ -7,9 +7,12 @@ import re
 import os
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
+from io import BytesIO
 from time import monotonic
 from urllib.parse import parse_qs, quote, urlsplit
 
+from pypdf import PdfReader
+from pypdf.errors import PdfReadError
 from fastapi import FastAPI, HTTPException, Response
 from playwright.async_api import BrowserContext, Error, Page, Response as BrowserResponse, async_playwright
 
@@ -373,22 +376,175 @@ async def state(session):
     return waiting(session)
 
 
+WPS = "https://wps.cufe.edu.cn"
+PRINT_PATH = "/weboffice/office/print.html"
+HTML_PRINT = OA + "/seeyon/common/print/print.jsp"
+
+
+def checked_pdf(content, count):
+    if not content.startswith(b"%PDF-") or len(content) > MAX_FILE:
+        raise HTTPException(422, "打印文件格式错误或超过 32 MiB")
+    try:
+        reader = PdfReader(BytesIO(content), strict=True)
+        if reader.is_encrypted or len(reader.pages) != count:
+            raise HTTPException(422, "打印文件加密或页数不完整")
+    except PdfReadError:
+        raise HTTPException(422, "打印文件无法解析") from None
+    return Response(content, media_type="application/pdf")
+
+
+async def html_print(popup):
+    await popup.wait_for_url(HTML_PRINT + "*", timeout=10000)
+    if popup.url.split("?")[0].split("#")[0] != HTML_PRINT:
+        raise HTTPException(422, "公告打印页来源异常")
+    table = popup.locator("#htmlContentDiv #col-contentTable.body-detail-HTML")
+    await table.wait_for(state="visible")
+    text = (await table.inner_text()).strip()
+    if not text or len(text.encode()) > MAX_FILE:
+        raise HTTPException(422, "打印页正文为空或过大")
+    return Response(text.encode(), headers={"Content-Type": "text/plain"})
+
+
+async def image_pdf(context, images, count):
+    # Only rendered print sheets enter this isolated page. Do not copy scripts or external URLs.
+    if len(images) != count or not all(src.startswith("data:image/png;base64,") for src in images):
+        raise HTTPException(422, "打印页面不完整")
+    if sum(map(len, images)) > 4 * MAX_FILE:
+        raise HTTPException(422, "打印页面过大")
+    output = await context.new_page()
+    try:
+        await output.set_content("""<style>@page{size:A4;margin:0}
+            body{margin:0}img{display:block;object-fit:contain;width:210mm;height:296.9mm}
+            img+img{break-before:page}</style>""")
+        await output.evaluate("""async sources => {
+            for (const src of sources) {
+                const img = document.createElement('img');
+                img.src = src;
+                await img.decode();
+                document.body.append(img);
+            }
+        }""", images)
+        pdf = await output.pdf(prefer_css_page_size=True, print_background=True)
+        return checked_pdf(pdf, count)
+    finally:
+        await output.close()
+
+
+# Only read full-sized sheets in the authorized WPS print view.
+# The normal print flow runs in the headless reader, without choosing a physical printer.
+PRINT_SHEETS = """
+count => {
+    const sheets = [...document.querySelectorAll('img,canvas')].filter(e =>
+        (e.naturalWidth || e.width) >= 300 && (e.naturalHeight || e.height) >= 300);
+    if (sheets.length !== count) return null;
+    const result = [];
+    let bytes = 0;
+    for (const sheet of sheets) {
+        if (sheet.tagName === 'IMG' && (!sheet.complete || !sheet.naturalWidth)) return null;
+        const c = document.createElement('canvas');
+        c.width = sheet.naturalWidth || sheet.width;
+        c.height = sheet.naturalHeight || sheet.height;
+        if (c.width * c.height > 30000000) return null;
+        c.getContext('2d').drawImage(sheet, 0, 0);
+        const src = c.toDataURL('image/png');
+        bytes += src.length;
+        if (bytes > 134217728) return null;
+        result.push(src);
+    }
+    return result;
+}
+"""
+
+
+async def wps_print(page, viewer):
+    await viewer.get_by_text("打印设置", exact=True).wait_for(state="visible")
+    value = await viewer.locator("input").evaluate_all(
+        r"els => els.map(e => e.value).find(v => /^\s*\d+\s*\/\s*\d+\s*$/.test(v))")
+    count = int(value.split("/")[-1]) if value else 0
+    if not 1 <= count <= 400:
+        raise HTTPException(422, "无法确认 WPS 总页数或超过 400 页")
+    await viewer.get_by_text("全部", exact=True).click()
+    LOG.info("OA WPS print range=all pages=%d", count)
+    responses = []
+
+    # WPS can clear print sheets immediately after the browser's print event.
+    # Preserve the rendered sheets only inside the corresponding print frame.
+    await page.add_init_script(script="""
+        if (location.origin === 'https://wps.cufe.edu.cn' &&
+            location.pathname === '/weboffice/office/print.html') {
+            addEventListener('beforeprint', () => {
+                window.ssapPrintSheets = (""" + PRINT_SHEETS + """)(""" + str(count) + """);
+            }, {once: true});
+        }
+    """)
+
+    def observe(response):
+        if (response.status == 200 and trusted(response.url, WPS)
+                and response.headers.get("content-type", "").split(";")[0] == "application/pdf"):
+            responses.append(response)
+
+    page.on("response", observe)
+    try:
+        await viewer.get_by_role("button", name="下一步", exact=True).click()
+        deadline = monotonic() + 22
+        while monotonic() < deadline:
+            if responses:
+                response = responses.pop(0)
+                if int(response.headers.get("content-length", "0")) > MAX_FILE:
+                    raise HTTPException(422, "打印文件超过 32 MiB")
+                return checked_pdf(await response.body(), count)
+            for frame in page.frames:
+                if trusted(frame.url, WPS) and urlsplit(frame.url).path == PRINT_PATH:
+                    images = await frame.evaluate(
+                        "count => window.ssapPrintSheets || (" + PRINT_SHEETS + ")(count)", count)
+                    if images:
+                        return await image_pdf(page.context, images, count)
+            await asyncio.sleep(0.2)
+        raise HTTPException(422, "WPS 未返回完整的全部页打印文件")
+    finally:
+        page.remove_listener("response", observe)
+
+
+async def print_notice(page, button, popups):
+    await button.click()
+    deadline = monotonic() + 12
+    while monotonic() < deadline:
+        for popup in popups:
+            if trusted(popup.url, OA) and urlsplit(popup.url).path == "/seeyon/common/print/print.jsp":
+                return await html_print(popup)
+        for frame in page.frames:
+            if (trusted(frame.url, WPS) and frame.parent_frame
+                    and trusted(frame.parent_frame.url, OA)
+                    and urlsplit(frame.parent_frame.url).path == "/seeyon/common/office/webOffice.html"
+                    and await frame.get_by_text("打印设置", exact=True).is_visible()):
+                return await wps_print(page, frame)
+        await asyncio.sleep(0.2)
+    raise HTTPException(422, "未识别到 OA 网页打印或 WPS 打印设置")
+
+
 async def read(session, key):
     if not session.bound or not re.fullmatch(r"-?[0-9]{1,20}", key):
         raise HTTPException(403, "请重新认证")
     page = await session.context.new_page()
+    popups = []
+    page.on("popup", popups.append)
     try:
         url = OA + "/seeyon/bulData.do?method=bulView&bulId=" + key + "&from=list&spaceType=&spaceId="
         await navigate(page, url)
         if not trusted(page.url, OA):
             raise HTTPException(409, "学校登录已失效，请重新认证")
-        button = page.locator("#viewOriginalContentA")
+        printer = page.locator(".head_title_print:visible").filter(has_text="打印")
+        button = page.locator("#viewOriginalContentA:visible")
         try:
-            await button.wait_for(state="visible")
+            await printer.or_(button).first.wait_for(state="visible")
         except Error:
             if not trusted(page.url, OA) or not page.url.startswith(OA + "/seeyon/bulData.do") or await page.locator("input[type=password]").count():
                 raise HTTPException(409, "请重新登录") from None
             raise
+        if await printer.is_visible():
+            return await print_notice(page, printer, popups)
+        if await page.locator("iframe#officeEditorFrame, iframe#officeTransIframe1").count():
+            raise HTTPException(422, "内嵌文档未提供打印入口")
         async with page.expect_download(timeout=25000) as pending:
             await button.click()
         download = await pending.value
@@ -404,6 +560,9 @@ async def read(session, key):
                 return Response(content, media_type=mime)
         raise HTTPException(422, "原文档格式无法识别，请在学校页面核实")
     finally:
+        for popup in popups:
+            if not popup.is_closed():
+                await popup.close()
         await page.close()
 
 
@@ -460,6 +619,6 @@ async def action(data: dict):
         LOG.warning("OA action=%s error=%s", command, type(exc).__name__)
         if session and command in ("open", "login"):
             await dispose(key, session)
-        message = ("未取得公告原件，请检查原文档下载权限或重新登录" if command == "read"
+        message = ("未取得公告正文，请检查学校打印权限或重新登录" if command == "read"
                    else "学校页面响应异常，请重新打开并检查服务器到学校的连接")
         raise HTTPException(502, message) from None

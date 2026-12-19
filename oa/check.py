@@ -7,7 +7,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from fastapi import HTTPException
 
-from reader import (INDEX, SESSIONS, allowed, app, dispose, expired, first_query, lifespan,
+from reader import (INDEX, SESSIONS, allowed, app, checked_pdf, dispose, expired, first_query, lifespan,
                     login_page, open_session, parse_page, start, state, waiting)
 
 
@@ -22,6 +22,18 @@ async def check():
     assert not allowed("http://i.cufe.edu.cn/", INDEX)
     assert login_page("https://authserver.cufe.edu.cn/authserver/login")
     assert not login_page("https://oa.cufe.edu.cn/authserver/login")
+    if "--pdf" in sys.argv:
+        index = sys.argv.index("--pdf")
+        content = Path(sys.argv[index + 1]).read_bytes()
+        pages = int(sys.argv[index + 2])
+        assert checked_pdf(content, pages).body == content
+        try:
+            checked_pdf(content, pages + 1)
+        except HTTPException as exc:
+            assert exc.status_code == 422
+        else:
+            raise AssertionError("Incomplete print accepted")
+        print("PDF page count verified", pages)
     if "--har" in sys.argv:
         entries = json.loads(Path(sys.argv[sys.argv.index("--har") + 1]).read_bytes())["log"]["entries"]
         checked = 0

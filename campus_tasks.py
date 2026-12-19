@@ -285,7 +285,7 @@ def process(db, job, page, url, depth, filename='', parent='', issued=None, capt
     elif oa:
         result = campus_oa.retrieve(job, url)
         content = result.content
-        ext = {'application/pdf': '.pdf', 'application/msword': '.doc',
+        ext = {'text/plain': '.txt', 'application/pdf': '.pdf', 'application/msword': '.doc',
                'application/vnd.openxmlformats-officedocument.wordprocessingml.document': '.docx'}[result.headers['content-type']]
         title = caption or '学校公告-' + campus_oa.notice_id(url)
         filename = filed_name('oa-' + campus_oa.notice_id(url) + ext, content)
