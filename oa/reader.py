@@ -14,6 +14,7 @@ from playwright.async_api import BrowserContext, Error, Page, async_playwright
 OA = "https://oa.cufe.edu.cn"
 AUTH = "https://authserver.cufe.edu.cn"
 GATEWAY = "https://ywwg.cufe.edu.cn"
+PORTAL = "https://i.cufe.edu.cn"
 INDEX = OA + "/seeyon/bulData.do?method=bulIndex"
 WIDTH, HEIGHT = 1100, 740
 MAX_FILE = 32 * 1024 * 1024
@@ -79,7 +80,7 @@ def login_page(url):
 
 def allowed(url, root):
     return trusted(url, root) or trusted(url, AUTH) or (
-        trusted(root, OA) and trusted(url, GATEWAY)
+        trusted(root, OA) and (trusted(url, GATEWAY) or trusted(url, PORTAL))
     )
 
 
@@ -91,6 +92,8 @@ def waiting(session):
         reason = f"学校页面返回 HTTP {session.navigation_status}"
     elif trusted(url, GATEWAY):
         reason = "停留在学校业务网关，尚未完成统一认证跳转"
+    elif trusted(url, PORTAL):
+        reason = "已到达学校新版门户，正在进入统一身份认证"
     elif trusted(url, AUTH):
         reason = "已到达统一认证平台，尚未识别账号登录表单"
     elif trusted(url, OA):
@@ -247,6 +250,10 @@ async def state(session):
     if not trusted(session.root, OA) and trusted(page.url, session.root) and session.submitted:
         if not await page.locator("input[type=password]").count():
             return {"stage": "list"}
+    if session.submitted and trusted(page.url, PORTAL):
+        # The OA entry redirects through the new portal; once unified authentication is done,
+        # go back to the OA index to pick up the session there.
+        await navigate(page, INDEX)
     if trusted(page.url, OA):
         if session.submitted and not page.url.startswith(INDEX):
             await navigate(page, INDEX)
