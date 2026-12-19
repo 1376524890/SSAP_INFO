@@ -46,7 +46,7 @@ async def expire():
     while True:
         await asyncio.sleep(10)
         for key, session in list(SESSIONS.items()):
-            if monotonic() - session.started > (3600 if session.bound else 900) and not session.lock.locked():
+            if not session.bound and monotonic() - session.started > 900 and not session.lock.locked():
                 async with session.lock:
                     await dispose(key, session)
 
@@ -320,7 +320,7 @@ async def action(data: dict):
                     return {}
                 raise HTTPException(410, "本次认证已结束，请重新打开")
             async with session.lock:
-                if SESSIONS.get(key) is not session or monotonic() - session.started > (3600 if session.bound else 900):
+                if SESSIONS.get(key) is not session or (not session.bound and monotonic() - session.started > 900):
                     raise HTTPException(410, "本次认证已结束，请重新打开")
                 if command == "close":
                     await dispose(key, session)

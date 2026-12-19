@@ -391,7 +391,6 @@ def step():
             note = '达到网页上限' if job['limited'] else f'跳过 {historical} 篇十年前的时效性公告' if historical else '没有取得可审核的正文' if not articles else ''
             db.execute("""UPDATE web_collections SET state=%s,message=%s,next_run=ssap_next_daily(daily_time)
                        WHERE id=%s""", (state, note, key))
-            campus_oa.release(job)
             return True
         db.execute("UPDATE web_collections SET state='running',message='' WHERE id=%s", (key,))
         try:
