@@ -178,7 +178,8 @@ async def open_session(key, root=INDEX):
             await context.route("**/*", scoped_route)
 
             async def scoped_socket(socket):
-                if school(socket.url):
+                url = socket.url.replace("wss://", "https://", 1).replace("ws://", "http://", 1)
+                if school(url):
                     socket.connect_to_server()
                 else:
                     await socket.close()
@@ -518,6 +519,13 @@ def short_url(url):
 
 
 async def print_notice(page, button, popups):
+    traffic = []
+
+    def note_response(response):
+        if response.status >= 400 or response.request.resource_type in ("xhr", "fetch"):
+            traffic.append(f"{response.status} {response.request.method} {short_url(response.url)}")
+
+    page.on("response", note_response)
     try:
         LOG.info("OA print control html=%s", (await button.evaluate("e => e.outerHTML"))[:300])
         await button.evaluate("""e => {
@@ -540,7 +548,7 @@ async def print_notice(page, button, popups):
         pass
     target = button.locator("a, button, [onclick], input[type=button], input[type=submit]").first
     await (target if await target.count() else button).click()
-    deadline = monotonic() + 12
+    deadline = monotonic() + 20
     while monotonic() < deadline:
         pages = [page] + [p for p in page.context.pages if p is not page and not p.is_closed()]
         for candidate in pages:
@@ -572,14 +580,15 @@ async def print_notice(page, button, popups):
         details.append(f"{short_url(frame.url)}={labels}|{words!r}")
     try:
         source = await page.evaluate("""() => ({
-            toPrintResult: typeof toPrintResult === 'function' ? toPrintResult.toString() : 'undefined',
             printResult: typeof printResult === 'function' ? printResult.toString() : 'undefined',
+            impl: typeof _printResult === 'function' ? _printResult.toString() : 'undefined',
             opens: window.__ssapOpens || []
         })""")
     except Error:
         source = {}
-    LOG.warning("OA print not found popups=%s frames=%s function=%s",
-                [short_url(p.url) for p in popups], details, json.dumps(source, ensure_ascii=False)[:1500])
+    LOG.warning("OA print not found popups=%s frames=%s function=%s traffic=%s",
+                [short_url(p.url) for p in popups], details,
+                json.dumps(source, ensure_ascii=False)[:1800], traffic[-15:])
     raise HTTPException(422, "未识别到 OA 网页打印或 WPS 打印设置")
 
 
