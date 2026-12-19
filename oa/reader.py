@@ -13,6 +13,7 @@ from playwright.async_api import BrowserContext, Error, Page, async_playwright
 
 OA = "https://oa.cufe.edu.cn"
 AUTH = "https://authserver.cufe.edu.cn"
+GATEWAY = "https://ywwg.cufe.edu.cn"
 INDEX = OA + "/seeyon/bulData.do?method=bulIndex"
 WIDTH, HEIGHT = 1100, 740
 MAX_FILE = 32 * 1024 * 1024
@@ -30,6 +31,8 @@ class Session:
     submitted: bool = False
     bound: bool = False
     root: str = INDEX
+    navigation_status: int = 0
+    blocked_navigation: bool = False
 
 
 async def dispose(key, session):
@@ -74,12 +77,36 @@ def login_page(url):
     return trusted(url, AUTH) and urlsplit(url).path.rstrip("/") == "/authserver/login"
 
 
-async def restrict(route, root):
-    url = route.request.url
-    if trusted(url, root) or trusted(url, AUTH):
-        await route.continue_()
+def allowed(url, root):
+    return trusted(url, root) or trusted(url, AUTH) or (
+        trusted(root, OA) and trusted(url, GATEWAY)
+    )
+
+
+def waiting(session):
+    url = session.page.url
+    if session.blocked_navigation:
+        reason = "学校页面跳转到了未授权的站点，已停止跳转"
+    elif session.navigation_status >= 400:
+        reason = f"学校页面返回 HTTP {session.navigation_status}"
+    elif trusted(url, GATEWAY):
+        reason = "停留在学校业务网关，尚未完成统一认证跳转"
+    elif trusted(url, AUTH):
+        reason = "已到达统一认证平台，尚未识别账号登录表单"
+    elif trusted(url, OA):
+        reason = "已到达 OA，尚未取得公告列表或统一认证入口"
     else:
-        await route.abort()
+        reason = "学校站点尚未返回可识别的认证页面"
+    return {"stage": "waiting", "reason": reason}
+
+
+def auth_page(session):
+    # An OA single sign-on link may open a second browser tab.
+    for page in reversed(session.context.pages):
+        if login_page(page.url):
+            session.page = page
+            return page
+    return session.page
 
 
 async def open_session(key, root=INDEX):
@@ -93,14 +120,27 @@ async def open_session(key, root=INDEX):
             viewport={"width": WIDTH, "height": HEIGHT}, locale="zh-CN",
             service_workers="block", accept_downloads=True)
         try:
+            page = await context.new_page()
+            session = Session(context, page, root=root)
+
             async def scoped_route(route):
-                await restrict(route, root)
+                if allowed(route.request.url, root):
+                    await route.continue_()
+                else:
+                    if route.request.is_navigation_request():
+                        session.blocked_navigation = True
+                    await route.abort()
+
+            def observe(response):
+                if response.request.is_navigation_request() and response.frame.parent_frame is None:
+                    session.navigation_status = response.status
+                    session.blocked_navigation = False
+
+            context.on("response", observe)
             await context.route("**/*", scoped_route)
             await context.route_web_socket("**/*", lambda socket: socket.close())
             context.set_default_timeout(10000)
-            page = await context.new_page()
             page.on("dialog", lambda dialog: dialog.dismiss())
-            session = Session(context, page, root=root)
             SESSIONS[key] = session
             return session
         except BaseException:
@@ -109,24 +149,33 @@ async def open_session(key, root=INDEX):
 
 
 async def navigate(page, url):
-    await page.goto(url, wait_until="domcontentloaded", timeout=20000)
+    await page.goto(url, wait_until="domcontentloaded", timeout=35000)
 
 
 async def start(session):
     page = session.page
     await navigate(page, INDEX if trusted(session.root, OA) else session.root)
-    await page.wait_for_timeout(900)
-    if trusted(page.url, OA) and not await page.locator("#listData").count():
-        await navigate(page, OA + "/seeyon/")
-        await page.wait_for_timeout(700)
+    # Leave the original redirect chain intact while the gateway initializes.
     if trusted(page.url, OA):
-        sso = page.get_by_text(re.compile(r"^(统一身份认证(登录)?|统一认证登录|单点登录)$")).first
-        if await sso.is_visible():
-            await sso.click()
-    if login_page(page.url):
-        tab = page.get_by_text(re.compile(r"^(账号登录|帐号登录|Account login)$", re.I)).first
+        for _ in range(20):
+            if not trusted(page.url, OA) or await page.locator("#listData").count():
+                return
+            sso = page.get_by_text(re.compile(r"^(统一身份认证(登录)?|统一认证登录|单点登录)$")).first
+            if await sso.is_visible():
+                await sso.click()
+                return
+            await page.wait_for_timeout(250)
+        if trusted(page.url, OA) and page.url.startswith(INDEX):
+            await navigate(page, OA + "/seeyon/")
+
+
+async def login_form(page):
+    password = page.locator('input[type="password"]:visible').first
+    if not await password.is_visible():
+        tab = page.locator('#userNameLogin_a:visible').first
         if await tab.is_visible():
             await tab.click()
+    return password.locator("xpath=ancestor::*[self::form or @id='pwdFromId'][1]")
 
 
 async def login(session, data):
@@ -135,9 +184,12 @@ async def login(session, data):
         raise HTTPException(409, "未进入学校统一身份认证页面，请重新打开")
     if not data["account"].strip() or not data["password"]:
         raise HTTPException(400, "请输入学工号和密码")
-    password = page.locator('input[type="password"]:visible').first
-    form = password.locator("xpath=ancestor::form[1]")
+    form = await login_form(page)
+    password = form.locator('input[type="password"]:visible').first
     account = form.locator('input[name="username"]:visible, #username:visible, input[type=text]:visible').first
+    remember = form.locator('#rememberMe:visible').first
+    if await remember.is_visible() and await remember.is_checked():
+        await remember.uncheck()
     await account.fill(data["account"].strip())
     await password.fill(data["password"])
     session.submitted = True
@@ -183,10 +235,13 @@ def parse_rows(rows):
 
 
 async def state(session):
-    page = session.page
+    page = auth_page(session)
     if login_page(page.url):
         if not session.submitted:
-            return {"stage": "login"}
+            form = await login_form(page)
+            if await form.is_visible() and login_page(page.url):
+                return {"stage": "login"}
+            return waiting(session)
         image = await page.screenshot(mask=[page.locator('input[type=password]')])
         return {"stage": "verify", "image": base64.b64encode(image).decode()}
     if not trusted(session.root, OA) and trusted(page.url, session.root) and session.submitted:
@@ -203,7 +258,7 @@ async def state(session):
             if session.notices:
                 return {"stage": "list", "items": list(session.notices.values()),
                         "more": await page.get_by_text("更多公告", exact=True).first.is_visible()}
-    return {"stage": "waiting"}
+    return waiting(session)
 
 
 async def read(session, key):

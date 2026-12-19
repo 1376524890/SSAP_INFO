@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref } from 'vue'
 
-type State = {stage:'waiting'|'login'|'verify'|'ready'; image?:string}
+type State = {stage:'waiting'|'login'|'verify'|'ready'; image?:string; reason?:string}
 const emit = defineEmits<{finished:[]}>()
 const modal = ref<HTMLDialogElement>()
 const state = ref<State>({stage:'waiting'})
@@ -38,10 +38,12 @@ async function update(action:string, extra:Record<string,unknown> = {}) {
         return
       }
       if (next.stage !== 'waiting') return
+      status.value = next.reason || '正在等待学校页面…'
       await new Promise(resolve => setTimeout(resolve,1000))
       if (current !== dialog) return
     }
-    error.value = '尚未取得认证页面或公告列表，请刷新，或联系管理员检查学校网络。'
+    error.value = (status.value || '学校页面未就绪') + '。请刷新状态或关闭后重新认证。'
+    status.value = ''
   } catch (reason) {
     if (current === dialog) error.value = (reason as Error).message
   } finally {
