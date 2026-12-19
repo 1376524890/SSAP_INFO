@@ -302,6 +302,17 @@ def literals(statement):
     return out
 
 
+def identified(steps):
+    """The student ids and 学号 earlier results showed: a student the agent has already looked up, whom a
+    later query may name by id instead of by name."""
+    ids = set()
+    for step in steps:
+        for index, name in enumerate(step.get("columns") or []):
+            if name in ("person_id", "login", "学号", "学生编号"):
+                ids.update(str(row[index]) for row in step.get("rows") or [] if row[index] is not None)
+    return ids
+
+
 def place(text, results):
     """The answer with every 【表N】 replaced by the table of query N, in full and as the database gave it."""
     out, start, used, shown, cut = [], 0, set(), False, False
@@ -351,8 +362,9 @@ def answer(request, user, question, check_session):
             sql = plan.get("sql", "").strip()
             if sql and len(results) < QUERIES:
                 target = plan.get("target", "").strip()
-                if target and (target not in question
-                               or not any(target in literal for literal in literals(sql))):
+                if target and (target not in question or not (
+                        any(target in literal for literal in literals(sql))
+                        or any(ident in sql for ident in identified(payload["steps"])))):
                     # Asked about one student by name or 学号, and the query does not use what the question
                     # says (「王小明」 was searched as '王明'): it is not run, and the model is told.
                     payload["feedback"] = {"message": "target 与问题或 SQL 不一致：点名的学生要按问题里的写法原样用在 SQL 条件里。",
@@ -378,8 +390,8 @@ def answer(request, user, question, check_session):
                 payload["steps"].append(step)
                 if len(results) == QUERIES:
                     payload["feedback"] = {"last_call": True}
-                elif "unverified" in payload.get("feedback", {}):
-                    payload.pop("feedback")     # more data arrived: the next answer is checked afresh
+                elif set(payload.get("feedback", {})) & {"unverified", "message"}:
+                    payload.pop("feedback")     # the reminder was acted on: a query ran, the next answer is checked afresh
                 continue
             if plan.get("clarify") and not plan.get("answer"):
                 with campus_security.connect_as(user) as db:
