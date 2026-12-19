@@ -268,7 +268,7 @@ python scripts/auto_approve_reviews.py retry       # 重新排队「失败 · �
 
 - 工作流本身没有改（DSL 不变）。`OMISSION` 常量放在 `campus_files.py`：`campus_version_payload.py` 和 `campus_version_governance.py` 的全文会嵌进 Dify 的 Code 节点，改它们要重新渲染 DSL。
 - 扫描件 PDF：`pypdfium2` 渲染页面后用 tesseract 识别（`campus_attachments.ocr_pages`）。有文字层的页仍由 pypdf 取文字（换提取器会让已入库资料被判成修订）。教师上传时单份最多 30 页、90 秒，采集时最多 `MAX_PAGES` 页；没识别的页在正文开头注明。教务处的作息时间表、校历就是扫描件。`pdf_pages` 里用别名导入 `ocr_pages`：`from campus_attachments import ocr_pages` 会把同名参数覆盖成函数，第一版因此让所有扫描件报「无法提取文件正文」，而单元测试没有扫描件样本，直到线上四个页面失败才发现（现在 `tests/python/test_collection_attachments.py` 用 PIL 生成一页图片 PDF 跑真实 tesseract）。
-- 文件按内容而不是扩展名选解析方式（`campus_files.kind_of`）：`.doc` 实为 HTML、`.xlsx` 实为 docx、`.doc` 实为 RTF 都能读；旧版 Excel、PPT 仍不支持并明确提示。文字里的控制字符去掉而不是拒绝整份文件；python-docx 读不了的表格退回直接读 XML。
+- 文件按内容而不是扩展名选解析方式（`campus_files.kind_of`）：`.doc` 实为 HTML、`.xlsx` 实为 docx、`.doc` 实为 RTF 都能读；旧版 PPT 仍不支持并明确提示。**旧版 Excel（`.xls`，Excel 97-2003）2026-12-19 起能读**（xlrd，`campus_files.xls_sheets`）：资料正文、档案入库的清单、教师上传表格、上传页的表格分类都认；**账号名册导入、对话里的表格分析仍只收 xlsx/csv**。读法与 xlsx 一致（可见工作表、整数的学号不带 `.0`、合并单元格在档案清单里补齐）。起因：教务处站 54 份、学生处站 6 份 `.xls` 附件被拒为「文件实际是旧版 Excel 文件」，名单（拟转专业学名单、大创项目表）因此不在库里；`auto_approve_reviews.py retry` 现在会重读这类失败。拿这 60 份真实文件核对过：52 份读出正文，8 份是全校总课表、选课手册，超过 30 万字符的平台上限。文字里的控制字符去掉而不是拒绝整份文件；python-docx 读不了的表格退回直接读 XML。
 
 **查采集问题的入手点**：`web_pages.stage` 以「失败 · 」开头的行和原因；工单正文 `material->>'body'` 匹配「无法在线浏览」的就是阅读器提示；附件的真实原因要在容器里对单个文件跑 `campus_intake.read_upload` 和 `campus_version_governance.scan` 才看得到（访问日志里只有 422）。
 
@@ -292,6 +292,45 @@ python scripts/auto_approve_reviews.py retry       # 重新排队「失败 · �
 **问答分流是「规则 ∪ 语义」**（`demo.combined_plan`）：规则（`query_plan`）决定能不能问、问到谁，拒绝不让步；语义计划来自 `question-router` 工作流（`campus_profiles.semantic_plan`，只送问题文本和来源目录），只能增加来源和字段。只有语义认出对象时 `plan["quiet"]=True`、字段取全部可读类别，`lookup` 只报有记录的。知识库在语义要、词表命中、要统计、或结构化不完整时读；答复末尾有「已查/未查」一行（`compose_answer`）。`DIFY_QUESTION_ROUTER_KEY` 由 `dify_deploy.py` 注入；没有配置时语义计划为空，退回纯规则。
 
 **不构建镜像、不起第二套栈跑 CI 的 Python 检查**：`tests/isolated/run.sh [镜像]` 把工作区挂进已有镜像（依赖和已构建的前端都在里面），起一次性网络和 PostgreSQL，按 CI 顺序跑迁移、`render_dsl --check`、`compileall`、`check_docs`、`tests/rls_live.py`、容器内起应用后的 `tests/python`，退出时删掉容器和网络。`tests/isolated/keep.sh up|run|down` 是同一环境的常驻版本，供反复迭代（源码树用 rsync 同步到 `~/ssap-qa-work/record-intake-src`）。踩过的坑：`pg_isready -U demo` 走 unix socket，在入口脚本的初始化阶段就返回就绪，要加 `-h 127.0.0.1` 等 TCP；`SSAP_MIGRATION_URL=postgresql://demo@db/demo` 依赖 `PGPASSWORD`；`DOCKER="sudo -n docker"` 要拆成数组再展开；`tests/python` 用 `unittest discover -s tests/python` 跑（`fixture_session` 在那个目录里），且像 CI 一样用 `DATABASE_URL=postgresql://demo@db/demo` 的所有者连接。RLS 套件里 `/api/questions` 对他人档案的 403 不依赖 Dify。cyber1080 根分区 98%（2026-12-18，1.9G 可用），再构建镜像前先看 `docker system df`。
+
+## 5g. 成长画像、问答分流与名单入档（2026-12-19 实测，用户口径）
+
+**画像由分流 Agent 认，不由词表认**。`question-router` 的输出多了 `portrait / chart / association / focus`；`demo.answer_question` 先问它，再跑规则计划（`query_plan(..., routed=…)` 此时不再按词判画像），`campus_portrait.routed` 把它的读法变成画像计划。词表（`INTENT` 等）只在路由 Agent 不可用时兜底。起因：「成长档案」「帮我分析一下他这几学期的经历」词表认不出，而「成长档案怎么写」被词表截成画像。**谁能查谁仍由规则决定**（学生只查本人；教师的授权在读档时核对）。
+
+**Dify 1.20.0 的 Agent 节点只把工作流变量的前 2003 个字符交给模型**（`workflow_node_executions.inputs` 里量的），模型的单次输出上限 4096 token。表头识别链路（`agent_schema` → 智慧学工-表格字段识别）此前从没通过：13 种记录类型的完整定义排在表头前面，Agent 看不到表头，要么答「没有表头」，要么追问到 110 秒超时。现在表头放最前、类别只列角色名。**给 Agent 的输入把要紧的放前面，并控制在 2000 字符内。**
+
+**让 Agent 报「第几行是什么」不可靠**（行号错位、越过给定内容推算、后续段落直接空答）；**让它原样抄写内容、平台再逐项核对确实在原文里**才稳。`campus_records.flat_table` 据此读 PDF 抽成文字的名单（一条记录一行，合并的获奖等级单独一行）：分段抄写、按顺序核对、未覆盖的行补读一次、合并单元格下延、只答类别不抄记录时重问。创新创业大赛获奖名单 98 条（18/36/44，与通知一致）、新文科 48 条，连读 3 次一致。
+
+**去掉的阻断**（用户：不要让这些影响流程）：学生问本人画像的「礼貌用语」白名单和冒号检查；分析里出现一个词就整份报错（现在只丢那一段）；带附件问画像被拒；画像只给条数不给名称（现在每条记录的名称、结果和记录自带的属性值都交给模型）；困难认定、资助、发放须管理员确认（老师对本学院有最高数据权限，直接写入）。名单只有姓名时，**名单自己注明学院且学院内同名唯一的直接写入**，没写学院的仍留待确认。
+
+**改了 `build_graphs.py` 里的提示词（表头识别、分流、画像）必须重新渲染 DSL**（`cd dify/apps && python3 render_dsl.py`）再 `./start.sh`。
+
+## 5h. 教师查本院数据：Agent 分步查询后写成答复（2026-12-19 实测，用户口径）
+
+**用户口径**：要的是「Agent 理解需求 → 相应地查找资料 → 总结、理清逻辑关系 → 格式美观地展示」，不是按预设规则死板作答；做法是给 Dify 里的 Agent 写指导性 prompt，**非必要不用正则**；测试**直接在线上系统问真实问题，不要构造数据**（试验用的快照库和临时 Dify 应用被叫停）。
+
+**链路**：`demo.answer_question` → 分流 Agent 判 `college_query` → `campus_teacher_sql.answer`。
+
+1. `snapshot()`：把本院名册、成长记录、联系方式、月度业务表从 PostgreSQL 读进**本次请求的内存 SQLite**。模型写的 SQL 只在这个副本上跑（`query()`：只读授权、3 秒时限、至多 301 行、必须读到真实表），不碰 PostgreSQL。流程不读原始文件。
+2. `catalog()`：**数据库自己说明自己**，每次查询都重新生成（信息学院约 1.1 万字）：每张表的名称、行数、一行代表什么、怎么关联；每个字段的中文名；类别字段的实际取值和条数（`记录类别` 下各类的项目名称、结果取值、属性键和取值；名册各字段的取值；`年级概况`）。超过 16000 字符时按 30/12/5 逐级收紧。指向个人的列只给中文名、不列取值（姓名、学号、电话、邮箱、QQ、出生日期、毕业中学）。
+3. 循环（至多 10 次调用、6 条查询）：Agent 每次输出三选一——`purpose` + `sql`（平台执行，结果至多 25 行放回 `steps`，并告诉它共几行）、`answer` + `basis`（作答）、`clarify`（追问）。
+4. 答复：Agent 写 Markdown；`【表N】` 由平台换成第 N 次查询的**完整结果表**，不由模型抄写；答复里的数字必须出现在查询结果或库的条数里（按数值比较），否则退回一次让它用 SQL 算，仍对不上标 `partial` 并在末尾注明。没有等到答复时，按查询目的原样列出已查到的表。
+5. 点名学生：Agent 把姓名或学号抄进 `target`，平台核对它与问题一致，且 SQL 里用了它（或用了前面结果里出现过的学生编号、学号）；不一致不执行，三次后请教师确认。
+
+**线上实测**（教师账号、真实数据）：「23届获得奖项和荣誉称号情况」约 9 秒直接作答——39 人、65 条，各奖项分布表、评定等级分布表，末尾注明按 2023 级统计；「各年级获奖情况对比」给出各年级记录数、人数、人均、覆盖率，比例由 SQL 算出；「刘馨月获得过哪些奖，和她同班同学相比怎么样」先查本人、再查全班、作对比；「三好学生有哪些人」如实说明库里没有这类记录；「王小明的获奖情况」追问确认姓名。
+
+**踩过的坑**：
+- 第一版让模型一次输出 `sql` / `basis` / `clarify`：它把口径说明写进 `clarify`，平台见 `clarify` 就丢掉查询，教师看到的是「需要补充」。有查询就答，追问只在没有查询时成立。
+- 数字按字符串核对，会把查询里的 `0.5` 和答复里的 `0.50` 判成不一致；按数值比较。
+- 强制「先查询才能作答」，它在没有数据时会去查 `sqlite_master`（被只读授权拒绝），多绕四次调用；库里没有这类数据时允许直接说明。
+- 模型抄姓名会走样（「王小明」写成了 `'王明'`），所以有 `target` 核对；但用前面查到的学生编号关联也是对的，不能误拦。
+- 提醒（`feedback`）被照做之后要清掉，否则后面每次调用都带着过时的提醒。
+- 从标准输入跑 `python -` 时 `sys.path[0]` 是当前目录，`PYTHONPATH` 里排在前面的同名模块会被工作目录里的盖掉；要让另一份模块生效加 `-P`。
+- 分流工作流的输入变量上限从 20000 提到 40000（说明约 1.1 万字，另加 `steps` 和问题）。
+
+**还没做**：图表（答复里只有表格和文字）；追问不带上下文（每个问题独立，「和他同班同学相比」要写全）；只覆盖本院的结构化数据，政策与公开资料仍走知识库那一路。
+
+改了 `QUESTION_ROUTER_INSTRUCTIONS` 要 `python3 dify/apps/render_dsl.py` 再 `./start.sh`；改了 `campus_teacher_sql.py` 随镜像，同样要 `./start.sh`。
 
 ## 6. 验证链路（真实 Dify）
 

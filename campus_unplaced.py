@@ -58,15 +58,18 @@ def register(db, *, origin, filename="", department="", ticket_id=None, job_id=N
 
 def suggest(item):
     """What the information Agent thinks an item is, asked with the item's own words and the placements it
-    may propose; only header names and a few cell values are sent, never a roster of students."""
+    may propose; only filtered header names are sent, never cell values."""
     key = os.getenv("DIFY_TABLE_SCHEMA_KEY", "")
     if not key or not os.getenv("DIFY_CHAT_BASE_URL"):
         return {}
     headers = (item.get("seen") or {}).get("headers") or []
     sent = [str(h)[:64] for h in headers if h and len(str(h)) <= 64 and not re.search(r"\d{7,}|@", str(h))]
+    # Keep cell values and source URLs out of the workflow.
+    header = item["evidence"].partition("：")[0] if item["origin"] == "record_column" else ""
+    sample = header if header in sent else ""
     try:
         proposal, _ = campus_intake.run_workflow({"mode": "unplaced", "origin": ORIGINS.get(item["origin"], item["origin"]),
-                                                 "headers": sent, "placements": PLACEMENTS, "sample": item["evidence"][:1500]},
+                                                 "headers": sent, "placements": PLACEMENTS, "sample": sample},
                                                 api_key=key, schema_only=True)
     except (campus_intake.IntakeTimedOut, campus_intake.IntakeRejected, campus_intake.IntakeUnavailable) as error:
         logger.info("待归置 %s 未能得到 Agent 建议：%s", item["id"], error)
@@ -75,15 +78,24 @@ def suggest(item):
         return {}
     placement = proposal.get("placement") if proposal.get("placement") in PLACEMENTS else ""
     kind = proposal.get("kind") if proposal.get("kind") in campus_profiles.ALL_KINDS else ""
-    header = proposal.get("header") if proposal.get("header") in sent else ""
-    return {"placement": placement, "kind": kind, "header": header,
+    header = proposal.get("header") if proposal.get("header") == sample else ""
+    role = proposal.get("role")
+    if role not in ("item", "value", "attrs", "login", "name", "term"):
+        role = "attrs"
+    return {"role": role, "placement": placement, "kind": kind, "header": header,
             "confidence": str(proposal.get("confidence") or "")[:12], "reason": str(proposal.get("reason") or "")[:300]}
 
 
 
+def _process_next():
+    with identity.connect() as db:
+        campus_security._sign(db, "unplaced", "suggest")
+        return _one(db)
+
+
 def _one(db):
     row = db.execute("""SELECT id, origin, filename, locator, evidence, seen, reason FROM intake_unplaced
-                        WHERE state='pending' AND suggestion='{}'::jsonb ORDER BY id LIMIT 1""").fetchone()
+                        WHERE state='pending' AND suggestion='{}'::jsonb ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED""").fetchone()
     if not row:
         return False
     item = dict(zip(("id", "origin", "filename", "locator", "evidence", "seen", "reason"), row))
@@ -95,13 +107,14 @@ def _one(db):
 async def run(stopped):
     """Ask the Agent about one pending item per round, in the background."""
     import asyncio
-    from identity import connect
     if os.getenv("SSAP_UNPLACED", "on").strip().lower() in ("off", "false", "0", "no"):
+        return
+    if not os.getenv("DIFY_TABLE_SCHEMA_KEY") or not os.getenv("DIFY_CHAT_BASE_URL"):
         return
     while not stopped.is_set():
         worked = False
         try:
-            worked = await asyncio.to_thread(_one, connect)
+            worked = await asyncio.to_thread(_process_next)
         except Exception:  # noqa: BLE001 - logged with its trace; the next round reads on
             logger.exception("待归置循环异常")
         try:
@@ -113,12 +126,12 @@ async def run(stopped):
 def listing(db, state="pending", offset=0, limit=100):
     rows = db.execute("""
         SELECT u.id, u.created_at, u.origin, u.department, u.filename, u.ticket_id, u.job_id, u.locator, u.evidence, u.seen, u.reason,
-               u.suggestion, u.state, u.note, a.login AS decided_by
+               u.suggestion, u.state, u.note, u.decided_at, a.login AS decided_by
         FROM intake_unplaced u LEFT JOIN accounts a ON a.id=u.decided_by
         WHERE (%s='' OR u.state=%s) ORDER BY u.id DESC LIMIT %s OFFSET %s""", (state, state, min(limit, 500), offset)).fetchall()
     counts = {name: n for name, n in db.execute("SELECT state, count(*) FROM intake_unplaced GROUP BY state").fetchall()}
     return {"items": [dict(zip(("id", "created_at", "origin", "department", "filename", "ticket_id", "job_id", "locator",
-                                "evidence", "seen", "reason", "suggestion", "state", "note", "decided_by"), row),
+                                "evidence", "seen", "reason", "suggestion", "state", "note", "decided_at", "decided_by"), row),
                          origin_label=ORIGINS.get(row[2], row[2])) for row in rows], "counts": counts}
 
 
@@ -143,7 +156,7 @@ def unplaced(request: Request, state: str = Query("pending", pattern=r"^(|pendin
 
 
 class Decide(BaseModel):
-    ids: list[int] = Field(default_factory=list, max_length=500)
+    ids: list[int] = Field(min_length=1, max_length=500)
     action: Literal["accept", "dismiss", "reask"] = "accept"
     note: str = Field(default="", max_length=500)
 
@@ -157,9 +170,13 @@ def decide(item: Decide, request: Request, user=Depends(staff_or_admin)):
     with campus_security.connect_as(user) as db:
         if identity.session_user(db, request, lock=True) != user:
             raise HTTPException(401, "登录已失效")
-        ids = item.ids or [row[0] for row in db.execute("SELECT id FROM intake_unplaced WHERE state='pending'").fetchall()]
-        if not ids:
-            raise HTTPException(409, "没有待处理的内容")
+        ids = sorted(set(item.ids))
+        visible = db.execute("""SELECT id FROM intake_unplaced WHERE state='pending' AND id=ANY(%s)
+                              ORDER BY id""", (ids,)).fetchall()
+        if len(visible) != len(ids):
+            raise HTTPException(409, "资料状态已变化，请刷新后重试")
         result = db.execute("SELECT ssap_unplaced_decide(%s,%s,%s)", (ids, item.action, item.note)).fetchone()[0]
+        if result["decided"] != len(ids):
+            raise HTTPException(409, "资料状态已变化，请刷新后重试")
         counts = listing(db, "pending", 0, 1)["counts"]
     return dict(result, **counts)

@@ -78,6 +78,19 @@ export interface Analysis {
 export interface AnalysisQuery {metric: string; months: string[]; category: string; review_status?: string; major?: string}
 
 export interface Answer {
+  portrait?: {
+    links?: Array<{
+      start:{group:number; item:string; term:string; category:string}
+      end:{group:number; item:string; term:string; category:string}
+      relation:string; basis:string; task:string; skill:string
+    }>
+    issues?: Array<{group:number; item:string; reason:string}>
+    name: string
+    context: string
+    evidence: Array<{id:number; term:string; category:string; mean?:number; credits?:number; rows:Array<{
+      item:string; value:string; source:string; batch:string; payment:string; attributes?:Record<string,string>
+    }>}>
+  }
   analysis?: Analysis
   attachment_names?: string[]
   conversation_id?: string
@@ -120,6 +133,7 @@ async function checkedResponse(path: string, init?: RequestInit) {
 export async function askWithProgress(progress: (message: string) => void, init: RequestInit): Promise<Answer> {
   const headers = new Headers(init.headers)
   headers.set('Accept', 'application/x-ndjson')
+  headers.set('X-SSAP-Portrait', 'inline-v2')
   const response = await checkedResponse('/api/questions', {...init, headers})
   if (response.headers.get('content-type')?.includes('application/json')) return response.json()
   if (!response.body) throw new Error('未收到问答服务响应')

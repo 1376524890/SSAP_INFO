@@ -212,7 +212,8 @@ def reopen(db, args):
 NOTICE = r"(无法在线浏览|下载此 PDF 文件|安装后即可在线浏览)"
 # Why a collection gave up on a page, and whether reading it again can mend it. A dead link (404) and
 # a site that answers a download with a page are left alone.
-AGAIN = ("正文或整理结果不符合要求", "资料整理服务不可用", "连接网站或解析网页失败", "资料重复或版本冲突")
+AGAIN = ("正文或整理结果不符合要求", "资料整理服务不可用", "连接网站或解析网页失败", "资料重复或版本冲突",
+         "文件实际是旧版 Excel 文件，请另存为新版格式后上传")   # read since 2026-12-19
 AS_FILE = ("网页超出读取限制", "仅支持 HTML 网页")
 DOWNLOAD = "/system/_content/download.jsp"
 

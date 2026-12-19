@@ -2,6 +2,7 @@
 from datetime import date
 from io import BytesIO
 import os
+import json
 import secrets
 import unittest
 from uuid import uuid4
@@ -156,6 +157,85 @@ class Security(unittest.TestCase):
             self.assertEqual(c.post("/api/questions", json={"text": text, "account_id": 2}).status_code, 403)
         self.assertEqual(c.post("/api/questions", json={"text": "查询成绩"}).status_code, 422)
 
+    def test_growth_portrait(self):
+        import campus_portrait
+        from fastapi.encoders import jsonable_encoder
+        teacher = self.users[self.t]
+        with security.connect_as(teacher) as db:
+            snapshot = self.ask(db, teacher, "张甲的成长画像，重点关注课程成绩")
+            self.assertEqual(snapshot["focus"], ["学业进展"])
+            metrics = {row["category"]: row for row in snapshot["evidence"]}
+            self.assertEqual(metrics["课程成绩"]["mean"], 1)
+            self.assertEqual(metrics["学分"]["credits"], 1)
+            self.assertNotIn("mean", metrics["荣誉"])
+            self.assertEqual(snapshot["uid"], self.users[self.a]["account_id"])
+            self.assertEqual(snapshot["name"], "张甲")
+            self.assertEqual({r["类别"] for r in snapshot["facts"]}, {"课程成绩","学分","选课","荣誉"})
+            self.assertTrue(all(r["学期"] == "2026-1" for r in snapshot["facts"]))
+            self.assertNotIn("张甲", str(snapshot["facts"]))
+            self.assertNotIn("数学", str(snapshot["facts"]))
+            self.assertNotIn("处分", str(snapshot))
+            self.assertEqual(jsonable_encoder(snapshot), snapshot)
+            by_id = self.ask(db, teacher, "学号" + self.a + "的成长轨迹")
+            self.assertEqual(by_id["evidence"], snapshot["evidence"])
+            with self.assertRaises(HTTPException):
+                self.ask(db, teacher, "王丙的成长画像")
+            with self.assertRaises(HTTPException):
+                campus_portrait.render(snapshot, {"observations":[{"text":"越界引用", "refs":[9999]}]})
+        student = self.users[self.a]
+        with security.connect_as(student) as db:
+            own = self.ask(db, student, "我的成长画像")
+            self.assertEqual(own["uid"], student["account_id"])
+            self.assertEqual(own["role"], "student")
+            self.assertEqual(own["evidence"], snapshot["evidence"])
+            self.assertTrue(self.ask(db, student, "我的论文和竞赛有什么联系")["focus"])
+            chart = self.ask(db, student, "画出我的成绩趋势图")
+            self.assertEqual([g["category"] for g in chart["evidence"]], ["课程成绩"])
+            self.assertIsNone(campus_portrait.analyse(chart))
+            self.assertEqual(campus_portrait.render(chart, None)["portrait"]["evidence"], chart["evidence"])
+            for question in ("李乙的成长画像", "查看学号"+self.b+"的成长画像", "画出李乙的成绩趋势图"):
+                with self.assertRaises(HTTPException) as blocked:
+                    self.ask(db, student, question)
+                self.assertEqual(blocked.exception.status_code, 403)
+
+    def test_award_chart_stream(self):
+        import asyncio
+        import campus_portrait
+        import campus_progress
+
+        async def packets(snapshot):
+            return [json.loads(line) async for line in campus_progress.events(
+                campus_portrait.render, snapshot, campus_portrait.analyse(snapshot))]
+
+        for login, question in ((self.t, "张甲的荣誉分布图"), (self.a, "我的奖学金环形图")):
+            user = self.users[login]
+            with security.connect_as(user) as db:
+                snapshot = self.ask(db, user, question)
+            answer = asyncio.run(packets(snapshot))[-1]["answer"]
+            evidence = answer["portrait"]["evidence"]
+            self.assertEqual(evidence, snapshot["evidence"])
+            self.assertEqual([group["category"] for group in evidence], ["荣誉"])
+            self.assertTrue(evidence[0]["rows"])
+
+    def test_complete_profile(self):
+        teacher = self.users[self.t]
+        with security.connect_as(teacher) as db:
+            for question in ("查询学生 张甲 的全部资料", "查询张甲的个人档案", "学号" + self.a + "的完整档案"):
+                plan = profiles.query_plan(teacher, question, date.today())
+                self.assertCountEqual(plan["fields"], profiles.ALL_KINDS)
+                result = profiles.lookup(db, security.current_principal(db), plan)
+                self.assertEqual(result["status"], "answered")
+                for value in ("姓名：张甲", "学号：" + self.a, "学院：" + self.dep, "班级：" + self.room,
+                              "成绩 · 数学", "获奖 · 数学", "处分 · 数学", "暂无记录"):
+                    self.assertIn(value, result["answer"])
+                self.assertNotIn("李乙", result["answer"])
+            self.assertNotIn("学号：", self.ask(db, teacher, "张甲的全部获奖记录")["answer"])
+            self.assertIn("姓名：李乙", self.ask(db, teacher, "查询学生 李乙 的全部资料")["answer"])
+            with self.assertRaises(HTTPException):
+                self.ask(db, teacher, "查询学生 王丙 的全部资料")
+        with security.connect_as(self.users[self.b]) as db:
+            self.assertIsNone(db.execute("SELECT ssap_roster_of(%s)", (self.users[self.a]["account_id"],)).fetchone()[0])
+
     def test_teacher(self):
         """A teacher reads every record of every student of the college the teacher belongs to, with no
         grant (2026-12-18); another college only through what an administrator grants, per class or whole,
@@ -190,6 +270,11 @@ class Security(unittest.TestCase):
             with self.assertRaises(HTTPException):
                 self.ask(db, teacher, "学号" + self.c + "的处分")
             self.assertIn((c, "grades"), visible(db))
+            self.assertIsNone(db.execute("SELECT ssap_roster_of(%s)", (c,)).fetchone()[0])
+            limited = self.ask(db, teacher, "王丙的全部资料")
+            self.assertEqual(limited["status"], "partial")
+            self.assertIn("成绩 · 数学", limited["answer"])
+            self.assertNotIn(self.c, limited["answer"])
             # Granted the whole college for another field.
             with security.connect_as(self.manager) as admin:
                 admin.execute("INSERT INTO campus_profile_grants VALUES(%s,'商学院','','credits')", (teacher["account_id"],))
@@ -205,7 +290,7 @@ class Security(unittest.TestCase):
             self.assertCountEqual(visible(db), [(c, field) for field in five])
 
     def test_callback(self):
-        for login, text in [(self.a, "我的成绩"), (self.t, "学号" + self.a + "的成绩和处分")]:
+        for login, text in [(self.a, "我的成绩"), (self.a, "我的成长画像"), (self.t, "张甲的成长画像"), (self.t, "查询学生 张甲 的全部资料"), (self.t, "学号" + self.a + "的成绩和处分")]:
             actor = self.users[login]
             with security.connect_as(actor) as db:
                 handle = campus_context.issue(db, user=actor, app=actor["role"] + "_chat")
@@ -334,6 +419,10 @@ class Security(unittest.TestCase):
         for principal in (actor, self.users[self.t]):
             with security.connect_as(principal) as db:
                 self.assertIsNone(db.execute("SELECT details FROM campus_roster_profiles").fetchone())
+        with security.connect_as(self.users[self.t]) as db:
+            details = self.ask(db, self.users[self.t], "学号" + login + "的全部资料")["answer"]
+            for value in (qq, "班号：005", "政治面貌：合成标记", "专业：合成专业"):
+                self.assertIn(value, details)
         self.assertNotIn(qq, client.get("/api/profile").text)
 
     def test_an_account_is_never_created_twice(self):
@@ -503,6 +592,8 @@ class Security(unittest.TestCase):
                                          {"target": {"name": "张甲"}, "fields": ["grades", "discipline"], "term": ""})
                 self.assertEqual(answer["status"], "clarify")
                 self.assertEqual(answer["pending_fields"], ["学号"])
+                self.assertEqual(self.ask(db, teacher, "张甲的成长画像")["status"], "clarify")
+                self.assertEqual(self.ask(db, teacher, "张甲的全部资料")["status"], "clarify")
                 self.assertNotIn("数学", answer["answer"])
                 by_login = self.ask(db, teacher, "学号" + self.a + "的成绩和处分")
                 self.assertEqual(by_login["status"], "answered")   # both kinds are the college's to read
@@ -524,6 +615,19 @@ class Security(unittest.TestCase):
                 (self.users[self.b]["account_id"], uid))
         with psycopg.connect(os.environ["SSAP_MIGRATION_URL"]) as fixture:
             fixture.execute("ANALYZE campus_student_records")
+        with security.connect_as(self.users[self.t]) as db:
+            result = self.ask(db, self.users[self.t], "李乙的全部资料")
+            history = self.ask(db, self.users[self.t], "李乙的成长轨迹")
+            self.assertEqual([r["学期"] for r in history["facts"] if r["类别"] == "课程成绩"], ["2024-2", "2026-1"])
+            from dify.apps.build_graphs import PORTRAIT_PREPARE
+            namespace = {}
+            exec(PORTRAIT_PREPARE, namespace)
+            brief = json.loads(namespace["main"](json.dumps({"分组记录":history["facts"]}))["brief"])
+            self.assertEqual(brief["覆盖学期"], ["2024-2", "2026-1"])
+            self.assertEqual(brief["相邻有记录学期变化"][0]["差值"], "-83.0")
+            self.assertEqual(brief["相邻有记录学期变化"][0]["两期记录数"], [10000, 1])
+            self.assertIn("样本10000", result["answer"])
+            self.assertEqual(result["answer"].count("成绩 · 样本"), 10000)
         for login in [self.a, self.t]:
             with security.connect_as(self.users[login]) as db:
                 for label, query, params in [
@@ -762,6 +866,36 @@ class Security(unittest.TestCase):
         self.assertEqual(one("SELECT value FROM campus_student_records WHERE person_id=%s AND field='grades' AND item='线性代数'",
                              a["account_id"]), ("95",))
 
+        # Link evidence is local to the student, with an explicit term on both records.
+        apply(stage([["学号","姓名","课程名称","成绩","学期","成长事件编号"],
+                     [self.a,"张甲","程序设计","88","2024-1","C01"]],date(2026,11,1)))
+        apply(stage([["学号","姓名","竞赛名称","学期","成长事件编号","前序事件编号","关联方式","关联依据","个人任务","能力主题"],
+                     [self.a,"张甲","作品赛","2025-1","E01","C01","课程应用","作品说明第3页","算法实现","程序设计"],
+                     [self.a,"张甲","同学期比赛","2024-1","E02","C01","课程应用","材料第2页","",""],
+                     [self.a,"张甲","时间不详的比赛","","E03","C01","课程应用","材料第2页","",""],
+                     [self.b,"李乙","作品赛","2025-1","E01","C01","课程应用","作品说明第1页","",""]],date(2026,11,2)))
+        import campus_growth_links
+        with security.connect_as(a) as db:
+            growth = self.ask(db, a, "我的成长画像")
+            self.assertEqual(len(growth["links"]), 1)
+            self.assertEqual(growth["links"][0]["basis"], "作品说明第3页")
+            self.assertEqual(growth["links"][0]["task"], "算法实现")
+            self.assertEqual(len(growth["issues"]), 2)
+            self.assertNotIn("作品说明", str(campus_growth_links.brief(growth)))
+            from dify.apps.build_graphs import PORTRAIT_CHECK
+            code = {}
+            exec(PORTRAIT_CHECK, code)
+            schema = json.dumps({"分组记录": growth["facts"], "材料关联": campus_growth_links.brief(growth)})
+            with self.assertRaisesRegex(ValueError, "关联缺少两端材料"):
+                code["main"](json.dumps({"observations": [{"text": "课程应用", "refs": [
+                    growth["links"][0]["start"]["group"]]}]}), schema)
+        with security.connect_as(b) as db:
+            other = self.ask(db, b, "我的成长画像")
+            self.assertEqual(other["links"], [])
+            self.assertEqual(len(other["issues"]), 1)
+        with security.connect_as(teacher) as db:
+            self.assertEqual(self.ask(db, teacher, "张甲的成长画像")["links"], growth["links"])
+
         # The unattended run may stage a list without a session and apply only what its rules allow.
         with psycopg.connect(os.environ["DATABASE_URL"]) as unbound:
             marks = campus_records.rows_of_sheet(
@@ -812,6 +946,29 @@ class Security(unittest.TestCase):
                     security.bind_principal(db, actor)
                     db.execute("SELECT 1/0")
                 self.assertIsNone(security.current_principal(db))
+
+    def test_unplaced_queue(self):
+        import campus_unplaced
+        client = self.clients[self.t]
+        url = "/api/staff/unplaced"
+        with security.connect_as(self.users[self.t]) as db:
+            key = campus_unplaced.register(db, origin="record_column", filename="成绩.xlsx",
+                evidence="课程分数：", seen={"headers": ["课程分数"]}, reason="表头未识别")
+        self.assertIsNotNone(key)
+        self.assertIn(key, [row["id"] for row in client.get(url).json()["items"]])
+        self.assertNotIn(key, [row["id"] for row in self.clients[self.u].get(url).json()["items"]])
+        self.assertEqual(client.post(url, json={"ids": [], "action": "dismiss"}).status_code, 422)
+        self.assertEqual(self.clients[self.u].post(url, json={"ids":[key], "action":"dismiss"}).status_code, 409)
+        response = client.post(url, json={"ids":[key], "action":"reask"})
+        self.assertEqual(response.json()["decided"], 1)
+        with identity.connect() as db:
+            security._sign(db, "unplaced", "suggest")
+            self.assertIsNotNone(db.execute("SELECT id FROM intake_unplaced WHERE id=%s FOR UPDATE SKIP LOCKED",
+                                             (key,)).fetchone())
+            self.assertEqual(db.execute("UPDATE intake_unplaced SET suggestion=%s WHERE id=%s",
+                (Jsonb({"kind":"grades","header":"课程分数","role":"value","placement":"records"}), key)).rowcount, 1)
+        self.assertEqual(client.post(url, json={"ids":[key], "action":"accept"}).json()["placed"], 1)
+        self.assertIn(key, [row["id"] for row in client.get(url + "?state=accepted").json()["items"]])
 
     def test_z_disable(self):
         actor = self.users[self.a]

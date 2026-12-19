@@ -298,7 +298,7 @@ watch(current, () => {
         <TeacherAsk v-if="askPage" :key="current.search" :profile="profile" />
       </KeepAlive>
         <nav v-if="path === '/staff/materials'" class="material-tabs" aria-label="工作资料库视图">
-          <a href="/staff/materials" :aria-current="!reviewPage && !uploadPage && !catalogPage ? 'page' : undefined">已发布资料</a>
+          <a href="/staff/materials" :aria-current="libraryPage ? 'page' : undefined">已发布资料</a>
           <a href="/staff/materials?view=catalog" :aria-current="catalogPage ? 'page' : undefined">共享原件与版本索引</a>
           <a href="/staff/materials?view=review" :aria-current="reviewPage ? 'page' : undefined">待审核</a>
           <a href="/staff/materials?view=unplaced" :aria-current="unplacedPage ? 'page' : undefined">待归置</a>

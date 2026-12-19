@@ -17,6 +17,7 @@ import campus_analysis
 import campus_files
 import campus_intake
 import campus_operations
+import campus_portrait
 
 LABELS = {
     "login": "账号",
@@ -45,7 +46,7 @@ KINDS = {"credits": "学分", "courses": "选课", "grades": "成绩", "awards":
 # student. 「联系方式」 is granted per class like a record kind.
 MORE_KINDS = {"competitions": "竞赛", "research": "科研", "student_work": "学生工作", "practice": "实习实践",
               "hardship": "困难认定", "funding": "资助申请与审核", "disbursement": "实际发放", "contact": "联系方式",
-              "activities": "活动安排"}
+              "activities": "活动安排", "roster": "名册"}
 ALL_KINDS = {**KINDS, **MORE_KINDS}
 RESTRICTED = ("hardship", "funding", "disbursement")
 logger = logging.getLogger(__name__)
@@ -58,6 +59,11 @@ ROUTER_CATALOG = json.dumps({
     "statistics": {key: {"label": label, "definition": definition} for key, (label, _, definition) in campus_analysis.METRICS.items()},
     "library": "知识库：政策、规定、通知、办事指引、流程、材料、公开资料",
 }, ensure_ascii=False)
+PROFILE_ORDER = ["roster", "contact", *(key for key in ALL_KINDS if key not in ("roster", "contact"))]
+FULL_PROFILE = re.compile(
+    r"(?:(?:全部|所有|完整|详细|全套)(?:的)?(?:个人|学生|成长)?(?:资料|信息|档案|数据|记录)|"
+    r"个人档案|成长档案|学生档案|档案全貌|档案)[。？！?!]*$"
+)
 FIELD_PATTERNS = {
     "credits": "学分", "courses": "选课|选修|课表", "grades": "成绩|分数|考了多少|考得",
     "awards": "获奖|奖项|得奖|奖学金|获得的荣誉|拿过.*奖|得过.*奖|获.*奖|荣誉表彰",
@@ -68,6 +74,8 @@ FIELD_PATTERNS = {
     "funding": "资助|助学金|助学贷款|补助|勤工助学",
     "disbursement": "发放|到账|打款|发了|发没发|发了没|到账没",
     "contact": "手机号|手机|联系方式|联系电话|电话|邮箱|联系",
+    # The account's basic profile and the roster's extended fields (性别、民族、生源地、政治面貌…).
+    "roster": "名册|基本信息|个人资料|档案资料|个人信息|基础信息|所在班级|所在专业|性别|民族|生源地|政治面貌|出生|毕业中学|校区|录取|学制|培养",
     # Time-sensitive facts kept apart from the records: where and when an exam, a retake class, a talk is.
     "activities": "考场|考试安排|考试时间|考试地点|重修安排|重修时间|上课时间|上课地点|讲座|活动安排|日程",
 }
@@ -81,8 +89,7 @@ NAME_END = (r"同学|的|本学期|这学期|上学期|这学年|本学年|20\d\
             r"[\s，,。？?！!：:]|$")
 # What a person's name is never made of: the words of a question about several students.
 NOT_A_NAME = re.compile(r"哪|谁|多少|几|是否|有无|吗|呢")
-# The roster fields are not teaching permissions or LLM context. Keep them
-# in a separate administrator-only profile extension keyed by person_id.
+# Extended fields stay out of model context. Authorized lookup uses ssap_roster_of.
 ROSTER_FIELDS = {
     "sex": "性别", "campus": "所在校区", "major_code": "专业代码", "class_code": "班号",
     "program_duration": "学制", "admission_college": "招生学院", "admission_major": "招生专业",
@@ -449,7 +456,7 @@ def _person(question):
     login = re.search(r"学号[为是：:\s]*([A-Za-z0-9_.-]{1,64})", question)
     if login:
         return {"login": login[1]}
-    subject = _subject(question)
+    subject = _subject(question).lstrip()
     # 「2026-1学期马艺萌的成绩」「这学期张三修了多少学分」: the term comes first.
     subject = re.sub(r"^(?:20\d\d-[12]\s*(?:学期|学年)?|这学期|本学期|上学期|这学年|本学年)\s*", "", subject)
     name = re.search(r"^([一-鿿·]{2,8}?)(?=" + NAME_END + ")", subject)
@@ -458,7 +465,7 @@ def _person(question):
     return {"name": name[1], "weak": name[1] == subject}
 
 
-def query_plan(user, question, today):
+def query_plan(user, question, today, routed=None):
     """What a question asks of the student records, or None when it is not a records question.
 
     A personal plan names one student and the fields asked about (``{"target", "fields", "term"}``).
@@ -466,7 +473,22 @@ def query_plan(user, question, today):
     teacher may ask that, and only about students (``LIST_ABOUT``), so 「有哪些实习招聘」 is not one.
     A policy question is left to the other paths.
     """
+    question = question.strip()
+    # A growth portrait is the question router's reading when the router is there (``routed``); the words the
+    # rule knows are the way only when it is not (2026-12-19: by words alone 「成长档案怎么写」 was taken for one).
+    if routed is None and user["role"] in ("teacher", "student") and (portrait := campus_portrait.plan(question, user["role"])):
+        return portrait
+    full = FULL_PROFILE.search(question)
+    if full and not POLICY_WORDS.search(question):
+        subject = question[:full.start()].rstrip().removesuffix("的").rstrip()
+        target = _person(subject)
+        if (user["role"] == "teacher" and target and (target.get("login") or target.get("weak"))
+                and not re.search("全班|全院|统计|名单|所有学生|全体", subject)):
+            return {"target": target, "fields": list(PROFILE_ORDER),
+                    "term": "", "full_profile": True}
     fields = [key for key, pattern in FIELD_PATTERNS.items() if re.search(pattern, question)]
+    if full and not fields and not POLICY_WORDS.search(question):
+        fields = ["roster"]
     if not fields:
         return None
     target = _person(question)
@@ -548,7 +570,13 @@ def semantic_plan(question):
             "activities": proposal.get("activities") is True, "statistics": proposal.get("statistics") is True,
             "library": proposal.get("library") is True, "reason": str(proposal.get("reason") or "")[:120],
             "named": named, "item": str(proposal.get("award") or "").strip()[:40],
+            "college_query": proposal.get("college_query") is True,
             "unsupported": proposal.get("unsupported") is True,
+            # A growth portrait is recognised by what the question means (the router's reading), not by a list of words.
+            "portrait": proposal.get("portrait") is True, "chart": proposal.get("chart") is True,
+            "association": proposal.get("association") is True,
+            "focus": [str(topic).strip()[:24] for topic in (proposal.get("focus") or []) if isinstance(topic, str)][:8]
+            if isinstance(proposal.get("focus"), list) else [],
             "stats": proposal.get("stats") if isinstance(proposal.get("stats"), dict) else None}
 
 
@@ -572,7 +600,7 @@ def _answer(status, lines):
 
 
 def _describe(attrs):
-    return "，".join(f"{key} {value}" for key, value in (attrs or {}).items() if value not in ("", None)) if attrs else ""
+    return "，".join(f"{key} {value}" for key, value in (attrs or {}).items() if not key.startswith("_") and value not in ("", None)) if attrs else ""
 
 
 def list_records(db, scope, plan):
@@ -682,6 +710,7 @@ def lookup(db, scope, plan):
         ).fetchall()
         # The restricted business fields are not shown to the student: they read as not granted.
         allowed.difference_update(RESTRICTED)
+        allowed.add("roster")
     elif scope["role"] == "teacher" and scope["department"] and target:
         # Resolve the person before intersecting grants, so a field filter cannot
         # silently choose between visible students with the same name.
@@ -701,8 +730,10 @@ def lookup(db, scope, plan):
     uid = rows[0][0]
     if scope["role"] == "teacher":
         allowed.intersection_update(rows[0][1])
-        if "activities" in fields and rows[0][1]:
-            allowed.add("activities")   # any grant on the student lets the teacher read their activities
+    if plan.get("portrait"):
+        return campus_portrait.collect(db, uid, allowed, plan["focus"], scope["role"], plan.get("chart_only", False))
+    full = scope["role"] == "teacher" and plan.get("full_profile") is True
+    contact_details = {}
     blocked = [ALL_KINDS[field] for field in fields if field not in allowed]
     found, empty, lines = [], [], []   # field keys: the summary lines below name them through ALL_KINDS
     quiet = bool(plan.get("quiet"))   # every field was read on the router's say-so: only what has a record is told
@@ -711,9 +742,27 @@ def lookup(db, scope, plan):
         if field not in allowed:
             continue
         title = ALL_KINDS[field]
+        if field == "roster":
+            # The account's basic profile and the roster's extended fields, read under the caller's own
+            # right (ssap_roster_of); given as they are stored, not through a model.
+            data = db.execute("SELECT ssap_roster_of(%s)", (uid,)).fetchone()[0] or {}
+            basic, roster = (data.get("basic") or {}), (data.get("roster") or {})
+            info = basic.get("info") or {}
+            shown = [("姓名", basic.get("name")), ("学号", basic.get("login")), ("学院", data.get("department"))]
+            shown += [(LABELS[key], info.get(key)) for key in ("grade", "major", "class_name", "is_committee", "committee", "work")]
+            shown += [(label, roster.get(key)) for key, label in ROSTER_FIELDS.items() if key != "qq"]
+            contact_details = {"phone": info.get("phone"), "email": info.get("email"), "qq": roster.get("qq")}
+            if not full:
+                shown += [("电话", info.get("phone")), ("邮箱", info.get("email")), ("QQ号码", roster.get("qq"))]
+            if not basic:
+                raise HTTPException(403, "无法核实查询对象或查档权限")
+            found.append(field)
+            lines.append("**学生档案**\n" + "\n".join(f"- {k}：{v}" for k, v in shown if v))
+            continue
         if field == "activities":
             # Published ones only: a week after the event they are archived and no longer recalled.
-            shown = db.execute("SELECT kind,title,detail,event_at,event_end FROM ssap_activities_visible(%s)", (uid,)).fetchall()
+            shown = db.execute("""SELECT kind,title,detail,event_at,event_end FROM ssap_activities_visible(%s)
+                WHERE NOT %s OR person_id=%s""", (uid, full, uid)).fetchall()
             if shown:
                 found.append(field)
                 for kind_name, item, detail, start, end in shown:
@@ -724,27 +773,30 @@ def lookup(db, scope, plan):
                         f" · {key} {value}" for key, value in (detail or {}).items() if value and not key.startswith("_")))
             else:
                 empty.append(field)
-                if not quiet:
+                if not quiet and not full:
                     lines.append(f"{title}暂无可核实的记录。")
             continue
         if field == "contact":
             shown = db.execute("""
                 SELECT c.channel, c.value FROM ssap_contacts_of(ARRAY[%s]::bigint[]) c
                 WHERE (c.person_id,'contact') IN (SELECT * FROM ssap_students(NULL,NULL))""", (uid,)).fetchall()
+            if full:
+                contact_details.update(shown)
+                shown = [(k, v) for k, v in contact_details.items() if v]
             if shown:
                 found.append(field)
                 lines.append(title + "：" + "，".join(
                     f"{ {'phone': '手机', 'email': '邮箱', 'qq': 'QQ'}.get(channel, channel)} {value}" for channel, value in shown) + "。")
             else:
                 empty.append(field)
-                if not quiet:
+                if not quiet and not full:
                     lines.append(f"{title}暂无可核实的记录。")
             continue
         records = db.execute(
             """SELECT term,item,value,attrs,b.source,b.id FROM campus_student_records r
             JOIN campus_profile_batches b ON b.id=r.batch WHERE person_id=%s AND field=%s
-            AND (%s='' OR term=%s) ORDER BY term DESC,item LIMIT 101""",
-            (uid, field, term, term),
+            AND (%s='' OR term=%s) ORDER BY term DESC,item LIMIT %s""",
+            (uid, field, term, term, None if full else 101),
         ).fetchall()
         if not records and field in ("funding", "disbursement") and plan.get("item"):
             # A published list of grants and scholarships files them as awards.
@@ -758,14 +810,16 @@ def lookup(db, scope, plan):
                 continue
         if not records:
             empty.append(field)
-            if not quiet:
+            if not quiet and not full:
                 lines.append(f"{term + ' ' if term else ''}{title}暂无可核实的记录。")
             continue
-        if len(records) > 100:
+        if not full and len(records) > 100:
             lines.append(f"{title}超过 100 条，请指定学期。")
             complete = False
             continue
         found.append(field)
+        if full:
+            lines.append(f"**{title}（{len(records)} 条）**")
         if field == "credits":
             lines.append(f"{term or '已入档各学期'}已登记学分合计 **{sum(Decimal(r[2]) for r in records)}**。")
         lines.extend(
@@ -773,6 +827,12 @@ def lookup(db, scope, plan):
             + f"（来源 {source}，批次 {str(batch_id)[:8]}）"
             for t, item, value, attrs, source, batch_id in records
         )
+    if full:
+        if empty:
+            lines.append("暂无记录：" + "、".join(ALL_KINDS[key] for key in empty) + "。")
+        if blocked:
+            lines.append("未授权查阅：" + "、".join(blocked) + "。")
+        return _answer("partial" if blocked else "answered" if found else "no_evidence", lines)
     if quiet:
         # Read because the question was about this person, not because a field was named: an empty field is
         # not news, and the question goes on to the other sources.

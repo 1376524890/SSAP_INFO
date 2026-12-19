@@ -57,7 +57,7 @@ $$ SELECT (public.ssap_principal()->>'account_id')::bigint $$;
 CREATE OR REPLACE FUNCTION ssap_admin() RETURNS boolean LANGUAGE sql STABLE AS
 $$ SELECT public.ssap_principal()->>'role'='admin' $$;
 
--- No exposure of student info, password hashes or contact fields to teachers.
+-- Teachers access profile data through the scoped functions below.
 -- 2026-12-18, the owner's rule: a teacher reads every record of every student of the college the teacher
 -- belongs to, without any grant; what an administrator grants beyond that is another college (a class of
 -- it, or the whole college), field by field. Students and administrators never come through here.
@@ -70,7 +70,7 @@ SET search_path=pg_catalog,public,pg_temp AS $$
   JOIN campus_access c ON p->>'role'='teacher' AND c.department=p->>'department' AND p->>'department'<>''
   JOIN accounts a ON a.id=c.account_id AND a.active AND a.role='student'
   CROSS JOIN LATERAL unnest(ARRAY['credits','courses','grades','awards','discipline','competitions','research',
-                                 'student_work','practice','hardship','funding','disbursement','contact','activities']) AS f(field)
+                                 'student_work','practice','hardship','funding','disbursement','contact','activities','roster']) AS f(field)
   WHERE wanted_login IS NULL AND wanted_name IS NULL OR a.login=wanted_login OR a.name=wanted_name),
  given AS (
   SELECT a.id AS person_id, g.field FROM actor JOIN campus_profile_grants g
@@ -200,7 +200,14 @@ CREATE POLICY ssap_remove ON request_contexts FOR DELETE TO ssap_app USING (
 -- may decide for what they can see; the writes go through the two functions below, as the owner, which
 -- check the caller's college themselves (the collection loop holds no session and only registers).
 CREATE POLICY ssap_read ON intake_unplaced FOR SELECT TO ssap_app USING (
- (SELECT ssap_admin()) OR ((SELECT ssap_principal()->>'role'='teacher') AND department IN ('', (SELECT ssap_principal()->>'department'))));
+ (SELECT ssap_admin()) OR ((SELECT ssap_principal()->>'role'='teacher') AND department<>''
+  AND department=(SELECT ssap_principal()->>'department'))
+ OR (state='pending' AND (SELECT ssap_claim('unplaced'))='suggest'));
+DROP POLICY IF EXISTS ssap_suggest ON intake_unplaced;
+CREATE POLICY ssap_suggest ON intake_unplaced FOR UPDATE TO ssap_app
+ USING (state='pending' AND suggestion='{}'::jsonb AND (SELECT ssap_claim('unplaced'))='suggest')
+ WITH CHECK (state='pending' AND (SELECT ssap_claim('unplaced'))='suggest');
+GRANT UPDATE(suggestion) ON intake_unplaced TO ssap_app;
 GRANT SELECT ON intake_unplaced TO ssap_app;
 CREATE OR REPLACE FUNCTION ssap_unplaced_register(item jsonb) RETURNS bigint LANGUAGE plpgsql SECURITY DEFINER
 SET search_path=pg_catalog,public,pg_temp AS $$
@@ -240,15 +247,15 @@ BEGIN
   IF action='dismiss' THEN
    UPDATE intake_unplaced SET state='dismissed', decided_by=who_id, decided_at=now(), note=coalesce(decision_note,'') WHERE id=r.id; n := n + 1;
   ELSIF action='reask' THEN
-   UPDATE intake_unplaced SET suggestion='{}'::jsonb WHERE id=r.id;
+   UPDATE intake_unplaced SET suggestion='{}'::jsonb, note='' WHERE id=r.id; n := n + 1;
   ELSIF r.origin='record_column' AND coalesce(r.suggestion->>'kind','')<>'' AND coalesce(r.suggestion->>'header','')<>'' THEN
    INSERT INTO campus_record_headers(kind, role, header) VALUES (r.suggestion->>'kind', coalesce(r.suggestion->>'role','attrs'), left(r.suggestion->>'header',80))
     ON CONFLICT DO NOTHING;
-   UPDATE intake_unplaced SET state='accepted', decided_by=who_id, decided_at=now(), intake_unplaced.note='已记下这一列的表头词，下次同类表格直接识别' WHERE id=r.id;
+   UPDATE intake_unplaced SET state='accepted', decided_by=who_id, decided_at=now(), note='已记下这一列的表头词，下次同类表格直接识别' WHERE id=r.id;
    learned := learned + 1; n := n + 1;
   ELSE
    left_ := array_append(left_, r.id);
-   UPDATE intake_unplaced SET intake_unplaced.note='平台无法自动归置：' || coalesce(r.suggestion->>'reason','Agent 没有给出可执行的建议') || '；请人工处理' WHERE id=r.id;
+   UPDATE intake_unplaced SET note='平台无法自动归置：' || coalesce(r.suggestion->>'reason','Agent 没有给出可执行的建议') || '；请人工处理' WHERE id=r.id;
    n := n + 1;
   END IF;
  END LOOP;
@@ -283,8 +290,9 @@ SET search_path=pg_catalog,public,pg_temp AS $$
  SELECT nullif(p->>'department','') FROM ssap_principal() p
  WHERE p->>'role'='teacher' AND p->>'insights'='true'
 $$;
+-- Faculty can read all current college data. Upload and revocation use the separate write policy.
 CREATE POLICY ssap_read ON campus_data_versions FOR SELECT TO ssap_app
- USING (department=(SELECT ssap_insights_department()));
+ USING (department=(SELECT nullif(p->>'department','') FROM ssap_principal() p WHERE p->>'role'='teacher'));
 CREATE POLICY ssap_insert ON campus_data_versions FOR ALL TO ssap_app
  USING (department=(SELECT ssap_insights_department()) AND uploaded_by=(SELECT ssap_uid()))
  WITH CHECK (department=(SELECT ssap_insights_department()) AND uploaded_by=(SELECT ssap_uid()));
@@ -567,6 +575,21 @@ END $$;
 REVOKE ALL ON FUNCTION ssap_roster_import(text,jsonb,text,boolean) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION ssap_roster_import(text,jsonb,text,boolean) TO ssap_app;
 
+-- The roster fields of one student (campus_roster_profiles + the account's own basic profile), for the
+-- question path: an administrator reads anyone's, a teacher any student of the college (or granted), a
+-- student only their own. Narrow and fixed; the caller passes a person_id it already resolved.
+CREATE OR REPLACE FUNCTION ssap_roster_of(person bigint) RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path=pg_catalog,public,pg_temp AS $$
+ SELECT coalesce(jsonb_build_object(
+   'basic', (SELECT jsonb_build_object('login',a.login,'name',a.name,'info',a.info) FROM accounts a WHERE a.id=person),
+   'department', (SELECT department FROM campus_access WHERE account_id=person),
+   'roster', (SELECT details FROM campus_roster_profiles WHERE person_id=person)), '{}'::jsonb)
+ WHERE person = ssap_uid() OR ssap_admin()
+    OR (SELECT ssap_principal()->>'role'='teacher' AND EXISTS (SELECT 1 FROM ssap_students(NULL,NULL) s WHERE s.person_id=person AND s.field='roster'))
+$$;
+REVOKE ALL ON FUNCTION ssap_roster_of(bigint) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION ssap_roster_of(bigint) TO ssap_app;
+
 -- Students who may be the one a row names without a 学号: the name (a pattern where a masked character
 -- stands for one character) inside the college, class, major and grade the row states; an empty scope
 -- value does not filter. For the intake, which also runs unattended: fixed statements only.
@@ -650,7 +673,7 @@ CREATE OR REPLACE FUNCTION ssap_record_candidates(limit_rows integer, since time
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
  SELECT t.id FROM material_review_tickets t JOIN campus_versions v ON v.id=t.version_id
  WHERE t.status='approved' AND t.reviewed_at >= since
-   AND (v.body ~ '学号' OR EXISTS (SELECT 1 FROM campus_workbooks w WHERE w.ticket_id=t.id))
+   AND (v.body ~ '学号|负责人|主持人' OR EXISTS (SELECT 1 FROM campus_workbooks w WHERE w.ticket_id=t.id))
    AND NOT EXISTS (SELECT 1 FROM campus_record_imports i WHERE i.source->>'ticket_id'=t.id::text)
    AND NOT EXISTS (SELECT 1 FROM campus_audit a WHERE a.action='record-intake-skipped'
                    AND a.target LIKE t.id::text || ':%')
@@ -667,7 +690,8 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp A
 $$;
 -- Apply rows of a change list to the records. One implementation for both callers: an administrator who
 -- confirmed them, and the unattended run, which may only apply what its rules allow (new records, a
--- repeated piece of evidence, an update that is not older than what is there, and no restricted field).
+-- repeated piece of evidence, an update that is not older than what is there). A teacher holds the highest
+-- data permission of the college, so a row of 困难认定, 资助 or 发放 is written like any other (2026-12-19).
 -- Every write keeps the old value. A row whose record changed since the list was made is left as a conflict.
 CREATE OR REPLACE FUNCTION ssap_apply_records(import uuid, payload jsonb) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER
 SET search_path=pg_catalog,public,pg_temp AS $$
@@ -699,7 +723,7 @@ BEGIN
  FOR rid IN SELECT unnest(coalesce(ids, ARRAY[]::bigint[])) LOOP
   SELECT * INTO w FROM campus_record_rows WHERE id=rid AND import_id=import FOR UPDATE;
   IF NOT FOUND OR w.person_id IS NULL OR w.state NOT IN ('new','same','update','conflict')
-     OR is_auto AND (w.state='conflict' OR w.field=ANY(ARRAY['hardship','funding','disbursement'])) THEN
+     OR is_auto AND w.state='conflict' THEN
    n_skipped := n_skipped + 1; CONTINUE;
   END IF;
   write_act := NULL;
@@ -801,3 +825,18 @@ GRANT EXECUTE ON FUNCTION ssap_roster_lookup(text[]),ssap_records_of(bigint[],te
  ssap_record_candidates(integer,timestamptz),ssap_record_source(bigint),ssap_record_headers(),
  ssap_roster_find(text,text,text,text,text,integer),ssap_activities_visible(bigint),ssap_activities_expire(date) TO ssap_app;
 GRANT SELECT,INSERT,UPDATE,DELETE ON campus_student_activities TO ssap_app;
+
+-- Batch read for the local analytics engine. The department is taken exclusively
+-- from the signed session. No model-generated SQL runs under this role.
+CREATE OR REPLACE FUNCTION ssap_college_roster()
+RETURNS TABLE(person_id bigint,login text,name text,info jsonb,details jsonb)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
+ WITH actor AS MATERIALIZED (SELECT ssap_principal() p)
+ SELECT a.id,a.login,a.name,a.info,coalesce(r.details,'{}'::jsonb)
+ FROM actor JOIN campus_access c ON c.department=nullif(p->>'department','')
+ JOIN accounts a ON a.id=c.account_id AND a.role='student' AND a.active
+ LEFT JOIN campus_roster_profiles r ON r.person_id=a.id
+ WHERE p->>'role'='teacher'
+$$;
+REVOKE ALL ON FUNCTION ssap_college_roster() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION ssap_college_roster() TO ssap_app;

@@ -25,6 +25,7 @@ import os
 import re
 import unicodedata
 from datetime import date, datetime, timedelta
+from functools import lru_cache
 from hashlib import sha256
 from io import BytesIO, StringIO
 from uuid import UUID
@@ -35,7 +36,9 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
 import campus_admin
+import campus_growth_links
 import campus_dify
+import campus_files
 import campus_indexing
 import campus_unplaced
 import campus_operations as operations
@@ -58,11 +61,14 @@ MAX_AGENT_ASKS = 5   # sheets of one workbook the information Agent is asked abo
 CHANNELS = {"phone": ("手机号", "手机", "联系电话", "电话", "联系方式", "移动电话", "学生电话"),
             "email": ("邮箱", "电子邮箱", "电子邮件", "email"), "qq": ("qq", "qq号", "qq号码")}
 LOGIN = ("学号", "学生学号", "学生编号", "学籍号")
+# A project list names the student by their part in the project, and often puts the name before the number.
+LOGIN_ROLE = ("负责人学号", "项目负责人学号", "主持人学号", "组长学号", "队长学号")
 NAME = ("姓名", "学生姓名", "名字")
+NAME_ROLE = ("主持人", "负责人", "项目负责人", "组长", "队长")
 TERM = ("学年", "学期", "获奖学年", "获奖年度", "认定学年", "认定年度", "评定年度", "年度", "起止时间")
 NOISE = ("", "无", "-", "—", "/", "否", "不填写", "0")
 # Columns that say where a student belongs; a row without 学号 is matched inside them.
-SCOPE_COLUMNS = {"学院": ("学院", "院系", "所属学院", "单位"), "专业": ("专业", "专业名称"), "班级": ("班级", "行政班", "教学班"),
+SCOPE_COLUMNS = {"学院": ("学院", "院系", "所属学院", "单位", "所在学院", "负责人所在学院"), "专业": ("专业", "专业名称"), "班级": ("班级", "行政班", "教学班"),
                  "年级": ("年级",)}
 DATE_WORD = re.compile(r"日期|时间|年月|年月日")
 
@@ -84,7 +90,8 @@ HEADER_WORDS = {    "awards": {"by": ("获奖名称", "奖项名称", "获奖等
                  "value": (("岗位", "职务"), "参加", False)},
 }
 BY = {"funding": ("审核", "申请", "资助", "助学金", "贷款", "补助"), "disbursement": ("发放", "实发", "到账", "打款"),
-       "research": ("成果", "论文", "专利", "课题", "期刊", "科研"), "competitions": ("竞赛", "比赛", "赛事"),
+       "research": ("成果", "论文", "专利", "课题", "期刊", "科研", "项目级别", "项目类别", "项目类型", "立项", "结项", "定级", "依托单位"),
+       "competitions": ("竞赛", "比赛", "赛事"),
        "awards": ("奖", "荣誉", "表彰"), "practice": ("实习", "实践", "志愿"), "student_work": ("职务", "任职", "岗位", "干部", "班委"),
        "hardship": ("困难",), "activities": ("考场", "重修", "讲座", "安排", "日程", "考试") }
 ROW_COLUMNS = ("id", "row_no", "locator", "evidence", "person_id", "login", "name_in_source", "field", "term", "item", "value",
@@ -98,7 +105,8 @@ def normal(value):
     return re.sub(r"[\s（）()【】\[\]：:·*＊_\-—–~～/\\、，,。.]+", "", str(value or "")).lower()
 
 
-LOGIN_WORDS = {normal(word) for word in LOGIN}
+LOGIN_WORDS = {normal(word) for word in LOGIN + LOGIN_ROLE}
+NAME_WORDS = {normal(word) for word in NAME + NAME_ROLE}
 
 # For every kind: which column names the item (project, course, award ...), which the result, and
 # which become attributes of the record. ``required`` kinds have no record without the result.
@@ -121,7 +129,11 @@ SPECS = {
                      "attrs": {"获奖等级": ("获奖等级", "奖项等级", "奖项", "名次", "获奖名次"), "级别": ("竞赛级别", "赛事级别", "级别"),
                                "日期": ("获奖时间", "获奖日期", "比赛时间", "比赛日期"), "角色": ("担任角色", "角色")}},
     "research": {"item": ("成果名称", "论文题目", "论文名称", "专利名称", "课题名称", "项目名称", "成果"), "default": "成果",
-                 "attrs": {"类型": ("成果类型", "成果类别", "类型"), "发表期刊": ("期刊名称", "发表期刊", "期刊", "出版社"),
+                 # A 大创 project list (2026-12-19): the level it was rated at, or its 结项 result, is the record's value.
+                 "value": ("结项成绩", "结项结果", "验收结果", "验收成绩", "结项状态", "项目状态", "定级", "项目级别", "级别"),
+                 "attrs": {"类型": ("成果类型", "成果类别", "类型", "项目类别", "项目类型"), "级别": ("项目级别", "级别", "定级"),
+                           "评价": ("结项成绩", "结项结果", "验收结果", "验收成绩", "结项状态"), "依托单位": ("依托单位", "所在单位"),
+                           "发表期刊": ("期刊名称", "发表期刊", "期刊", "出版社"),
                            "日期": ("发表时间", "发表日期", "授权日期", "发表年月"), "排名": ("作者排序", "排名")}},
     "student_work": {"item": ("职务", "岗位", "任职", "担任职务", "职务名称", "岗位名称"), "default": "任职",
                      "attrs": {"组织": ("组织", "部门", "单位", "所在组织", "社团", "任职单位"),
@@ -172,6 +184,9 @@ DOCUMENT = {
     "practice": {"by": ("实习单位", "实践项目"), "item": (("实习单位", "实践项目", "活动名称", "项目名称"), ""),
                  "value": (("岗位", "职务"), "参加", False)},
 }
+for _event_kind in ("credits", "courses", "grades", "research", "competitions", "awards", "student_work", "practice"):
+    SPECS[_event_kind]["attrs"].update(campus_growth_links.COLUMNS)
+
 # More synonyms for a site's own wording can be added without a code change:
 # SSAP_RECORD_HEADERS='{"awards": {"item": ["奖励项目"], "attrs": {"级别": ["层次"]}}}'.
 try:
@@ -234,8 +249,22 @@ def sheets(filename, content):
         yield "CSV", [[cell if cell is not None else "" for cell in row]
                       for row in csv.reader(StringIO(decoded, newline=""), dialect, strict=True)]
         return
+    if suffix == "xls" or suffix in ("xlsx", "xlsm", "xlsb") and content.startswith(campus_files.OLE):
+        # Excel 97-2003: the same grid as the .xlsx reader makes, a merged cell filled in from its first cell.
+        for sheet in campus_files.xls_sheets(content):
+            if not sheet.visible or len(sheet.rows) > MAX_ROWS:
+                continue
+            grid = [list(row) for row in sheet.rows]
+            for first, end, left, right in sheet.merged:
+                anchor = grid[first][left] if first < len(grid) and left < len(grid[first]) else None
+                for r in range(first, min(end, len(grid))):
+                    for c in range(left, min(right, len(grid[r]))):
+                        if (r, c) != (first, left) and grid[r][c] is None:
+                            grid[r][c] = anchor
+            yield sheet.title, grid
+        return
     if suffix not in ("xlsx", "xlsm", "xlsb"):
-        raise ValueError("旧版 Excel 或其他格式请先另存为 .xlsx" if suffix in ("xls", "et", "numbers", "wk1") else "只支持 .xlsx、.xlsm、.csv")
+        raise ValueError("只支持 .xlsx、.xls、.xlsm、.csv")
     from openpyxl import load_workbook
     book = load_workbook(BytesIO(content), read_only=False, data_only=True, keep_links=False)
     try:
@@ -306,6 +335,23 @@ def learned(db):
     return extra
 
 
+def login_column(headers):
+    """Where a sheet names the student's number: a 学号 column, else the 主持人 / 负责人's of a project."""
+    return locate(headers, LOGIN) if locate(headers, LOGIN) is not None else locate(headers, LOGIN_ROLE)
+
+
+def name_column(headers):
+    """Where a sheet names the student: a 姓名 column, else the 主持人 / 负责人 of a project, else any
+    column that says 姓名 and is not another member's or a teacher's."""
+    found = locate(headers, NAME)
+    if found is None:
+        found = locate(headers, NAME_ROLE)
+    if found is None:
+        found = next((index for index, header in enumerate(headers) if "姓名" in normal(header)
+                      and not re.search("组员|成员|其他|教师|指导", normal(header))), None)
+    return found
+
+
 def identify(grid, extra=None):
     """What kind of records a sheet holds and which columns carry what.
 
@@ -315,18 +361,18 @@ def identify(grid, extra=None):
     """
     headers = login = None
     for row in grid[:12]:
-        if locate(row, LOGIN) is not None:
-            headers, login = row, locate(row, LOGIN)
+        if login_column(row) is not None:
+            headers, login = row, login_column(row)
             break
     if headers is None:
         # A list published without 学号 (a notice on the web site) is matched by 姓名 instead.
         for row in grid[:12]:
-            if locate(row, NAME) is not None:
+            if name_column(row) is not None:
                 headers, login = row, None
                 break
     if headers is None:
         return None, "表头里没有「学号」或「姓名」列，无法关联学生"
-    columns = {"login": login, "name": locate(headers, NAME), "headers": headers, "term": locate(headers, TERM)}
+    columns = {"login": login, "name": name_column(headers), "headers": headers, "term": locate(headers, TERM)}
     scores = {}
     for kind, spec in SPECS.items():
         more = (extra or {}).get(kind) or {}
@@ -374,10 +420,11 @@ def forced_columns(grid, kind, mapping=None):
         def either(role, words):
             return placed(role) if placed(role) is not None else locate(row, words)
 
-        login = either("login", LOGIN)
-        if login is None:
+        login = placed("login") if placed("login") is not None else login_column(row)
+        name = placed("name") if placed("name") is not None else name_column(row)
+        if login is None and (name is None or kind == "contact"):
             continue
-        name, headers = either("name", NAME), row
+        headers = row
         if kind == "contact":
             channels = {channel: placed(channel) for channel in CHANNELS}
             if not any(column is not None for column in channels.values()):
@@ -404,7 +451,10 @@ TYPE_WORDS = {
     "credits": ("学分记录", "课程名称", "学分", "学期", {"课程编号": "课程号"}),
     "courses": ("选课记录", "课程名称", "选课类别", "学期", {"学分": "学分", "课程编号": "课程号"}),
     "competitions": ("竞赛记录", "竞赛、比赛、赛事名称", "获奖等级、名次", "学年、学期", {"级别": "国家级、省级等", "日期": "获奖或比赛时间", "角色": "担任角色"}),
-    "research": ("科研记录", "论文、专利、课题、项目的名称", "成果类型", "发表或立项时间", {"发表期刊": "期刊、出版社", "排名": "作者排序", "类型": "成果类型"}),
+    "research": ("科研记录（论文、专利、课题，以及大创等创新训练、创业训练、创业实践项目）", "论文、专利、课题、项目的名称",
+                 "结项成绩、验收结果，或项目的定级、级别（没有可空）", "发表、立项或结项时间",
+                 {"类型": "成果类型、项目类别", "级别": "项目级别、定级", "评价": "结项成绩、验收结果", "依托单位": "依托单位、所在单位",
+                  "发表期刊": "期刊、出版社", "排名": "作者排序"}),
     "student_work": ("学生工作任职记录", "职务、岗位", "", "任职学期或时间", {"组织": "单位、部门、社团", "任职时间": "任职时间", "离任时间": "离任时间"}),
     "practice": ("实习实践记录", "实习单位、实践项目", "岗位、角色", "起止时间", {"岗位": "岗位", "开始时间": "开始日期", "结束时间": "结束日期", "时长": "学时、天数", "评价": "考核结果"}),
     "hardship": ("困难认定记录", "认定项目（没有可空）", "困难等级、认定等级", "学年、认定年度", {"认定类别": "困难类型", "认定日期": "认定日期"}),
@@ -426,27 +476,40 @@ def agent_schema(headers):
         return None
     names = [text(header).splitlines()[0] if text(header) else "" for header in headers]
     sent = [name[:64] for name in names if name and len(name) <= 64 and not re.search(r"\d{7,}|@|^\s*[=+\-]", name)]
+    # The Agent node shows its model the first 2,000 characters of a workflow variable (measured on this
+    # Dify 1.20.0, 2026-12-19). With every kind described in full the headers, at the end of the JSON, were
+    # always cut off, and the Agent answered that it had no table to name or asked until the run timed out.
+    # So the headers come first, and a kind is named by the roles it takes.
     types = {kind: {"name": words[0], "required": ["login"] + (["item"] if kind != "hardship" else []),
-                    "optional": dict([("item", words[1]), ("value", words[2]), ("term", words[3])], **words[4])}
+                    # value and term keep a short hint: told the roles alone, the Agent took 组员姓名 as a result.
+                    "roles": dict([("value", words[2][:26]), ("term", words[3][:14])] + [(role, "") for role in words[4]])}
              for kind, words in TYPE_WORDS.items()}
-    types["login"] = {"name": "学号列", "required": [], "optional": {}}
+    types["login"] = {"name": "学号列", "required": [], "roles": {}}
     try:
-        proposal, _ = campus_intake.run_workflow({"mode": "record", "types": types, "headers": sent}, api_key=key, schema_only=True)
+        proposal, _ = campus_intake.run_workflow({"mode": "record", "headers": sent, "types": types}, api_key=key, schema_only=True)
     except (campus_intake.IntakeTimedOut, campus_intake.IntakeRejected, campus_intake.IntakeUnavailable):
         return None
-    if not isinstance(proposal, dict) or proposal.get("kind") not in TYPE_WORDS or not isinstance(proposal.get("mapping"), dict):
+    if not isinstance(proposal, dict) or proposal.get("kind") not in TYPE_WORDS:
         return None
     kind, mapping = proposal["kind"], {}
-    for role, header in proposal["mapping"].items():
+    for role, header in (proposal["mapping"] if isinstance(proposal.get("mapping"), dict) else {}).items():
         wanted = normal(header)
         match = next((name for name in sent if normal(name) == wanted), None)
-        if match is None or role not in {"login", "name", "item", "value", "term", *types[kind]["optional"]}:
+        if match is None or role not in {"login", "name", "item", "value", "term", *types[kind]["roles"]}:
             continue   # a header that was not sent, or a role this kind does not have, is not used
         mapping[role[:40]] = match
     login = mapping.get("login") or next((name for name in sent if normal(name) in LOGIN_WORDS), None)
-    if not login or ("item" not in mapping and kind not in ("hardship", "contact")):
+    named = mapping.get("name") or next((name for name in sent if normal(name) in LOGIN_WORDS | NAME_WORDS
+                                          or "姓名" in normal(name)), None)
+    if not login and not named:
+        return None     # no column names a student
+    # The Agent now and then names the kind alone (「符合科研/大创项目记录，缺级别与时间字段」) and maps no
+    # column: the platform then places what the kind's own words know (forced_columns), which takes the item's column.
+    if "item" not in mapping and kind not in ("hardship", "contact") and not SPECS[kind].get("item_default") \
+            and locate(sent, SPECS[kind]["item"]) is None:
         return None
-    mapping.setdefault("login", login)
+    if login:
+        mapping.setdefault("login", login)
     return kind, mapping
 
 
@@ -500,11 +563,13 @@ def unknown_columns(grid, columns, limit=12):
     return found
 
 
-def rows_of_sheet(grid, kind, columns, data_date):
+def rows_of_sheet(grid, kind, columns, data_date, where="工作表", term="", lines_at=None):
     """One record per data row of a sheet: 学号, name, kind, term, item, value, attributes, and the
-    row itself as evidence."""
+    row itself as evidence. A table inside a document's text is read the same way (spread_table):
+    ``where`` names the place, ``lines_at`` the line of each row, ``term`` the term the document's
+    own title or date gives when a row carries none."""
     headers, start = columns["headers"], grid.index(columns["headers"])
-    default_term = term_by_month(data_date.year, data_date.month)
+    default_term = term or term_by_month(data_date.year, data_date.month)
     rows = []
     for number, row in enumerate(grid[start + 1:], start + 2):
         if not any(text(cell) for cell in row):
@@ -516,7 +581,8 @@ def rows_of_sheet(grid, kind, columns, data_date):
             if index is not None and index < len(row) else ""
         evidence = " | ".join(f"{text(header).splitlines()[0] if text(header) else '第 ' + str(index + 1) + ' 列'} {cell(index)}"
                               for index, header in enumerate(headers) if cell(index))[:2000]
-        entry = {"locator": f"工作表第 {number} 行", "evidence": evidence, "name": cell(columns.get("name"))[:80],
+        entry = {"locator": f"{where}第 {lines_at[number - 2] if lines_at and number - 2 < len(lines_at) else number} 行",
+                 "evidence": evidence, "name": cell(columns.get("name"))[:80],
                  # What the row says about the student's place, for matching a row that has no 学号.
                  "scope": {label: cell(locate(headers, names))[:40] for label, names in SCOPE_COLUMNS.items()
                            if locate(headers, names) is not None and cell(locate(headers, names))}}
@@ -543,6 +609,11 @@ def rows_of_sheet(grid, kind, columns, data_date):
             continue
         attrs = {key: cell(index)[:120] for key, index in columns["attrs"].items()
                  if index is not None and cell(index) and cell(index) not in NOISE}
+        if kind == "research" and "角色" not in attrs and columns["login"] is not None \
+                and re.search("负责人|主持人", text(headers[columns["login"]])):
+            attrs["角色"] = "项目负责人"   # the list names the student as the project's own 主持人 / 负责人
+        if "成长事件编号" in attrs or "前序事件编号" in attrs:
+            attrs["_explicit_term"] = bool(re.fullmatch(r"20\d{2}-[12]", cell(columns.get("term")).strip()))
         item, value = cell(columns.get("item")).replace("\n", " ")[:300], cell(columns.get("value"))
         term = term_of(cell(columns.get("term")), default_term)
         if kind == "disbursement":
@@ -579,6 +650,244 @@ TITLE_TERM = re.compile(r"(20\d\d\s*[-–—~至到]\s*20\d\d\s*学?\s*年|20\d\
 
 def _header_of(names, words):
     return next((name for name in names if any(word in name for word in words)), None)
+
+
+CELL = re.compile(r"\s*\|\s*")
+NUMBER = re.compile(r"\d{8,14}[0-9Xx]?")
+PERSON = re.compile(r"[一-鿿·•]{2,12}|[A-Za-z][A-Za-z .'-]{1,30}")
+
+
+def _spread(tokens, columns, join_last):
+    """Tokens of a row that a PDF broke at spaces, over the columns they belong to: one each when they
+    line up; otherwise from the far end towards the student's name, what is left over joining the cell
+    next to it (a project's name has spaces, a 学院 has not). ``columns`` are header indexes."""
+    if not columns:
+        return {}
+    if len(tokens) < len(columns):
+        # A cell the page left blank: before the name the cells that are there are the first, after the number the last.
+        return dict(zip(columns[:len(tokens)] if join_last else columns[len(columns) - len(tokens):], tokens))
+    if len(tokens) == len(columns):
+        return dict(zip(columns, tokens))
+    if join_last:
+        return dict(zip(columns[:-1], tokens[:len(columns) - 1])) | {columns[-1]: "".join(tokens[len(columns) - 1:])}
+    extra = len(tokens) - len(columns) + 1
+    return {columns[0]: "".join(tokens[:extra])} | dict(zip(columns[1:], tokens[extra:]))
+
+
+@lru_cache(maxsize=512)
+def _named_by_agent(headers):
+    """The information Agent's answer for one set of header names, asked once however many lists share it
+    (a site publishes the same table every day)."""
+    return agent_schema(list(headers))
+
+
+def spread_table(lines, data_date, extra=None):
+    """A table inside a document's text, read the way a workbook's sheet is: the cells of each row
+    under their headers, then the kind and the columns by the known words (identify), else named by
+    the information Agent, who is shown the header names alone (agent_schema). For the text of a
+    workbook (cells between ``|``) and for a list read from a PDF that names the student before the
+    学号 (项目名称 主持人 主持人学号 …: the 学号 itself says where the row's cells are).
+    Returns ``(kind, rows, mapping)``, the mapping when the Agent named the columns, or ``(None, [], None)``.
+    """
+    header_at = headers = None
+    for number, line in enumerate(lines[:400]):
+        if "|" in line:
+            cells = [cell.strip() for cell in CELL.split(line)]
+            if len(cells) >= 3 and (login_column(cells) is not None or name_column(cells) is not None):
+                header_at, headers = number, cells
+                break
+        tokens = line.split()
+        name_at, login_at = name_column(tokens), login_column(tokens)
+        if len(tokens) >= 3 and name_at is not None and login_at is not None and name_at < login_at:
+            header_at, headers = number, tokens
+            break
+    if header_at is None:
+        return None, [], None
+    grid, places = [list(headers)], []
+    bars = "|" in lines[header_at]
+    name_at, login_at = name_column(headers), login_column(headers)
+    for number in range(header_at + 1, len(lines)):
+        line = lines[number]
+        if bars:
+            if "|" not in line:
+                continue
+            cells = [cell.strip() for cell in CELL.split(line)]
+            if not any(cells) or abs(len(cells) - len(headers)) > 2:
+                continue
+            grid.append((cells + [""] * len(headers))[:len(headers)])
+        else:
+            if "学号" in line:
+                continue
+            tokens = line.split()
+            at = next((index for index, token in enumerate(tokens)
+                       if NUMBER.fullmatch(token) and index >= 2 and PERSON.fullmatch(tokens[index - 1])), None)
+            if at is None:
+                continue
+            serial = headers[0] == "序号" and tokens[0].isdigit()
+            cells = [""] * len(headers)
+            if serial:
+                cells[0] = tokens[0]
+            cells[name_at], cells[login_at] = tokens[at - 1], tokens[at]
+            for index, value in _spread(tokens[1:at - 1] if serial else tokens[:at - 1],
+                                        list(range(1 if serial else 0, name_at)), True).items():
+                cells[index] = value
+            for index, value in _spread(tokens[at + 1:], list(range(login_at + 1, len(headers))), False).items():
+                cells[index] = value
+            grid.append(cells)
+        places.append(number + 1)
+    if len(grid) < 2:
+        return None, [], None
+    found, columns, mapping = identify(grid, extra) + (None,)
+    if not found:
+        guessed = _named_by_agent(tuple(headers))
+        if guessed:
+            named, placed = forced_columns(grid, guessed[0], guessed[1])
+            if named:
+                found, columns, mapping = named, placed, guessed[1]
+    if not found:
+        return None, [], None
+    # The term the document itself gives: its title's year or school year, else the day it was issued.
+    default_term = term_by_month(data_date.year, data_date.month)
+    for line in lines[:header_at][::-1]:
+        dated = TITLE_TERM.search(line) or re.search(r"(?:19|20)\d\d\s*年", line)
+        if dated:
+            default_term = term_of(dated[0], default_term)
+            break
+    else:
+        issued = next((day for day in (re.search(r"发文日期[：:]\s*(20\d\d)-(\d{1,2})-\d{1,2}", line)
+                                       for line in lines[:header_at]) if day), None)
+        if issued:
+            default_term = term_by_month(int(issued[1]), int(issued[2]))
+    return found, rows_of_sheet(grid, found, columns, data_date, where="正文", term=default_term, lines_at=places), mapping
+
+
+def _alike(value):
+    """Text as a copied cell is compared with the line it was copied from: a PDF's text carries zero-width
+    spaces and non-breaking spaces that the eye never sees; letters and digits alone remain."""
+    return re.sub(r"[\W_]+", "", unicodedata.normalize("NFKC", str(value or "")))
+
+
+def flat_table(lines, data_date):
+    """A list that a PDF shows as text (a 获奖名单 with names and no 学号, a record to a line, a merged
+    获奖等级 on a line of its own). The information Agent reads it in stretches and copies each record's
+    cells under their headers; a record is kept only when its cells are really in the stretch, in order,
+    so nothing enters that the document does not say. The lines no kept record covers are put before the
+    Agent once more: it passes over some records in a long stretch. A student named without a 学号 is
+    matched by name and left for a person to confirm (stage). Returns ``(kind, rows, mapping)`` or
+    ``(None, [], None)``."""
+    import campus_intake
+    key = os.getenv("DIFY_TABLE_SCHEMA_KEY", "")
+    body = [(line.strip(), number + 1) for number, line in enumerate(lines) if line.strip()]
+    if not key or len(body) < 6:
+        return None, [], None
+    headers = kind = mapping = None
+
+    def read(part):
+        """The records the Agent copies from these ``(line, number)`` pairs, each with the number of its last line."""
+        nonlocal headers, kind, mapping
+        found, previous, at = [], None, 0
+        while at < len(part):
+            chunk, size = [], 0
+            # The node shows the Agent the first 2,000 characters of what it is sent (agent_schema), and the
+            # Agent's answer has a 4,096-token ceiling: a stretch is kept inside both.
+            for line in part[at:]:
+                if chunk and size + len(line[0]) + 5 > 1500:
+                    break
+                chunk.append(line)
+                size += len(line[0]) + 5
+            at += len(chunk)
+            proposal = None
+            for _ in range(2):          # now and then the Agent answers as if there were no lines: asked once more
+                try:
+                    proposal, _ = campus_intake.run_workflow({"mode": "record", "lines": [line for line, _ in chunk]},
+                                                             api_key=key, schema_only=True)
+                except (campus_intake.IntakeRejected, campus_intake.IntakeTimedOut, campus_intake.IntakeUnavailable):
+                    proposal = None
+                if isinstance(proposal, dict) and (headers is not None or isinstance(proposal.get("headers"), list)) \
+                        and isinstance(proposal.get("rows"), list):
+                    break
+            if not isinstance(proposal, dict):
+                continue
+            if headers is None:
+                headers, kind, mapping = proposal.get("headers"), proposal.get("kind"), proposal.get("mapping")
+                if not isinstance(headers, list) or not 3 <= len(headers) <= 16 or kind not in TYPE_WORDS:
+                    return None
+            # The stretch as one line of letters and digits. A record is kept when its last cell is there,
+            # after the record before it, and its other cells lie between the two; a cell repeated from the
+            # record before (a merged 获奖等级) may sit anywhere above.
+            flat = _alike(" ".join(line for line, _ in chunk))
+            starts, offset = [], 0
+            for line, _ in chunk:
+                starts.append(offset)
+                offset += len(_alike(line))
+            kept, cursor = [], 0
+            for row in (proposal.get("rows") or []):
+                if not isinstance(row, list) or len(row) != len(headers):
+                    continue
+                cells = [cell if isinstance(cell, str) else "" for cell in row]
+                filled = [index for index, cell in enumerate(cells) if _alike(cell)]
+                if not filled:
+                    continue
+                place = flat.find(_alike(cells[filled[-1]]), cursor)
+                if place < 0:
+                    continue
+                end = place + len(_alike(cells[filled[-1]]))
+                for index in filled[:-1]:
+                    if _alike(cells[index]) in flat[cursor:end]:
+                        continue
+                    if previous is not None and _alike(previous[index]):
+                        cells[index] = previous[index]      # a merged cell that began above this stretch
+                        continue
+                    break
+                else:
+                    if previous is not None:                 # what the stretch does not show continues the record before
+                        cells = [cell or previous[index] for index, cell in enumerate(cells[:-1])] + cells[-1:]
+                    kept.append((cells, end))
+                    cursor, previous = end, cells
+            held = len(kept)
+            if kept and at < len(part) and any(not _alike(cell) for cell in kept[-1][0]) and len(flat) - kept[-1][1] < 40:
+                kept.pop()                 # the stretch may end inside this record: it is read again with the next
+            if kept:
+                line_of = lambda end: chunk[max(index for index, start in enumerate(starts) if start < end)][1]
+                found.extend((cells, line_of(end)) for cells, end in kept)
+                if len(kept) < held:
+                    at = next(index for index, line in enumerate(part) if line[1] == line_of(kept[-1][1])) + 1
+        return found or None
+
+    first = read(body)
+    if not first:
+        return None, [], None
+    copied = [_alike("".join(cell for cell in cells if isinstance(cell, str))) for cells, _ in first]
+    # A line no kept record covers (title and header lines among them) goes before the Agent once more.
+    left = [line for line in body if not any(_alike(line[0]) in text for text in copied)]
+    records = {number: cells for cells, number in first}
+    if len(left) >= 3:
+        for cells, number in (read(left) or []):
+            records.setdefault(number, cells)
+    grid = [records[number] for number in sorted(records)]
+    for index in range(1, len(grid)):
+        # A merged cell (获奖等级) that began above the lines a second reading was given continues down.
+        grid[index] = [cell or grid[index - 1][column] for column, cell in enumerate(grid[index][:-1])] + grid[index][-1:]
+    places = sorted(records)
+    if len(grid) < 2 or not isinstance(mapping, dict):
+        return None, [], None
+    named, columns = forced_columns([headers, *grid], kind, mapping)
+    if not named:
+        return None, [], None
+    by_words = forced_columns([headers, *grid], kind)     # what the mapping left unnamed, the kind's own words name
+    if by_words[0]:
+        columns = dict(columns, **{role: columns.get(role) if columns.get(role) is not None else by_words[1].get(role)
+                                   for role in ("item", "value", "term")},
+                       attrs={key_: index if index is not None else by_words[1]["attrs"].get(key_)
+                              for key_, index in columns["attrs"].items()})
+    default_term = term_by_month(data_date.year, data_date.month)
+    for line in lines[:12]:
+        dated = TITLE_TERM.search(line) or re.search(r"(?:19|20)\d\d\s*年", line)
+        if dated:
+            default_term = term_of(dated[0], default_term)
+            break
+    return named, rows_of_sheet([headers, *grid], named, columns, data_date, where="正文", term=default_term,
+                                lines_at=places), mapping
 
 
 def table_rows(body, data_date):
@@ -731,9 +1040,8 @@ def classify_upload(raw, filename):
     belongs: an account roster to the account import (it never goes to the knowledge library), a table of
     records to the record intake, the rest on to the review queue. Reads only; asks no model."""
     name = (filename or "").lower()
-    if not name.endswith((".xlsx", ".xlsm", ".csv")):
-        return {"kind": "material", "sheets": [], "roster": None, "records": [],
-                "reason": "旧版 Excel 请先另存为 .xlsx" if name.endswith(".xls") else ""}
+    if not name.endswith((".xlsx", ".xlsm", ".xls", ".csv")):
+        return {"kind": "material", "sheets": [], "roster": None, "records": [], "reason": ""}
     try:
         book = list(sheets(filename, raw))
     except (ValueError, OSError, KeyError, TypeError) as error:
@@ -811,17 +1119,26 @@ def stage(db, *, kind, filename, marks, data_date, department, created_by, sourc
             continue
         if not person:
             # No 学号 on the row: the name, masked or not, inside the college, class, major and grade the
-            # row states. One candidate is offered for confirmation (never written unattended); several
-            # are listed for the administrator to choose from.
+            # row states. When the list itself names the college and the college has one student by that
+            # name, that is the student and the record is written (2026-12-19, the owner: 不要让这些影响流程).
+            # A list that names no college leaves its match for a person to confirm; several are listed.
             found = suggest(db, row, department) if not row.get("login") else []
-            if len(found) == 1:
+            college = (row.get("scope") or {}).get("学院")
+            if college:
+                found = [one for one in found if one[3] == college]   # the list says the college: nobody else is offered
+            if len(found) == 1 and college:
+                person = (found[0][0], found[0][1], found[0][2], found[0][3], found[0][4], True)
+                row.update(login=found[0][1], person_id=found[0][0], message=f"没有学号：名单注明{college}，学院内同名唯一")
+            elif len(found) == 1:
                 where = "，".join(part for part in (found[0][3], found[0][4] or found[0][5]) if part)
                 row.update(state="unmatched", old_value=found[0][1],
                            message=f"没有学号，按姓名「{row.get('name', '')}」找到唯一候选：{found[0][2]}（{found[0][1]}）"
                                    + (f"，{where}" if where else "") + "；请确认")
+                continue
             elif found:
                 row.update(state="unmatched", message="没有学号，按姓名找到" + ("至少 " if len(found) >= SUGGESTIONS else "")
                            + str(len(found)) + " 个候选，请指定学号：" + "、".join(f"{one[2]} {one[1]}" for one in found))
+                continue
             else:
                 row.update(state="unmatched", message="学号不在学生账号里，或该学生没有所属学院" if row.get("login")
                            else "没有学号，按姓名也没有找到学生")
@@ -854,8 +1171,6 @@ def stage(db, *, kind, filename, marks, data_date, department, created_by, sourc
                 row.update(state="stale", old_value=current[0], message=f"已有{current[2]}的记录「{current[0]}」，这份资料没有覆盖")
             if row["state"] == "update" and data_date < (current[2] or data_date):
                 row.update(state="stale")
-            if row["field"] in RESTRICTED:
-                notes.append("受限字段，须管理员确认")
         row["message"] = "；".join(notes + ([row["message"]] if row.get("message") and row["state"] in ("invalid", "stale", "unmatched") else []))
     payload = {"department": department or "", "kind": "document" if source.get("version_id") and source.get("from_text") else "workbook",
                "filename": filename[:300], "fingerprint": digest, "source": source, "data_date": data_date.isoformat(),
@@ -1029,7 +1344,20 @@ def stage_material(db, ticket_id, data_date, kind="", sheet="", *, account_id, o
             origin.update(kind=found, header_mapping=mapping)
         note += f"的工作表「{title_}」"
     else:
-        found, rows = table_rows(body, data_date)
+        # A table laid out in cells (the text of a workbook), or one that names the student before the 学号,
+        # is read as a sheet is, the information Agent naming what the known words did not (and the
+        # platform learning it); the rest keeps the reader for a list whose 学号 comes first.
+        found, rows, mapping = spread_table((body or "").splitlines(), data_date, learned(db))
+        if found:
+            if mapping:
+                origin.update(kind=found, header_mapping=mapping)
+        else:
+            found, rows = table_rows(body, data_date)
+            if not found and "|" not in body and re.search("名单|公示|结果|获奖|表彰|录取|入选|立项|结项|评定", title or ""):
+                # A list a PDF shows one cell to a line: the information Agent says which line is which cell.
+                found, rows, mapping = flat_table((body or "").splitlines(), data_date)
+                if found and mapping:
+                    origin.update(kind=found, header_mapping=mapping)
         usable = [row for row in rows if row["state"] != "invalid"]
         if not found or len(usable) < 3:
             # Not a table the program can read. Nothing is guessed and no line of a student's record

@@ -12,6 +12,8 @@ from urllib.parse import quote, unquote
 
 import campus_dify
 import campus_profiles
+import campus_teacher_sql
+import campus_portrait
 import campus_security as security
 import httpx
 import campus_audit
@@ -1667,7 +1669,7 @@ def staff_material_submit(request: Request,
     of that in the review ticket. Nothing is published here.
     """
     material_review.check_origin(request)
-    if file and (file.filename or "").lower().endswith((".xlsx", ".csv")):
+    if file and (file.filename or "").lower().endswith((".xlsx", ".xls", ".csv")):
         if text.strip() or url.strip():
             raise HTTPException(422, "每项资料只能包含一个来源")
         filename, content = read_table_upload(file)
@@ -1679,7 +1681,7 @@ def staff_material_submit(request: Request,
             scope = campus_store.profile(db, user, insights=True)
             college = scope["department"]
             source_id, _ = workbooks.source_for(db, scope, source_id)
-            base_name = re.sub(r"\s*[（(]\d+[）)](?=\.(?:csv|xlsx)$)", "", filename, flags=re.I)
+            base_name = re.sub(r"\s*[（(]\d+[）)](?=\.(?:csv|xlsx|xls)$)", "", filename, flags=re.I)
             identity_key = "\n".join((college, source_id, base_name))
             document = document or "workbook-" + sha256(identity_key.encode()).hexdigest()[:32]
             repeat = workbooks.duplicate(db, college, source_id, sha256(content).hexdigest(), document)
@@ -1893,7 +1895,7 @@ LIBRARY_WORDS = re.compile(r"如何|怎么|规定|政策|要求|流程|需要注
 # When only the router saw who is asked about, every field the caller may read is read; the ones without a
 # record are not mentioned (campus_profiles.lookup, quiet).
 STRUCTURED_DEFAULT = [key for key in campus_profiles.ALL_KINDS
-                      if key not in campus_profiles.RESTRICTED and key not in ("contact",)]
+                      if key not in campus_profiles.RESTRICTED and key not in ("contact", "roster")]
 
 
 def combined_plan(user, question, rule, semantic):
@@ -1963,11 +1965,61 @@ def answer_question(item, request, user):
         raise HTTPException(422, "问题使用了平台保留标记")
     if item.attachments and user["role"] != "student":
         raise HTTPException(403, "教师附件须使用对话上传接口")
-    # Who may be asked about is decided here, by rule, before anything reaches a model; those refusals stand.
-    rule = campus_profiles.query_plan(user, question, campus_store.today())
     attached = bool(item.attachments or item.attachment_ids)
+    # The question router reads the question first (the question text and the catalogue alone, never a
+    # student's data): whether a growth portrait is being asked for is its reading, not a list of words.
+    routed = {} if attached or item.analysis is not None else campus_profiles.semantic_plan(question)
+    if user["role"] == "teacher" and routed.get("college_query"):
+        result = campus_teacher_sql.answer(request, user, question, locked_session)
+        if routed.get("library") and result["status"] != "clarify":
+            policy = ask_via_dify(item, request, user, question)
+            return compose_answer([("本院数据", result), ("政策与公开资料", policy)], ["本院数据库", "知识库"], [])
+        return result
+    # Who may be asked about is decided here, by rule, before any record is read; those refusals stand.
+    rule = campus_profiles.query_plan(user, question, campus_store.today(), routed=routed or None)
+    if routed:
+        # The words the rule knows only corroborate the router (「成长档案怎么写」 names no student). Who may
+        # be read is decided after, by role and by grant, as always; for a student that is the router's
+        # reading of whom the question names.
+        asked = routed.get("portrait") or routed.get("chart") or (
+            rule is not None and rule.get("portrait")
+            and (routed.get("target") or {}).get("kind") in ("self", "name", "login"))
+        read = campus_portrait.routed(question, user["role"], routed) if asked else None
+        if read:
+            rule = dict(read, portrait=True)
+    if rule and rule.get("portrait"):
+        if item.analysis is not None:
+            raise HTTPException(422, "成长画像仅使用已入档记录，请单独提问。")
+        # An attachment joined to the question is not refused (2026-12-19): the portrait is drawn from the records alone.
+        if user["role"] == "student" and routed and (routed.get("target") or {}).get("kind") in ("name", "login"):
+            raise HTTPException(403, "只能查询本人记录")
+        campus_progress.report("正在核实学生身份和可查阅的成长记录")
+        snapshot = ask_profile(request, user, rule)
+        if snapshot is None:
+            raise HTTPException(403, "无法核实查询对象或查档权限")
+        if snapshot.get("status") == "clarify":
+            return snapshot
+        proposal = campus_portrait.analyse(snapshot)
+        campus_progress.report("正在核对分析依据和资料来源")
+        with security.connect_as(user) as db:
+            locked_session(db, request, user)
+            if campus_profiles.lookup(db, campus_store.profile(db, user), rule) != snapshot:
+                raise HTTPException(409, "档案或查阅权限已变化，请重新查询。")
+        result = campus_portrait.render(snapshot, proposal)
+        if (snapshot["evidence"] and "application/x-ndjson" in request.headers.get("accept", "")
+                and not request.headers.get("X-SSAP-Portrait")):
+            result["answer"] = ("**成长图表已生成。请刷新当前页面后重新提问，以加载新版图表。**\n\n"
+                                + result["answer"])
+        return result
+    if rule and rule.get("full_profile") and not attached and item.analysis is None:
+        # An explicit dossier request has one authoritative source. A name miss or a
+        # clarification must never trigger a search of unrelated knowledge bases.
+        answer = ask_profile(request, user, rule)
+        if answer is None:
+            raise HTTPException(403, "无法核实查询对象或查档权限")
+        return answer
     # What the question needs is judged by the router from the question text; it only adds to the rule.
-    semantic = {} if attached or item.analysis is not None else campus_profiles.semantic_plan(question)
+    semantic = routed
     combined = combined_plan(user, question, rule, semantic)
     plan = combined["plan"]
     chat = request.app.state.dify_chat

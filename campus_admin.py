@@ -22,6 +22,7 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field
 
 import campus_ai_billing
+import campus_files
 import campus_profiles
 import campus_security as security
 from campus_ai_billing import BEIJING, PROVIDERS
@@ -471,6 +472,10 @@ def parse_account_workbook(raw: bytes, default_department: str, columns=None, me
     """
     if len(raw) > campus_profiles.IMPORT_MAX_BYTES:
         raise HTTPException(413, "文件超过 20 MiB")
+    if raw.startswith(campus_files.OLE) and any(   # an Excel 97-2003 workbook, not a Word document
+            raw.find(marker + b"\x00") >= 0 for marker, kind in campus_files.OLE_PARTS if kind == "Excel"):
+        # The roster reader is openpyxl's; an Excel 97-2003 workbook is read everywhere else (campus_files).
+        raise HTTPException(422, "旧版 Excel 名册请先另存为 .xlsx 再导入")
     book = None
     try:
         with ZipFile(BytesIO(raw)) as archive:

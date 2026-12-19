@@ -8,6 +8,7 @@ import ConversationHistory from './ConversationHistory.vue'
 import AnalysisOptions from './AnalysisOptions.vue'
 import AnalysisResult from './AnalysisResult.vue'
 import AnswerText from './AnswerText.vue'
+import PortraitCharts from './PortraitCharts.vue'
 import AnswerProgress from './AnswerProgress.vue'
 const stage = ref('正在提交问题')
 
@@ -155,7 +156,13 @@ function answerTitle(answer: Answer) { return (answer.status && outcomeTitles[an
         <article v-for="(turn, index) in turns" :key="index" class="teacher-turn">
           <p class="teacher-question">{{ turn.question }}</p>
           <div v-if="turn.answer" class="teacher-answer" :class="{warning: ['unavailable','unanswered'].includes(turn.answer.mode) || turn.answer.status === 'conflict'}">
-            <h2>{{ answerTitle(turn.answer) }}</h2>
+            <header v-if="turn.answer.portrait" class="portrait-heading">
+              <h2>{{ turn.answer.portrait.name }} · 成长画像</h2>
+              <span>{{ turn.answer.portrait.context }}</span>
+            </header>
+            <h2 v-else>{{ answerTitle(turn.answer) }}</h2>
+            <PortraitCharts v-if="turn.answer.portrait?.evidence.length" :groups="turn.answer.portrait.evidence"
+              :links="turn.answer.portrait.links" :issues="turn.answer.portrait.issues" />
             <AnswerText :text="turn.answer.answer" />
             <AnalysisResult v-if="turn.answer.analysis" :result="turn.answer.analysis" :answer="turn.answer.answer" />
             <p v-if="turn.answer.pending_fields?.length" class="answer-to-verify">待核：{{ turn.answer.pending_fields.join('、') }}</p>
@@ -264,4 +271,7 @@ function answerTitle(answer: Answer) { return (answer.status && outcomeTitles[an
   .composer-tools { max-height: min(31dvh, 250px); overflow: auto; overscroll-behavior-y: contain; }
 }
 
+.portrait-heading { display:flex; align-items:baseline; flex-wrap:wrap; gap:4px 14px; margin-bottom:12px }
+.teacher-answer .portrait-heading h2 { margin:0; font-size:1.08rem }
+.portrait-heading span { color:var(--muted); font-size:.8rem }
 </style>

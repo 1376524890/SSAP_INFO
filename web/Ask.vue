@@ -4,6 +4,7 @@ import { isAtLatest, showLatest } from './conversation-scroll'
 import ChatFiles from './ChatFiles.vue'
 import ConversationHistory from './ConversationHistory.vue'
 import AnswerText from './AnswerText.vue'
+import PortraitCharts from './PortraitCharts.vue'
 import AnswerProgress from './AnswerProgress.vue'
 import { askWithProgress, dateTime, params, type Answer, type Citation } from './api'
 
@@ -116,7 +117,7 @@ async function send() {
         <p v-if="student">查政策、办事流程、实习就业或学院活动。</p>
         <div class="chips">
           <button type="button" class="chip" v-for="example in (student
-            ? ['实习证明需要准备哪些材料？', '就业协议与实习协议有什么区别？', '学院活动怎么报名？']
+            ? ['我的成长画像', '画出我的成绩趋势图', '实习证明需要准备哪些材料？', '就业协议与实习协议有什么区别？', '学院活动怎么报名？']
             : ['本院近期有哪些实习就业议题？', '议题事件数是怎么算出来的？'])"
             :key="example" @click="suggest(example)">{{ example }}</button>
         </div>
@@ -124,7 +125,9 @@ async function send() {
       <article v-for="(turn, index) in turns" :key="index" class="turn">
         <p class="question">{{ turn.question }}</p>
         <div class="card answer-card" :class="{ notice: ['unanswered', 'unavailable'].includes(turn.answer.mode) || turn.answer.status === 'conflict' }">
-          <h2>{{ outcomeLabel(turn.answer) }}</h2>
+          <h2>{{ turn.answer.portrait ? '我的成长记录' : outcomeLabel(turn.answer) }}</h2>
+          <PortraitCharts v-if="turn.answer.portrait?.evidence.length" :groups="turn.answer.portrait.evidence"
+            :links="turn.answer.portrait.links" :issues="turn.answer.portrait.issues" />
           <AnswerText :text="turn.answer.answer" />
           <p v-if="turn.answer.attachment_names?.length">本轮附件 {{ turn.answer.attachment_names.join('、') }}</p>
           <section v-for="(conflict, index) in turn.answer.conflicts" :key="index" class="answer-conflict">
