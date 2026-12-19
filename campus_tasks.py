@@ -278,11 +278,13 @@ def process(db, job, page, url, depth, filename='', parent='', issued=None, capt
     db.commit()
     files, embedded, document = {}, [], None
     oa = campus_oa.supported(root)
+    oa_notice = oa and not filename
+    oa_files = {}
     if oa and url == campus_oa.INDEX:
         rows = campus_oa.retrieve(job, url).json()['items']
         links = [campus_oa.DETAIL + row['id'] + campus_oa.SUFFIX for row in rows]
         title, text, final = '学校公告', '', url
-    elif oa:
+    elif oa_notice:
         result = campus_oa.retrieve(job, url)
         content = result.content
         ext = {'text/plain': '.txt', 'application/pdf': '.pdf', 'application/msword': '.doc',
@@ -293,8 +295,16 @@ def process(db, job, page, url, depth, filename='', parent='', issued=None, capt
         final = url
         if not text.strip():
             raise ValueError('未取得公告正文')
+        if not job['single_page']:
+            try:
+                oa_files = campus_oa.attachments(job, url)
+            except ValueError as error:
+                logger.warning('公告 %s 附件列表读取失败：%s', campus_oa.notice_id(url), error)
     elif filename:
-        content, _ = fetch_for_job(job, url, urljoin(root, '/'), referer=parent)
+        if oa:
+            content = campus_oa.attachment(job, url, parent)
+        else:
+            content, _ = fetch_for_job(job, url, urljoin(root, '/'), referer=parent)
         filename, previous = filed_name(filename, content), filename
         _, _, text = campus_intake.read_upload(UploadFile(BytesIO(content), filename=filename), ocr_pages=campus_files.MAX_PAGES)
         # A queued file's own name is its title unless a person gave it another one.
@@ -322,6 +332,8 @@ def process(db, job, page, url, depth, filename='', parent='', issued=None, capt
     if files and not (document is not None and len(files) == 1):
         # Attachments may be standing rules even on an old notice.
         enqueue_files(db, job['id'], final, depth, {link: name for link, name in files.items() if link != document}, issued)
+    if oa_files:
+        enqueue_files(db, job['id'], final, depth, oa_files, issued)
     if only_files:
         text = ''
     if (not filename and not job['single_page'] and links
@@ -351,7 +363,7 @@ def process(db, job, page, url, depth, filename='', parent='', issued=None, capt
                     metadata.append((row['title'], date[0] if date else None, job['id'], link))
                 cur.executemany("UPDATE web_pages SET title=%s,issued=%s WHERE job=%s AND url=%s", metadata)
     db.execute("UPDATE web_pages SET attachment_name=%s,title=%s,issued=%s,stage='信息整理' WHERE id=%s",
-               ('' if oa else filename, title, issued, page))
+               ('' if oa_notice else filename, title, issued, page))
     db.commit()
     if historical:
         stage, ticket = '跳过十年前的时效性公告', None

@@ -3,8 +3,10 @@ from hashlib import sha256
 from secrets import token_bytes
 from typing import Literal
 from uuid import UUID
+import html
+import json
 import re
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlencode, urljoin, urlsplit
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -67,6 +69,67 @@ def access(job, url, action="cookies"):
     if not result.is_success:
         raise ValueError("学校认证会话不可用")
     return result.json()
+
+
+
+
+def attachments(job, url):
+    """The files attached to one OA notice, as {download address: file name}."""
+    cookies = access(job, url)
+    with httpx.Client(trust_env=False, timeout=25, cookies=cookies) as client:
+        response = client.get(url, follow_redirects=True)
+        if not response.is_success:
+            return {}
+    result = {}
+    for match in re.finditer(r"""attsdata=(["'])(.*?)\1""", response.text, re.S):
+        try:
+            data = json.loads(html.unescape(match.group(2)))
+        except ValueError:
+            continue
+        if not isinstance(data, list):
+            continue
+        for item in data:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("filename") or "").strip()
+            file_id = str(item.get("fileUrl") or item.get("id") or "").strip()
+            if not name or not file_id:
+                continue
+            extension = str(item.get("extension") or "").lower()
+            mime = str(item.get("mimeType") or "").lower()
+            if mime.startswith("image/") or extension in ("jpg", "jpeg", "png", "gif", "bmp", "svg", "webp"):
+                continue
+            version = str(item.get("v") or "")
+            endpoint = "fileDownload.do" if version else "fileUpload.do"
+            params = {"method": "download", "fileId": file_id}
+            if version:
+                params["v"] = version
+            created = str(item.get("createdate") or "")[:10]
+            if created:
+                params["createDate"] = created
+            params["filename"] = name
+            link = "https://oa.cufe.edu.cn/seeyon/" + endpoint + "?" + urlencode(params, quote_via=quote)
+            result[link] = name[:200]
+    return result
+
+
+def attachment(job, url, referer):
+    """Download one attached file with the authenticated OA session."""
+    cookies = access(job, url)
+    current = url
+    with httpx.Client(trust_env=False, timeout=45, cookies=cookies) as client:
+        for _ in range(4):
+            response = client.get(current, headers={"Referer": referer}, follow_redirects=False)
+            if response.status_code in (301, 302, 303, 307, 308) and response.headers.get("location"):
+                target = urljoin(current, response.headers["location"])
+                if not school(target):
+                    raise ValueError("公告附件跳转到非学校地址")
+                current = target
+                continue
+            if not response.is_success:
+                raise ValueError("学校公告附件下载失败")
+            return response.content
+    raise ValueError("学校公告附件重定向次数过多")
 
 
 def release(job):
