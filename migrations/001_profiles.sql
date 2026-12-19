@@ -290,8 +290,9 @@ SET search_path=pg_catalog,public,pg_temp AS $$
  SELECT nullif(p->>'department','') FROM ssap_principal() p
  WHERE p->>'role'='teacher' AND p->>'insights'='true'
 $$;
+-- Faculty can read all current college data. Upload and revocation use the separate write policy.
 CREATE POLICY ssap_read ON campus_data_versions FOR SELECT TO ssap_app
- USING (department=(SELECT ssap_insights_department()));
+ USING (department=(SELECT nullif(p->>'department','') FROM ssap_principal() p WHERE p->>'role'='teacher'));
 CREATE POLICY ssap_insert ON campus_data_versions FOR ALL TO ssap_app
  USING (department=(SELECT ssap_insights_department()) AND uploaded_by=(SELECT ssap_uid()))
  WITH CHECK (department=(SELECT ssap_insights_department()) AND uploaded_by=(SELECT ssap_uid()));
@@ -824,3 +825,18 @@ GRANT EXECUTE ON FUNCTION ssap_roster_lookup(text[]),ssap_records_of(bigint[],te
  ssap_record_candidates(integer,timestamptz),ssap_record_source(bigint),ssap_record_headers(),
  ssap_roster_find(text,text,text,text,text,integer),ssap_activities_visible(bigint),ssap_activities_expire(date) TO ssap_app;
 GRANT SELECT,INSERT,UPDATE,DELETE ON campus_student_activities TO ssap_app;
+
+-- Batch read for the local analytics engine. The department is taken exclusively
+-- from the signed session. No model-generated SQL runs under this role.
+CREATE OR REPLACE FUNCTION ssap_college_roster()
+RETURNS TABLE(person_id bigint,login text,name text,info jsonb,details jsonb)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
+ WITH actor AS MATERIALIZED (SELECT ssap_principal() p)
+ SELECT a.id,a.login,a.name,a.info,coalesce(r.details,'{}'::jsonb)
+ FROM actor JOIN campus_access c ON c.department=nullif(p->>'department','')
+ JOIN accounts a ON a.id=c.account_id AND a.role='student' AND a.active
+ LEFT JOIN campus_roster_profiles r ON r.person_id=a.id
+ WHERE p->>'role'='teacher'
+$$;
+REVOKE ALL ON FUNCTION ssap_college_roster() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION ssap_college_roster() TO ssap_app;

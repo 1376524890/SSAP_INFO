@@ -12,6 +12,7 @@ from urllib.parse import quote, unquote
 
 import campus_dify
 import campus_profiles
+import campus_teacher_sql
 import campus_portrait
 import campus_security as security
 import httpx
@@ -1968,6 +1969,12 @@ def answer_question(item, request, user):
     # The question router reads the question first (the question text and the catalogue alone, never a
     # student's data): whether a growth portrait is being asked for is its reading, not a list of words.
     routed = {} if attached or item.analysis is not None else campus_profiles.semantic_plan(question)
+    if user["role"] == "teacher" and routed.get("college_query"):
+        result = campus_teacher_sql.answer(request, user, question, locked_session)
+        if routed.get("library") and result["status"] != "clarify":
+            policy = ask_via_dify(item, request, user, question)
+            return compose_answer([("本院数据", result), ("政策与公开资料", policy)], ["本院数据库", "知识库"], [])
+        return result
     # Who may be asked about is decided here, by rule, before any record is read; those refusals stand.
     rule = campus_profiles.query_plan(user, question, campus_store.today(), routed=routed or None)
     if routed:

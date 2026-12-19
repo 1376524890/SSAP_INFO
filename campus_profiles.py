@@ -570,6 +570,7 @@ def semantic_plan(question):
             "activities": proposal.get("activities") is True, "statistics": proposal.get("statistics") is True,
             "library": proposal.get("library") is True, "reason": str(proposal.get("reason") or "")[:120],
             "named": named, "item": str(proposal.get("award") or "").strip()[:40],
+            "college_query": proposal.get("college_query") is True,
             "unsupported": proposal.get("unsupported") is True,
             # A growth portrait is recognised by what the question means (the router's reading), not by a list of words.
             "portrait": proposal.get("portrait") is True, "chart": proposal.get("chart") is True,
