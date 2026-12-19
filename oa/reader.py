@@ -52,7 +52,8 @@ async def dispose(key, session):
 
 
 def expired(session):
-    return monotonic() - session.started > (3600 if session.bound else 900)
+    # A bound login lasts until the school login expires or it is closed; only an unfinished dialog times out.
+    return not session.bound and monotonic() - session.started > 900
 
 
 async def expire():
