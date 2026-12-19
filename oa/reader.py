@@ -519,6 +519,19 @@ async def wps_print(page, viewer):
                                 short_url(response.url), response.headers.get("content-type"),
                                 len(content),
                                 content[:700].decode("utf-8", "replace").replace("\n", " "))
+                    if "/export/download/" in urlsplit(response.url).path:
+                        try:
+                            direct = await page.context.request.get(
+                                response.url, headers={"Referer": viewer.url})
+                            raw = await direct.body()
+                            LOG.warning("OA WPS direct export status=%d type=%s len=%d head=%r",
+                                        direct.status, direct.headers.get("content-type"),
+                                        len(raw), raw[:24])
+                            return checked_pdf(raw, count)
+                        except HTTPException as direct_error:
+                            invalid = direct_error
+                        except Error:
+                            pass
                     continue
             for frame in page.frames:
                 if trusted(frame.url, WPS) and urlsplit(frame.url).path == PRINT_PATH:
