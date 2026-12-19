@@ -68,7 +68,7 @@ NAME_ROLE = ("主持人", "负责人", "项目负责人", "组长", "队长")
 TERM = ("学年", "学期", "获奖学年", "获奖年度", "认定学年", "认定年度", "评定年度", "年度", "起止时间")
 NOISE = ("", "无", "-", "—", "/", "否", "不填写", "0")
 # Columns that say where a student belongs; a row without 学号 is matched inside them.
-SCOPE_COLUMNS = {"学院": ("学院", "院系", "所属学院", "单位"), "专业": ("专业", "专业名称"), "班级": ("班级", "行政班", "教学班"),
+SCOPE_COLUMNS = {"学院": ("学院", "院系", "所属学院", "单位", "所在学院", "负责人所在学院"), "专业": ("专业", "专业名称"), "班级": ("班级", "行政班", "教学班"),
                  "年级": ("年级",)}
 DATE_WORD = re.compile(r"日期|时间|年月|年月日")
 
@@ -106,6 +106,7 @@ def normal(value):
 
 
 LOGIN_WORDS = {normal(word) for word in LOGIN + LOGIN_ROLE}
+NAME_WORDS = {normal(word) for word in NAME + NAME_ROLE}
 
 # For every kind: which column names the item (project, course, award ...), which the result, and
 # which become attributes of the record. ``required`` kinds have no record without the result.
@@ -340,8 +341,15 @@ def login_column(headers):
 
 
 def name_column(headers):
-    """Where a sheet names the student: a 姓名 column, else the 主持人 / 负责人 of a project."""
-    return locate(headers, NAME) if locate(headers, NAME) is not None else locate(headers, NAME_ROLE)
+    """Where a sheet names the student: a 姓名 column, else the 主持人 / 负责人 of a project, else any
+    column that says 姓名 and is not another member's or a teacher's."""
+    found = locate(headers, NAME)
+    if found is None:
+        found = locate(headers, NAME_ROLE)
+    if found is None:
+        found = next((index for index, header in enumerate(headers) if "姓名" in normal(header)
+                      and not re.search("组员|成员|其他|教师|指导", normal(header))), None)
+    return found
 
 
 def identify(grid, extra=None):
@@ -413,9 +421,9 @@ def forced_columns(grid, kind, mapping=None):
             return placed(role) if placed(role) is not None else locate(row, words)
 
         login = placed("login") if placed("login") is not None else login_column(row)
-        if login is None:
-            continue
         name = placed("name") if placed("name") is not None else name_column(row)
+        if login is None and (name is None or kind == "contact"):
+            continue
         headers = row
         if kind == "contact":
             channels = {channel: placed(channel) for channel in CHANNELS}
@@ -491,14 +499,17 @@ def agent_schema(headers):
             continue   # a header that was not sent, or a role this kind does not have, is not used
         mapping[role[:40]] = match
     login = mapping.get("login") or next((name for name in sent if normal(name) in LOGIN_WORDS), None)
-    if not login:
-        return None
+    named = mapping.get("name") or next((name for name in sent if normal(name) in LOGIN_WORDS | NAME_WORDS
+                                          or "姓名" in normal(name)), None)
+    if not login and not named:
+        return None     # no column names a student
     # The Agent now and then names the kind alone (「符合科研/大创项目记录，缺级别与时间字段」) and maps no
     # column: the platform then places what the kind's own words know (forced_columns), which takes the item's column.
     if "item" not in mapping and kind not in ("hardship", "contact") and not SPECS[kind].get("item_default") \
             and locate(sent, SPECS[kind]["item"]) is None:
         return None
-    mapping.setdefault("login", login)
+    if login:
+        mapping.setdefault("login", login)
     return kind, mapping
 
 
@@ -748,6 +759,135 @@ def spread_table(lines, data_date, extra=None):
         if issued:
             default_term = term_by_month(int(issued[1]), int(issued[2]))
     return found, rows_of_sheet(grid, found, columns, data_date, where="正文", term=default_term, lines_at=places), mapping
+
+
+def _alike(value):
+    """Text as a copied cell is compared with the line it was copied from: a PDF's text carries zero-width
+    spaces and non-breaking spaces that the eye never sees; letters and digits alone remain."""
+    return re.sub(r"[\W_]+", "", unicodedata.normalize("NFKC", str(value or "")))
+
+
+def flat_table(lines, data_date):
+    """A list that a PDF shows as text (a 获奖名单 with names and no 学号, a record to a line, a merged
+    获奖等级 on a line of its own). The information Agent reads it in stretches and copies each record's
+    cells under their headers; a record is kept only when its cells are really in the stretch, in order,
+    so nothing enters that the document does not say. The lines no kept record covers are put before the
+    Agent once more: it passes over some records in a long stretch. A student named without a 学号 is
+    matched by name and left for a person to confirm (stage). Returns ``(kind, rows, mapping)`` or
+    ``(None, [], None)``."""
+    import campus_intake
+    key = os.getenv("DIFY_TABLE_SCHEMA_KEY", "")
+    body = [(line.strip(), number + 1) for number, line in enumerate(lines) if line.strip()]
+    if not key or len(body) < 6:
+        return None, [], None
+    headers = kind = mapping = None
+
+    def read(part):
+        """The records the Agent copies from these ``(line, number)`` pairs, each with the number of its last line."""
+        nonlocal headers, kind, mapping
+        found, previous, at = [], None, 0
+        while at < len(part):
+            chunk, size = [], 0
+            # The node shows the Agent the first 2,000 characters of what it is sent (agent_schema), and the
+            # Agent's answer has a 4,096-token ceiling: a stretch is kept inside both.
+            for line in part[at:]:
+                if chunk and size + len(line[0]) + 5 > 1500:
+                    break
+                chunk.append(line)
+                size += len(line[0]) + 5
+            at += len(chunk)
+            proposal = None
+            for _ in range(2):          # now and then the Agent answers as if there were no lines: asked once more
+                try:
+                    proposal, _ = campus_intake.run_workflow({"mode": "record", "lines": [line for line, _ in chunk]},
+                                                             api_key=key, schema_only=True)
+                except (campus_intake.IntakeRejected, campus_intake.IntakeTimedOut, campus_intake.IntakeUnavailable):
+                    proposal = None
+                if isinstance(proposal, dict) and (headers is not None or isinstance(proposal.get("headers"), list)) \
+                        and isinstance(proposal.get("rows"), list):
+                    break
+            if not isinstance(proposal, dict):
+                continue
+            if headers is None:
+                headers, kind, mapping = proposal.get("headers"), proposal.get("kind"), proposal.get("mapping")
+                if not isinstance(headers, list) or not 3 <= len(headers) <= 16 or kind not in TYPE_WORDS:
+                    return None
+            # The stretch as one line of letters and digits. A record is kept when its last cell is there,
+            # after the record before it, and its other cells lie between the two; a cell repeated from the
+            # record before (a merged 获奖等级) may sit anywhere above.
+            flat = _alike(" ".join(line for line, _ in chunk))
+            starts, offset = [], 0
+            for line, _ in chunk:
+                starts.append(offset)
+                offset += len(_alike(line))
+            kept, cursor = [], 0
+            for row in (proposal.get("rows") or []):
+                if not isinstance(row, list) or len(row) != len(headers):
+                    continue
+                cells = [cell if isinstance(cell, str) else "" for cell in row]
+                filled = [index for index, cell in enumerate(cells) if _alike(cell)]
+                if not filled:
+                    continue
+                place = flat.find(_alike(cells[filled[-1]]), cursor)
+                if place < 0:
+                    continue
+                end = place + len(_alike(cells[filled[-1]]))
+                for index in filled[:-1]:
+                    if _alike(cells[index]) in flat[cursor:end]:
+                        continue
+                    if previous is not None and _alike(previous[index]):
+                        cells[index] = previous[index]      # a merged cell that began above this stretch
+                        continue
+                    break
+                else:
+                    if previous is not None:                 # what the stretch does not show continues the record before
+                        cells = [cell or previous[index] for index, cell in enumerate(cells[:-1])] + cells[-1:]
+                    kept.append((cells, end))
+                    cursor, previous = end, cells
+            held = len(kept)
+            if kept and at < len(part) and any(not _alike(cell) for cell in kept[-1][0]) and len(flat) - kept[-1][1] < 40:
+                kept.pop()                 # the stretch may end inside this record: it is read again with the next
+            if kept:
+                line_of = lambda end: chunk[max(index for index, start in enumerate(starts) if start < end)][1]
+                found.extend((cells, line_of(end)) for cells, end in kept)
+                if len(kept) < held:
+                    at = next(index for index, line in enumerate(part) if line[1] == line_of(kept[-1][1])) + 1
+        return found or None
+
+    first = read(body)
+    if not first:
+        return None, [], None
+    copied = [_alike("".join(cell for cell in cells if isinstance(cell, str))) for cells, _ in first]
+    # A line no kept record covers (title and header lines among them) goes before the Agent once more.
+    left = [line for line in body if not any(_alike(line[0]) in text for text in copied)]
+    records = {number: cells for cells, number in first}
+    if len(left) >= 3:
+        for cells, number in (read(left) or []):
+            records.setdefault(number, cells)
+    grid = [records[number] for number in sorted(records)]
+    for index in range(1, len(grid)):
+        # A merged cell (获奖等级) that began above the lines a second reading was given continues down.
+        grid[index] = [cell or grid[index - 1][column] for column, cell in enumerate(grid[index][:-1])] + grid[index][-1:]
+    places = sorted(records)
+    if len(grid) < 2 or not isinstance(mapping, dict):
+        return None, [], None
+    named, columns = forced_columns([headers, *grid], kind, mapping)
+    if not named:
+        return None, [], None
+    by_words = forced_columns([headers, *grid], kind)     # what the mapping left unnamed, the kind's own words name
+    if by_words[0]:
+        columns = dict(columns, **{role: columns.get(role) if columns.get(role) is not None else by_words[1].get(role)
+                                   for role in ("item", "value", "term")},
+                       attrs={key_: index if index is not None else by_words[1]["attrs"].get(key_)
+                              for key_, index in columns["attrs"].items()})
+    default_term = term_by_month(data_date.year, data_date.month)
+    for line in lines[:12]:
+        dated = TITLE_TERM.search(line) or re.search(r"(?:19|20)\d\d\s*年", line)
+        if dated:
+            default_term = term_of(dated[0], default_term)
+            break
+    return named, rows_of_sheet([headers, *grid], named, columns, data_date, where="正文", term=default_term,
+                                lines_at=places), mapping
 
 
 def table_rows(body, data_date):
@@ -1206,6 +1346,11 @@ def stage_material(db, ticket_id, data_date, kind="", sheet="", *, account_id, o
                 origin.update(kind=found, header_mapping=mapping)
         else:
             found, rows = table_rows(body, data_date)
+            if not found and "|" not in body and re.search("名单|公示|结果|获奖|表彰|录取|入选|立项|结项|评定", title or ""):
+                # A list a PDF shows one cell to a line: the information Agent says which line is which cell.
+                found, rows, mapping = flat_table((body or "").splitlines(), data_date)
+                if found and mapping:
+                    origin.update(kind=found, header_mapping=mapping)
         usable = [row for row in rows if row["state"] != "invalid"]
         if not found or len(usable) < 3:
             # Not a table the program can read. Nothing is guessed and no line of a student's record

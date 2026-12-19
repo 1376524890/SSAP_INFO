@@ -14,7 +14,7 @@ FIELDS = {
     "grades": "课程成绩", "credits": "学分", "courses": "选课", "research": "科研",
     "competitions": "竞赛", "awards": "荣誉", "student_work": "学生工作", "practice": "实践",
 }
-INTENT = re.compile(r"成长画像|个人画像|学生画像|发展画像|成长轨迹|成长历程|成长分析|综合画像|成长情况|发展轨迹|成长变化|成长事件关联|能力形成过程|成长经历关联")
+INTENT = re.compile(r"成长画像|成长档案|个人画像|学生画像|发展画像|成长轨迹|成长历程|成长分析|综合画像|成长情况|发展轨迹|成长变化|成长事件关联|能力形成过程|成长经历关联")
 # Fixed words a record is tagged with (材料关键词). Honours cross by their recorded name and level; no other
 # free text from uploaded files crosses the workflow boundary.
 TAGS = {

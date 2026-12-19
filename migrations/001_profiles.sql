@@ -672,7 +672,7 @@ CREATE OR REPLACE FUNCTION ssap_record_candidates(limit_rows integer, since time
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
  SELECT t.id FROM material_review_tickets t JOIN campus_versions v ON v.id=t.version_id
  WHERE t.status='approved' AND t.reviewed_at >= since
-   AND (v.body ~ '学号' OR EXISTS (SELECT 1 FROM campus_workbooks w WHERE w.ticket_id=t.id))
+   AND (v.body ~ '学号|负责人|主持人' OR EXISTS (SELECT 1 FROM campus_workbooks w WHERE w.ticket_id=t.id))
    AND NOT EXISTS (SELECT 1 FROM campus_record_imports i WHERE i.source->>'ticket_id'=t.id::text)
    AND NOT EXISTS (SELECT 1 FROM campus_audit a WHERE a.action='record-intake-skipped'
                    AND a.target LIKE t.id::text || ':%')
