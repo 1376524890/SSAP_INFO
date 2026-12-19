@@ -741,7 +741,6 @@ def dashboard(ctx=admin_context):
                 FROM day
             )
             SELECT (SELECT count(*) FROM accounts WHERE active) AS users,
-                   (SELECT count(*) FROM campus_versions WHERE state='published') AS published,
                    (SELECT count(*) FROM material_review_tickets WHERE status='pending') AS pending,
                    (SELECT count(*) FROM campus_versions v
                     JOIN campus_documents d ON d.key=v.document
@@ -765,31 +764,29 @@ def dashboard(ctx=admin_context):
                       )) AS collected_today
             FROM bounds
         """).fetchone()
-        counts["activity"] = cur.execute("""
+        counts["daily_updates"] = cur.execute("""
             WITH bounds AS (SELECT (now() AT TIME ZONE 'Asia/Shanghai')::date AS day),
             daily AS (
-                SELECT (recorded_at AT TIME ZONE 'Asia/Shanghai')::date AS day,
-                    count(DISTINCT operator) FILTER (WHERE target::jsonb->>'role'='student') AS student,
-                    count(DISTINCT operator) FILTER (WHERE target::jsonb->>'role'='teacher') AS teacher
-                FROM campus_audit, bounds
-                WHERE action='dify_turn' AND recorded_at >= ((bounds.day-6)::timestamp AT TIME ZONE 'Asia/Shanghai')
+                SELECT (a.recorded_at AT TIME ZONE 'Asia/Shanghai')::date AS day,
+                       count(DISTINCT v.id) AS n
+                FROM campus_audit a
+                JOIN campus_versions v ON a.target=v.document||':'||v.version
+                CROSS JOIN bounds
+                WHERE a.action='publish'
+                  AND a.recorded_at >= ((bounds.day-6)::timestamp AT TIME ZONE 'Asia/Shanghai')
+                  AND a.recorded_at < ((bounds.day+1)::timestamp AT TIME ZONE 'Asia/Shanghai')
                 GROUP BY 1
             )
-            SELECT (bounds.day - days.n)::date AS day, coalesce(daily.student,0) AS student,
-                   coalesce(daily.teacher,0) AS teacher
+            SELECT bounds.day - days.n AS day, coalesce(daily.n,0) AS n
             FROM bounds CROSS JOIN generate_series(0,6) AS days(n)
             LEFT JOIN daily ON daily.day=bounds.day - days.n ORDER BY 1
         """).fetchall()
-        counts["recalls"] = cur.execute("""
-            SELECT v.category AS label, count(*) AS n
-            FROM (
-                SELECT DISTINCT i.request_context_hash, ids.version_id
-                FROM dify_tool_invocations i CROSS JOIN LATERAL unnest(i.result_version_ids) AS ids(version_id)
-                WHERE i.status='succeeded'
-                AND i.completed_at >= (((now() AT TIME ZONE 'Asia/Shanghai')::date-6)::timestamp AT TIME ZONE 'Asia/Shanghai')
-            ) hits JOIN campus_versions v ON v.id=hits.version_id
-            GROUP BY v.category ORDER BY n DESC, label
+        counts["categories"] = cur.execute("""
+            SELECT category AS label, count(*) AS n
+            FROM campus_versions WHERE state='published'
+            GROUP BY category ORDER BY n DESC, label
         """).fetchall()
+        counts["published"] = sum(row["n"] for row in counts["categories"])
         return counts
 
 

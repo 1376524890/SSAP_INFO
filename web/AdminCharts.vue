@@ -6,121 +6,113 @@ import { GridComponent, TooltipComponent } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
 
 use([BarChart, GridComponent, TooltipComponent, CanvasRenderer])
-interface ActivityDay { day: string; student: number; teacher: number }
+interface UpdateDay { day: string; n: number }
 interface Group { label: string; n: number }
-const props = defineProps<{ activity: ActivityDay[]; recalls: Group[] }>()
+const props = defineProps<{ updates: UpdateDay[]; categories: Group[] }>()
 
-// Same palette as the legend in admin.css and the teacher dashboard's chart family.
-const STUDENT = '#2f6db7'
-const TEACHER = '#1c887a'
-const RECALL = '#407ac5'
+const UPDATE = '#2f6db7'
+const CATEGORY = '#407ac5'
 const MUTED = '#6d7e95'
 const GRID = '#e6ecf4'
-const TOTAL = computed(() => props.recalls.reduce((sum, row) => sum + row.n, 0))
-const days = computed(() => props.activity.map(d => d.day.slice(5).replace('-', '/')))
-const maxActivity = computed(() => Math.max(1, ...props.activity.flatMap(d => [d.student, d.teacher])))
-const activityEl = ref<HTMLDivElement>()
-const recallEl = ref<HTMLDivElement>()
-let activityChart: EChartsType | undefined
-let recallChart: EChartsType | undefined
+const TOTAL = computed(() => props.categories.reduce((sum, row) => sum + row.n, 0))
+const days = computed(() => props.updates.map(d => d.day.slice(5).replace('-', '/')))
+const updatesEl = ref<HTMLDivElement>()
+const categoryEl = ref<HTMLDivElement>()
+let updatesChart: EChartsType | undefined
+let categoryChart: EChartsType | undefined
 let observer: ResizeObserver | undefined
 
 const fade = (base: string, amount: number, horizontal = false) => new graphic.LinearGradient(horizontal ? 1 : 0, 0, horizontal ? 0 : 1, 0, [
   { offset: 0, color: base }, { offset: 1, color: tint.lift(base, amount) },
 ])
-const fontFamily = () => getComputedStyle(activityEl.value!).fontFamily
+const fontFamily = () => getComputedStyle(updatesEl.value!).fontFamily
 const tooltip = { trigger: 'axis' as const, renderMode: 'richText' as const, confine: true, backgroundColor: '#172a49',
   borderWidth: 0, padding: [10, 14], textStyle: { color: '#fff', fontSize: 13, lineHeight: 21 } }
 
 function draw() {
-  if (!activityChart || !recallChart) return
+  if (!updatesChart || !categoryChart) return
   const family = fontFamily()
-  const top = Math.max(4, Math.ceil(maxActivity.value / 2) * 2)
-  activityChart.setOption({
+  updatesChart.setOption({
     animation: false, textStyle: { fontFamily: family },
     tooltip: { ...tooltip, axisPointer: { type: 'shadow', shadowStyle: { color: '#2f6db714' } } },
-    grid: { left: 36, right: 12, top: 28, bottom: 26 },
+    grid: { left: 48, right: 12, top: 28, bottom: 26 },
     xAxis: { type: 'category', data: days.value, axisTick: { show: false },
       axisLine: { lineStyle: { color: GRID } }, axisLabel: { color: MUTED, fontSize: 12 } },
-    yAxis: { type: 'value', min: 0, minInterval: 1, max: top,
+    yAxis: { type: 'value', min: 0, minInterval: 1,
       axisLabel: { color: MUTED, fontSize: 12 }, splitLine: { lineStyle: { color: GRID, type: 'dashed' } } },
     series: [
-      { type: 'bar', name: '学生', data: props.activity.map(d => d.student), barWidth: 14, barGap: '30%',
-        itemStyle: { borderRadius: [5, 5, 0, 0], color: fade(STUDENT, .22) },
-        label: { show: true, position: 'top', color: '#142d49', fontSize: 11 } },
-      { type: 'bar', name: '教师', data: props.activity.map(d => d.teacher), barWidth: 14,
-        itemStyle: { borderRadius: [5, 5, 0, 0], color: fade(TEACHER, .22) },
+      { type: 'bar', name: '发布版本数', data: props.updates.map(d => d.n), barMaxWidth: 32,
+        itemStyle: { borderRadius: [5, 5, 0, 0], color: fade(UPDATE, .22) },
         label: { show: true, position: 'top', color: '#142d49', fontSize: 11 } },
     ] satisfies BarSeriesOption[],
   }, true)
-  const rows = [...props.recalls].reverse()
-  recallChart.setOption({
+  const rows = [...props.categories].reverse()
+  categoryChart.setOption({
     animation: false, textStyle: { fontFamily: family },
     tooltip: { ...tooltip, axisPointer: { type: 'shadow', shadowStyle: { color: '#407ac514' } },
       formatter: (params: { name: string; value: number }[]) => {
         const p = params[0]
         const share = TOTAL.value ? (p.value * 100 / TOTAL.value).toFixed(1) : '0'
-        return `${p.name}   ${p.value} 次 · ${share}%`
+        return `${p.name}   ${p.value} 份 · ${share}%`
       } },
-    grid: { left: 64, right: 40, top: 6, bottom: 6 },
+    grid: { left: 64, right: 54, top: 6, bottom: 6 },
     xAxis: { type: 'value', min: 0, minInterval: 1, show: false },
     yAxis: { type: 'category', data: rows.map(r => r.label), axisTick: { show: false },
       axisLine: { show: false }, axisLabel: { color: '#142d49', fontSize: 12.5 } },
     series: [{
       type: 'bar', data: rows.map(r => r.n), barWidth: 12,
-      itemStyle: { borderRadius: [0, 6, 6, 0], color: fade(RECALL, .38, true) },
+      itemStyle: { borderRadius: [0, 6, 6, 0], color: fade(CATEGORY, .38, true) },
       label: { show: true, position: 'right', color: '#142d49', fontSize: 11.5 },
     }],
   }, true)
 }
 
 onMounted(() => {
-  if (!activityEl.value || !recallEl.value) return
-  activityChart = init(activityEl.value)
-  recallChart = init(recallEl.value)
-  observer = new ResizeObserver(() => { activityChart?.resize(); recallChart?.resize() })
-  observer.observe(activityEl.value)
-  observer.observe(recallEl.value)
+  if (!updatesEl.value || !categoryEl.value) return
+  updatesChart = init(updatesEl.value)
+  categoryChart = init(categoryEl.value)
+  observer = new ResizeObserver(() => { updatesChart?.resize(); categoryChart?.resize() })
+  observer.observe(updatesEl.value)
+  observer.observe(categoryEl.value)
   draw()
 })
-onBeforeUnmount(() => { observer?.disconnect(); activityChart?.dispose(); recallChart?.dispose() })
-watch(() => [props.activity, props.recalls], draw, { flush: 'post' })
+onBeforeUnmount(() => { observer?.disconnect(); updatesChart?.dispose(); categoryChart?.dispose() })
+watch(() => [props.updates, props.categories], draw, { flush: 'post' })
 </script>
 
 <template>
   <div class="admin-charts">
-    <section class="sheet chart activity-card">
+    <section class="sheet chart updates-card">
       <div class="chart-heading">
-        <div><h2>问答活跃度</h2><p>近 7 天 · 每日有问答记录的去重账号</p></div>
-        <div class="chart-legend"><span>学生</span><span>教师</span></div>
+        <div><h2>每日更新数据量</h2><p>近 7 天 · 按北京时间统计，当天发布的同一版本只计一次</p></div>
       </div>
-      <div ref="activityEl" class="plot" role="img"
-        :aria-label="'近 7 天每日问答去重账号数：' + activity.map(d => d.day.slice(5) + ' 学生 ' + d.student + ' 教师 ' + d.teacher).join('，')" />
+      <div ref="updatesEl" class="plot" role="img"
+        :aria-label="'近 7 天每日发布版本数：' + updates.map(d => d.day + ' ' + d.n + ' 份').join('，')" />
       <details class="plot-values">
         <summary>查看每日数值</summary>
-        <div class="plot-table" tabindex="0" role="region" aria-label="每日问答去重账号数">
+        <div class="plot-table" tabindex="0" role="region" aria-label="每日发布版本数">
           <table>
-            <thead><tr><th scope="col">日期</th><th scope="col">学生</th><th scope="col">教师</th></tr></thead>
-            <tbody><tr v-for="d in activity" :key="d.day"><th scope="row">{{ d.day }}</th><td>{{ d.student }}</td><td>{{ d.teacher }}</td></tr></tbody>
+            <thead><tr><th scope="col">日期</th><th scope="col">发布版本数</th></tr></thead>
+            <tbody><tr v-for="d in updates" :key="d.day"><th scope="row">{{ d.day }}</th><td>{{ d.n }}</td></tr></tbody>
           </table>
         </div>
       </details>
     </section>
-    <section class="sheet chart recall-card">
+    <section class="sheet chart category-card">
       <div class="chart-heading">
-        <div><h2>资料召回次数</h2><p>近 7 天 · 同一轮同一版本去重</p></div>
+        <div><h2>各类数据分布</h2><p>当前已发布资料 · 按类别统计</p></div>
         <strong>{{ TOTAL }}</strong>
       </div>
-      <p v-if="!recalls.length" class="chart-empty">近 7 天暂无成功召回记录</p>
-      <template v-else>
-        <div ref="recallEl" class="plot" role="img"
-          :aria-label="'近 7 天各资料类别召回次数：' + recalls.map(g => g.label + ' ' + g.n + ' 次').join('，')" />
+      <p v-if="!categories.length" class="chart-empty">暂无已发布资料</p>
+      <div v-show="categories.length" ref="categoryEl" class="plot" role="img"
+          :aria-label="'各类已发布资料数量：' + categories.map(g => g.label + ' ' + g.n + ' 份').join('，')" />
+      <template v-if="categories.length">
         <details class="plot-values">
           <summary>查看各类别数值</summary>
-          <div class="plot-table" tabindex="0" role="region" aria-label="各资料类别召回次数">
+          <div class="plot-table" tabindex="0" role="region" aria-label="各类已发布资料数量">
             <table>
-              <thead><tr><th scope="col">类别</th><th scope="col">召回</th><th scope="col">占比</th></tr></thead>
-              <tbody><tr v-for="g in recalls" :key="g.label"><th scope="row">{{ g.label }}</th>
+              <thead><tr><th scope="col">类别</th><th scope="col">数量</th><th scope="col">占比</th></tr></thead>
+              <tbody><tr v-for="g in categories" :key="g.label"><th scope="row">{{ g.label }}</th>
                 <td>{{ g.n }}</td><td>{{ TOTAL ? (g.n * 100 / TOTAL).toFixed(1) + '%' : '—' }}</td></tr></tbody>
             </table>
           </div>
@@ -135,11 +127,11 @@ watch(() => [props.activity, props.recalls], draw, { flush: 'post' })
 .chart { min-width: 0; }
 /* Narrow screens: admin.css already switches `.charts` to a single column at 850px. */
 .plot { width: 100%; }
-.activity-card .plot { height: 212px; }
-.recall-card .plot { height: 232px; margin-top: 8px; }
+.updates-card .plot { height: 212px; }
+.category-card .plot { height: 232px; margin-top: 8px; }
 @media (min-width: 851px) {
-  .activity-card .plot { height: clamp(150px, 23dvh, 200px); }
-  .recall-card .plot { height: clamp(155px, 24dvh, 210px); }
+  .updates-card .plot { height: clamp(150px, 23dvh, 200px); }
+  .category-card .plot { height: clamp(200px, 24dvh, 230px); }
 }
 .plot-values { margin-top: 8px; font-size: .82rem; border-top: 1px solid var(--line); padding-top: 8px; }
 .plot-values summary { color: var(--accent); cursor: pointer; }

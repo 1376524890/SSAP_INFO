@@ -47,8 +47,8 @@ interface Group {
   label: string
   n: number
 }
-interface ActivityDay { day: string; student: number; teacher: number }
-const stats = ref<{ activity: ActivityDay[]; recalls: Group[] } & Record<string, unknown>>()
+interface UpdateDay { day: string; n: number }
+const stats = ref<{ daily_updates: UpdateDay[]; categories: Group[] } & Record<string, unknown>>()
 const sidebarCollapsed = ref(localStorage.getItem('ssap.adminNavCollapsed') === '1')
 const pageIcons: Record<string, string> = {
   dashboard: 'trend', upload: 'upload', review: 'tasks', materials: 'guide', records: 'career',
@@ -522,7 +522,7 @@ onMounted(() => {
               <small v-if="k === 'collected_today'">北京时间 · 首次入库并可检索</small>
             </div>
           </div>
-          <AdminCharts class="charts" :activity="stats.activity" :recalls="stats.recalls" />
+          <AdminCharts class="charts" :updates="stats.daily_updates" :categories="stats.categories" />
           <section class="sheet changes-card" aria-labelledby="changes-title">
             <div class="chart-heading"><div><h2 id="changes-title">最新资料变动</h2><p>{{ fullHistory ? '按时间显示全部操作' : '每个版本显示最近一次变动' }} · 北京时间</p></div>
               <div class="changes-heading-actions">
