@@ -173,7 +173,7 @@ class Security(unittest.TestCase):
             self.assertEqual({r["类别"] for r in snapshot["facts"]}, {"课程成绩","学分","选课","荣誉"})
             self.assertTrue(all(r["学期"] == "2026-1" for r in snapshot["facts"]))
             self.assertNotIn("张甲", str(snapshot["facts"]))
-            self.assertNotIn("数学", str(snapshot["facts"]))
+            self.assertIn("数学", str(snapshot["facts"]))   # each record's name goes to the model (2026-12-19); the student's own name does not
             self.assertNotIn("处分", str(snapshot))
             self.assertEqual(jsonable_encoder(snapshot), snapshot)
             by_id = self.ask(db, teacher, "学号" + self.a + "的成长轨迹")
@@ -914,7 +914,8 @@ class Security(unittest.TestCase):
             # As the loop calls it: no session, no rows named (it cannot read them), no account.
             result = unbound.execute("SELECT ssap_apply_records(%s,%s)", (key, Jsonb({
                 "automatic": True, "operator": "test"}))).fetchone()[0]
-            self.assertEqual((result["applied"], result["skipped"]), (2, 1))
+            self.assertEqual((result["applied"], result["skipped"]), (3, 0))   # 困难认定 is written like any other kind (2026-12-19)
+            unbound.commit()   # keep what the run wrote, to read it below as the administrator
             # A list an administrator made is not the unattended run's to apply.
             with self.assertRaises(psycopg.Error), unbound.transaction():
                 unbound.execute("SELECT ssap_apply_records(%s,%s)", (awards["id"], Jsonb({"automatic": True})))
@@ -925,8 +926,13 @@ class Security(unittest.TestCase):
             unbound.rollback()
             unbound.commit()
         with security.connect_as(admin_user) as admin:
-            self.assertIn(admin.execute("SELECT state FROM campus_record_rows WHERE import_id=%s AND field='hardship'",
-                                           (key,)).fetchone()[0], ("new", "update"))   # restricted: left for a person
+            # 困难认定 is written like any other kind, and the earlier value is kept (2026-12-19).
+            self.assertEqual(admin.execute("SELECT state FROM campus_record_rows WHERE import_id=%s ORDER BY id",
+                                          (key,)).fetchall(), [("applied",)] * 3)
+            self.assertEqual(admin.execute("SELECT value FROM campus_student_records WHERE person_id=%s AND field='hardship'",
+                                          (self.users[self.a]["account_id"],)).fetchall(), [("一般困难",)])
+            self.assertEqual(admin.execute("SELECT action,old_value,new_value FROM campus_record_changes WHERE import_id=%s AND field='hardship'",
+                                          (key,)).fetchall(), [("update", "特别困难", "一般困难")])
             admin.execute("DELETE FROM campus_profile_grants WHERE teacher_id=%s", (teacher["account_id"],))
 
     def test_reuse(self):
