@@ -8,11 +8,12 @@ from reader import start, state, INDEX, SESSIONS, allowed, waiting, app, dispose
 async def check():
     assert allowed("https://ywwg.cufe.edu.cn/login/casCallback/EsISM0f4/", INDEX)
     assert allowed("https://i.cufe.edu.cn/ywtb-portal/standardcufe/index.html", INDEX)
+    assert allowed("https://ie.cufe.edu.cn/", INDEX)
+    assert allowed("https://ywwg.cufe.edu.cn/", "https://ie.cufe.edu.cn/")
+    assert allowed("https://cufe.edu.cn/", INDEX)
     assert not allowed("https://i.cufe.edu.cn.example.org/", INDEX)
-    assert not allowed("https://i.cufe.edu.cn/", "https://ie.cufe.edu.cn/")
-    assert not allowed("https://ywwg.cufe.edu.cn.example.org/", INDEX)
-    assert not allowed("http://ywwg.cufe.edu.cn/", INDEX)
-    assert not allowed("https://ywwg.cufe.edu.cn/", "https://ie.cufe.edu.cn/")
+    assert not allowed("https://cufe.edu.cn.example.org/", INDEX)
+    assert not allowed("http://i.cufe.edu.cn/", INDEX)
     assert login_page("https://authserver.cufe.edu.cn/authserver/login")
     assert not login_page("https://oa.cufe.edu.cn/authserver/login")
     assert "-6224377827511548319" in parse_rows([

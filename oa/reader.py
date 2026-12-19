@@ -78,10 +78,14 @@ def login_page(url):
     return trusted(url, AUTH) and urlsplit(url).path.rstrip("/") == "/authserver/login"
 
 
+def school(url):
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    return parts.scheme == "https" and (host == "cufe.edu.cn" or host.endswith(".cufe.edu.cn"))
+
+
 def allowed(url, root):
-    return trusted(url, root) or trusted(url, AUTH) or (
-        trusted(root, OA) and (trusted(url, GATEWAY) or trusted(url, PORTAL))
-    )
+    return school(url) or trusted(url, root)
 
 
 def waiting(session):
@@ -98,6 +102,8 @@ def waiting(session):
         reason = "已到达统一认证平台，尚未识别账号登录表单"
     elif trusted(url, OA):
         reason = "已到达 OA，尚未取得公告列表或统一认证入口"
+    elif school(url):
+        reason = "已到达学校站点，尚未完成统一身份认证"
     else:
         reason = "学校站点尚未返回可识别的认证页面"
     return {"stage": "waiting", "reason": reason}
