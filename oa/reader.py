@@ -496,21 +496,30 @@ async def wps_print(page, viewer):
 
     page.on("response", observe)
     try:
-        await viewer.get_by_role("button", name="下一步", exact=True).click()
+        next_button = viewer.get_by_role("button", name="下一步", exact=True)
+        try:
+            await next_button.click(timeout=8000)
+        except Error as error:
+            LOG.warning("OA WPS next click retry actionability=%s", str(error)[:600].replace("\n", " | "))
+            await next_button.evaluate("e => e.click()")
         deadline = monotonic() + 22
+        invalid = None
         while monotonic() < deadline:
             if responses:
                 response = responses.pop(0)
                 content = await response.body()
                 if int(response.headers.get("content-length", "0")) > MAX_FILE:
-                    raise HTTPException(422, "打印文件超过 32 MiB")
+                    invalid = HTTPException(422, "打印文件超过 32 MiB")
+                    continue
                 try:
                     return checked_pdf(content, count)
-                except HTTPException:
-                    LOG.warning("OA WPS export invalid url=%s type=%s len=%d head=%r",
+                except HTTPException as error:
+                    invalid = error
+                    LOG.warning("OA WPS export invalid url=%s type=%s len=%d body=%s",
                                 short_url(response.url), response.headers.get("content-type"),
-                                len(content), content[:60])
-                    raise
+                                len(content),
+                                content[:700].decode("utf-8", "replace").replace("\n", " "))
+                    continue
             for frame in page.frames:
                 if trusted(frame.url, WPS) and urlsplit(frame.url).path == PRINT_PATH:
                     images = await frame.evaluate(
@@ -518,6 +527,8 @@ async def wps_print(page, viewer):
                     if images:
                         return await image_pdf(page.context, images, count)
             await asyncio.sleep(0.2)
+        if invalid:
+            raise invalid
         raise HTTPException(422, "WPS 未返回完整的全部页打印文件")
     finally:
         page.remove_listener("response", observe)
