@@ -6,7 +6,7 @@ import os
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from time import monotonic
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from fastapi import FastAPI, HTTPException, Response
 from playwright.async_api import BrowserContext, Error, Page, async_playwright
@@ -243,8 +243,17 @@ def parse_rows(rows):
     return result
 
 
+async def portal_login(page):
+    """The new portal usually redirects to unified authentication by itself; going to its login
+    entry directly keeps the dialog from waiting when the portal page does not redirect."""
+    if trusted(page.url, PORTAL) and urlsplit(page.url).path.rstrip("/") != "/login":
+        await navigate(page, PORTAL + "/login?service=" + quote(page.url, safe=""))
+
+
 async def state(session):
     page = auth_page(session)
+    if trusted(page.url, PORTAL) and not session.submitted:
+        await portal_login(page)
     if login_page(page.url):
         if not session.submitted:
             form = await login_form(page)
