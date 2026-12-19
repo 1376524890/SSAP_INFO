@@ -8,7 +8,8 @@ import unicodedata
 from campus_version_payload import parse_date, document_deadline, event_window
 
 DURABLE = re.compile(r"学校简介|学院简介|学校概况|学院概况|学院列表|学院设置|机构设置|历史沿革|院系列表|办法|细则|规定|条例|规则|章程|制度|政策|指南|指引|规程|规范|标准|手册|流程|常见问题|修订|废止|失效|长期有效|现行有效")
-TRANSIENT = re.compile(r"讲坛|论坛|报告会|招聘|招募|征集|选拔|遴选|录取名单|开放日|宣讲|评选|开幕|闭幕|举办|召开|开展|通知|公告|申报|招生简章|报名|竞赛|讲座|宣讲会|招聘会|公示|活动预告|招标|中标|采购公告|比赛报名|报名通知|考试安排|放假通知|新闻|顺利举行|圆满结束|成功举办")
+TRANSIENT = re.compile(r"讲坛|论坛|报告会|招聘|招募|征集|选拔|遴选|录取名单|名单|开放日|宣讲|评选|开幕|闭幕|举办|召开|开展|通知|公告|申报|招生简章|报名|竞赛|讲座|宣讲会|招聘会|公示|活动预告|招标|中标|采购公告|比赛报名|报名通知|考试安排|放假通知|新闻|顺利举行|圆满结束|成功举办|结项|结题|立项|一览表|申请表|申请书|推荐书|评审|统计表|汇总表|报名表|登记表|审批表|考核表|预算表|决算表|课表|课程表|安排表|日程|议程")
+YEAR = re.compile(r"(?:19|20)\d{2}\s*年")
 
 
 def anniversary(day, years):
@@ -23,11 +24,14 @@ CAMPUS_TIME = ZoneInfo("Asia/Shanghai")
 
 
 def lifecycle(title, category, issued, expires, today, *, usefulness="uncertain", cutoff=None, now=None):
-    transient = not DURABLE.search(title) and (
-        TRANSIENT.search(title) or category in ("新闻", "活动"))
+    protected = bool(DURABLE.search(title))
+    keyword = bool(TRANSIENT.search(title))
+    transient = not protected and (keyword or category in ("新闻", "活动"))
     if usefulness == "durable":
-        transient = False
-    elif usefulness == "temporary" and not DURABLE.search(title):
+        # A title naming a past year and a one-off batch (名单, 申请表 …) expires by age even when
+        # the information Agent called it durable (2026-12-19: 2014 年度教改课题结题申请表).
+        transient = not protected and keyword and bool(YEAR.search(title))
+    elif usefulness == "temporary" and not protected:
         transient = True
     dated = issued and issued.year > 1
     purge = anniversary(issued, 10) if dated and (transient or expires) else date.max

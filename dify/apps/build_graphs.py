@@ -1647,6 +1647,7 @@ INFO_DECLARED_OUTPUTS = [
 
 INFO_AGENT_PROMPT = (
     "依据 time_evidence 和摘录判断资料在今天及以后能否指导办理。特定场次、批次或学期的通知填 temporary；"
+    "往年年度或特定批次的名单、立项结项结题延期申请表、评审表、经费发放表等一次性材料填 temporary，不要填 durable；"
     "仍可指导日常办理的常设制度、机构介绍、目录和教学资料填 durable。无法确认填 uncertain。"
     "用 extraction_notes 说明依据。"
     "expires_on 是资料仍有指导作用的最后一天，当天有效、次日凌晨由平台归入历史资料：报名、提交、申报等写明截止日期的，"
