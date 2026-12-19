@@ -142,7 +142,7 @@ def verify_publication(kind, expected, published, env):
                 if actual.get(key) != wanted[key]:
                     raise DeploymentError("定期研判的时区或执行计划与仓库不一致")
             if any((actual.get("visual_config") or {}).get(k) != wanted["visual_config"][k]
-                   for k in ("time", "weekdays")):
+                   for k in (("on_minute",) if wanted["frequency"] == "hourly" else ("time", "weekdays"))):
                 raise DeploymentError("定期研判的执行日期或时间不符")
     variables = {v["name"]: v for v in published.get("environment_variables") or []}
     for variable in expected.get("environment_variables") or []:
@@ -717,6 +717,19 @@ class Deployment:
         return self.agents[slug]
 
     # ------------------------------------------------------------------ webhook path
+    def enable_portrait_schedule(self, app_id):
+        path = f"/apps/{app_id}/triggers"
+        schedules = [t for t in self.request("GET", path)["data"] if t["trigger_type"] == "trigger-schedule"]
+        if len(schedules) != 1:
+            raise DeploymentError("成长档案更新工作流需要一个定时触发器")
+        schedule = schedules[0]
+        if schedule["status"] != "enabled":
+            self.request("POST", f"/apps/{app_id}/trigger-enable",
+                         {"trigger_id": schedule["id"], "enable_trigger": True})
+        if not any(t["id"] == schedule["id"] and t["status"] == "enabled"
+                   for t in self.request("GET", path)["data"]):
+            raise DeploymentError("成长档案定时更新未启用")
+
     def webhook_path(self, app_id):
         """The in-cluster callback path of the scheduled-insights Webhook, and the schedule enabled.
 
@@ -803,6 +816,11 @@ class Deployment:
             self.api_key(application, f"/apps/{app_id}/api-keys", {}, revision=app_id)
         self.application("student-qa", binding=self.agents["student"], env=env)
         self.application("staff-assistant", binding=self.agents["staff"], env=env)
+        dispatch_token = self.state.setdefault("portrait_dispatch_token", secrets.token_urlsafe(32))
+        self.save()
+        portrait_schedule = self.application("portrait-schedule", env={
+            "SSAP_API_BASE_URL": self.platform_url, "DIFY_PORTRAIT_DISPATCH_TOKEN": dispatch_token})
+        self.enable_portrait_schedule(portrait_schedule)
         # Reuse the last callback on subsequent starts to avoid publishing an incomplete schedule.
         schedule_env = dict(env, SSAP_DIFY_PUBLIC_BASE_URL=self.service_url)
         previous = self.state.get("insights_webhook_path")
@@ -836,6 +854,7 @@ class Deployment:
             "DIFY_BATCH_REVIEW_KEY": self.keys["batch-review"]["token"],
             "DIFY_MAINTENANCE_KEY": self.keys["knowledge-maintenance"]["token"],
             "DIFY_VALIDITY_REVIEW_KEY": self.keys["validity-review"]["token"],
+            "DIFY_PORTRAIT_DISPATCH_TOKEN": dispatch_token,
             "DIFY_GROWTH_PORTRAIT_KEY": self.keys["growth-portrait"]["token"],
             "DIFY_QUESTION_ROUTER_KEY": self.keys["question-router"]["token"],
             "DIFY_CONVERSATION_TITLE_KEY": self.keys["conversation-title"]["token"],

@@ -9,6 +9,7 @@ from time import monotonic
 
 from fastapi import HTTPException
 
+import campus_cohort
 import campus_analysis
 import campus_intake
 import campus_profiles
@@ -339,15 +340,22 @@ def place(text, results):
     return "".join(out), shown, cut
 
 
-def answer(request, user, question, check_session):
+def answer(request, user, question, check_session, *, cohort=None):
     campus_progress.report("正在读取本学院名册、成长记录和统计表")
     with closing(sqlite3.connect(":memory:")) as local:
         with campus_security.connect_as(user) as db:
             check_session(db, request, user)
-            department = snapshot(db, local)
+            if cohort is None:
+                department = snapshot(db, local)
+            else:
+                selected = cohort
+                department = selected["department"]
+                if not selected["students"]:
+                    raise HTTPException(404, "当前范围没有学生")
+        schema = catalog(local) if cohort is None else campus_cohort.prepare(local, cohort)
         day = campus_store.today()
         payload = {"task": "college_sql", "question": question[:2000], "today": str(day),
-                   "terms": terms(day), "schema": catalog(local), "steps": []}
+                   "terms": terms(day), "schema": schema, "steps": []}
         # The agent decides what to query and reads each result before the next step; the platform runs
         # every query here, on this request's copy, and is the one that puts a table into the answer.
         results, mismatches = [], 0
@@ -393,6 +401,9 @@ def answer(request, user, question, check_session):
                 elif set(payload.get("feedback", {})) & {"unverified", "message"}:
                     payload.pop("feedback")     # the reminder was acted on: a query ran, the next answer is checked afresh
                 continue
+            if cohort is not None and not any(r and r[1] for r in results) and not plan.get("clarify"):
+                payload["feedback"] = {"message": "先查询当前范围的真实数据，再分析。"}
+                continue
             if plan.get("clarify") and not plan.get("answer"):
                 with campus_security.connect_as(user) as db:
                     check_session(db, request, user)
@@ -418,6 +429,8 @@ def answer(request, user, question, check_session):
                 continue
             with campus_security.connect_as(user) as db:
                 check_session(db, request, user)
+            if cohort is not None and missing:
+                raise HTTPException(502, "分析中的数字未通过核对，请重新分析。")
             body, shown, cut = place(text, results)
             if missing:
                 body += "\n\n> 注：答复中的 " + "、".join(cell(number) for number in missing[:30]) + " 未能与查询结果核对。"

@@ -19,10 +19,11 @@ from build_graphs import (  # noqa: E402
     FEATURES, maintenance_graph, validity_review_graph, STAFF_ENV_VARS, ingest_review_graph, insights_report_graph,
     staff_graph, staff_insights_graph, staff_retrieval_graph, student_graph, student_retrieval_graph, topic_analysis_graph,
     batch_review_graph, conversation_title_graph, table_schema_graph, wall_information_graph, wall_analysis_graph, authorized_data_graph, profile_query_graph,
-    growth_portrait_graph, question_router_graph,
+    growth_portrait_graph, question_router_graph, portrait_schedule_graph,
 )
 
 APPS = {
+    "portrait-schedule": ("成长档案更新调度", "workflow", "🗓️", "#ECFDF5", portrait_schedule_graph, None),
     "growth-portrait": ("学生成长画像", "workflow", "🌱", "#ECFDF5", growth_portrait_graph, None),
     "knowledge-maintenance": ("知识库归档与清理", "workflow", "📚", "#ECFDF5", maintenance_graph, None),
     "validity-review": ("资料有效期复核", "workflow", "📅", "#ECFDF5", validity_review_graph, None),
@@ -54,6 +55,9 @@ def render(key, bindings=None):
     if key in ("knowledge-maintenance", "validity-review", "batch-review", "conversation-title", "table-schema", "wall-information", "wall-analysis",
                "question-router", "growth-portrait"):
         meta["env_vars"] = []
+    if key == "portrait-schedule":
+        meta["env_vars"] = [STAFF_ENV_VARS[0], {"name": "DIFY_PORTRAIT_DISPATCH_TOKEN",
+                            "value_type": "secret", "value": "", "description": "仅允许唤醒成长档案更新"}]
     if key == "ingest-review":
         meta["env_vars"] = [
             STAFF_ENV_VARS[0],

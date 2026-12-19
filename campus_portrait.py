@@ -137,13 +137,17 @@ def collect(db, uid, allowed, focus, role, chart_only):
     if not profile:
         raise HTTPException(403, "无法核实学生档案权限")
     basic = profile["basic"]
-    info = basic.get("info") or {}
     fields = [f for f in FIELDS if f in allowed]
     records = db.execute("""
         SELECT r.term,r.field,r.item,r.value,r.attrs,b.source,b.id
         FROM campus_student_records r JOIN campus_profile_batches b ON b.id=r.batch
         WHERE r.person_id=%s AND r.field=ANY(%s)
         ORDER BY r.term,r.field,r.item""", (uid, fields)).fetchall()
+    return assemble(uid, basic, fields, focus, role, chart_only, records)
+
+
+def assemble(uid, basic, fields, focus, role, chart_only, records):
+    info = basic.get("info") or {}
     groups = defaultdict(list)
     events = []
     for term, field, item, value, attrs, source, batch in records:

@@ -11,7 +11,7 @@ import { api, route, type Insights, type Material, type Profile, type Topic } fr
 const Trend = defineAsyncComponent(() => import('./Trend.vue'))
 const MaterialReview = defineAsyncComponent(() => import('./MaterialReview.vue'))
 const Unplaced = defineAsyncComponent(() => import('./Unplaced.vue'))
-const CampusWallDashboard = defineAsyncComponent(() => import('./CampusWallDashboard.vue'))
+const StudentPortraits = defineAsyncComponent(() => import('./StudentPortraits.vue'))
 const MaterialSubmit = defineAsyncComponent(() => import('./MaterialSubmit.vue'))
 
 const props = defineProps<{profile: Profile}>()
@@ -34,22 +34,12 @@ function logout() {
 function dismissAccount(event: PointerEvent) {
   if (event.target instanceof Node && !account.value?.contains(event.target)) closeAccount()
 }
-const wallClock = ref(new Date())
 const clockZone = {timeZone: 'Asia/Shanghai'}
-const beijingTime = new Intl.DateTimeFormat('zh-CN', {...clockZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23'})
-let clockTimer: number | undefined
-function updateClock() {
-  const now = Date.now()
-  wallClock.value = new Date(now)
-  clockTimer = window.setTimeout(updateClock, 60000 - now % 60000)
-}
 onMounted(() => {
   document.addEventListener('pointerdown', dismissAccount)
-  updateClock()
 })
 onBeforeUnmount(() => {
   document.removeEventListener('pointerdown', dismissAccount)
-  window.clearTimeout(clockTimer)
 })
 
 const current = ref(new URL(location.href))
@@ -57,9 +47,9 @@ const path = computed(() => current.value.pathname)
 const params = computed(() => current.value.searchParams)
 const board = ref<WallPeriod>(params.value.get('board') === 'week' ? 'week' : 'today')
 const boardLabel = computed(() => board.value === 'week' ? '校友圈本周榜' : '校友圈今日榜')
-const boardUrl = computed(() => route('/staff/', {board: board.value}))
+const boardUrl = computed(() => route('/staff/reports', {board: board.value}))
 const menu = [
-  {path: '/staff/', title: '议题看板', short: '看板', icon: 'topics', detail: '快速查看榜单议题分布与需要跟进的事项。'},
+  {path: '/staff/', title: '学生画像', short: '画像', icon: 'topics', detail: '查看学院、年级、班级与个人成长记录。'},
   {path: '/staff/ask', title: '教师问答', short: '问答', icon: 'ask', detail: '查询本院聚合数据、现行政策与岗位授权资料。'},
   {path: '/staff/materials', title: '工作资料库', short: '资料库', icon: 'guide', detail: '按标题、发布部门或主题查找当前岗位可见资料。'},
   {path: '/staff/reports', title: '周报与趋势', short: '周报', icon: 'calendar', detail: '在同一口径下比较近期变化，并回看各周简报。'},
@@ -224,6 +214,13 @@ function syncLocation() {
   closeAccount()
   current.value = new URL(location.href)
 }
+const portraitDraft = ref('')
+function askFromPortrait(question:string) {
+  portraitDraft.value = question
+  history.pushState(null, '', '/staff/ask?from=portrait')
+  syncLocation()
+  window.scrollTo({top:0})
+}
 function navigate(event: MouseEvent) {
   if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
   const link = event.target instanceof Element && event.target.closest('a[href]')
@@ -256,8 +253,8 @@ watch(current, () => {
   <header class="staff-banner" @click="navigate">
     <a href="/staff/" class="wordmark"><span class="brand-mark" aria-hidden="true"></span>智慧学工</a>
     <nav class="staff-navigation" aria-label="教师工作台导航">
-      <a v-for="item in menu" :key="item.path" :href="item.path === '/staff/' ? boardUrl : item.path" :aria-label="item.title"
-        :aria-current="(path === item.path || path === '/staff/topic' && item.path === '/staff/') ? 'page' : undefined">
+      <a v-for="item in menu" :key="item.path" :href="item.path" :aria-label="item.title"
+        :aria-current="(path === item.path || path === '/staff/topic' && item.path === '/staff/reports') ? 'page' : undefined">
         <Icon :name="item.icon" /><span class="navigation-title">{{ item.title }}</span><span class="navigation-short">{{ item.short }}</span>
       </a>
     </nav>
@@ -280,22 +277,18 @@ watch(current, () => {
       </section>
     </details>
   </header>
-  <div class="staff-shell" @click="navigate" :class="{'overview': isDashboard, 'staff-viewport': desktopWorkspace}">
+  <div class="staff-shell" @click="navigate" :class="{'portrait-home': isDashboard, 'ask-home': askPage, 'staff-viewport': desktopWorkspace}">
     <main class="staff-content" :class="{'staff-page-fill': desktopWorkspace}">
-      <header class="page-heading dashboard-heading">
-        <img v-if="isDashboard" src="./folio.webp" class="overview-art" alt="" aria-hidden="true">
+      <header v-if="!isDashboard && !askPage" class="page-heading dashboard-heading">
         <div>
-          <p v-if="isDashboard" class="page-scope">教师工作台 <span aria-hidden="true">/</span> 全校 · {{ boardLabel }}</p>
           <h1>{{ path === '/staff/topic' ? '专题研判详情' : page?.title }}</h1>
-          <p v-if="!isDashboard && !askPage && path !== '/staff/materials'" class="page-description">{{ page?.detail || '查看议题证据、统计范围与工作参考。' }}</p>
-        </div>
-        <div v-if="isDashboard" class="page-meta">
-          <span class="workspace-clock"><time :datetime="wallClock.toISOString()">{{ beijingTime.format(wallClock) }}</time><span>北京时间</span></span>
+          <p v-if="path !== '/staff/materials'" class="page-description">{{ page?.detail || '查看议题证据、统计范围与工作参考。' }}</p>
         </div>
       </header>
       <p v-if="error && path === '/staff/topic'" role="alert" class="notice">{{ error }}</p>
       <KeepAlive :max="2">
-        <TeacherAsk v-if="askPage" :key="current.search" :profile="profile" />
+        <TeacherAsk v-if="askPage" :key="current.search" :profile="profile"
+          :portrait-draft="params.get('from') === 'portrait' ? portraitDraft : ''" @consumed="portraitDraft = ''" />
       </KeepAlive>
         <nav v-if="path === '/staff/materials'" class="material-tabs" aria-label="工作资料库视图">
           <a href="/staff/materials" :aria-current="libraryPage ? 'page' : undefined">已发布资料</a>
@@ -310,7 +303,7 @@ watch(current, () => {
           <TaskQueue teacher />
         </section>
       </KeepAlive>
-      <CampusWallDashboard @board="board = $event" v-if="isDashboard" :key="current.search" :authorized="profile.insights" />
+      <StudentPortraits v-if="isDashboard" @ask="askFromPortrait" />
       <section v-else-if="path === '/staff/materials'" class="document-workspace">
         <MaterialCatalog v-if="catalogPage" />
         <MaterialReview :key="current.search" v-else-if="reviewPage" />
@@ -432,12 +425,12 @@ watch(current, () => {
             <div class="two-columns wide-left">
               <div class="card"><h2>本次观察</h2><p>共 {{ selectedTopic.count }} 条帖子。较上次可比观测变化：{{ formatChange(selectedTopic) }}。</p></div>
               <div class="card"><h2>统计范围</h2><p>{{ snapshot.scope }} ／ 按帖子计数</p><p>分母：本期纳入展示的 {{ activeReport.total }} 条帖子。</p></div>
-              <div class="card"><h2>来源及证据</h2><table v-if="selectedTopic.sources.length"><thead><tr><th>来源</th><th>帖子数</th></tr></thead><tbody><tr v-for="source in selectedTopic.sources" :key="source.name"><td>{{ source.name }}</td><td>{{ source.count }}</td></tr></tbody></table><p v-else>来源明细依小样本规则隐藏。</p><a :href="boardUrl">查看观测依据</a></div>
+              <div class="card"><h2>来源及证据</h2><table v-if="selectedTopic.sources.length"><thead><tr><th>来源</th><th>帖子数</th></tr></thead><tbody><tr v-for="source in selectedTopic.sources" :key="source.name"><td>{{ source.name }}</td><td>{{ source.count }}</td></tr></tbody></table><p v-else>来源明细依小样本规则隐藏。</p><a :href="boardUrl">查看周报与趋势</a></div>
               <div class="card"><h2>工作参考</h2><AnswerText :text="selectedTopic.work" /><a href="/staff/materials">查阅有效资料</a></div>
             </div>
-            <div class="actions"><a class="button secondary" :href="boardUrl">返回议题看板</a><a class="button" :href="askUrl(boardLabel + selectedTopic.topic + '有哪些具体帖子？')">查询榜单帖子</a></div>
+            <div class="actions"><a class="button secondary" :href="boardUrl">返回周报与趋势</a><a class="button" :href="askUrl(boardLabel + selectedTopic.topic + '有哪些具体帖子？')">查询榜单帖子</a></div>
           </template>
-          <p v-else role="status" class="card">该议题暂无可展示的数据。<a :href="boardUrl">返回议题看板</a></p>
+          <p v-else role="status" class="card">该议题暂无可展示的数据。<a :href="boardUrl">返回周报与趋势</a></p>
         </section>
 
       </template>
