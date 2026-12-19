@@ -527,7 +527,7 @@ async def read(session, key):
         raise HTTPException(403, "请重新认证")
     page = await session.context.new_page()
     popups = []
-    page.on("popup", popups.append)
+    page.on("popup", lambda popup: popups.append(popup))
     try:
         url = OA + "/seeyon/bulData.do?method=bulView&bulId=" + key + "&from=list&spaceType=&spaceId="
         await navigate(page, url)
