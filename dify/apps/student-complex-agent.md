@@ -12,7 +12,7 @@ Agent 导出文件 `student-complex-agent.app.yaml` 来自 Dify 1.20.0 **真实�
 
 | 项 | 值 |
 | --- | --- |
-| 名称 | 智慧学工-学生复杂问题 Agent |
+| 名称 | 智绘学工-学生复杂问题 Agent |
 | Agent ID | `01a2500b-add2-7320-9bfe-58d35dd69973` |
 | backing app | `9bde9284-d42d-44de-a378-ac4426adfb3f` |
 | 发布快照 | `01a253be-ce5c-7e94-b10a-af825cada148`（v5，2026-12-08）；导出文件对应 `01a25025-4c95-7363-bb89-23101412961e` |
@@ -38,7 +38,7 @@ Dify 导入时会把 SKILL.md **规范化**（去掉 frontmatter 的 `metadata.d
 | 导出字段 | 值 | 来源 |
 | --- | --- | --- |
 | `provider_type` | `workflow` | Workflow Tool |
-| `provider_id` | `2fb0995d-306e-49fe-a9f7-8e29fa2f739a` | `智慧学工-学生资料检索工具`（Workflow app `cdf30c8d-8ceb-4869-aa90-283fcf2b4f3a`，DSL `dify/apps/student-retrieval.app.yaml`） |
+| `provider_id` | `2fb0995d-306e-49fe-a9f7-8e29fa2f739a` | `智绘学工-学生资料检索工具`（Workflow app `cdf30c8d-8ceb-4869-aa90-283fcf2b4f3a`，DSL `dify/apps/student-retrieval.app.yaml`） |
 | `tool_name` | `student_material_retrieval` | 发布为工具时的 `name` |
 | `credential_type` | `unauthorized` | Workflow Tool 不需要凭据 |
 | `runtime_parameters` | `{}` | 5 个参数（query / category / department / position / role）均为 `llm` form，运行时由模型填写 |

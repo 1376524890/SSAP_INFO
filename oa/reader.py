@@ -1,21 +1,29 @@
 """One ephemeral browser context per authenticated SSAP dialog."""
 import asyncio
 import base64
+import json
+import logging
 import re
 import os
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
+from io import BytesIO
 from time import monotonic
-from urllib.parse import quote, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
+from pypdf import PdfReader
+from pypdf.errors import PdfReadError
 from fastapi import FastAPI, HTTPException, Response
-from playwright.async_api import BrowserContext, Error, Page, async_playwright
+from playwright.async_api import BrowserContext, Error, Page, Response as BrowserResponse, async_playwright
 
 OA = "https://oa.cufe.edu.cn"
 AUTH = "https://authserver.cufe.edu.cn"
 GATEWAY = "https://ywwg.cufe.edu.cn"
 PORTAL = "https://i.cufe.edu.cn"
 INDEX = OA + "/seeyon/bulData.do?method=bulIndex"
+NOTICE = PORTAL + "/ywtb-portal/standard/index.html#/notice"
+AJAX = OA + "/seeyon/ajax.do?method=ajaxAction&managerName=bulDataManager"
+LOG = logging.getLogger("uvicorn.error")
 WIDTH, HEIGHT = 1100, 740
 MAX_FILE = 32 * 1024 * 1024
 SESSIONS = {}
@@ -28,7 +36,11 @@ class Session:
     page: Page
     started: float = field(default_factory=monotonic)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    bulletin_response: BrowserResponse | None = None
+    login_ok: bool | None = None
+    query: dict = field(default_factory=dict)
     notices: dict = field(default_factory=dict)
+    total: int = 0
     submitted: bool = False
     bound: bool = False
     root: str = INDEX
@@ -42,11 +54,16 @@ async def dispose(key, session):
         await session.context.close()
 
 
+def expired(session):
+    # A bound login lasts until the school login expires or it is closed; only an unfinished dialog times out.
+    return not session.bound and monotonic() - session.started > 900
+
+
 async def expire():
     while True:
         await asyncio.sleep(10)
         for key, session in list(SESSIONS.items()):
-            if not session.bound and monotonic() - session.started > 900 and not session.lock.locked():
+            if expired(session) and not session.lock.locked():
                 async with session.lock:
                     await dispose(key, session)
 
@@ -106,6 +123,8 @@ def waiting(session):
         reason = "已到达学校站点，尚未完成统一身份认证"
     else:
         reason = "学校站点尚未返回可识别的认证页面"
+    LOG.info("School navigation status=%d blocked=%s reason=%s",
+             session.navigation_status, session.blocked_navigation, reason)
     return {"stage": "waiting", "reason": reason}
 
 
@@ -141,13 +160,22 @@ async def open_session(key, root=INDEX):
                     await route.abort()
 
             def observe(response):
+                if trusted(response.url, OA):
+                    path = urlsplit(response.url).path
+                    if path == "/seeyon/main.do" and "loginok" in response.headers:
+                        session.login_ok = response.headers["loginok"].lower() == "ok"
+                    if not session.bound and is_bulletin(response.request):
+                        session.bulletin_response = response
+                    if path in ("/seeyon/openOAPage.do", "/seeyon/login/sso", "/seeyon/main.do",
+                                "/seeyon/bulData.do") and response.request.is_navigation_request():
+                        LOG.info("OA navigation path=%s status=%d login_ok=%s",
+                                 path, response.status, session.login_ok)
                 if response.request.is_navigation_request() and response.frame.parent_frame is None:
                     session.navigation_status = response.status
                     session.blocked_navigation = False
 
             context.on("response", observe)
             await context.route("**/*", scoped_route)
-            await context.route_web_socket("**/*", lambda socket: socket.close())
             context.set_default_timeout(10000)
             page.on("dialog", lambda dialog: dialog.dismiss())
             SESSIONS[key] = session
@@ -163,19 +191,7 @@ async def navigate(page, url):
 
 async def start(session):
     page = session.page
-    await navigate(page, INDEX if trusted(session.root, OA) else session.root)
-    # Leave the original redirect chain intact while the gateway initializes.
-    if trusted(page.url, OA):
-        for _ in range(20):
-            if not trusted(page.url, OA) or await page.locator("#listData").count():
-                return
-            sso = page.get_by_text(re.compile(r"^(统一身份认证(登录)?|统一认证登录|单点登录)$")).first
-            if await sso.is_visible():
-                await sso.click()
-                return
-            await page.wait_for_timeout(250)
-        if trusted(page.url, OA) and page.url.startswith(INDEX):
-            await navigate(page, OA + "/seeyon/")
+    await navigate(page, PORTAL + "/" if trusted(session.root, OA) else session.root)
 
 
 async def login_form(page):
@@ -233,14 +249,103 @@ async def challenge(page, data):
     await page.wait_for_timeout(500)
 
 
-def parse_rows(rows):
-    result = {}
-    for handler, title, info in rows:
-        match = re.fullmatch(r"""bulView\(['"](-?[0-9]{1,20})['"]\);?""", handler or "")
-        if match and title.strip():
-            key = match[1]
-            result[key] = {"id": key, "title": title.strip()[:180], "info": info[:180]}
-    return result
+def is_bulletin(request):
+    parts = urlsplit(request.url)
+    params = parse_qs(parts.query)
+    return (request.method == "POST" and trusted(request.url, OA)
+            and parts.path == "/seeyon/ajax.do" and params.get("method") == ["ajaxAction"]
+            and params.get("managerName") == ["bulDataManager"]
+            and parse_qs(request.post_data or "").get("managerMethod") == ["findBulDatas"])
+
+
+def first_query(body):
+    # Keep the dates and filters selected by the school for this session.
+    args = parse_qs(body).get("arguments", [])
+    if len(args) != 1:
+        raise HTTPException(422, "公告查询参数缺失")
+    data = json.loads(args[0])
+    if not (isinstance(data, list) and len(data) == 1 and isinstance(data[0], dict)
+            and str(data[0].get("pageNo")) == "1" and str(data[0].get("pageSize")) == "20"):
+        raise HTTPException(422, "公告首页参数已变化")
+    return data[0]
+
+
+def parse_page(data, number):
+    if not isinstance(data, dict) or not isinstance(data.get("list"), list):
+        raise HTTPException(409, "未取得公告列表，请重新认证")
+    size = data.get("size")
+    if type(size) is not int or size < 0 or data.get("pageNo") != number:
+        raise HTTPException(422, "公告总数或页码异常")
+    items = {}
+    for row in data["list"]:
+        if not isinstance(row, dict):
+            raise HTTPException(422, "公告记录格式异常")
+        key = str(row.get("id"))
+        title = row.get("title")
+        if not re.fullmatch(r"-?[0-9]{1,20}", key) or not isinstance(title, str) or not title.strip():
+            raise HTTPException(422, "公告编号或标题缺失")
+        info = f"{row.get('publishDate') or ''} {row.get('showPublishName') or ''}"
+        items[key] = {"id": key, "title": title.strip()[:180], "info": info.strip()[:180]}
+    if len(items) != len(data["list"]) or len(items) != min(20, size - 20 * (number - 1)):
+        raise HTTPException(422, "公告分页数量异常")
+    return size, items
+
+
+async def index(session, limit):
+    # The queue counts the root and needs one extra item to detect truncation.
+    target = min(limit, session.total) if limit else session.total
+    found = dict(session.notices)
+    number = 1
+    while len(found) < target:
+        number += 1
+        query = dict(session.query, pageNo=number)
+        response = await session.context.request.post(
+            AJAX, headers={"RequestType": "AJAX", "Referer": session.page.url, "Origin": OA},
+            form={"managerMethod": "findBulDatas", "arguments": json.dumps([query])},
+            max_redirects=0, timeout=10000)
+        try:
+            LOG.info("OA page=%d status=%d", number, response.status)
+            if response.status != 200:
+                raise HTTPException(409 if response.status in (301, 302, 303, 307, 308, 401, 403)
+                                    else 502, "公告分页请求失败")
+            total, items = parse_page(await response.json(), number)
+        finally:
+            await response.dispose()
+        if total != session.total or found.keys() & items.keys():
+            raise HTTPException(422, "公告列表已变化或分页重复，请重新采集")
+        found.update(items)
+    return {"items": list(found.values())[:target]}
+
+
+async def oa_state(session, page):
+    if trusted(page.url, PORTAL):
+        # Do not interrupt the portal callback before it finishes setting its own session.
+        if urlsplit(page.url).path != urlsplit(NOTICE).path:
+            return waiting(session)
+        if urlsplit(page.url).fragment.split("?")[0] != "/notice":
+            await navigate(page, NOTICE)
+            return {"stage": "waiting", "reason": "正在打开门户通知公告"}
+        more = page.locator(".notice-card .sys_title:visible").filter(
+            has_text=re.compile(r"^\s*学校公文\s*更多\s*$")).locator("a")
+        if not await more.is_visible():
+            return {"stage": "waiting", "reason": "正在等待门户显示学校公文入口"}
+        async with page.expect_popup() as popup:
+            await more.click()
+        session.page = await popup.value
+        return waiting(session)
+    response = session.bulletin_response
+    parts = urlsplit(page.url)
+    if not (trusted(page.url, OA) and parts.path == "/seeyon/bulData.do"
+            and parse_qs(parts.query).get("method") == ["bulIndex"] and response
+            and response.frame.page is page):
+        return waiting(session)
+    LOG.info("OA page=1 status=%d login_ok=%s", response.status, session.login_ok)
+    if session.login_ok is False or response.status != 200:
+        raise HTTPException(409, "学校公告授权失败")
+    session.query = first_query(response.request.post_data)
+    session.total, session.notices = parse_page(await response.json(), 1)
+    LOG.info("OA list total=%d count=%d", session.total, len(session.notices))
+    return {"stage": "list"}
 
 
 async def portal_login(page):
@@ -252,7 +357,7 @@ async def portal_login(page):
 
 async def state(session):
     page = auth_page(session)
-    if trusted(page.url, PORTAL) and not session.submitted:
+    if trusted(page.url, PORTAL) and not session.submitted and not trusted(session.root, OA):
         await portal_login(page)
     if login_page(page.url):
         if not session.submitted:
@@ -265,40 +370,315 @@ async def state(session):
     if not trusted(session.root, OA) and trusted(page.url, session.root) and session.submitted:
         if not await page.locator("input[type=password]").count():
             return {"stage": "list"}
-    if session.submitted and trusted(page.url, PORTAL):
-        # The OA entry redirects through the new portal; once unified authentication is done,
-        # go back to the OA index to pick up the session there.
-        await navigate(page, INDEX)
-    if trusted(page.url, OA):
-        if session.submitted and not page.url.startswith(INDEX):
-            await navigate(page, INDEX)
-        if await page.locator("#listData").count():
-            rows = await page.locator("#listData .content_title").evaluate_all(
-                """items => items.map(e => [e.getAttribute('onclick'), e.innerText,
-                e.closest('.list_infos')?.innerText.split('\\n')[1] || ''])""")
-            session.notices = parse_rows(rows)
-            if session.notices:
-                return {"stage": "list", "items": list(session.notices.values()),
-                        "more": await page.get_by_text("更多公告", exact=True).first.is_visible()}
+    if trusted(session.root, OA):
+        return await oa_state(session, page)
     return waiting(session)
+
+
+WPS = "https://wps.cufe.edu.cn"
+PRINT_PATH = "/weboffice/office/print.html"
+HTML_PRINT = OA + "/seeyon/common/print/print.jsp"
+
+
+def checked_pdf(content, count, exact=True):
+    if not content.startswith(b"%PDF-") or len(content) > MAX_FILE:
+        raise HTTPException(422, "打印文件格式错误或超过 32 MiB")
+    try:
+        reader = PdfReader(BytesIO(content), strict=True)
+    except PdfReadError:
+        raise HTTPException(422, "打印文件无法解析") from None
+    encrypted = reader.is_encrypted
+    if encrypted:
+        try:
+            reader.decrypt("")
+        except Exception:
+            LOG.warning("OA PDF check failed: encrypted and not decryptable")
+            raise HTTPException(422, "打印文件加密或页数不完整") from None
+    try:
+        pages = len(reader.pages)
+    except Exception:
+        pages = -1
+    if pages != count:
+        LOG.warning("OA PDF pages=%s expected=%s exact=%s encrypted=%s bytes=%d",
+                    pages, count, exact, encrypted, len(content))
+        if exact:
+            raise HTTPException(422, "打印文件加密或页数不完整")
+    if not 1 <= pages <= 400:
+        raise HTTPException(422, "打印文件加密或页数不完整")
+    return Response(content, media_type="application/pdf")
+
+
+async def html_print(popup):
+    await popup.wait_for_url(HTML_PRINT + "*", timeout=10000)
+    if popup.url.split("?")[0].split("#")[0] != HTML_PRINT:
+        raise HTTPException(422, "公告打印页来源异常")
+    table = popup.locator("#htmlContentDiv #col-contentTable.body-detail-HTML")
+    await table.wait_for(state="visible")
+    text = (await table.inner_text()).strip()
+    if not text or len(text.encode()) > MAX_FILE:
+        raise HTTPException(422, "打印页正文为空或过大")
+    return Response(text.encode(), headers={"Content-Type": "text/plain"})
+
+
+async def image_pdf(context, images, count):
+    # Only rendered print sheets enter this isolated page. Do not copy scripts or external URLs.
+    if len(images) != count or not all(src.startswith("data:image/png;base64,") for src in images):
+        raise HTTPException(422, "打印页面不完整")
+    if sum(map(len, images)) > 4 * MAX_FILE:
+        raise HTTPException(422, "打印页面过大")
+    output = await context.new_page()
+    try:
+        await output.set_content("""<style>@page{size:A4;margin:0}
+            body{margin:0}img{display:block;object-fit:contain;width:210mm;height:296.9mm}
+            img+img{break-before:page}</style>""")
+        await output.evaluate("""async sources => {
+            for (const src of sources) {
+                const img = document.createElement('img');
+                img.src = src;
+                await img.decode();
+                document.body.append(img);
+            }
+        }""", images)
+        pdf = await output.pdf(prefer_css_page_size=True, print_background=True)
+        return checked_pdf(pdf, count)
+    finally:
+        await output.close()
+
+
+# Only read full-sized sheets in the authorized WPS print view.
+# The normal print flow runs in the headless reader, without choosing a physical printer.
+PRINT_SHEETS = """
+count => {
+    const sheets = [...document.querySelectorAll('img,canvas')].filter(e =>
+        (e.naturalWidth || e.width) >= 300 && (e.naturalHeight || e.height) >= 300);
+    if (sheets.length !== count) return null;
+    const result = [];
+    let bytes = 0;
+    for (const sheet of sheets) {
+        if (sheet.tagName === 'IMG' && (!sheet.complete || !sheet.naturalWidth)) return null;
+        const c = document.createElement('canvas');
+        c.width = sheet.naturalWidth || sheet.width;
+        c.height = sheet.naturalHeight || sheet.height;
+        if (c.width * c.height > 30000000) return null;
+        c.getContext('2d').drawImage(sheet, 0, 0);
+        const src = c.toDataURL('image/png');
+        bytes += src.length;
+        if (bytes > 134217728) return null;
+        result.push(src);
+    }
+    return result;
+}
+"""
+
+
+async def wps_print(page, viewer):
+    await viewer.get_by_text("打印设置", exact=True).wait_for(state="visible")
+    inputs = await viewer.locator("input").evaluate_all(
+        "els => els.map(e => ({type: e.type, value: e.value, id: e.id, name: e.name, cls: e.className}))")
+    value = next((item["value"] for item in inputs
+                  if re.fullmatch(r"\s*\d+\s*/\s*\d+\s*", item.get("value") or "")), "")
+    count = int(value.split("/")[-1]) if value else 0
+    try:
+        visible_text = await viewer.locator("body").inner_text()
+    except Error:
+        visible_text = ""
+    if not 1 <= count <= 400:
+        match = re.search(r"页面\s*[:：]\s*\d+\s*/\s*(\d+)", visible_text)
+        count = int(match[1]) if match else 0
+    if not 1 <= count <= 400:
+        LOG.warning("OA WPS page count missing frame=%s inputs=%s text=%s",
+                    short_url(viewer.url), json.dumps(inputs, ensure_ascii=False)[:1200],
+                    visible_text[:600].replace("\n", " | "))
+        raise HTTPException(422, "无法确认 WPS 总页数或超过 400 页")
+    all_option = viewer.get_by_text("全部", exact=True)
+    try:
+        await all_option.click(timeout=5000)
+    except Error as error:
+        LOG.warning("OA WPS all click fallback=%s", str(error)[:300].replace("\n", " | "))
+        await all_option.evaluate("e => e.click()")
+    LOG.info("OA WPS print range=all pages=%d", count)
+    exact_pages = "/weboffice/office/w/" not in urlsplit(viewer.url).path
+    responses = []
+
+    # WPS can clear print sheets immediately after the browser's print event.
+    # Preserve the rendered sheets only inside the corresponding print frame.
+    await page.add_init_script(script="""
+        if (location.origin === 'https://wps.cufe.edu.cn' &&
+            location.pathname === '/weboffice/office/print.html') {
+            addEventListener('beforeprint', () => {
+                window.ssapPrintSheets = (""" + PRINT_SHEETS + """)(""" + str(count) + """);
+            }, {once: true});
+        }
+    """)
+
+    def observe(response):
+        if (response.status == 200 and trusted(response.url, WPS)
+                and response.headers.get("content-type", "").split(";")[0] == "application/pdf"):
+            responses.append(response)
+
+    page.on("response", observe)
+    try:
+        next_button = viewer.get_by_role("button", name="下一步", exact=True)
+        try:
+            await next_button.click(timeout=8000)
+        except Error as error:
+            LOG.warning("OA WPS next click retry actionability=%s", str(error)[:600].replace("\n", " | "))
+            await next_button.evaluate("e => e.click()")
+        deadline = monotonic() + 22
+        invalid = None
+        while monotonic() < deadline:
+            if responses:
+                response = responses.pop(0)
+                content = await response.body()
+                if int(response.headers.get("content-length", "0")) > MAX_FILE:
+                    invalid = HTTPException(422, "打印文件超过 32 MiB")
+                    continue
+                try:
+                    return checked_pdf(content, count, exact_pages)
+                except HTTPException as error:
+                    invalid = error
+                    LOG.warning("OA WPS export invalid url=%s type=%s len=%d body=%s",
+                                short_url(response.url), response.headers.get("content-type"),
+                                len(content),
+                                content[:700].decode("utf-8", "replace").replace("\n", " "))
+                    if "/export/download/" in urlsplit(response.url).path:
+                        try:
+                            direct = await page.context.request.get(
+                                response.url, headers={"Referer": viewer.url})
+                            raw = await direct.body()
+                            LOG.warning("OA WPS direct export status=%d type=%s len=%d head=%r",
+                                        direct.status, direct.headers.get("content-type"),
+                                        len(raw), raw[:24])
+                            return checked_pdf(raw, count, exact_pages)
+                        except HTTPException as direct_error:
+                            invalid = direct_error
+                        except Error:
+                            pass
+                    continue
+            for frame in page.frames:
+                if trusted(frame.url, WPS) and urlsplit(frame.url).path == PRINT_PATH:
+                    images = await frame.evaluate(
+                        "count => window.ssapPrintSheets || (" + PRINT_SHEETS + ")(count)", count)
+                    if images:
+                        return await image_pdf(page.context, images, count)
+            await asyncio.sleep(0.2)
+        if invalid:
+            raise invalid
+        raise HTTPException(422, "WPS 未返回完整的全部页打印文件")
+    finally:
+        page.remove_listener("response", observe)
+
+
+def short_url(url):
+    parts = urlsplit(url)
+    return f"{parts.hostname}{parts.path}"
+
+
+async def print_notice(page, button, popups):
+    traffic = []
+
+    def note_response(response):
+        if response.status >= 400 or response.request.resource_type in ("xhr", "fetch"):
+            traffic.append(f"{response.status} {response.request.method} {short_url(response.url)}")
+
+    page.on("response", note_response)
+    try:
+        LOG.info("OA print control html=%s", (await button.evaluate("e => e.outerHTML"))[:300])
+        await button.evaluate("""e => {
+            if (window.__ssapOpenHooked) return;
+            window.__ssapOpenHooked = true;
+            window.__ssapOpens = [];
+            const original = window.open;
+            window.open = function(...args) {
+                try {
+                    const opened = original.apply(this, args);
+                    window.__ssapOpens.push([String(args[0] || '').slice(0, 200), !!opened]);
+                    return opened;
+                } catch (error) {
+                    window.__ssapOpens.push(['error', String(error)]);
+                    throw error;
+                }
+            };
+        }""")
+    except Error:
+        pass
+    target = button.locator("a, button, [onclick], input[type=button], input[type=submit]").first
+    await (target if await target.count() else button).click()
+    deadline = monotonic() + 20
+    while monotonic() < deadline:
+        pages = [page] + [p for p in page.context.pages if p is not page and not p.is_closed()]
+        for candidate in pages:
+            if trusted(candidate.url, OA) and urlsplit(candidate.url).path == "/seeyon/common/print/print.jsp":
+                return await html_print(candidate)
+        for candidate in pages:
+            for frame in candidate.frames:
+                if not trusted(frame.url, WPS):
+                    continue
+                try:
+                    visible = await frame.get_by_text("打印设置", exact=True).is_visible()
+                except Error:
+                    visible = False
+                if visible:
+                    LOG.info("OA WPS viewer frame=%s", short_url(frame.url))
+                    try:
+                        return await wps_print(candidate, frame)
+                    except (HTTPException, Error, TimeoutError) as error:
+                        LOG.warning("OA WPS print failed frame=%s error=%s traffic=%s",
+                                    short_url(frame.url), str(error)[:200], traffic[-15:])
+                        raise
+        await asyncio.sleep(0.2)
+    details = []
+    for frame in page.frames:
+        try:
+            labels = await frame.locator("button:visible, a:visible, input[type=button]:visible, [onclick]:visible").evaluate_all(
+                """els => els.map(e => (e.innerText || e.value || '').trim().slice(0, 20))
+                    .filter(t => t.includes('打印') || t.includes('下一步') || t.includes('全部')).slice(0, 12)""")
+        except Error:
+            labels = []
+        try:
+            words = (await frame.locator("body").inner_text(timeout=800)).replace("\n", " ")[:60]
+        except Error:
+            words = ""
+        details.append(f"{short_url(frame.url)}={labels}|{words!r}")
+    try:
+        source = await page.evaluate("""() => ({
+            printResult: typeof printResult === 'function' ? printResult.toString() : 'undefined',
+            impl: typeof _printResult === 'function' ? _printResult.toString() : 'undefined',
+            opens: window.__ssapOpens || []
+        })""")
+    except Error:
+        source = {}
+    LOG.warning("OA print not found popups=%s frames=%s function=%s traffic=%s",
+                [short_url(p.url) for p in popups], details,
+                json.dumps(source, ensure_ascii=False)[:1800], traffic[-15:])
+    raise HTTPException(422, "未识别到 OA 网页打印或 WPS 打印设置")
 
 
 async def read(session, key):
     if not session.bound or not re.fullmatch(r"-?[0-9]{1,20}", key):
         raise HTTPException(403, "请重新认证")
     page = await session.context.new_page()
+    popups = []
+    page.on("popup", lambda popup: popups.append(popup))
+    page.on("pageerror", lambda error: LOG.warning("OA page error=%s", str(error)[:200]))
+    page.on("console", lambda message: LOG.warning("OA console=%s", message.text[:200]) if message.type == "error" else None)
     try:
         url = OA + "/seeyon/bulData.do?method=bulView&bulId=" + key + "&from=list&spaceType=&spaceId="
         await navigate(page, url)
         if not trusted(page.url, OA):
             raise HTTPException(409, "学校登录已失效，请重新认证")
-        button = page.locator("#viewOriginalContentA")
+        printer = page.locator(".head_title_print:visible").filter(has_text="打印")
+        button = page.locator("#viewOriginalContentA:visible")
         try:
-            await button.wait_for(state="visible")
+            await printer.or_(button).first.wait_for(state="visible")
         except Error:
             if not trusted(page.url, OA) or not page.url.startswith(OA + "/seeyon/bulData.do") or await page.locator("input[type=password]").count():
                 raise HTTPException(409, "请重新登录") from None
             raise
+        if await printer.is_visible():
+            return await print_notice(page, printer, popups)
+        if await page.locator("iframe#officeEditorFrame, iframe#officeTransIframe1").count():
+            raise HTTPException(422, "内嵌文档未提供打印入口")
         async with page.expect_download(timeout=25000) as pending:
             await button.click()
         download = await pending.value
@@ -314,6 +694,9 @@ async def read(session, key):
                 return Response(content, media_type=mime)
         raise HTTPException(422, "原文档格式无法识别，请在学校页面核实")
     finally:
+        for popup in popups:
+            if not popup.is_closed():
+                await popup.close()
         await page.close()
 
 
@@ -329,7 +712,7 @@ async def action(data: dict):
                     return {}
                 raise HTTPException(410, "本次认证已结束，请重新打开")
             async with session.lock:
-                if SESSIONS.get(key) is not session or (not session.bound and monotonic() - session.started > 900):
+                if SESSIONS.get(key) is not session or expired(session):
                     raise HTTPException(410, "本次认证已结束，请重新打开")
                 if command == "close":
                     await dispose(key, session)
@@ -348,26 +731,7 @@ async def action(data: dict):
                 elif command == "read":
                     return await read(session, data["notice"])
                 elif command == "index" and session.bound:
-                    limit = max(1, data["limit"] - 1) if data["limit"] else 0
-                    found = dict(session.notices)
-                    while not limit or len(found) <= limit:
-                        more = session.page.get_by_text("更多公告", exact=True).first
-                        if not await more.is_visible():
-                            break
-                        previous = list(session.notices)
-                        await more.click()
-                        for _ in range(20):
-                            await session.page.wait_for_timeout(250)
-                            view = await state(session)
-                            if view["stage"] == "verify":
-                                raise HTTPException(409, "请重新登录")
-                            if list(session.notices) != previous:
-                                break
-                        if list(session.notices) == previous:
-                            raise HTTPException(422, "公告翻页失败")
-                        found.update(session.notices)
-                    session.notices = found
-                    return {"items": list(found.values())}
+                    return await index(session, data["limit"])
                 view = await state(session)
                 if view["stage"] == "list":
                     target = data["target"]
@@ -379,9 +743,16 @@ async def action(data: dict):
                     SESSIONS[target] = session
                     return {"stage": "ready"}
                 return view
-    except (Error, TimeoutError):
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        LOG.warning("OA invalid response action=%s", command)
+        raise HTTPException(409, "公告数据无效，请重新认证") from None
+    except HTTPException as exc:
+        LOG.warning("OA action=%s status=%d reason=%s", command, exc.status_code, exc.detail)
+        raise
+    except (Error, TimeoutError) as exc:
+        LOG.warning("OA action=%s error=%s", command, type(exc).__name__)
         if session and command in ("open", "login"):
             await dispose(key, session)
-        message = ("未取得公告原件，请检查原文档下载权限或重新登录" if command == "read"
+        message = ("未取得公告正文，请检查学校打印权限或重新登录" if command == "read"
                    else "学校页面响应异常，请重新打开并检查服务器到学校的连接")
         raise HTTPException(502, message) from None

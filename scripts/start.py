@@ -21,7 +21,7 @@ def run(command, failure, *, quiet=False):
 
 
 def main():
-    argparse.ArgumentParser(description="构建并启动智慧学工双端体验环境").parse_args()
+    argparse.ArgumentParser(description="构建并启动智绘学工双端体验环境").parse_args()
     if sys.version_info < (3, 10):
         raise SystemExit("请安装 Python 3.10 或更高版本。")
 

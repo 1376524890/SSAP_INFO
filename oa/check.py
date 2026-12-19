@@ -1,8 +1,14 @@
 """Run inside the reader image with python check.py."""
 import asyncio
 import sys
+import json
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
-from reader import start, state, INDEX, SESSIONS, allowed, waiting, app, dispose, lifespan, login_page, open_session, parse_rows
+from fastapi import HTTPException
+
+from reader import (INDEX, SESSIONS, allowed, app, checked_pdf, dispose, expired, first_query, lifespan,
+                    login_page, open_session, parse_page, start, state, waiting)
 
 
 async def check():
@@ -16,14 +22,51 @@ async def check():
     assert not allowed("http://i.cufe.edu.cn/", INDEX)
     assert login_page("https://authserver.cufe.edu.cn/authserver/login")
     assert not login_page("https://oa.cufe.edu.cn/authserver/login")
-    assert "-6224377827511548319" in parse_rows([
-        ("bulView('-6224377827511548319')", "2026-2027学年第一学期第16周会议、活动安排表", "学校办公室")
-    ])
+    if "--pdf" in sys.argv:
+        index = sys.argv.index("--pdf")
+        content = Path(sys.argv[index + 1]).read_bytes()
+        pages = int(sys.argv[index + 2])
+        assert checked_pdf(content, pages).body == content
+        try:
+            checked_pdf(content, pages + 1)
+        except HTTPException as exc:
+            assert exc.status_code == 422
+        else:
+            raise AssertionError("Incomplete print accepted")
+        print("PDF page count verified", pages)
+    if "--har" in sys.argv:
+        entries = json.loads(Path(sys.argv[sys.argv.index("--har") + 1]).read_bytes())["log"]["entries"]
+        checked = 0
+        for entry in entries:
+            request = entry["request"]
+            body = request.get("postData", {}).get("text", "")
+            if (urlsplit(request["url"]).path != "/seeyon/ajax.do"
+                    or parse_qs(body).get("managerMethod") != ["findBulDatas"]):
+                continue
+            response = entry["response"]
+            assert response["status"] == 200
+            assert first_query(body)["condition"] == "publishDate"
+            data = json.loads(response["content"]["text"])
+            total, items = parse_page(data, 1)
+            assert len(items) == min(20, total)
+            assert list(items) == [str(row["id"]) for row in data["list"]]
+            assert data["pages"] == (total + 19) // 20
+            print("OA HAR", len(items), "of", total, "pages", data["pages"])
+            # A server repeating page one on a later request must never complete the job.
+            try:
+                parse_page(data, 2)
+            except HTTPException as error:
+                assert error.status_code == 422
+            else:
+                raise AssertionError("Repeated first page accepted")
+            checked += 1
+        assert checked
     async with lifespan(app):
         a = await open_session("first")
         b = await open_session("second")
         assert waiting(a)["stage"] == "waiting"
         assert a.context is not b.context
+        assert not expired(a) and not expired(b)
         assert not await a.context.cookies()
         if "--school" in sys.argv:
             # Read the unauthenticated landing state only. Never emit URLs, cookies or HTML.

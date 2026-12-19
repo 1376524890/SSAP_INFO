@@ -285,7 +285,7 @@ def process(db, job, page, url, depth, filename='', parent='', issued=None, capt
     elif oa:
         result = campus_oa.retrieve(job, url)
         content = result.content
-        ext = {'application/pdf': '.pdf', 'application/msword': '.doc',
+        ext = {'text/plain': '.txt', 'application/pdf': '.pdf', 'application/msword': '.doc',
                'application/vnd.openxmlformats-officedocument.wordprocessingml.document': '.docx'}[result.headers['content-type']]
         title = caption or '学校公告-' + campus_oa.notice_id(url)
         filename = filed_name('oa-' + campus_oa.notice_id(url) + ext, content)
@@ -344,7 +344,9 @@ def process(db, job, page, url, depth, filename='', parent='', issued=None, capt
                             [(job['id'], link, depth+1) for link in links])
             if oa:
                 metadata = []
-                for row, link in zip(rows, links):
+                by_id = {row["id"]: row for row in rows}
+                for link in links:
+                    row = by_id[campus_oa.notice_id(link)]
                     date = re.search(r'\b\d{4}-\d{2}-\d{2}\b', row['info'])
                     metadata.append((row['title'], date[0] if date else None, job['id'], link))
                 cur.executemany("UPDATE web_pages SET title=%s,issued=%s WHERE job=%s AND url=%s", metadata)

@@ -232,7 +232,7 @@ def intake_error(status, code, message, suggestion):
 def check_origin(request: Request):
     origin = request.headers.get("origin")
     if origin != str(request.base_url).rstrip("/") or request.headers.get("sec-fetch-site") not in (None, "same-origin"):
-        raise HTTPException(403, "审核请求必须来自智慧学工页面")
+        raise HTTPException(403, "审核请求必须来自智绘学工页面")
 
 
 def submit(db, item, scopes):

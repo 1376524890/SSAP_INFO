@@ -1,6 +1,6 @@
 # 学生统一问答 Chatflow 运行记录
 
-应用：`智慧学工-学生统一问答`（advanced-chat），ID `7fd21722-0c59-4523-ae47-f45584edf9f4`。
+应用：`智绘学工-学生统一问答`（advanced-chat），ID `7fd21722-0c59-4523-ae47-f45584edf9f4`。
 **已发布版本**：`4b8fa250-62df-4300-983c-302a75c70b13` / `2026-12-07 11:45:30`（本轮 3 次发布：`c06df99f` 11:09 → envelope 版 → 本版）。
 运行方式：`POST /console/api/apps/{id}/advanced-chat/workflows/draft/run`，SSE；以及真实 `POST /v1/chat-messages`（blocking）。
 模型：`glm-5.4`（openai_api_compatible，无原生 function calling）；Embedding `bge-m3`；Rerank `bge-reranker-base`；全部 Ollama CPU。

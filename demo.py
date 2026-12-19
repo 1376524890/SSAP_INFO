@@ -1326,7 +1326,7 @@ def dify_ingest_runtime(item: material_review.RuntimeReceipt, request: Request,
 
 @app.post("/api/dify/ingest/review", status_code=410)
 def legacy_dify_ingest_review():
-    raise HTTPException(410, "请在智慧学工工作资料库处理审核工单")
+    raise HTTPException(410, "请在智绘学工工作资料库处理审核工单")
 
 
 @app.get("/api/staff/files")

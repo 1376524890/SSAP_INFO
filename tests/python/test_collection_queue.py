@@ -51,8 +51,8 @@ class DirectoryQueue(unittest.TestCase):
                             VALUES (%s,'teacher',%s,true)""", (account, department))
                 profile = campus_store.profile(db, dict(account_id=account, role='teacher'))
                 origin = 'https://ssap.cyberpioneer.club'
-                campus_operations.register(db, campus_operations.Source(key=source, name='智慧学工',
-                    kind='人工补充', owner='智慧学工', homepage=origin, department=department, cadence='每日'))
+                campus_operations.register(db, campus_operations.Source(key=source, name='智绘学工',
+                    kind='人工补充', owner='智绘学工', homepage=origin, department=department, cadence='每日'))
                 item = campus_tasks.Directory(root=origin+'/staff/', source_id=source)
                 with self.assertRaises(HTTPException) as denied:
                     campus_tasks.create(db, account, item, origin)
@@ -102,8 +102,8 @@ class DirectoryQueue(unittest.TestCase):
                 db.execute('INSERT INTO material_review_grants(account_id,department) VALUES (%s,%s)',
                            (account, department))
                 origin = 'https://ssap.cyberpioneer.club'
-                campus_operations.register(db, campus_operations.Source(key=source, name='智慧学工',
-                    kind='人工补充', owner='智慧学工', homepage=origin, department=department, cadence='每日'))
+                campus_operations.register(db, campus_operations.Source(key=source, name='智绘学工',
+                    kind='人工补充', owner='智绘学工', homepage=origin, department=department, cadence='每日'))
                 item = campus_tasks.Directory(root=origin+'/staff/', source_id=source)
                 job = campus_tasks.create(db, account, item, origin)['id']
                 other = campus_tasks.create(db, account, campus_tasks.Directory(root=origin+'/news/', source_id=source),

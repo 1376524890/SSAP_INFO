@@ -19,8 +19,8 @@ onMounted(async () => {
     const load = account.must_change || ['/profile','/password'].includes(location.pathname)
       ? () => import('./Profile.vue') : account.role === 'admin' ? () => import('./Admin.vue') : account.role === 'student' ? () => import('./Student.vue') : () => import('./Staff.vue')
     if (account.must_change || location.pathname === '/profile' || location.pathname === '/password')
-      document.title = '智慧学工 · 个人信息'
-    else if (account.role === 'admin') document.title = '智慧学工 · 管理端'
+      document.title = '智绘学工 · 个人信息'
+    else if (account.role === 'admin') document.title = '智绘学工 · 管理端'
     profile.value = account
     phase.value = 'workspace'
     workspace.value = (await load()).default
@@ -65,10 +65,10 @@ async function logout() {
     <span aria-hidden="true"></span>
   </div>
   <p v-if="error" role="alert" class="global-error">{{ error }}</p>
-  <section v-if="!workspace" class="portal-boot" aria-label="智慧学工">
+  <section v-if="!workspace" class="portal-boot" aria-label="智绘学工">
     <div class="portal-card">
       <div class="portal-emblem" aria-hidden="true"></div>
-      <p class="portal-brand">智慧学工</p>
+      <p class="portal-brand">智绘学工</p>
       <template v-if="bootError">
         <p class="portal-status" role="alert">暂时无法打开工作区</p>
         <p class="portal-note">请检查网络后重试。</p>

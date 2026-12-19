@@ -1,4 +1,4 @@
-# 智慧学工 · 项目记忆
+# 智绘学工 · 项目记忆
 
 本文件是给后续开发轮次（含 AI 代理）看的运维手册。只写**踩过坑、验证过**的事实。每条附证据或来源。
 
@@ -14,7 +14,7 @@
 | Dify | 1.20.0 Community，Studio `http://127.0.0.1:18090`，Console API `/console/api`，Service API `/v1` |
 | Dify Compose 项目 | `/home/marktom/ssap-qa-dify/deploy/`，项目名 `ssap_qa_dify`（**不是**目录名 `deploy`），`.env` 在 `deploy/.env` |
 | FastAPI Compose 项目 | 仓库根目录，项目名 `ssap_info`，`.env` 在仓库根（gitignored，0600） |
-| 公网 | `https://ssap.cyberpioneer.club` 经 cloudflared 隧道转到 `127.0.0.1:8080`，即 `ssap_info` 这套栈本身（2026-12-14 核实）。app 容器要带 `FORWARDED_ALLOW_IPS=172.18.0.1`（写在 `.env`，由 `compose.yaml` 传入），否则带来源校验的写接口一律返回 403「审核请求必须来自智慧学工页面」 |
+| 公网 | `https://ssap.cyberpioneer.club` 经 cloudflared 隧道转到 `127.0.0.1:8080`，即 `ssap_info` 这套栈本身（2026-12-14 核实）。app 容器要带 `FORWARDED_ALLOW_IPS=172.18.0.1`（写在 `.env`，由 `compose.yaml` 传入），否则带来源校验的写接口一律返回 403「审核请求必须来自智绘学工页面」 |
 | Docker | 需要 `sudo -n docker`（socket 权限） |
 
 **两个 Compose 网络互不相通**：`ssap_info_default` 与 `ssap_qa_dify_default` 是独立 bridge。FastAPI 容器要调 Dify、Dify 的 HTTP 节点要回调 FastAPI，app 容器必须同时在两个网络里。
@@ -175,7 +175,7 @@ docker exec -it ssap_info-app-1 python scripts/auto_approve_reviews.py restore 1
 | 对象 | 做法 |
 |---|---|
 | 新资料 | 信息 Agent 的 prompt（`INFO_AGENT_PROMPT`）和 `INFO_FIELDS.expires_on` 改为上面的口径；`event_window()` 新认「会期/考试时间/举行时间/举办时间/活动时间/会议时间/日程」。`ticket_payload` 本来就读 Agent 的 `expires_on`。只有日期没有钟点的场次，`_apply` 把 `event_cutoff` 定在当天 23:59:59（北京时间），不再定在零点 |
-| 存量资料 | 一次性运维脚本 `scripts/review_validity.py` 调 Dify `validity-review`（智慧学工-资料有效期复核，LLM 节点 + Code 节点整 JSON）。平台只接受**正文里确实出现**的日期（`accepted()` 用 `parse_date` 逐行核对）、不早于发文日期、不晚于今天、且该版本原本没有失效日期。写入 `expires_on`、`deadline_reviewed=true`、`validity_reviewed_on/basis/confidence`，并把索引行标 `validity_tagged=false`。没给出日期的也标 `deadline_reviewed`（`confidence='none'`），否则同一批会反复复核 |
+| 存量资料 | 一次性运维脚本 `scripts/review_validity.py` 调 Dify `validity-review`（智绘学工-资料有效期复核，LLM 节点 + Code 节点整 JSON）。平台只接受**正文里确实出现**的日期（`accepted()` 用 `parse_date` 逐行核对）、不早于发文日期、不晚于今天、且该版本原本没有失效日期。写入 `expires_on`、`deadline_reviewed=true`、`validity_reviewed_on/basis/confidence`，并把索引行标 `validity_tagged=false`。没给出日期的也标 `deadline_reviewed`（`confidence='none'`），否则同一批会反复复核 |
 
 **2026-12-17 放宽（用户口径：评估不要太死板）**。第一版只把带年份的完整日期交给模型，于是「征文截止日期为9月1日」这种没写年份的日期根本没送进去；「本学期」「2027 届毕业实习」这类只在一段期间内适用的通知一律长期有效、永不归档。现行 557 份「无日期」里有 70 份带这种月日。现在 `accepted()` 接受三种依据：
 
@@ -297,7 +297,7 @@ python scripts/auto_approve_reviews.py retry       # 重新排队「失败 · �
 
 **画像由分流 Agent 认，不由词表认**。`question-router` 的输出多了 `portrait / chart / association / focus`；`demo.answer_question` 先问它，再跑规则计划（`query_plan(..., routed=…)` 此时不再按词判画像），`campus_portrait.routed` 把它的读法变成画像计划。词表（`INTENT` 等）只在路由 Agent 不可用时兜底。起因：「成长档案」「帮我分析一下他这几学期的经历」词表认不出，而「成长档案怎么写」被词表截成画像。**谁能查谁仍由规则决定**（学生只查本人；教师的授权在读档时核对）。
 
-**Dify 1.20.0 的 Agent 节点只把工作流变量的前 2003 个字符交给模型**（`workflow_node_executions.inputs` 里量的），模型的单次输出上限 4096 token。表头识别链路（`agent_schema` → 智慧学工-表格字段识别）此前从没通过：13 种记录类型的完整定义排在表头前面，Agent 看不到表头，要么答「没有表头」，要么追问到 110 秒超时。现在表头放最前、类别只列角色名。**给 Agent 的输入把要紧的放前面，并控制在 2000 字符内。**
+**Dify 1.20.0 的 Agent 节点只把工作流变量的前 2003 个字符交给模型**（`workflow_node_executions.inputs` 里量的），模型的单次输出上限 4096 token。表头识别链路（`agent_schema` → 智绘学工-表格字段识别）此前从没通过：13 种记录类型的完整定义排在表头前面，Agent 看不到表头，要么答「没有表头」，要么追问到 110 秒超时。现在表头放最前、类别只列角色名。**给 Agent 的输入把要紧的放前面，并控制在 2000 字符内。**
 
 **让 Agent 报「第几行是什么」不可靠**（行号错位、越过给定内容推算、后续段落直接空答）；**让它原样抄写内容、平台再逐项核对确实在原文里**才稳。`campus_records.flat_table` 据此读 PDF 抽成文字的名单（一条记录一行，合并的获奖等级单独一行）：分段抄写、按顺序核对、未覆盖的行补读一次、合并单元格下延、只答类别不抄记录时重问。创新创业大赛获奖名单 98 条（18/36/44，与通知一致）、新文科 48 条，连读 3 次一致。
 

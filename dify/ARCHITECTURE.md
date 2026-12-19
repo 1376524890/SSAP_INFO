@@ -1,4 +1,4 @@
-# 智慧学工 Dify 调度架构
+# 智绘学工 Dify 调度架构
 
 ```mermaid
 flowchart TD

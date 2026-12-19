@@ -241,7 +241,7 @@ onMounted(() => window.addEventListener('popstate', syncLocation))
 onBeforeUnmount(() => window.removeEventListener('popstate', syncLocation))
 
 watch(current, () => {
-  document.title = (path.value === '/staff/topic' ? '专题研判详情' : page.value?.title || '教师工作台') + ' · 智慧学工'
+  document.title = (path.value === '/staff/topic' ? '专题研判详情' : page.value?.title || '教师工作台') + ' · 智绘学工'
   request?.abort()
   boardLoading.value = false
   period.value = 0
@@ -254,7 +254,7 @@ watch(current, () => {
 
 <template>
   <header class="staff-banner" @click="navigate">
-    <a href="/staff/" class="wordmark"><span class="brand-mark" aria-hidden="true"></span>智慧学工</a>
+    <a href="/staff/" class="wordmark"><span class="brand-mark" aria-hidden="true"></span>智绘学工</a>
     <nav class="staff-navigation" aria-label="教师工作台导航">
       <a v-for="item in menu" :key="item.path" :href="item.path === '/staff/' ? boardUrl : item.path" :aria-label="item.title"
         :aria-current="(path === item.path || path === '/staff/topic' && item.path === '/staff/') ? 'page' : undefined">
