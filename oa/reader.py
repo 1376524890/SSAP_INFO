@@ -519,7 +519,7 @@ async def print_notice(page, button, popups):
     await (target if await target.count() else button).click()
     deadline = monotonic() + 12
     while monotonic() < deadline:
-        pages = [page] + [popup for popup in popups if not popup.is_closed()]
+        pages = [page] + [p for p in page.context.pages if p is not page and not p.is_closed()]
         for candidate in pages:
             if trusted(candidate.url, OA) and urlsplit(candidate.url).path == "/seeyon/common/print/print.jsp":
                 return await html_print(candidate)
@@ -542,9 +542,17 @@ async def print_notice(page, button, popups):
                     .filter(t => t.includes('打印') || t.includes('下一步') || t.includes('全部')).slice(0, 12)""")
         except Error:
             labels = []
-        details.append(f"{short_url(frame.url)}={labels}")
-    LOG.warning("OA print not found popups=%s frames=%s",
-                [short_url(p.url) for p in popups], details)
+        try:
+            words = (await frame.locator("body").inner_text(timeout=800)).replace("\n", " ")[:60]
+        except Error:
+            words = ""
+        details.append(f"{short_url(frame.url)}={labels}|{words!r}")
+    try:
+        source = await page.evaluate("() => typeof toPrintResult === 'function' ? toPrintResult.toString() : 'undefined'")
+    except Error:
+        source = "error"
+    LOG.warning("OA print not found popups=%s frames=%s function=%s",
+                [short_url(p.url) for p in popups], details, str(source)[:400].replace("\n", " "))
     raise HTTPException(422, "未识别到 OA 网页打印或 WPS 打印设置")
 
 
@@ -554,6 +562,8 @@ async def read(session, key):
     page = await session.context.new_page()
     popups = []
     page.on("popup", lambda popup: popups.append(popup))
+    page.on("pageerror", lambda error: LOG.warning("OA page error=%s", str(error)[:200]))
+    page.on("console", lambda message: LOG.warning("OA console=%s", message.text[:200]) if message.type == "error" else None)
     try:
         url = OA + "/seeyon/bulData.do?method=bulView&bulId=" + key + "&from=list&spaceType=&spaceId="
         await navigate(page, url)
