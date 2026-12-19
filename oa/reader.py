@@ -385,10 +385,23 @@ def checked_pdf(content, count):
         raise HTTPException(422, "打印文件格式错误或超过 32 MiB")
     try:
         reader = PdfReader(BytesIO(content), strict=True)
-        if reader.is_encrypted or len(reader.pages) != count:
-            raise HTTPException(422, "打印文件加密或页数不完整")
     except PdfReadError:
         raise HTTPException(422, "打印文件无法解析") from None
+    encrypted = reader.is_encrypted
+    if encrypted:
+        try:
+            reader.decrypt("")
+        except Exception:
+            LOG.warning("OA PDF check failed: encrypted and not decryptable")
+            raise HTTPException(422, "打印文件加密或页数不完整") from None
+    try:
+        pages = len(reader.pages)
+    except Exception:
+        pages = -1
+    if pages != count:
+        LOG.warning("OA PDF check failed: pages=%s expected=%s encrypted=%s bytes=%d",
+                    pages, count, encrypted, len(content))
+        raise HTTPException(422, "打印文件加密或页数不完整")
     return Response(content, media_type="application/pdf")
 
 
