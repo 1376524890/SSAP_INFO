@@ -1,4 +1,4 @@
-# 智慧学工知识库
+# 智绘学工知识库
 
 `dify/deploy/manifest.yml` 定义五个 Dify 知识库。PostgreSQL 保存原始数据、权限、资料版本和审核记录。资料类别和知识库名称分别管理。
 

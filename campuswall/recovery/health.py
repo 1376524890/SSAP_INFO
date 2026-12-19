@@ -105,7 +105,7 @@ def check_all(config):
     ok, detail = mini_program()
     rows.append(("小程序", ok, detail))
     ok, detail = platform(config.base_url if config else "")
-    rows.append(("智慧学工平台", ok, detail))
+    rows.append(("智绘学工平台", ok, detail))
     return rows
 
 

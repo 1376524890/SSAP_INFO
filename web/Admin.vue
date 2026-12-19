@@ -466,9 +466,9 @@ onMounted(() => {
 <template>
   <div class="management console">
     <header class="admin-topbar">
-      <a class="brand admin-brand" href="/admin/" aria-label="智慧学工管理端">
+      <a class="brand admin-brand" href="/admin/" aria-label="智绘学工管理端">
         <img src="./folio.webp" width="42" height="42" alt="" />
-        <strong>智慧学工</strong><span class="admin-brand-badge">管理端</span>
+        <strong>智绘学工</strong><span class="admin-brand-badge">管理端</span>
       </a>
       <button type="button" class="profile-trigger" popovertarget="admin-profile-popover"
         :aria-label="nickname + '，打开账号菜单'">

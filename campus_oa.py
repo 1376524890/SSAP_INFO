@@ -91,7 +91,7 @@ def oa_router(staff_member):
     @router.post("/api/staff/oa")
     def oa(request: Request, payload: dict, user=Depends(staff_member)):
         if request.headers.get("origin") != str(request.base_url).rstrip("/"):
-            raise HTTPException(403, "请从智慧学工页面操作")
+            raise HTTPException(403, "请从智绘学工页面操作")
         if request.url.scheme != "https" and request.url.hostname not in ("localhost", "127.0.0.1"):
             raise HTTPException(403, "学校认证需要 HTTPS 连接")
         try:

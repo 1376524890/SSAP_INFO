@@ -57,7 +57,7 @@ async function save(change: boolean) {
   <main class="management personal" :class="{ 'admin-personal': profile.role === 'admin' }">
     <header>
       <a v-if="!profile.must_change" :href="profile.home">返回工作区</a><strong :class="{ 'admin-brand': profile.role === 'admin' }">
-        <img v-if="profile.role === 'admin'" src="./folio.webp" width="42" height="42" alt="" />智慧学工</strong
+        <img v-if="profile.role === 'admin'" src="./folio.webp" width="42" height="42" alt="" />智绘学工</strong
       ><button @click="$emit('logout')">退出登录</button>
     </header>
     <h1>{{ profile.must_change ? '首次登录，请设置新密码' : '个人信息' }}</h1>

@@ -1,4 +1,4 @@
-"""Provision the full 智慧学工 Dify deployment (datasets, skills, agents, apps, tools) declaratively.
+"""Provision the full 智绘学工 Dify deployment (datasets, skills, agents, apps, tools) declaratively.
 
 Reads ``dify/deploy/manifest.yml`` and makes a real Dify 1.20.0 workspace match it:
 datasets → skills → workflow tools (apps + registration) → roster agents (prompt,
@@ -313,7 +313,7 @@ class Deployment:
     def owned(self, logical, endpoint, name, create, *, marker=False):
         record = self.resources.get(logical)
         item = self.find(endpoint, name)
-        if not item and name.startswith("智慧学工-") and endpoint in ("/apps", "/agent"):
+        if not item and name.startswith("智绘学工-") and endpoint in ("/apps", "/agent"):
             previous = self.find(endpoint, name.replace("智慧", "智汇", 1))
             if previous:
                 ident = previous["id"]

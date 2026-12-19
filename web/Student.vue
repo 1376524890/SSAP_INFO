@@ -24,7 +24,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', dismissAccount
   <div class="student-shell student-conversation">
     <header class="student-top">
       <span class="brand-mark" aria-hidden="true"></span>
-      <strong>智慧学工</strong>
+      <strong>智绘学工</strong>
       <details ref="account" class="student-account" @keydown="closeAccount">
         <summary aria-label="账号设置" aria-controls="student-account-panel">
           <span class="account-avatar" aria-hidden="true">{{ profile.login.slice(0, 1).toUpperCase() }}</span>

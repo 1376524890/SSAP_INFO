@@ -47,7 +47,7 @@ APPS = {
 
 def render(key, bindings=None):
     name, mode, icon, background, builder, binding_key = APPS[key]
-    name = f"智慧学工-{name}"
+    name = f"智绘学工-{name}"
     meta = {"name": name, "mode": mode, "icon": icon, "icon_background": background,
             "description": name + "（Agent 调度联调）", "env_vars": STAFF_ENV_VARS if mode == "workflow" else []}
     entry = (bindings or {}).get(binding_key)

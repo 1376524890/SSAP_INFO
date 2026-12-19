@@ -104,7 +104,7 @@ function finish(event:PointerEvent) {
     <dialog ref="modal" aria-labelledby="oa-title" @cancel.prevent="close()">
       <header><strong id="oa-title">中央财经大学 · 统一身份认证</strong><button type="button" @click="close()">关闭</button></header>
       <form v-if="state.stage==='login'" @submit.prevent="login">
-        <p>由智慧学工服务器临时打开学校统一身份认证页面。学校密码仅用于本次登录，登录成功后原采集任务自动继续。认证窗口保留 15 分钟，登录会话长期保留，直到学校登录失效或需要重新认证。</p>
+        <p>由智绘学工服务器临时打开学校统一身份认证页面。学校密码仅用于本次登录，登录成功后原采集任务自动继续。认证窗口保留 15 分钟，登录会话长期保留，直到学校登录失效或需要重新认证。</p>
         <label>学号或工号<input v-model.trim="account" required autocomplete="off" maxlength="128"></label>
         <label>学校密码<input v-model="password" type="password" required autocomplete="off" maxlength="512"></label>
         <button class="primary" :disabled="pending">登录并继续采集</button>

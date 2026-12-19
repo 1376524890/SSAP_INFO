@@ -149,8 +149,8 @@ def material_for(path):
 
 def ensure_source(db):
     if not db.execute("SELECT 1 FROM campus_sources WHERE key=%s", (SOURCE_KEY,)).fetchone():
-        register(db, Source(key=SOURCE_KEY, name="智慧学工 Dify 联调合成语料", kind="人工补充",
-                            owner="智慧学工测试", homepage="https://example.invalid/ssap/fixtures",
+        register(db, Source(key=SOURCE_KEY, name="智绘学工 Dify 联调合成语料", kind="人工补充",
+                            owner="智绘学工测试", homepage="https://example.invalid/ssap/fixtures",
                             department="信息学院", cadence="按联调需要更新"))
 
 

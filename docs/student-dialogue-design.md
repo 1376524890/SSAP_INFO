@@ -1,4 +1,4 @@
-# 智慧学工 · 学生对话与 Dify 编排设计（评审稿）
+# 智绘学工 · 学生对话与 Dify 编排设计（评审稿）
 
 ## 1. 首期范围
 
@@ -61,7 +61,7 @@ flowchart TD
 
 ## 5. 与 Dify 官方能力的映射
 
-学生问答已整体迁到 Dify Chatflow（`智慧学工-学生统一问答`）：Parameter Extractor 提取要素，Question Classifier 分流到对应知识库，LLM 基于检索证据作答并输出六种 status 之一。多轮上下文由 Dify 维护，平台保存 `conversation_id` 映射。学生补充信息在同一 Dify 会话里继续。权限与资料版本由平台在返回前复核每个引用。设计见 [Dify 多场景调度设计](dify-orchestration-design.md)，接入契约见 `dify/API.md`。
+学生问答已整体迁到 Dify Chatflow（`智绘学工-学生统一问答`）：Parameter Extractor 提取要素，Question Classifier 分流到对应知识库，LLM 基于检索证据作答并输出六种 status 之一。多轮上下文由 Dify 维护，平台保存 `conversation_id` 映射。学生补充信息在同一 Dify 会话里继续。权限与资料版本由平台在返回前复核每个引用。设计见 [Dify 多场景调度设计](dify-orchestration-design.md)，接入契约见 `dify/API.md`。
 
 ## 6. 身份与历史前置条件
 
