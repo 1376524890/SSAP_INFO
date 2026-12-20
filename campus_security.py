@@ -26,6 +26,10 @@ def _sign(db, purpose, value):
     db.execute("SELECT set_config('ssap.claim',%s,true),set_config('ssap.mac',%s,true)", (body, mac))
 
 
+def bind_portrait_worker(db):
+    _sign(db, "portrait-worker", "refresh")
+
+
 def bind_session(db, digest, *, restricted=False):
     _sign(db, "restricted" if restricted else "session", digest.hex())
 

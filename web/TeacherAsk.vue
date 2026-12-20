@@ -12,7 +12,8 @@ import PortraitCharts from './PortraitCharts.vue'
 import AnswerProgress from './AnswerProgress.vue'
 const stage = ref('正在提交问题')
 
-defineProps<{profile: Profile}>()
+const props = defineProps<{profile: Profile; portraitDraft?:string}>()
+const emit = defineEmits<{consumed:[]}>()
 type Turn = {question: string; answer?: Answer}
 const examples = [
   ['看本院议题', '本院近期有哪些实习就业议题？'],
@@ -39,6 +40,10 @@ function dismissScope(event: PointerEvent) {
 }
 onActivated(() => {
   document.addEventListener('pointerdown', dismissScope)
+  if (props.portraitDraft) {
+    suggest(props.portraitDraft)
+    emit('consumed')
+  }
   // A deliberately reopened material link should attach it again, even on a cached page.
   const url = new URL(location.href)
   if (documentKey && !useDocument.value && url.searchParams.get('document') === documentKey) {

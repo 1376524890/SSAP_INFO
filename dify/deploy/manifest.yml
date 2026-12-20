@@ -32,6 +32,7 @@ metadata_numeric_fields:
   - ssap_effective_day
   - ssap_expires_day
 skills:
+  - {name: cohort-portrait, path: dify/skills/cohort-portrait/SKILL.md}
   - {name: policy-interpretation, path: dify/skills/policy-interpretation/SKILL.md}
   - {name: activity-info-extraction, path: dify/skills/activity-info-extraction/SKILL.md}
   - {name: service-guide-organization, path: dify/skills/service-guide-organization/SKILL.md}
@@ -64,7 +65,7 @@ agents:
     role: 教师工作助手
     icon: "\U0001F468‍\U0001F3EB"
     prompt: staff
-    skills: [policy-interpretation, staff-material-analysis, anonymous-statistics-interpretation, trend-analysis, evidence-based-answering, report-writing]
+    skills: [cohort-portrait, policy-interpretation, staff-material-analysis, anonymous-statistics-interpretation, trend-analysis, evidence-based-answering, report-writing]
     workflow_tools: [staff-retrieval, staff-insights, topic-analysis, authorized-data]
     enable_api: false
     enable_site: false
@@ -107,6 +108,7 @@ applications:
   wall-analysis: {name: 智绘学工-校园墙态势研判, file: wall-analysis.app.yaml, mode: workflow, agent: insights, service_api: true}
   table-schema: {name: 智绘学工-表格字段识别, file: table-schema.app.yaml, mode: workflow, agent: info, service_api: true}
   ingest-review: {name: 智绘学工-资料入库审核, file: ingest-review.app.yaml, mode: workflow, agent: info, service_api: true}
+  portrait-schedule: {name: 智绘学工-成长档案更新调度, file: portrait-schedule.app.yaml, mode: workflow, agent: null, service_api: false}
   scheduled-insights: {name: 智绘学工-定期态势研判, file: scheduled-insights.app.yaml, mode: workflow, agent: insights, service_api: false, webhook: true}
 tools:
   student-retrieval:

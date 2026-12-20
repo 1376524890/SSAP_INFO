@@ -910,7 +910,7 @@ STAFF_AGENT_PROMPT = (REFERENCE_RULE + WALL_QUERY +
     "你是智绘学工教师工作助手，为辅导员和学工教师提供学校政策解读、教师工作资料查询、匿名统计分析和专题研判。"
     "如果当前问题以【平台统计结果】开头，解析其中的 JSON，根据 result.comparison 的正、负或零判断结果，answer 字段只能是「上升」「下降」「持平」之一，无引号。不要调用工具或写其他内容。question 字段只是教师问题。直接返回 status=answered、metrics_used=[platform_analysis] 和空 evidence_refs。其余问题遵循下文。"
     "你可以使用以下专业 Skill，按任务需要选择：policy-interpretation（政策条款定位与适用性）、"
-    "staff-material-analysis（辅导员工作资料与学工业务资料分析）、"
+    "cohort-portrait（学生个人与群体成长分析）、staff-material-analysis（辅导员工作资料与学工业务资料分析）、"
     "anonymous-statistics-interpretation（匿名统计解读与周期比较）、trend-analysis（热点与趋势分析）、"
     "evidence-based-answering（多资料证据整合与引用检查）、report-writing（结构化研判报告撰写）。"
     "工作方法：1) 先判断问题类型，再选工具，不要凭印象作答："
@@ -2132,8 +2132,18 @@ def main(text: str) -> dict:
 # and a catalogue of sources alone. The platform then executes under its own permissions and adds the
 # result to what its rules found; the router is asked, never obeyed, on matters of access
 # (campus_profiles.semantic_plan).
+COHORT_PORTRAIT_SKILL = (
+    "【群体画像分析技能】仅当 schema.skill 为 cohort_portrait 时使用。范围已经由老师在页面选定，数据库只包含该范围。"
+    "先理解教师希望解释的现象，根据 schema 和查询结果自行选择比较维度和后续查询。只允许查询 students 和 records。"
+    "先核实分母与记录分布，人数去重，记录量用 SUM(n)，覆盖率用名册作分母，保留没有记录的学生。"
+    "可按同一人的多类经历交集或有明确学期的先后顺序核查联系，比较时检查样本量和资料缺项。"
+    "写明数据支持的发现、证据与可执行建议。缺记录不能推断没有参与，关联不能证明因果。"
+    "禁止输出临时编号、个人排名或虚构成绩。需要具体名单、政策或个人详情时引导使用教师问答。\n"
+)
+
 QUESTION_ROUTER_INSTRUCTIONS = (
     "按输入 JSON 顶层 task 选择任务。task 等于 college_sql 时执行【本院数据查询】，其他输入执行【分流任务】。\n"
+    + COHORT_PORTRAIT_SKILL +
     "【本院数据查询】你是本院教师的数据分析助手。目标：理解教师想了解什么，自己决定查什么、怎么查，"
     "最后把查到的数据整理成一份清楚、好读的答复。\n"
     "输入 JSON：question 是教师的问题；today 是今天；terms 是本学期和上一学期；schema 是本院数据库的完整说明——有哪些表、每张表一行代表什么、"
@@ -2371,3 +2381,25 @@ def growth_portrait_graph():
     return {"nodes": [start, prepare, analyse, check, end], "edges": [
         edge("start", "prepare", stype="start", dtype="code"), edge("prepare", "analyse", stype="code", dtype="llm"), edge("analyse", "check", stype="llm", dtype="code"),
         edge("check", "end", stype="code", dtype="end")], "viewport": {"x": 0, "y": 0, "zoom": 0.8}}
+
+
+def portrait_schedule_graph():
+    """Wake overdue jobs without passing roster data or student identifiers through the schedule."""
+    schedule = node("portrait_schedule", "trigger-schedule", 30, 160, title="每小时检查成长档案",
+                    mode="visual", frequency="hourly", timezone="Asia/Shanghai",
+                    visual_config={"time": "7:00 AM", "weekdays": ["mon"], "on_minute": 0, "monthly_days": [1]},
+                    outputs=[{"variable": "period", "value_type": "string"}])
+    dispatch = node("portrait_dispatch", "http-request", 350, 160, title="唤醒待生成、过期与失败的档案任务",
+                    method="post", url="{{#env.SSAP_API_BASE_URL#}}/api/dify/portraits/dispatch",
+                    authorization={"type": "api-key", "config": {
+                        "type": "bearer", "api_key": "{{#env.DIFY_PORTRAIT_DISPATCH_TOKEN#}}"}},
+                    headers="Content-Type: application/json", body={"type": "none", "data": []},
+                    timeout={"max_connect_timeout": 10, "max_read_timeout": 15, "max_write_timeout": 10},
+                    retry_config={"max_retries": 2, "retry_enabled": True, "retry_interval": 2000,
+                                  "exponential_backoff": {"enabled": False, "max_interval": 3000, "multiplier": 2}})
+    end = node("end", "end", 680, 160, title="调度受理结果",
+               outputs=[{"variable": "status", "value_selector": ["portrait_dispatch", "status_code"], "value_type": "number"}])
+    return {"nodes": [schedule, dispatch, end],
+            "edges": [edge("portrait_schedule", "portrait_dispatch", stype="trigger-schedule", dtype="http-request"),
+                      edge("portrait_dispatch", "end", stype="http-request", dtype="end")],
+            "viewport": {"x": 0, "y": 0, "zoom": 0.8}}

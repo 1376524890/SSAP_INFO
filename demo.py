@@ -5,6 +5,8 @@ import os
 import re
 from contextlib import asynccontextmanager
 from hashlib import sha256
+from io import BytesIO
+from openpyxl import Workbook
 from secrets import compare_digest
 from typing import Annotated
 from uuid import UUID, uuid4
@@ -14,8 +16,10 @@ import campus_dify
 import campus_oa
 import campus_crawler
 import campus_profiles
+import campus_cohort
 import campus_teacher_sql
 import campus_portrait
+import campus_portrait_refresh
 import campus_security as security
 import httpx
 import campus_audit
@@ -39,7 +43,7 @@ import campus_wall
 import campus_wall_pipeline
 from fastapi import (Depends, FastAPI, File, Form, HTTPException, Path, Query, Request,
                      Response, UploadFile)
-from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import JSONResponse, FileResponse, RedirectResponse, StreamingResponse
 import identity
 import campus_admin
 import campus_maintenance
@@ -74,6 +78,7 @@ async def lifespan(app):
     app.state.dify_chat = dify_chat
     wall_keys = campus_wall_pipeline.configuration()
     stopped = asyncio.Event()
+    app.state.portrait_wake = asyncio.Event()
     async with asyncio.TaskGroup() as tasks:
         tasks.create_task(campus_chat_files.cleanup(stopped))
         if knowledge is not None:
@@ -83,6 +88,7 @@ async def lifespan(app):
         tasks.create_task(campus_maintenance.run(stopped))
         # The unattended record intake: approved materials filed since its cutoff become change lists.
         tasks.create_task(campus_records.run(stopped))
+        tasks.create_task(campus_portrait_refresh.run(stopped, app.state.portrait_wake))
         # What no entry could place is registered; the Agent says what it is, a person decides.
         tasks.create_task(campus_unplaced.run(stopped))
         if campus_validity_review.configured():
@@ -93,6 +99,7 @@ async def lifespan(app):
             yield
         finally:
             stopped.set()
+            app.state.portrait_wake.set()
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -439,6 +446,72 @@ def staff_campus_wall(request: Request, user=Depends(teacher)):
         locked_session(db, request, user)
         scope = campus_store.profile(db, user, insights=True)
         return campus_wall.overview(db, scope["department"])
+
+
+@app.post("/api/dify/portraits/dispatch")
+async def dispatch_portraits(request: Request):
+    token = os.getenv("DIFY_PORTRAIT_DISPATCH_TOKEN")
+    if not token or not compare_digest(request.headers.get("authorization", "").encode(), ("Bearer " + token).encode()):
+        raise HTTPException(403, "调度凭据无效")
+    request.app.state.portrait_wake.set()
+    return {"accepted": True}
+
+
+@app.get("/api/staff/portraits")
+def portrait_directory(request: Request, user=Depends(teacher)):
+    with security.connect_as(user) as db:
+        locked_session(db, request, user)
+        return JSONResponse(campus_cohort.read(db, statuses=True), headers={"Cache-Control": "private, no-store"})
+
+
+class PortraitRequest(BaseModel):
+    grade: str = Field("", max_length=120)
+    classroom: str = Field("", max_length=160)
+    login: str = Field("", max_length=120)
+    question: str = Field("", max_length=1000)
+
+
+@app.post("/api/staff/portraits/analyse")
+def portrait_analysis(item: PortraitRequest, request: Request, user=Depends(teacher)):
+    material_review.check_origin(request)
+    with security.connect_as(user) as db:
+        locked_session(db, request, user)
+        before = campus_cohort.read(db, item.grade, item.classroom)
+    if item.login:
+        if not any(s["login"] == item.login for s in before["students"]):
+            raise HTTPException(403, "查阅范围已变化，请刷新")
+        with security.connect_as(user) as db:
+            locked_session(db, request, user)
+            uid, state, _, _ = campus_portrait_refresh.cached(db, item.login)
+        if state in ("initial", "pending"):
+            campus_portrait_refresh.refresh(uid)
+        with security.connect_as(user) as db:
+            locked_session(db, request, user)
+            current, state, result, generated = campus_portrait_refresh.cached(db, item.login)
+            if current != uid or before != campus_cohort.read(db, item.grade, item.classroom):
+                raise HTTPException(409, "查询范围已变化，请刷新后查看")
+            if state != "ready":
+                raise HTTPException(409, "分析未完成，已安排重试" if state == "retry" else "成长档案正在更新，请稍后查看")
+            return JSONResponse({**result, "generatedAt": generated.isoformat()}, headers={"Cache-Control": "private, no-store"})
+    else:
+        question = item.question.strip() or "综合评估当前群体的成长记录覆盖、跨学期变化与领域联系，给出有依据的教师跟进建议。"
+        if len(question) < 2 or "【平台统计结果】" in question or "【本轮附件摘录】" in question:
+            raise HTTPException(422, "请填写完整问题并移除平台保留标记")
+        routed = campus_profiles.semantic_plan(question) if item.question.strip() else {}
+        result = campus_teacher_sql.answer(request, user, question, locked_session, cohort=before)
+        if routed.get("library") and result["status"] != "clarify":
+            lookup = "请仅检索与以下问题相关的政策及工作资料，说明适用范围和来源：" + question
+            policy = ask_via_dify(Question(text=lookup), request, user, lookup)
+            if policy.get("status") == "unavailable":
+                result = compose_answer([("成长记录", result)], ["成长记录"], ["政策与工作资料"])
+            else:
+                result = compose_answer([("成长记录", result), ("政策与工作资料", policy)],
+                                        ["成长记录", "知识库"], [])
+    with security.connect_as(user) as db:
+        locked_session(db, request, user)
+        if before != campus_cohort.read(db, item.grade, item.classroom):
+            raise HTTPException(409, "名册或记录已变化，请刷新后重新分析")
+    return JSONResponse(result, headers={"Cache-Control": "private, no-store"})
 
 
 @app.get("/api/staff/campus-wall/dashboard")
@@ -1659,11 +1732,33 @@ def unpack_materials(request: Request, file: UploadFile = File(), limit: int = F
     return StreamingResponse(chunks, media_type=media, headers={"Cache-Control": "private, no-store"})
 
 
+def record_sheets(filename, content, route):
+    """Keep account data out of the teacher review file, including hidden workbook content."""
+    titles = {sheet["sheet"] for sheet in route["records"]}
+    book = Workbook()
+    book.remove(book.active)
+    for title, rows in campus_records.sheets(filename, content):
+        if title in titles:
+            tab = book.create_sheet(title)
+            for index, row in enumerate(rows, 1):
+                tab.append(row)
+                for cell in tab[index]:
+                    if cell.data_type == "f":
+                        cell.data_type = "s"
+    buffer = BytesIO()
+    book.save(buffer)
+    buffer.seek(0)
+    return UploadFile(buffer, filename=filename.rsplit(".", 1)[0] + "-成长记录.xlsx")
+
+
 @app.post("/api/staff/materials/submit")
 def staff_material_submit(request: Request,
                           version: str = Form(min_length=1, max_length=60),
                           source_id: str = Form("", pattern=r"^$|^[a-z0-9][a-z0-9_-]{0,63}$"),
                           document: str = Form("", pattern=r"^$|^[a-z0-9][a-z0-9_-]{0,63}$"),
+                          confirmation: str = Form("", max_length=1024),
+                          default_department: str = Form("", max_length=120),
+                          route_kind: str = Form("", max_length=20),
                           version_explicit: str = Form(default="", pattern=r"^$|^(true|false)$"),
                           url: str = Form(default="", max_length=2000),
                           text: str = Form(default="", max_length=campus_files.MAX_TEXT),
@@ -1675,10 +1770,45 @@ def staff_material_submit(request: Request,
     of that in the review ticket. Nothing is published here.
     """
     material_review.check_origin(request)
-    if file and (file.filename or "").lower().endswith((".xlsx", ".xls", ".csv")):
+    if file and (file.filename or "").lower().endswith((".xlsx", ".xls", ".xlsm", ".csv")):
         if text.strip() or url.strip():
             raise HTTPException(422, "每项资料只能包含一个来源")
         filename, content = read_table_upload(file)
+        route = campus_records.classify_upload(content, filename)
+        if route["reason"]:
+            raise HTTPException(422, "表格无法识别，请检查文件后重试")
+        if route_kind and route_kind != route["kind"]:
+            raise HTTPException(409, "识别结果已变化，请重新确认")
+        if route["kind"] != "material":
+            if not route_kind:
+                raise HTTPException(409, "请核对学生数据的导入范围后确认提交")
+            file.file.seek(0)
+            if route["roster"] and (not confirmation or route["roster"]["sheet"] != route["sheets"][0]["title"]
+                                    or sum(t["kind"] == "roster" for t in route["sheets"]) != 1):
+                raise HTTPException(422, "请将唯一的账号名册放在首个工作表，预览后确认")
+            if route["roster"] and any(t["kind"] == "material" for t in route["sheets"]):
+                raise HTTPException(422, "名册中含有未识别的工作表，请将普通资料单独放入同一批次")
+            records_file = record_sheets(filename, content, route) if route["kind"] == "mixed" else file
+            notices = []
+            if user["role"] == "admin":
+                with security.connect_as(user) as db:
+                    locked_session(db, request, user)
+                    ctx = (db, user)
+                    if route["roster"]:
+                        imported = campus_admin.import_accounts(file, False, default_department, ctx, confirmation)
+                        notices.append(f"名册已处理 {imported['count']} 人")
+                    if route["records"]:
+                        staged = campus_records.intake_workbook(records_file, "", "", "", ctx)
+                        notices.append(f"已生成 {1 + len(staged['others'])} 份变更清单，请到档案入库核对")
+                        notices.extend(staged["unread"])
+                return {"intake": " · ".join(notices)}
+            if route["roster"]:
+                imported = campus_admin.teacher_roster_import(request, file, False, confirmation, user)
+                notices.append(f"本院名册已处理 {imported['count']} 人")
+                if not route["records"]:
+                    return {"intake": notices[0]}
+                filename, content = read_table_upload(records_file)
+            # Teacher record sheets retain the existing approval and student-record intake flow.
         with security.connect_as(user) as db:
             locked_session(db, request, user)
             repeat = campus_intake.match_upload(db, content, workbook=True)

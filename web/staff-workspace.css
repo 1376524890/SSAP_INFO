@@ -233,3 +233,7 @@
   .staff-navigation .ui-icon, .rank-bar { display: none; }
   .board-table-wrap :is(th, td) { padding-inline: 4px; font-size: .77rem; }
 }
+
+.staff-shell.ask-home .staff-content { padding-block: 12px; }
+.staff-shell.portrait-home { background: #f2f6fb; min-height: calc(100dvh - 72px); }
+.portrait-home .staff-content { padding-block: 24px 42px; }

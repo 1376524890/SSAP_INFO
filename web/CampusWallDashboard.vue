@@ -200,41 +200,45 @@ function selectTopic(value: string, openDetail = false) {
       </div>
       <p v-if="loadError" role="alert">{{ loadError }}</p>
       <div v-if="view === 'overview'" class="wall-grid wall-overview" :aria-busy="busy">
-        <section class="card wall-card wall-trend">
-          <header><h2>榜单议题分布</h2><span>悬停预览 · 点击查看研判</span></header>
-          <WallChart :periods="periods" :selected="selected" :topic="topic" :weekly="period === 'week'" @pick="pick" />
-        </section>
-        <section class="card wall-card wall-composition">
-          <header><h2>榜单议题明细</h2><span>{{ data.detail.boardLabel }} · 快照 {{ data.resultId }}</span></header>
-          <div class="wall-table" v-if="composition.length">
-            <table><thead><tr><th>议题</th><th>帖子数</th><th>展示占比</th><th>较上次可比观测</th></tr></thead>
-              <tbody><tr v-for="row in composition" :key="row.id" @click="selectTopic(row.id)">
-                <th><button class="link-button" :aria-pressed="topic === row.id">{{ row.label }}</button></th>
-                <td>{{ row.count }}</td><td>{{ (100 * row.count / displayedCount).toFixed(1) }}%</td>
-                <td>{{ change(row.label,row.count) }}</td>
-              </tr></tbody>
-            </table>
-          </div>
-          <p v-else class="wall-muted">本期没有达到展示门槛的议题。</p>
-          <p class="wall-muted">占比按本期展示帖子计算。展示门槛 {{ data.threshold }} 条。对照时间 {{ data.previousAt ? time(data.previousAt) : '暂无可比观测' }}</p>
-        </section>
-        <section class="card wall-card wall-agent" aria-live="polite">
-          <header><h2>态势研判</h2><span>{{ time(data.observedAt) }}</span></header>
-          <strong>{{ topic || '全部议题' }}</strong>
-          <p v-if="selectedRow" class="wall-muted">{{ selectedRow.count }} 条 · 占展示帖子 {{ (selectedRow.count * 100 / displayedCount).toFixed(1) }}%</p>
-          <WallAssessment :text="assessment ?? ''" />
-          <button v-if="picked" type="button" class="link-button" @click="selectTopic(picked, true)">查看议题简报与依据 →</button>
-          <p><a :href="question">向教师助手提问 →</a></p>
-        </section>
-        <section class="card wall-card wall-keywords" aria-labelledby="wall-cloud-title">
-          <header><h2 id="wall-cloud-title">关键词</h2><span v-if="data.keywords.length">点击可筛选</span></header>
-          <div v-if="data.keywords.length" class="wall-cloud" aria-label="关键词词云">
-            <button v-for="item in data.keywords" :key="item.topicId + item.label" type="button"
-              :class="['word', 'weight-' + item.weight]"
-              :aria-pressed="topic === item.topicId" @click="selectTopic(topic === item.topicId ? '' : item.topicId)">{{ item.label }}</button>
-          </div>
-          <p v-else class="wall-muted">暂无达到展示门槛的关键词。</p>
-        </section>
+        <div class="wall-column">
+          <section class="card wall-card wall-trend">
+            <header><h2>榜单议题分布</h2><span>悬停预览 · 点击查看研判</span></header>
+            <WallChart :periods="periods" :selected="selected" :topic="topic" :weekly="period === 'week'" @pick="pick" />
+          </section>
+          <section class="card wall-card wall-composition">
+            <header><h2>榜单议题明细</h2><span>{{ data.detail.boardLabel }} · 快照 {{ data.resultId }}</span></header>
+            <div class="wall-table" v-if="composition.length">
+              <table><thead><tr><th>议题</th><th>帖子数</th><th>展示占比</th><th>较上次可比观测</th></tr></thead>
+                <tbody><tr v-for="row in composition" :key="row.id" @click="selectTopic(row.id)">
+                  <th><button class="link-button" :aria-pressed="topic === row.id">{{ row.label }}</button></th>
+                  <td>{{ row.count }}</td><td>{{ (100 * row.count / displayedCount).toFixed(1) }}%</td>
+                  <td>{{ change(row.label,row.count) }}</td>
+                </tr></tbody>
+              </table>
+            </div>
+            <p v-else class="wall-muted">本期没有达到展示门槛的议题。</p>
+            <p class="wall-muted">占比按本期展示帖子计算。展示门槛 {{ data.threshold }} 条。对照时间 {{ data.previousAt ? time(data.previousAt) : '暂无可比观测' }}</p>
+          </section>
+        </div>
+        <div class="wall-column">
+          <section class="card wall-card wall-agent" aria-live="polite">
+            <header><h2>态势研判</h2><span>{{ time(data.observedAt) }}</span></header>
+            <strong>{{ topic || '全部议题' }}</strong>
+            <p v-if="selectedRow" class="wall-muted">{{ selectedRow.count }} 条 · 占展示帖子 {{ (selectedRow.count * 100 / displayedCount).toFixed(1) }}%</p>
+            <WallAssessment :text="assessment ?? ''" />
+            <button v-if="picked" type="button" class="link-button" @click="selectTopic(picked, true)">查看议题简报与依据 →</button>
+            <p><a :href="question">向教师助手提问 →</a></p>
+          </section>
+          <section class="card wall-card wall-keywords" aria-labelledby="wall-cloud-title">
+            <header><h2 id="wall-cloud-title">关键词</h2><span v-if="data.keywords.length">点击可筛选</span></header>
+            <div v-if="data.keywords.length" class="wall-cloud" aria-label="关键词词云">
+              <button v-for="item in data.keywords" :key="item.topicId + item.label" type="button"
+                :class="['word', 'weight-' + item.weight]"
+                :aria-pressed="topic === item.topicId" @click="selectTopic(topic === item.topicId ? '' : item.topicId)">{{ item.label }}</button>
+            </div>
+            <p v-else class="wall-muted">暂无达到展示门槛的关键词。</p>
+          </section>
+        </div>
       </div>
 
       <div v-else class="wall-grid wall-detail" :aria-busy="busy">
@@ -296,11 +300,7 @@ function selectTopic(value: string, openDetail = false) {
 .wall-table tbody tr:is(:hover,:has([aria-pressed=true])) { background:#f0f6ff; }
 .wall-table button[aria-pressed=true] { font-weight:700;text-decoration:underline }
 .wall-grid { display: grid; grid-template-columns: minmax(0, 2.35fr) minmax(235px, 1fr); gap: 16px; align-items: start; }
-.wall-overview { grid-template-areas: "trend analysis" "composition keywords"; }
-.wall-trend { grid-area: trend; }
-.wall-overview .wall-agent { grid-area: analysis; }
-.wall-composition { grid-area: composition; }
-.wall-keywords { grid-area: keywords; }
+.wall-column { display: grid; min-width: 0; grid-template-columns: minmax(0, 1fr); gap: 16px; }
 .wall-card, .wall-empty { padding: clamp(14px, 2vw, 28px); }
 .wall-empty { min-height: 180px; display: grid; align-content: center; justify-items: center; background: var(--surface); border-color: transparent; text-align: center; }
 .wall-empty p { color: var(--muted); }
@@ -326,6 +326,11 @@ function selectTopic(value: string, openDetail = false) {
   .wall-filters { order:3; width:100%; justify-content:space-between; }
   .wall-filters select { max-width:min(220px,66vw); }
   .wall-control { padding:8px; }
+  .wall-column { display: contents; }
+  .wall-trend { grid-area: trend; }
+  .wall-overview .wall-agent { grid-area: analysis; }
+  .wall-composition { grid-area: composition; }
+  .wall-keywords { grid-area: keywords; }
   .wall-overview { grid-template-areas: "trend" "analysis" "composition" "keywords"; }
 }
 </style>

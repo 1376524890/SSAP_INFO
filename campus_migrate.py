@@ -50,6 +50,7 @@ def migrate():
         campus_audit.initialize(db)
         campus_admin.initialize(db)
         db.execute((ROOT / "migrations/001_profiles.sql").read_text())
+        db.execute((ROOT / "migrations/002_portrait_state.sql").read_text())
         pads = [bytes(b ^ pad for b in secret.ljust(64, b"\0")) for pad in (0x36, 0x5c)]
         db.execute("INSERT INTO ssap_keys VALUES(true,%s,%s) ON CONFLICT DO NOTHING", pads)
         if not db.execute("SELECT 1 FROM ssap_keys WHERE ipad=%s AND opad=%s", pads).fetchone():
