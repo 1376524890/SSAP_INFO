@@ -163,10 +163,19 @@ def submit_page(db, job, page, url, title, text, issued, *, content=None, filena
     # This additional fingerprint excludes the traversal path and the URL added by SSAP.
     fingerprint = digest if content is not None else sha256(
         f'page\n{title}\n{issued or ""}\n{text}'.encode()).hexdigest()
-    normalized = fingerprint if content is not None else sha256(
-        campus_freshness.canonical(f'page\n{title}\n{issued or ""}\n{text}').encode()).hexdigest()
+    # A file's bytes can change between two reads of the same notice (the OA prints its PDF again)
+    # while its text is unchanged. Compare the text, and leave the URL out: an OA attachment's
+    # download address carries a login-session token that changes on every collection.
+    key = f'file\n{title}\n{issued or ""}\n{text}' if content is not None else f'page\n{title}\n{issued or ""}\n{text}'
+    normalized = sha256(campus_freshness.canonical(key).encode()).hexdigest()
     previous = db.execute('SELECT digest,ticket,normalized_hash FROM web_revisions WHERE document=%s', (document,)).fetchone()
-    if previous and (previous[0] == digest or previous[2] == normalized):
+    unchanged = bool(previous) and (previous[0] == digest or previous[2] == normalized)
+    if previous and not unchanged and previous[1]:
+        # Rows written before the text key above stored the file's raw hash here. The ticket holds
+        # the text last filed for this address: the same text is an unchanged page, not a duplicate.
+        old = db.execute("SELECT material->>'body' FROM material_review_tickets WHERE id=%s", (previous[1],)).fetchone()
+        unchanged = bool(old and old[0] and campus_freshness.canonical(old[0]) == campus_freshness.canonical(body))
+    if unchanged:
         db.execute('UPDATE web_revisions SET checked=now(),content_hash=%s,normalized_hash=%s WHERE document=%s',
                    (fingerprint, normalized, document))
         return '未变化', previous[1]
@@ -198,9 +207,21 @@ def submit_page(db, job, page, url, title, text, issued, *, content=None, filena
                 collected=not job.get('manual_review'), background=True, original=original, url=url if original else None)
             ticket = result['ticket_id']
         except HTTPException as exc:
-            if exc.status_code != 504 or not isinstance(exc.detail, dict) or not exc.detail.get('ticket_id'):
+            detail = exc.detail if isinstance(exc.detail, dict) else {}
+            if exc.status_code == 409 and detail.get('code') == 'duplicate_material':
+                # The text is already filed under another version or address. A duplicate is skipped
+                # like an unchanged page, not counted as a collection failure (2026-12-20).
+                found = re.search(r'已有版本\s+(\S+)\s+重复', str(detail.get('message') or ''))
+                existing = db.execute("SELECT id FROM material_review_tickets WHERE version=%s ORDER BY id DESC LIMIT 1",
+                                      (found[1],)).fetchone() if found else None
+                db.execute("""INSERT INTO web_revisions(document,digest,ticket,content_hash,normalized_hash) VALUES (%s,%s,%s,%s,%s)
+                    ON CONFLICT(document) DO UPDATE SET digest=excluded.digest,ticket=excluded.ticket,
+                    content_hash=excluded.content_hash,normalized_hash=excluded.normalized_hash,checked=now()""",
+                           (document, digest, existing[0] if existing else None, fingerprint, normalized))
+                return '内容重复', existing[0] if existing else None
+            if exc.status_code != 504 or not detail.get('ticket_id'):
                 raise
-            ticket = exc.detail['ticket_id']
+            ticket = detail['ticket_id']
     db.execute("""INSERT INTO web_revisions(document,digest,ticket,content_hash,normalized_hash) VALUES (%s,%s,%s,%s,%s)
         ON CONFLICT(document) DO UPDATE SET digest=excluded.digest,ticket=excluded.ticket,
         content_hash=excluded.content_hash,normalized_hash=excluded.normalized_hash,checked=now()""", (document, digest, ticket, fingerprint, normalized))
@@ -431,7 +452,7 @@ def step():
                 reason = {403:'权限已变化', 409:'资料重复或版本冲突', 422:'正文或整理结果不符合要求',
                           503:'资料整理服务不可用'}.get(code, f'整理请求异常 {code}')
                 # Why, in the platform's own words: the access log only shows the status code.
-                detail = exc.detail.get('message', '') if isinstance(exc.detail, dict) else ''
+                detail = exc.detail.get('message', '') if isinstance(exc.detail, dict) else str(exc.detail or '')
                 if detail and code in (409, 422):
                     reason = (reason + '：' + str(detail))[:80]
             elif isinstance(exc, httpx.HTTPStatusError):

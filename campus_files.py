@@ -24,8 +24,9 @@ MAX_OFFICE = 512 * 1024 * 1024
 # What an information run sees between the start and the end of a text it reads in part
 # (campus_intake.workflow_text); the material itself is always filed whole.
 OMISSION = "\n……\n"
-FORMATS = {".txt", ".md", ".csv", ".json", ".docx", ".doc", ".dot", ".dotx", ".rtf", ".xlsx", ".xls", ".pptx", ".pdf"}
-OOXML = {".docx", ".dotx", ".xlsx", ".pptx"}
+FORMATS = {".txt", ".md", ".csv", ".json", ".docx", ".doc", ".dot", ".dotx", ".rtf", ".xlsx", ".xls", ".xlsm", ".wps", ".pptx", ".pdf", ".mp4"}
+ARCHIVES = {".zip", ".rar", ".7z"}
+OOXML = {".docx", ".dotx", ".xlsx", ".xlsm", ".pptx"}
 OLE = bytes.fromhex("D0CF11E0A1B11AE1")
 # Streams an OLE2 compound document names in UTF-16: Excel 97-2003 says 「Workbook」 (BIFF5, 「Book」).
 OLE_PARTS = ((b"W\x00o\x00r\x00k\x00b\x00o\x00o\x00k", "Excel"), (b"B\x00o\x00o\x00k\x00", "Excel"),
@@ -40,8 +41,9 @@ def check_office_size(data):
         raise ValueError("Office 文件已损坏或不是真正的 Office 文件") from None
     with archive:
         members = archive.infolist()
-        if any(item.filename.lower().endswith("/vbaproject.bin") or item.flag_bits & 1 for item in members):
-            raise ValueError("不支持含宏或加密的 Office 文件")
+        # Macro-enabled workbooks (.xlsm) are read as data only; macros are never executed.
+        if any(item.flag_bits & 1 for item in members):
+            raise ValueError("不支持加密的 Office 文件")
         if len(members) > 20000 or sum(item.file_size for item in members) > MAX_OFFICE:
             raise ValueError("Office 文件解压后过大")
     data.seek(0)
@@ -158,7 +160,12 @@ def kind_of(filename, content):
     if content.startswith(b"%PDF-"):
         actual = ".pdf"
     elif content.startswith(b"PK\x03\x04"):
-        actual = office_part(content) or named
+        # A plain zip (no OOXML folders inside) is an archive, not a broken Office file.
+        actual = office_part(content) or ".zip"
+    elif content.startswith(b"Rar!\x1a\x07"):
+        actual = ".rar"
+    elif content.startswith(b"7z\xbc\xaf\x27\x1c"):
+        actual = ".7z"
     elif content.startswith(b"{\\rtf"):
         actual = ".rtf"
     elif content.startswith(OLE):
@@ -166,12 +173,14 @@ def kind_of(filename, content):
         if other == "PowerPoint":
             raise ValueError(f"文件实际是旧版 {other} 文件，请另存为新版格式后上传")
         actual = ".xls" if other else ".doc"
-    elif re.match(rb"^(?:<!doctype|<html|<head|<body|<meta|<\?xml|<p[ >]|<div|<span|<table)", head) or (
+    elif len(content) >= 12 and content[4:8] == b"ftyp":
+        actual = ".mp4"
+    elif re.match(rb"^(?:<!doctype|<html|<head|<body|<meta|<\?xml|<p[ >]|<div|<span|<table|<section)", head) or (
             named not in FORMATS and b"<" in head and b">" in head and re.search(rb"</?(?:p|div|span|br|td|tr|table|li)\b", head)):
         actual = ".html"
     else:
         actual = named
-    if actual not in FORMATS | {".html"}:
+    if actual not in FORMATS | ARCHIVES | {".html"}:
         raise ValueError(f"不支持的文件类型：{named or '未知'}")
     if actual == named:
         return actual, filename
@@ -281,6 +290,12 @@ def extract(filename, content, *, ocr_pages=0):
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
                 raise ValueError("无法读取旧版 Word 文件，请检查是否加密或损坏") from error
             yield result.stdout.decode("utf-8").replace("\f", "\n")
+        elif kind == ".wps":
+            raise ValueError("无法读取 WPS 文件，请另存为 DOCX 或 PDF 格式")
+        elif kind == ".mp4":
+            if len(content) < 12 or content[4:8] != b"ftyp":
+                raise ValueError("视频文件无法读取，请确认是有效的 MP4 文件")
+            yield f"视频文件：{filename}（{len(content) / 1024 / 1024:.1f} MiB）。视频内容不提取为文字，请打开原件查看。"
         elif kind == ".rtf":
             raise ValueError("RTF 文档格式无效")
         elif kind == ".dotx":
@@ -290,7 +305,7 @@ def extract(filename, content, *, ocr_pages=0):
                 yield from docx_text(data)
             except Exception:
                 yield from docx_xml_text(content)
-        elif kind == ".xlsx":
+        elif kind in (".xlsx", ".xlsm"):
             from openpyxl import load_workbook
             book = load_workbook(data, read_only=True, data_only=True, keep_links=False)
             try:

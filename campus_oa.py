@@ -14,7 +14,7 @@ import logging
 import os
 import re
 import time
-from urllib.parse import quote, urlencode, urljoin, urlsplit
+from urllib.parse import parse_qs, quote, urlencode, urljoin, urlsplit
 
 from cryptography.fernet import Fernet
 import httpx
@@ -87,15 +87,10 @@ def access(job, url, action="cookies"):
 
 
 
-def attachments(job, url):
-    """The files attached to one OA notice, as {download address: file name}."""
-    cookies = access(job, url)
-    with httpx.Client(trust_env=False, timeout=25, cookies=cookies) as client:
-        response = client.get(url, follow_redirects=True)
-        if not response.is_success:
-            return {}
-    result = {}
-    for match in re.finditer(r"""attsdata=(["'])(.*?)\1""", response.text, re.S):
+def _attachment_links(text):
+    """(file id, download address, name) for every non-image file in a notice page's attachment data."""
+    result = []
+    for match in re.finditer(r"""attsdata=(["'])(.*?)\1""", text, re.S):
         try:
             data = json.loads(html.unescape(match.group(2)))
         except ValueError:
@@ -123,23 +118,86 @@ def attachments(job, url):
                 params["createDate"] = created
             params["filename"] = name
             link = "https://oa.cufe.edu.cn/seeyon/" + endpoint + "?" + urlencode(params, quote_via=quote)
-            result[link] = name[:200]
+            result.append((file_id, link, name[:200]))
     return result
+
+
+OFFLINE = ("被迫下线", "与服务器失去连接", "messageTask.clear()")
+
+
+def _session_lost(response):
+    """OA answers with a small HTML page and HTTP 200 when the login has been kicked or has expired.
+
+    Seen 2026-12-20: a whole attachment batch downloaded this 449-byte page as if it were the file,
+    and every one was refused as a corrupt Office or PDF file. It is a lost login: the collection
+    pauses and logs in again instead of filing false failures."""
+    content_type = response.headers.get("content-type", "").lower()
+    head = response.content[:4096]
+    if "html" not in content_type and not head.lstrip().lower().startswith(b"<"):
+        return False
+    return any(marker in head.decode("utf-8", "ignore") for marker in OFFLINE)
+
+
+def _login_address(url):
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    return host == "authserver.cufe.edu.cn" or (host.endswith(".cufe.edu.cn") and "/login" in parts.path.lower())
+
+
+def attachments(job, url):
+    """The files attached to one OA notice, as {download address: file name}."""
+    cookies = access(job, url)
+    with httpx.Client(trust_env=False, timeout=25, cookies=cookies) as client:
+        response = client.get(url, follow_redirects=True)
+        if _session_lost(response) or _login_address(str(response.url)):
+            raise LoginRequired()
+        if not response.is_success:
+            return {}
+    return {link: name for _, link, name in _attachment_links(response.text)}
+
+
+def _refresh_attachment(client, url, referer):
+    """Read the notice again for the file's current download address.
+
+    The version token in an attachment address belongs to the login session that rendered the page
+    and stops working after the session is renewed or some time passes, so an address stored when
+    the notice was first read can answer 404 later. The file is identified by its id."""
+    if urlsplit(url).hostname != "oa.cufe.edu.cn" or urlsplit(referer).hostname != "oa.cufe.edu.cn":
+        return url
+    file_id = parse_qs(urlsplit(url).query).get("fileId", [""])[0]
+    if not file_id:
+        return url
+    try:
+        page = client.get(referer, follow_redirects=True)
+        if _session_lost(page) or _login_address(str(page.url)):
+            raise LoginRequired()
+        if not page.is_success:
+            return url
+        for item_id, link, _ in _attachment_links(page.text):
+            if item_id == file_id:
+                return link
+    except (httpx.HTTPError, ValueError):
+        pass
+    return url
 
 
 def attachment(job, url, referer):
     """Download one attached file with the authenticated OA session."""
     cookies = access(job, url)
-    current = url
     with httpx.Client(trust_env=False, timeout=45, cookies=cookies) as client:
+        current = _refresh_attachment(client, url, referer)
         for _ in range(4):
             response = client.get(current, headers={"Referer": referer}, follow_redirects=False)
             if response.status_code in (301, 302, 303, 307, 308) and response.headers.get("location"):
                 target = urljoin(current, response.headers["location"])
+                if _login_address(target):
+                    raise LoginRequired()
                 if not school(target):
                     raise ValueError("公告附件跳转到非学校地址")
                 current = target
                 continue
+            if _session_lost(response) or _login_address(str(response.url)):
+                raise LoginRequired()
             if not response.is_success:
                 raise ValueError("学校公告附件下载失败")
             return response.content
@@ -382,8 +440,9 @@ def _try_login(job):
 
 def _probe_accounts():
     with identity.connect() as db:
+        # An account with auto-login switched off is left alone: probe only what would log in again.
         accounts = db.execute("""SELECT account_id, enabled FROM campus_logins
-            WHERE password IS NOT NULL AND coalesce(campus_account,'')<>''
+            WHERE enabled AND password IS NOT NULL AND coalesce(campus_account,'')<>''
               AND (status='online' OR EXISTS (SELECT 1 FROM web_collections j WHERE j.account_id=campus_logins.account_id
                    AND j.login_at IS NOT NULL))""").fetchall()
     for account_id, enabled in accounts:

@@ -16,35 +16,74 @@ OCR_SLOTS = BoundedSemaphore(2)
 TESSERACT = ["tesseract", "stdin", "stdout", "-l", "chi_sim+eng", "--psm", "3"]
 
 
+def read_archive(filename, content, ocr_pages):
+    """Text of the readable files inside a ZIP/RAR/7Z attachment, kept as one material."""
+    import campus_archives
+    files, ignored = campus_archives.unpack(filename, content, limit=40)
+    parts = [f"压缩包：{filename}（内含 {len(files)} 个文件）"]
+    if ignored:
+        parts.append("压缩包内未读取的文件：" + "、".join(ignored[:20]) + (" 等" if len(ignored) > 20 else ""))
+    length = sum(len(part) + 1 for part in parts)
+    unread = []
+    readable = 0
+    for name, data in files:
+        try:
+            text, _ = read(name, data, ocr_pages=ocr_pages)
+        except ValueError as error:
+            unread.append(f"{name}：{error}")
+            continue
+        except Exception:  # noqa: BLE001 - one bad member does not hide the rest of the archive
+            unread.append(f"{name}：无法读取")
+            continue
+        text = (text or "").strip()
+        if not text:
+            unread.append(f"{name}：没有正文")
+            continue
+        length += len(text) + len(name) + 12
+        if length > campus_files.MAX_TEXT:
+            raise ValueError(f"压缩包内文字合计超过 {campus_files.MAX_TEXT:,} 字符，请解压后分批上传")
+        parts.append(f"\n\n文件：{name}\n{text}")
+        readable += 1
+    if not readable:
+        detail = "；".join(unread[:3])
+        raise ValueError("压缩包内没有可读取的文字" + ("：" + detail if detail else ""))
+    if unread:
+        parts.append("\n\n未读取：" + "；".join(unread[:10]) + (" 等" if len(unread) > 10 else ""))
+    return "\n".join(parts), "document"
+
+
 def read(filename, content, ocr_pages=30):
     if not 0 < len(content) <= campus_files.MAX_FILE:
         raise ValueError(f"文件须大于 0 且不超过 {campus_files.MAX_FILE // 1024 // 1024} MiB")
     suffix = PurePath(filename).suffix.lower()
-    if suffix not in IMAGE_FORMATS:
-        # An upload someone is waiting for: a scanned PDF is read page by page, within a short budget.
-        return campus_files.extract(filename, content, ocr_pages=ocr_pages), "document"
-    if not OCR_SLOTS.acquire(blocking=False):
-        raise ValueError("图片识别服务正在处理其他文件，请稍后重试")
-    try:
+    if suffix in IMAGE_FORMATS:
+        if not OCR_SLOTS.acquire(blocking=False):
+            raise ValueError("图片识别服务正在处理其他文件，请稍后重试")
         try:
-            with Image.open(BytesIO(content), formats=[IMAGE_FORMATS[suffix]]) as image:
-                if image.width * image.height > MAX_PIXELS or getattr(image, "n_frames", 1) != 1:
-                    raise ValueError("图片须为单帧且不超过 1200 万像素")
-                prepared = ImageOps.exif_transpose(image).convert("RGB")
-                data = BytesIO()
-                prepared.save(data, format="PNG")
-            process = run(["tesseract", "stdin", "stdout", "-l", "chi_sim+eng", "--psm", "3"],
-                          input=data.getvalue(), stdout=PIPE, stderr=PIPE, check=True, timeout=20)
-        except (UnidentifiedImageError, Image.DecompressionBombError, OSError, CalledProcessError, TimeoutExpired):
-            raise ValueError("图片无法完成文字识别，请换用清晰的 JPG、PNG 或 WebP") from None
-    finally:
-        OCR_SLOTS.release()
-    text = process.stdout.decode().strip()
-    if not text:
-        raise ValueError("未识别到文字，请上传含有清晰文字的图片")
-    if len(text) > campus_files.MAX_TEXT:
-        raise ValueError(f"识别文字超过 {campus_files.MAX_TEXT:,} 字符，请分档")
-    return text, "ocr"
+            try:
+                with Image.open(BytesIO(content), formats=[IMAGE_FORMATS[suffix]]) as image:
+                    if image.width * image.height > MAX_PIXELS or getattr(image, "n_frames", 1) != 1:
+                        raise ValueError("图片须为单帧且不超过 1200 万像素")
+                    prepared = ImageOps.exif_transpose(image).convert("RGB")
+                    data = BytesIO()
+                    prepared.save(data, format="PNG")
+                process = run(["tesseract", "stdin", "stdout", "-l", "chi_sim+eng", "--psm", "3"],
+                              input=data.getvalue(), stdout=PIPE, stderr=PIPE, check=True, timeout=20)
+            except (UnidentifiedImageError, Image.DecompressionBombError, OSError, CalledProcessError, TimeoutExpired):
+                raise ValueError("图片无法完成文字识别，请换用清晰的 JPG、PNG 或 WebP") from None
+        finally:
+            OCR_SLOTS.release()
+        text = process.stdout.decode().strip()
+        if not text:
+            raise ValueError("未识别到文字，请上传含有清晰文字的图片")
+        if len(text) > campus_files.MAX_TEXT:
+            raise ValueError(f"识别文字超过 {campus_files.MAX_TEXT:,} 字符，请分档")
+        return text, "ocr"
+    kind, normalized = campus_files.kind_of(filename, content)
+    if kind in campus_files.ARCHIVES:
+        return read_archive(normalized, content, ocr_pages)
+    # An upload someone is waiting for: a scanned PDF is read page by page, within a short budget.
+    return campus_files.extract(filename, content, ocr_pages=ocr_pages), "document"
 
 
 def ocr_pages(content, pages, budget, seconds):
