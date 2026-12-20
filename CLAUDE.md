@@ -13,6 +13,8 @@
 
 平台侧实现：`campus_oa.LOGIN_LIMIT = 3` / `LOGIN_WINDOW_HOURS = 1` 与 `campus_login_attempts` 表记录每次尝试（`campus_oa._try_login`、`/api/staff/oa` 的 `login` 动作检查并写入）；`oa/reader.py` 的 `login()` 再次检查多账号冲突与 3 次上限。个人中心的 OA 账号管理显示近 1 小时已用尝试次数。
 
+**登录容易掉的原因与处理（2026-12-20 排查）**：`campus_oa._SALT` 原本是每个 app 进程随机生成，每次部署/重启 app 后 reader 里的已登录会话键（`job_key`）就对不上，下一请求报「本次认证已结束」、任务暂停，看起来像登录掉了；现改为从 `SSAP_DB_SIGNING_KEY` 派生的稳定值，不要再改回随机值。另外 app 重启、重新登录会在 reader 留下旧的已登录浏览器上下文：同一账号再次登录时，reader 会先关闭该账号的旧会话（`oa/reader.py` `login()`），任务收到登录失效时也会 `campus_oa.release` 关闭 reader 会话，避免同一账号多个 OA 会话互相「被迫下线」。`_session_lost` / `_login_address` 日志会写明是“被迫下线页面”还是“跳转到登录地址”。注意：登录尝试 3 次/小时的上限对人工和自动合计，诊断期间已经用掉的次数不会因部署重置。
+
 ## 0. 开工前先做的事
 
 1. **读上一轮怎么做的**。QA 栈目录 `/home/marktom/ssap-qa-dify/scripts/` 里有现成的工具（`dify_admin.py` 命令行登录、`dify_probe_retrieve.py` 检索探针）。先 `ls` 这个目录再动手。本轮最大的时间浪费就是没读它，自己造了一条"浏览器传 JSON"的路。

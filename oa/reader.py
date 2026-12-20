@@ -227,11 +227,17 @@ async def login(session, data):
         raise HTTPException(400, "请输入学工号和密码")
     account = data["account"].strip()
     # The project rule (2026-12-20): never log two different school accounts in at the same time.
-    for other_key, other in SESSIONS.items():
-        if other is not session and (other.bound or other.submitted) and other.account != account:
+    others = [(k, s) for k, s in SESSIONS.items() if s is not session and (s.bound or s.submitted)]
+    for other_key, other in others:
+        if other.account != account:
             raise HTTPException(429, "已有其他学校账号正在登录或已登录，不允许同时登录多个账号")
     if not login_allowed(account):
         raise HTTPException(429, f"学校账号 {account} 在 1 小时内登录尝试已达 {LOGIN_LIMIT} 次上限，已暂停登录，请稍后再试")
+    # One account must have only one live school session: close every older context before logging
+    # in again, otherwise two browser contexts keep the same account logged in and the school
+    # forces one of them offline (「被迫下线」) mid-collection.
+    for other_key, other in others:
+        await dispose(other_key, other)
     session.account = account
     form = await login_form(page)
     password = form.locator('input[type="password"]:visible').first

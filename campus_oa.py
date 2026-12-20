@@ -26,7 +26,25 @@ import campus_security as security
 import identity
 
 logger = logging.getLogger(__name__)
-_SALT = token_bytes(32)
+
+
+def _handle_salt():
+    """Stable handle salt derived from the deployment signing key.
+
+    A random salt per process (before 2026-12-20) meant every app restart/deploy changed every
+    reader handle: the reader kept the logged-in browser context, but the app's next request used a
+    new key and got 「本次认证已结束」, so the collection paused and the login looked lost."""
+    key = os.getenv("SSAP_DB_SIGNING_KEY", "")
+    try:
+        raw = bytes.fromhex(key)
+        if len(raw) == 32:
+            return hmac.new(raw, b"ssap-oa-handle", hashlib.sha256).digest()
+    except ValueError:
+        pass
+    return token_bytes(32)
+
+
+_SALT = _handle_salt()
 INDEX = "https://oa.cufe.edu.cn/seeyon/bulData.do?method=bulIndex"
 DETAIL = INDEX.replace("bulIndex", "bulView&bulId=")
 SUFFIX = "&from=list&spaceType=&spaceId="
@@ -139,13 +157,22 @@ def _session_lost(response):
     head = response.content[:4096]
     if "html" not in content_type and not head.lstrip().lower().startswith(b"<"):
         return False
-    return any(marker in head.decode("utf-8", "ignore") for marker in OFFLINE)
+    text = head.decode("utf-8", "ignore")
+    if any(marker in text for marker in OFFLINE):
+        logger.warning("OA 会话已失效：%s url=%s",
+                       "被迫下线页面" if "被迫下线" in text else "OA 登录页",
+                       str(getattr(response, "url", ""))[:160])
+        return True
+    return False
 
 
 def _login_address(url):
     parts = urlsplit(url)
     host = (parts.hostname or "").lower()
-    return host == "authserver.cufe.edu.cn" or (host.endswith(".cufe.edu.cn") and "/login" in parts.path.lower())
+    hit = host == "authserver.cufe.edu.cn" or (host.endswith(".cufe.edu.cn") and "/login" in parts.path.lower())
+    if hit:
+        logger.warning("OA 会话已失效：跳转到登录地址 %s", str(url)[:160])
+    return hit
 
 
 def attachments(job, url):

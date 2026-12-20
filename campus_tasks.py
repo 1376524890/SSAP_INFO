@@ -1,5 +1,6 @@
 """Persistent directory traversal and a permission-scoped view of existing work."""
 import asyncio
+from contextlib import suppress
 from datetime import datetime
 import re
 from hashlib import sha256
@@ -540,6 +541,9 @@ def step():
             process(db, job, *page)
         except (campus_oa.LoginRequired, crawler.AuthenticationRequired) as auth_error:
             db.rollback()
+            if campus_oa.supported(job['root']):
+                with suppress(httpx.RequestError):
+                    campus_oa.release(dict(account_id=job['account_id'], root=job['root'], id=key))
             if not campus_oa.school(job['root']):
                 db.execute("UPDATE web_collections SET state='paused',message=%s WHERE id=%s",
                            (str(auth_error), key))
