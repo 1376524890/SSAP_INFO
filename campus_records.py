@@ -55,6 +55,11 @@ RESTRICTED = campus_profiles.RESTRICTED
 STATES = {"new": "新增", "same": "已有相同记录，补充证据", "update": "更新已有记录", "stale": "旧表，不覆盖已有记录",
           "conflict": "同日资料与已有记录不一致", "unmatched": "学号未匹配", "invalid": "内容无法识别",
           "applied": "已写入档案", "skipped": "已跳过"}
+# An unattended list is applied the moment it is made. A row that matches no student of the college is
+# skipped there and then, not left for a person: the list is usually the whole school's and only the
+# college's students have accounts (2026-12-19, the owner). A name that does point at a student of the
+# college still waits.
+SKIPPED = {"unmatched": "已跳过 · 不在本院名册", "invalid": "已跳过 · 内容无法识别"}
 MAX_ROWS = 50000
 MAX_SHEETS = 20      # change lists made from one workbook
 MAX_AGENT_ASKS = 5   # sheets of one workbook the information Agent is asked about
@@ -1179,6 +1184,28 @@ def stage(db, *, kind, filename, marks, data_date, department, created_by, sourc
     return UUID(staged.split(":", 1)[1]), staged.startswith("new:")
 
 
+def _candidates(db, ids):
+    """Rows of these lists that wait for a person although no 学号 matched: a name with a candidate."""
+    found = db.execute("""SELECT import_id, count(*) FROM campus_record_rows WHERE import_id=ANY(%s) AND state='unmatched'
+                          AND message LIKE '%%候选%%' GROUP BY import_id""", (ids,)).fetchall() if ids else []
+    return {row[0]: row[1] for row in found}
+
+
+def _split(automatic, counts, candidates=0):
+    """(waiting, skipped) of one list by the state of its rows."""
+    waiting = sum(counts.get(name, 0) for name in ("new", "update", "conflict", "same"))
+    rest = sum(counts.get(name, 0) for name in ("unmatched", "invalid"))
+    return (waiting + rest, 0) if not automatic else (waiting + candidates, rest - candidates)
+
+
+def _row_state(automatic, state, message):
+    """What one row's state is called. In an unattended list a row nobody matched is a skip, unless
+    the name does have a candidate: that row waits for a person."""
+    if automatic and state in SKIPPED and "候选" not in (message or ""):
+        return SKIPPED[state]
+    return STATES.get(state, state)
+
+
 def detail(db, import_id, state="", offset=0, limit=200):
     row = db.execute("""
         SELECT i.id, i.department, i.kind, i.filename, i.fingerprint, i.source, i.data_date, i.automatic, i.created_by,
@@ -1193,7 +1220,9 @@ def detail(db, import_id, state="", offset=0, limit=200):
         "SELECT state,count(*) FROM campus_record_rows WHERE import_id=%s GROUP BY state", (import_id,)).fetchall()}
     head["kinds"] = [name for (name,) in db.execute(
         "SELECT DISTINCT field FROM campus_record_rows WHERE import_id=%s ORDER BY field", (import_id,)).fetchall()]
-    head["rows"] = [dict(zip(ROW_COLUMNS, values), state_label=STATES.get(values[12], values[12]),
+    candidates = _candidates(db, [key]).get(key, 0)
+    head["waiting"], head["skipped"] = _split(head["automatic"], head["counts"], candidates)
+    head["rows"] = [dict(zip(ROW_COLUMNS, values), state_label=_row_state(head["automatic"], values[12], values[15]),
                          kind=KINDS.get(values[7], values[7]), restricted=values[7] in RESTRICTED)
                     for values in db.execute("""
         SELECT id,row_no,locator,evidence,person_id,login,name_in_source,field,term,item,value,attrs,state,old_value,old_attrs,message
@@ -1227,12 +1256,14 @@ def listing(db, status="", offset=0, limit=50):
         LEFT JOIN campus_versions v ON v.id=t.version_id
         LEFT JOIN LATERAL (SELECT ready FROM campus_dify_index x WHERE x.version_id=v.id LIMIT 1) x ON true
         WHERE (%s='' OR i.status=%s) ORDER BY i.created_at DESC LIMIT %s OFFSET %s""", (status, status, min(limit, 200), offset)).fetchall()
+    found = _candidates(db, [row[0] for row in rows])
+    split = [_split(row[4], row[8] or {}, found.get(row[0], 0)) for row in rows]
     return [{"id": row[0], "kind": row[1], "filename": row[2], "data_date": row[3], "automatic": row[4], "status": row[5],
              "created_at": row[6], "title": row[7], "counts": row[8] or {}, "written": row[9],
-             "waiting": sum((row[8] or {}).get(name, 0) for name in ("new", "update", "conflict", "same", "unmatched", "invalid")),
+             "waiting": split[index][0], "skipped": split[index][1],
              "material": None if row[10] is None else {"version_id": row[10], "state": row[11], "indexed": row[12]},
              "sheet": row[13]}
-            for row in rows]
+            for index, row in enumerate(rows)]
 
 
 def history(db, person_id):

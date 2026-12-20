@@ -482,11 +482,14 @@ def attachment_name(anchor, target):
 
 def linked_file(anchor, target):
     """The name a linked document is filed under, or ''. The site's download address carries no
-    file name, so the link's own words stand in with ``.bin`` until the platform has the bytes
-    and can tell what they are (campus_tasks.process)."""
-    name = attachment_name(anchor, target)
-    if name or not DOWNLOAD.search(urlsplit(target).path or ''):
+    file name, so the link's own words stand in: a link that names the file is filed under that
+    name, any other with ``.bin`` until the platform has the bytes and can tell what they are
+    (campus_tasks.process). Until 2026-12-19 such a link was taken for a page and failed."""
+    if not DOWNLOAD.search(urlsplit(target).path or ''):
         return ''
+    name = attachment_name(anchor, target)
+    if name:
+        return name
     label = tidy(anchor.get_text(' ', strip=True) or anchor.get('title') or '')
     if not label or GENERIC_LABEL.fullmatch(label):
         label = '附件'

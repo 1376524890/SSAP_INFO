@@ -23,7 +23,7 @@ interface Library { version_id: number; state: string; indexed: boolean | null }
 interface Summary {
   id: string; kind: 'workbook' | 'document'; filename: string; title?: string | null; data_date: string
   automatic: boolean; status: string; created_at: string; counts: Record<string, number>
-  waiting: number; written: number; material: Library | null; sheet?: string | null
+  waiting: number; skipped: number; written: number; material: Library | null; sheet?: string | null
 }
 interface Row {
   id: number; row_no: number; locator: string; evidence: string; person_id: number | null; login: string
@@ -34,6 +34,7 @@ interface Row {
 interface Detail {
   id: string; kind: string; filename: string; title?: string | null; data_date: string; automatic: boolean
   status: string; note: string; source: { sheet?: string; [name: string]: unknown }; counts: Record<string, number>; kinds: string[]; written: number
+  waiting?: number
   material?: { status: string; title: string; version_id: number; state: string; category: string; indexed: boolean | null; workbook: boolean }
   rows: Row[]
 }
@@ -73,7 +74,9 @@ const historyName = ref('')
 const history = ref<Change[]>()
 const historyError = ref('')
 
-const waiting = computed(() => WAITING.reduce((n, state) => n + (detail.value?.counts[state] || 0), 0))
+// An unattended list was applied when it was made: its unmatched rows were skipped there, so the platform says how many wait.
+const waiting = computed(() => detail.value?.automatic ? (detail.value.waiting || 0)
+  : WAITING.reduce((n, state) => n + (detail.value?.counts[state] || 0), 0))
 const tabs = computed(() => STATE_ORDER.filter(state => (detail.value?.counts[state] || 0) > 0))
 const visible = computed(() => (detail.value?.rows || []).filter(row => matches(row.state)))
 const total = computed(() => countFor(filter.value))
@@ -258,6 +261,7 @@ onMounted(() => { void perform(() => loadList()) })
             <td>{{ origin(row.automatic) }}</td>
             <td><div class="intake-chips">
               <span class="chip waiting" :class="{ emphasised: row.waiting > 0 }">待确认 {{ row.waiting }} 行</span>
+              <span v-if="row.skipped" class="chip">已跳过 · 不在本院名册 {{ row.skipped }} 行</span>
               <span class="chip written">档案可查 {{ row.written }} 条</span>
               <span class="chip" :class="'library-' + library(row.material).tone">{{ library(row.material).text }}</span>
             </div></td>
