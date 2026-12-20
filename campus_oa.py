@@ -216,7 +216,7 @@ def _auto_login(job, account, password):
             if stage != "waiting":
                 return False, "学校认证页面未就绪，请稍后重试"
             time.sleep(1)
-            response = _call_reader({"handle": handle, "action": "poll"})
+            response = _call_reader({"handle": handle, "action": "poll", "target": handle})
             if not response.is_success:
                 return False, _reader_reason(response, "学校认证页面未就绪")
             view = response.json()
@@ -244,7 +244,7 @@ def _auto_login(job, account, password):
             if stage != "waiting":
                 return False, "学校统一身份认证未完成，请稍后重试"
             time.sleep(1)
-            response = _call_reader({"handle": handle, "action": "poll"})
+            response = _call_reader({"handle": handle, "action": "poll", "target": handle})
             if not response.is_success:
                 return False, _reader_reason(response, "学校认证页面未就绪")
             view = response.json()

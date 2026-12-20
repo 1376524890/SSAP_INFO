@@ -757,7 +757,7 @@ async def action(data: dict):
                     return await index(session, data["limit"])
                 view = await state(session)
                 if view["stage"] == "list":
-                    target = data["target"]
+                    target = data.get("target") or key
                     if target != key and target in SESSIONS:
                         await dispose(target, SESSIONS[target])
                     if target != key:
