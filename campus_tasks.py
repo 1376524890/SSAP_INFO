@@ -308,6 +308,7 @@ def _prior_index(db, job):
     cached = _PRIOR.get(key)
     if cached is not None:
         return cached
+    params = (job['source_id'], job['root'], job['id'], job['source_id'], job['root'])
     rows = db.execute("""
         SELECT COALESCE(x.url,''), COALESCE(x.parent_url,''), COALESCE(x.attachment_name,''),
                COALESCE(x.title,''), COALESCE(x.issued,''), x.ticket
@@ -324,23 +325,54 @@ def _prior_index(db, job):
             WHERE j.source_id=%s AND j.root=%s
         ) x JOIN material_review_tickets t ON t.id=x.ticket
         WHERE x.checked IS NOT NULL AND x.stage NOT LIKE '失败%%'
-        ORDER BY x.checked DESC""",
-        (job['source_id'], job['root'], job['id'], job['source_id'], job['root'])).fetchall()
+        ORDER BY x.checked DESC""", params).fetchall()
     by_url, by_parent = {}, {}
     for url, parent, attachment, title, issued, ticket in rows:
         by_url.setdefault((url, attachment, title, issued), ticket)
         by_parent.setdefault((parent, attachment, title, issued), ticket)
+    # Attachments whose latest earlier run failed: when their unchanged notice is skipped by
+    # metadata, they are queued again instead of being silently left out.
+    recent = db.execute("""
+        SELECT DISTINCT ON (x.parent_url, x.attachment_name)
+               COALESCE(x.url,''), COALESCE(x.parent_url,''), COALESCE(x.attachment_name,''),
+               COALESCE(x.title,''), COALESCE(x.issued,''), COALESCE(x.depth,0), COALESCE(x.stage,'')
+        FROM (
+            SELECT p.url, p.parent_url, p.attachment_name, p.title, p.issued::text AS issued,
+                   p.depth, p.stage, p.checked
+            FROM web_pages p JOIN web_collections j ON j.id=p.job
+            WHERE j.source_id=%s AND j.root=%s AND p.job<>%s
+            UNION ALL
+            SELECT e->>'url', e->>'parent_url', e->>'attachment_name', e->>'title', e->>'issued',
+                   (e->>'depth')::int, coalesce(e->>'stage',''), (e->>'checked')::timestamptz
+            FROM web_collection_history h JOIN web_collections j ON j.id=h.job,
+                 jsonb_array_elements(h.pages) e
+            WHERE j.source_id=%s AND j.root=%s
+        ) x
+        WHERE COALESCE(x.parent_url,'')<>'' AND COALESCE(x.attachment_name,'')<>''
+          AND x.checked IS NOT NULL
+        ORDER BY x.parent_url, x.attachment_name, x.checked DESC""", params).fetchall()
+    failed = {}
+    for url, parent, attachment, title, issued, depth, stage in recent:
+        if stage.startswith('失败'):
+            failed.setdefault(parent, []).append((url, attachment, title or attachment, issued, depth))
     if len(_PRIOR) >= 8:
         _PRIOR.clear()
-    _PRIOR[key] = (by_url, by_parent)
-    return by_url, by_parent
+    _PRIOR[key] = (by_url, by_parent, failed)
+    return by_url, by_parent, failed
 
 
 def prior_ticket(db, job, *, url, title, issued, attachment_name='', parent='', by_parent=False):
-    by_url, parent_map = _prior_index(db, job)
+    by_url, parent_map, _ = _prior_index(db, job)
     day = issued.isoformat() if hasattr(issued, 'isoformat') else (issued or '')
     key = (parent if by_parent else url, attachment_name, title or '', day)
     return (parent_map if by_parent else by_url).get(key)
+
+
+def failed_children(db, job, parent_url):
+    """Queue rows for attachments whose latest earlier run failed, under an unchanged notice."""
+    failed = _prior_index(db, job)[2].get(parent_url, ())
+    return [(job['id'], url, depth, attachment, title, parent_url, issued or None)
+            for url, attachment, title, issued, depth in failed]
 
 
 def process(db, job, page, url, depth, filename='', parent='', issued=None, caption=''):
@@ -354,6 +386,12 @@ def process(db, job, page, url, depth, filename='', parent='', issued=None, capt
         prior = prior_ticket(db, job, url=url, title=caption or filename, issued=issued,
                              attachment_name=filename, parent=parent, by_parent=oa)
     if prior:
+        if oa_notice:
+            retries = failed_children(db, job, url)
+            if retries:
+                with db.cursor() as cur:
+                    cur.executemany("""INSERT INTO web_pages(job,url,depth,attachment_name,title,parent_url,issued)
+                        VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(job,url) DO NOTHING""", retries)
         db.execute("UPDATE web_pages SET stage='未变化',ticket=%s,checked=now() WHERE id=%s", (prior, page))
         return
     db.execute("UPDATE web_pages SET stage=%s WHERE id=%s", ('下载附件' if filename else '读取网页', page))
@@ -435,7 +473,7 @@ def process(db, job, page, url, depth, filename='', parent='', issued=None, capt
                             ON CONFLICT(job,url) DO NOTHING""",
                             [(job['id'], link, depth+1) for link in links])
             if oa:
-                metadata, skipped = [], []
+                metadata, skipped, retries = [], [], []
                 by_id = {row["id"]: row for row in rows}
                 for link in links:
                     row = by_id[campus_oa.notice_id(link)]
@@ -445,10 +483,14 @@ def process(db, job, page, url, depth, filename='', parent='', issued=None, capt
                     prior = prior_ticket(db, job, url=link, title=row['title'], issued=day) if row['title'] else None
                     if prior:
                         skipped.append((prior, job['id'], link))
+                        retries.extend(failed_children(db, job, link))
                 cur.executemany("UPDATE web_pages SET title=%s,issued=%s WHERE job=%s AND url=%s", metadata)
                 if skipped:
                     cur.executemany("""UPDATE web_pages SET stage='未变化',ticket=%s,checked=now()
                         WHERE job=%s AND url=%s""", skipped)
+                if retries:
+                    cur.executemany("""INSERT INTO web_pages(job,url,depth,attachment_name,title,parent_url,issued)
+                        VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(job,url) DO NOTHING""", retries)
     db.execute("UPDATE web_pages SET attachment_name=%s,title=%s,issued=%s,stage='信息整理' WHERE id=%s",
                ('' if oa_notice else filename, title, issued, page))
     db.commit()
