@@ -1,20 +1,37 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { color as tint, graphic, init, use, type EChartsType } from 'echarts/core'
-import { BarChart, type BarSeriesOption } from 'echarts/charts'
+import { BarChart, PieChart, type BarSeriesOption, type PieSeriesOption } from 'echarts/charts'
 import { GridComponent, TooltipComponent } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
 
-use([BarChart, GridComponent, TooltipComponent, CanvasRenderer])
+use([BarChart, PieChart, GridComponent, TooltipComponent, CanvasRenderer])
 interface UpdateDay { day: string; n: number }
 interface Group { label: string; n: number }
+interface Slice { label: string; n: number; color: string }
 const props = defineProps<{ updates: UpdateDay[]; categories: Group[] }>()
 
 const UPDATE = '#2f6db7'
-const CATEGORY = '#407ac5'
+const CATEGORY_COLORS: Record<string, string> = {
+  '学工数据': '#257de0', '通用知识': '#f47230', '工作资料': '#00b894', '学生信息': '#f2a600',
+  '政策': '#ee7fac', '新闻': '#008a17', '办事指引': '#6a4ce2',
+}
+const OTHER_COLOR = '#ec4647'
 const MUTED = '#6d7e95'
 const GRID = '#e6ecf4'
 const TOTAL = computed(() => props.categories.reduce((sum, row) => sum + row.n, 0))
+const slices = computed<Slice[]>(() => {
+  const counts = new Map(props.categories.map(row => [row.label, row.n]))
+  const result: Slice[] = []
+  for (const [label, color] of Object.entries(CATEGORY_COLORS)) {
+    const n = counts.get(label) || 0
+    if (n > 0) result.push({label, n, color})
+  }
+  const other = props.categories.filter(row => !(row.label in CATEGORY_COLORS))
+    .reduce((sum, row) => sum + row.n, 0)
+  if (other > 0) result.push({label: '其他', n: other, color: OTHER_COLOR})
+  return result
+})
 const days = computed(() => props.updates.map(d => d.day.slice(5).replace('-', '/')))
 const updatesEl = ref<HTMLDivElement>()
 const categoryEl = ref<HTMLDivElement>()
@@ -46,24 +63,21 @@ function draw() {
         label: { show: true, position: 'top', color: '#142d49', fontSize: 11 } },
     ] satisfies BarSeriesOption[],
   }, true)
-  const rows = [...props.categories].reverse()
   categoryChart.setOption({
     animation: false, textStyle: { fontFamily: family },
-    tooltip: { ...tooltip, axisPointer: { type: 'shadow', shadowStyle: { color: '#407ac514' } },
-      formatter: (params: { name: string; value: number }[]) => {
-        const p = params[0]
+    tooltip: { ...tooltip, trigger: 'item',
+      formatter: (p: { name: string; value: number }) => {
         const share = TOTAL.value ? (p.value * 100 / TOTAL.value).toFixed(1) : '0'
         return `${p.name}   ${p.value} 份 · ${share}%`
       } },
-    grid: { left: 64, right: 54, top: 6, bottom: 6 },
-    xAxis: { type: 'value', min: 0, minInterval: 1, show: false },
-    yAxis: { type: 'category', data: rows.map(r => r.label), axisTick: { show: false },
-      axisLine: { show: false }, axisLabel: { color: '#142d49', fontSize: 12.5 } },
     series: [{
-      type: 'bar', data: rows.map(r => r.n), barWidth: 12,
-      itemStyle: { borderRadius: [0, 6, 6, 0], color: fade(CATEGORY, .38, true) },
-      label: { show: true, position: 'right', color: '#142d49', fontSize: 11.5 },
-    }],
+      type: 'pie', radius: ['46%', '78%'], center: ['50%', '50%'],
+      minAngle: 2, avoidLabelOverlap: false,
+      itemStyle: { borderColor: '#fff', borderWidth: 2, borderRadius: 4 },
+      label: { show: false }, labelLine: { show: false },
+      emphasis: { scale: true, scaleSize: 5 },
+      data: slices.value.map(g => ({name: g.label, value: g.n, itemStyle: { color: g.color }})),
+    }] satisfies PieSeriesOption[],
   }, true)
 }
 
@@ -104,8 +118,18 @@ watch(() => [props.updates, props.categories], draw, { flush: 'post' })
         <strong>{{ TOTAL }}</strong>
       </div>
       <p v-if="!categories.length" class="chart-empty">暂无已发布资料</p>
-      <div v-show="categories.length" ref="categoryEl" class="plot" role="img"
+      <div v-show="categories.length" class="pie-wrap">
+        <div ref="categoryEl" class="plot" role="img"
           :aria-label="'各类已发布资料数量：' + categories.map(g => g.label + ' ' + g.n + ' 份').join('，')" />
+        <ul class="pie-legend" aria-label="各类已发布资料数量与占比">
+          <li v-for="g in slices" :key="g.label">
+            <i :style="{backgroundColor:g.color}"></i>
+            <span>{{ g.label }}</span>
+            <b>{{ g.n }}</b>
+            <small>{{ TOTAL ? (g.n * 100 / TOTAL).toFixed(1) + '%' : '—' }}</small>
+          </li>
+        </ul>
+      </div>
       <template v-if="categories.length">
         <details class="plot-values">
           <summary>查看各类别数值</summary>
@@ -128,10 +152,18 @@ watch(() => [props.updates, props.categories], draw, { flush: 'post' })
 /* Narrow screens: admin.css already switches `.charts` to a single column at 850px. */
 .plot { width: 100%; }
 .updates-card .plot { height: 212px; }
-.category-card .plot { height: 232px; margin-top: 8px; }
+.pie-wrap { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(126px, .95fr); gap: 8px; align-items: center; margin-top: 8px; }
+.pie-wrap .plot { height: 200px; min-width: 0; }
+.pie-legend { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; max-height: 200px; overflow: auto; font-size: 12.5px; }
+.pie-legend li { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto auto; gap: 6px; align-items: center; }
+.pie-legend i { display: block; width: 9px; height: 9px; border-radius: 2px; }
+.pie-legend span { overflow-wrap: anywhere; color: #33485f; }
+.pie-legend b { color: #142d49; font-weight: 600; font-variant-numeric: tabular-nums; }
+.pie-legend small { padding: 0; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; min-width: 42px; }
 @media (min-width: 851px) {
   .updates-card .plot { height: clamp(150px, 23dvh, 200px); }
-  .category-card .plot { height: clamp(200px, 24dvh, 230px); }
+  .pie-wrap .plot { height: clamp(180px, 23dvh, 220px); }
+  .pie-legend { max-height: clamp(180px, 23dvh, 220px); }
 }
 .plot-values { margin-top: 8px; font-size: .82rem; border-top: 1px solid var(--line); padding-top: 8px; }
 .plot-values summary { color: var(--accent); cursor: pointer; }

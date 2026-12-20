@@ -1,26 +1,40 @@
 """The worker and the request handler use the same single-process job namespace."""
+from contextlib import suppress
 from hashlib import sha256
 from secrets import token_bytes
 from typing import Literal
 from uuid import UUID
+import asyncio
+import base64
+import hashlib
+import hmac
 import html
 import json
+import logging
+import os
 import re
+import time
 from urllib.parse import quote, urlencode, urljoin, urlsplit
 
+from cryptography.fernet import Fernet
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
+from psycopg import OperationalError
 from pydantic import BaseModel, Field, ValidationError
 
 import campus_security as security
 import identity
 
+logger = logging.getLogger(__name__)
 _SALT = token_bytes(32)
 INDEX = "https://oa.cufe.edu.cn/seeyon/bulData.do?method=bulIndex"
 DETAIL = INDEX.replace("bulIndex", "bulView&bulId=")
 SUFFIX = "&from=list&spaceType=&spaceId="
 WAIT = "等待学校统一身份认证"
 SERVICE = "http://oa-reader:8091/action"
+RETRY_LIMIT = 3
+CHECK_INTERVAL = 30
+_LAST_PROBE = 0.0
 
 
 class LoginRequired(Exception):
@@ -141,6 +155,309 @@ def release(job):
                 client.post(SERVICE, json={"handle":job_key(job["account_id"], job["id"]), "action":"close"})
 
 
+def _fernet():
+    key = bytes.fromhex(os.environ["SSAP_DB_SIGNING_KEY"])
+    if len(key) != 32:
+        raise RuntimeError("SSAP_DB_SIGNING_KEY 须为 32 字节")
+    material = hmac.new(key, b"ssap-campus-login", hashlib.sha256).digest()
+    return Fernet(base64.urlsafe_b64encode(material))
+
+
+def encrypt_password(password):
+    return _fernet().encrypt(password.encode())
+
+
+def decrypt_password(sealed):
+    return _fernet().decrypt(bytes(sealed)).decode()
+
+
+def _call_reader(payload, timeout=65):
+    with httpx.Client(trust_env=False, timeout=timeout) as client:
+        return client.post(SERVICE, json=payload)
+
+
+def _reader_reason(response, fallback="学校统一身份认证失败"):
+    try:
+        detail = response.json().get("detail")
+    except ValueError:
+        detail = None
+    return str(detail)[:200] if isinstance(detail, str) and detail else fallback
+
+
+def _auto_login(job, account, password):
+    """Log one collection job into the school unified authentication with the saved credentials.
+
+    Reuses the same reader actions as the interactive dialog: open the school page, submit the
+    account and password, then poll until the notice list is reached (or the school asks for a
+    verification code, which only a person can complete).
+    """
+    handle = job_key(job["account_id"], job["id"])
+    root = job["root"]
+    bound = False
+    try:
+        with suppress(httpx.RequestError):
+            _call_reader({"handle": handle, "action": "close"}, timeout=5)
+        try:
+            response = _call_reader({"handle": handle, "action": "open", "root": root, "target": handle})
+        except httpx.RequestError:
+            return False, "学校认证服务连接失败，请检查服务器网络"
+        if not response.is_success:
+            return False, _reader_reason(response, "无法打开学校统一身份认证页面")
+        view = response.json()
+        for _ in range(12):
+            stage = view.get("stage")
+            if stage == "ready":
+                bound = True
+                return True, ""
+            if stage == "login":
+                break
+            if stage in ("verify", "list"):
+                return False, "学校认证页面状态异常，请重新保存校园账号"
+            if stage != "waiting":
+                return False, "学校认证页面未就绪，请稍后重试"
+            time.sleep(1)
+            response = _call_reader({"handle": handle, "action": "poll"})
+            if not response.is_success:
+                return False, _reader_reason(response, "学校认证页面未就绪")
+            view = response.json()
+        else:
+            return False, "连接学校统一身份认证超时"
+        if view.get("stage") != "login":
+            return False, "未出现学校统一身份认证登录页"
+        try:
+            response = _call_reader({"handle": handle, "action": "login",
+                                     "account": account, "password": password})
+        except httpx.RequestError:
+            return False, "学校认证服务连接失败，请检查服务器网络"
+        if not response.is_success:
+            return False, _reader_reason(response, "学校统一身份认证登录失败")
+        view = response.json()
+        for _ in range(20):
+            stage = view.get("stage")
+            if stage == "ready":
+                bound = True
+                return True, ""
+            if stage == "verify":
+                return False, "学校要求验证码或二次确认，请在任务页完成认证"
+            if stage == "login":
+                return False, "校园账号或密码错误"
+            if stage != "waiting":
+                return False, "学校统一身份认证未完成，请稍后重试"
+            time.sleep(1)
+            response = _call_reader({"handle": handle, "action": "poll"})
+            if not response.is_success:
+                return False, _reader_reason(response, "学校认证页面未就绪")
+            view = response.json()
+        return False, "学校统一身份认证超时"
+    finally:
+        if not bound:
+            with suppress(httpx.RequestError):
+                _call_reader({"handle": handle, "action": "close"}, timeout=5)
+
+
+def _session_state(job, probe=True):
+    payload = {"handle": job_key(job["account_id"], job["id"]), "action": "status"}
+    if probe:
+        payload["probe"] = True
+    try:
+        response = _call_reader(payload, timeout=12)
+    except httpx.RequestError:
+        return False
+    if not response.is_success:
+        return False
+    try:
+        return bool(response.json().get("alive"))
+    except ValueError:
+        return False
+
+
+def _account_view(db, account_id):
+    row = db.execute("""SELECT campus_account, password IS NOT NULL, enabled, status, last_error,
+        last_login_at, last_checked_at FROM campus_logins WHERE account_id=%s""", (account_id,)).fetchone()
+    waiting = db.execute("""SELECT count(*), coalesce(max(login_retries),0) FROM web_collections
+        WHERE account_id=%s AND state='paused' AND message=%s""", (account_id, WAIT)).fetchone()
+    last = db.execute("""SELECT login_error FROM web_collections
+        WHERE account_id=%s AND state='paused' AND message=%s
+        ORDER BY login_retries DESC, id DESC LIMIT 1""", (account_id, WAIT)).fetchone()
+    configured = bool(row and row[0].strip() and row[1])
+    enabled = bool(row and row[2]) if configured else False
+    status = "unconfigured"
+    last_error = ""
+    if configured:
+        status = row[3] or "offline"
+        last_error = row[4] or ""
+        if waiting[0]:
+            last_error = (last[0] if last and last[0] else last_error)
+            if not enabled:
+                status = "offline"
+            elif waiting[1] >= RETRY_LIMIT:
+                status = "error"
+            else:
+                status = "logging_in"
+        elif status != "online":
+            status = "offline"
+        if status == "online":
+            last_error = ""
+    return {
+        "configured": configured,
+        "campus_account": (row[0] if row else "") or "",
+        "has_password": bool(configured),
+        "enabled": enabled,
+        "status": status,
+        "last_error": last_error,
+        "last_login_at": row[5].isoformat() if row and row[5] else None,
+        "last_checked_at": row[6].isoformat() if row and row[6] else None,
+        "waiting_jobs": int(waiting[0] or 0),
+        "max_retries": int(waiting[1] or 0),
+        "retry_limit": RETRY_LIMIT,
+    }
+
+
+def _probe_account(account_id):
+    with identity.connect() as db:
+        jobs = db.execute("""SELECT id, root, state, daily FROM web_collections
+            WHERE account_id=%s AND login_at IS NOT NULL
+            ORDER BY (state IN ('queued','running')) DESC, id DESC LIMIT 6""", (account_id,)).fetchall()
+    return any(_session_state({"account_id": account_id, "id": job[0], "root": job[1]}, probe=True)
+               for job in jobs), jobs
+
+
+def _due_login_jobs(db):
+    return db.execute("""SELECT j.id, j.account_id, j.root, j.login_retries,
+            l.campus_account, l.password
+        FROM web_collections j JOIN campus_logins l ON l.account_id=j.account_id
+        WHERE j.state='paused' AND j.message=%s
+          AND l.enabled AND coalesce(l.campus_account,'')<>'' AND l.password IS NOT NULL
+          AND j.login_retries < %s
+          AND (j.login_attempt_at IS NULL OR j.login_attempt_at <= now() - CASE j.login_retries
+               WHEN 0 THEN interval '0 seconds' WHEN 1 THEN interval '5 seconds'
+               WHEN 2 THEN interval '15 seconds' ELSE interval '60 seconds' END)
+        ORDER BY j.login_attempt_at NULLS FIRST, j.id LIMIT 5""", (WAIT, RETRY_LIMIT)).fetchall()
+
+
+def _try_login(job):
+    job_id, account_id, root, retries, campus_account, sealed = job
+    try:
+        password = decrypt_password(sealed)
+    except Exception:
+        message = "校园账号密码无法解密，请重新保存"
+        with identity.connect() as db:
+            db.execute("""UPDATE web_collections SET login_retries=%s, login_attempt_at=now(),
+                login_error=%s WHERE id=%s""", (RETRY_LIMIT, message, job_id))
+            db.execute("""UPDATE campus_logins SET status='error', last_error=%s, last_checked_at=now()
+                WHERE account_id=%s""", (message, account_id))
+        return
+    with identity.connect() as db:
+        db.execute("""UPDATE web_collections SET login_retries=login_retries+1, login_attempt_at=now(),
+            login_error='' WHERE id=%s AND state='paused' AND message=%s""", (job_id, WAIT))
+        db.execute("UPDATE campus_logins SET status='logging_in', last_checked_at=now() WHERE account_id=%s",
+                   (account_id,))
+    ok, error = _auto_login({"account_id": account_id, "id": job_id, "root": root}, campus_account, password)
+    if ok:
+        with identity.connect() as db:
+            row = db.execute("""UPDATE web_collections SET state='queued', next_run=now(), message='',
+                login_error='', login_at=now() WHERE id=%s AND state='paused' AND message=%s RETURNING id""",
+                (job_id, WAIT)).fetchone()
+            db.execute("""UPDATE campus_logins SET status='online', last_login_at=now(), last_error='',
+                last_checked_at=now() WHERE account_id=%s""", (account_id,))
+            gone = row is None and not db.execute("SELECT 1 FROM web_collections WHERE id=%s",
+                                                  (job_id,)).fetchone()
+        logger.info("采集任务 %s 校园账号自动登录成功", job_id)
+        if gone:
+            with suppress(httpx.RequestError):
+                _call_reader({"handle": job_key(account_id, job_id), "action": "close"}, timeout=2)
+    else:
+        attempts = retries + 1
+        with identity.connect() as db:
+            row = db.execute("""UPDATE web_collections SET login_error=%s
+                WHERE id=%s AND state='paused' AND message=%s RETURNING login_retries""",
+                (error[:300], job_id, WAIT)).fetchone()
+            if row:
+                attempts = row[0]
+                status = "error" if attempts >= RETRY_LIMIT else "logging_in"
+                db.execute("""UPDATE campus_logins SET status=%s, last_error=%s, last_checked_at=now()
+                    WHERE account_id=%s""", (status, error[:300], account_id))
+        logger.warning("采集任务 %s 校园账号自动登录失败（%s/%s）：%s", job_id, attempts, RETRY_LIMIT, error)
+
+
+def _probe_accounts():
+    with identity.connect() as db:
+        accounts = db.execute("""SELECT account_id, enabled FROM campus_logins
+            WHERE password IS NOT NULL AND coalesce(campus_account,'')<>''
+              AND (status='online' OR EXISTS (SELECT 1 FROM web_collections j WHERE j.account_id=campus_logins.account_id
+                   AND j.login_at IS NOT NULL))""").fetchall()
+    for account_id, enabled in accounts:
+        alive, _ = _probe_account(account_id)
+        with identity.connect() as db:
+            jobs = db.execute("""SELECT state, daily FROM web_collections WHERE account_id=%s""",
+                              (account_id,)).fetchall()
+            waiting = db.execute("""SELECT count(*), coalesce(max(login_retries),0) FROM web_collections
+                WHERE account_id=%s AND state='paused' AND message=%s""", (account_id, WAIT)).fetchone()
+            last = db.execute("""SELECT login_error FROM web_collections
+                WHERE account_id=%s AND state='paused' AND message=%s
+                ORDER BY login_retries DESC, id DESC LIMIT 1""", (account_id, WAIT)).fetchone()
+            waiting_error = last[0] if last and last[0] else ""
+            active = any(row[0] in ("queued", "running") or row[1] for row in jobs)
+            if alive:
+                db.execute("""UPDATE campus_logins SET status='online', last_error='', last_checked_at=now()
+                    WHERE account_id=%s""", (account_id,))
+            elif waiting[0]:
+                if waiting[1] >= RETRY_LIMIT:
+                    db.execute("""UPDATE campus_logins SET status='error', last_error=%s,
+                        last_checked_at=now() WHERE account_id=%s""",
+                        (waiting_error or "自动登录多次失败，请在任务页完成认证", account_id))
+                elif enabled:
+                    db.execute("""UPDATE campus_logins SET status='logging_in', last_checked_at=now()
+                        WHERE account_id=%s""", (account_id,))
+                else:
+                    db.execute("""UPDATE campus_logins SET status='offline',
+                        last_error='学校登录已失效，自动登录已关闭', last_checked_at=now()
+                        WHERE account_id=%s""", (account_id,))
+            else:
+                error = ("学校登录已失效，请重新登录" if enabled and active else
+                         "学校登录已失效，自动登录已关闭" if active else "")
+                db.execute("""UPDATE campus_logins SET status='offline', last_error=%s,
+                    last_checked_at=now() WHERE account_id=%s""", (error, account_id))
+
+
+def monitor_step():
+    """One pass of the campus-account login monitor: retry waiting jobs, then probe live sessions."""
+    global _LAST_PROBE
+    worked = False
+    with identity.connect() as db:
+        jobs = _due_login_jobs(db)
+    for job in jobs:
+        _try_login(job)
+        worked = True
+    now = time.monotonic()
+    if now - _LAST_PROBE >= CHECK_INTERVAL:
+        _LAST_PROBE = now
+        _probe_accounts()
+    return worked
+
+
+async def login_monitor(stopped):
+    while not stopped.is_set():
+        try:
+            worked = await asyncio.to_thread(monitor_step)
+        except OperationalError:
+            logger.warning("校园账号登录监测暂时无法连接 PostgreSQL")
+            worked = False
+        except Exception:  # noqa: BLE001 - logged with its trace; the next round reads on
+            logger.exception("校园账号登录监测异常")
+            worked = False
+        try:
+            await asyncio.wait_for(stopped.wait(), timeout=2 if worked else 5)
+        except TimeoutError:
+            continue
+
+
+class CampusLogin(BaseModel):
+    account: str = Field(default="", max_length=128)
+    password: str = Field(default="", max_length=512)
+    enabled: bool = True
+
+
 class Action(BaseModel):
     job: int = Field(gt=0)
     points: list[tuple[int, int]] = Field(default_factory=list, max_length=100)
@@ -188,10 +505,136 @@ def oa_router(staff_member):
             with security.connect_as(user) as db:
                 if identity.session_user(db, request, lock=True) != user:
                     raise HTTPException(401, "登录已失效")
-                if not db.execute("""UPDATE web_collections SET state='queued',next_run=now(),message=''
+                if not db.execute("""UPDATE web_collections SET state='queued',next_run=now(),message='',
+                    login_retries=0,login_error='',login_attempt_at=NULL,login_at=now()
                     WHERE id=%s AND account_id=%s AND state='paused' AND message=%s RETURNING id""",
                     (item.job, account, WAIT)).fetchone():
                     raise HTTPException(409, "任务状态已变化")
+                db.execute("""UPDATE campus_logins SET status='online',last_login_at=now(),last_error='',
+                    last_checked_at=now() WHERE account_id=%s""", (account,))
         return status
+
+    def site_check(request):
+        if request.headers.get("origin") != str(request.base_url).rstrip("/"):
+            raise HTTPException(403, "请从智绘学工页面操作")
+        if request.url.scheme != "https" and request.url.hostname not in ("localhost", "127.0.0.1"):
+            raise HTTPException(403, "学校认证需要 HTTPS 连接")
+
+    @router.get("/api/staff/campus-login")
+    def read_campus_login(request: Request, user=Depends(staff_member)):
+        with security.connect_as(user) as db:
+            if identity.session_user(db, request, lock=True) != user:
+                raise HTTPException(401, "登录已失效")
+            return _account_view(db, user["account_id"])
+
+    @router.put("/api/staff/campus-login")
+    def save_campus_login(item: CampusLogin, request: Request, user=Depends(staff_member)):
+        site_check(request)
+        campus = item.account.strip()
+        if not campus:
+            raise HTTPException(422, "请输入校园账号（学号或工号）")
+        account = user["account_id"]
+        close_handles = []
+        with security.connect_as(user) as db:
+            if identity.session_user(db, request, lock=True) != user:
+                raise HTTPException(401, "登录已失效")
+            previous = db.execute("""SELECT campus_account, password, enabled, status
+                FROM campus_logins WHERE account_id=%s""", (account,)).fetchone()
+            if item.password:
+                sealed = encrypt_password(item.password)
+            elif previous and previous[1] is not None:
+                sealed = bytes(previous[1])
+            else:
+                raise HTTPException(422, "请输入学校密码")
+            changed = (not previous or previous[0] != campus or bool(item.password))
+            db.execute("""INSERT INTO campus_logins(account_id,campus_account,password,enabled,status,
+                    last_error,last_checked_at,updated_at)
+                VALUES (%s,%s,%s,%s,%s,'',now(),now())
+                ON CONFLICT(account_id) DO UPDATE SET campus_account=excluded.campus_account,
+                    password=excluded.password,enabled=excluded.enabled,
+                    status=CASE WHEN %s THEN excluded.status ELSE campus_logins.status END,
+                    last_error=CASE WHEN %s THEN '' ELSE campus_logins.last_error END,
+                    last_checked_at=now(),updated_at=now()""",
+                       (account, campus, sealed, item.enabled,
+                        "logging_in" if changed and item.enabled else "offline", changed, changed))
+            if changed:
+                db.execute("""UPDATE web_collections SET login_retries=0, login_error='',
+                    login_attempt_at=NULL WHERE account_id=%s""", (account,))
+                close_handles = [job_key(account, row[0]) for row in db.execute(
+                    "SELECT id FROM web_collections WHERE account_id=%s AND login_at IS NOT NULL",
+                    (account,)).fetchall()]
+            elif item.enabled and previous and not previous[2]:
+                db.execute("""UPDATE web_collections SET login_retries=0, login_error='',
+                    login_attempt_at=NULL WHERE account_id=%s AND state='paused' AND message=%s""",
+                    (account, WAIT))
+            view = _account_view(db, account)
+        for handle in close_handles:
+            with suppress(httpx.RequestError):
+                _call_reader({"handle": handle, "action": "close"}, timeout=2)
+        return view
+
+    @router.delete("/api/staff/campus-login")
+    def clear_campus_login(request: Request, user=Depends(staff_member)):
+        site_check(request)
+        account = user["account_id"]
+        with security.connect_as(user) as db:
+            if identity.session_user(db, request, lock=True) != user:
+                raise HTTPException(401, "登录已失效")
+            close_handles = [job_key(account, row[0]) for row in db.execute(
+                "SELECT id FROM web_collections WHERE account_id=%s AND login_at IS NOT NULL",
+                (account,)).fetchall()]
+            db.execute("DELETE FROM campus_logins WHERE account_id=%s", (account,))
+            db.execute("""UPDATE web_collections SET login_retries=0, login_error='',
+                login_attempt_at=NULL WHERE account_id=%s""", (account,))
+        for handle in close_handles:
+            with suppress(httpx.RequestError):
+                _call_reader({"handle": handle, "action": "close"}, timeout=2)
+        with security.connect_as(user) as db:
+            if identity.session_user(db, request, lock=True) != user:
+                raise HTTPException(401, "登录已失效")
+            return _account_view(db, account)
+
+    @router.post("/api/staff/campus-login/check")
+    def check_campus_login(request: Request, user=Depends(staff_member)):
+        site_check(request)
+        account = user["account_id"]
+        with security.connect_as(user) as db:
+            if identity.session_user(db, request, lock=True) != user:
+                raise HTTPException(401, "登录已失效")
+            row = db.execute("""SELECT campus_account, password IS NOT NULL, enabled
+                FROM campus_logins WHERE account_id=%s""", (account,)).fetchone()
+            jobs = db.execute("""SELECT id, root FROM web_collections
+                WHERE account_id=%s AND login_at IS NOT NULL
+                ORDER BY (state IN ('queued','running')) DESC, id DESC LIMIT 6""", (account,)).fetchall()
+            waiting = db.execute("""SELECT count(*), coalesce(max(login_retries),0) FROM web_collections
+                WHERE account_id=%s AND state='paused' AND message=%s""", (account, WAIT)).fetchone()
+            last = db.execute("""SELECT login_error FROM web_collections
+                WHERE account_id=%s AND state='paused' AND message=%s
+                ORDER BY login_retries DESC, id DESC LIMIT 1""", (account, WAIT)).fetchone()
+        alive = any(_session_state({"account_id": account, "id": job[0], "root": job[1]}, probe=True)
+                    for job in jobs)
+        with security.connect_as(user) as db:
+            if identity.session_user(db, request, lock=True) != user:
+                raise HTTPException(401, "登录已失效")
+            if row:
+                if alive:
+                    db.execute("""UPDATE campus_logins SET status='online', last_error='',
+                        last_checked_at=now() WHERE account_id=%s""", (account,))
+                elif waiting[0]:
+                    if waiting[1] >= RETRY_LIMIT:
+                        error = (last[0] if last and last[0] else "自动登录多次失败，请在任务页完成认证")
+                        db.execute("""UPDATE campus_logins SET status='error', last_error=%s,
+                            last_checked_at=now() WHERE account_id=%s""", (error[:300], account))
+                    elif row[2]:
+                        db.execute("""UPDATE campus_logins SET status='logging_in',
+                            last_checked_at=now() WHERE account_id=%s""", (account,))
+                    else:
+                        db.execute("""UPDATE campus_logins SET status='offline',
+                            last_error='学校登录已失效，自动登录已关闭', last_checked_at=now()
+                            WHERE account_id=%s""", (account,))
+                else:
+                    db.execute("""UPDATE campus_logins SET status='offline', last_error='',
+                        last_checked_at=now() WHERE account_id=%s""", (account,))
+            return _account_view(db, account)
 
     return router

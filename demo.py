@@ -79,6 +79,7 @@ async def lifespan(app):
         if knowledge is not None:
             tasks.create_task(campus_indexing.run(knowledge, stopped))
         tasks.create_task(campus_tasks.run(stopped))
+        tasks.create_task(campus_oa.login_monitor(stopped))
         tasks.create_task(campus_maintenance.run(stopped))
         # The unattended record intake: approved materials filed since its cutoff become change lists.
         tasks.create_task(campus_records.run(stopped))

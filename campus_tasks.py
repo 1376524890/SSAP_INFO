@@ -109,7 +109,8 @@ def restart(db, job):
     db.execute('DELETE FROM web_pages WHERE job=%s', (job,))
     db.execute('INSERT INTO web_pages(job,url,depth) SELECT id,root,0 FROM web_collections WHERE id=%s', (job,))
     db.execute("""UPDATE web_collections SET state='queued',limited=false,started=now(),
-               next_run=now(),message='' WHERE id=%s""", (job,))
+               next_run=now(),message='',login_retries=0,login_error='',login_attempt_at=NULL
+               WHERE id=%s""", (job,))
 
 
 def control(db, account, job, action, *, administrator=False):
@@ -125,7 +126,8 @@ def control(db, account, job, action, *, administrator=False):
     elif action == 'pause' and state in ('running', 'queued'):
         db.execute("UPDATE web_collections SET state='paused' WHERE id=%s", (job,))
     elif action == 'resume' and state == 'paused':
-        db.execute("UPDATE web_collections SET state='queued',next_run=now() WHERE id=%s", (job,))
+        db.execute("""UPDATE web_collections SET state='queued',next_run=now(),
+                   login_retries=0,login_error='',login_attempt_at=NULL WHERE id=%s""", (job,))
     elif action == 'restart' and state in ('done', 'partial', 'failed'):
         restart(db, job)
     elif action == 'daily':
@@ -417,6 +419,10 @@ def step():
                 return True
             db.execute("UPDATE web_collections SET state='paused',message=%s WHERE id=%s", (campus_oa.WAIT, key))
             db.execute("UPDATE web_pages SET stage=%s WHERE id=%s", (campus_oa.WAIT, page[0]))
+            db.execute("""UPDATE campus_logins SET status='offline', last_checked_at=now(),
+                last_error=CASE WHEN enabled AND coalesce(campus_account,'')<>'' AND password IS NOT NULL
+                    THEN '学校登录已失效，正在自动重新登录' ELSE '学校登录已失效，请在任务页完成认证' END
+                WHERE account_id=%s""", (job['account_id'],))
             return True
         except (ValueError, OSError, httpx.HTTPError, HTTPException, crawler.ParserRejectedMarkup) as exc:
             db.rollback()
@@ -445,7 +451,11 @@ def step():
             logger.exception('采集任务 %s 网页 %s 处理异常', key, page[0])
             db.execute("UPDATE web_collections SET state='paused',message='处理异常，请检查服务日志' WHERE id=%s", (key,))
             return True
-        db.execute('UPDATE web_collections SET next_run=clock_timestamp() WHERE id=%s', (key,))
+        db.execute("""UPDATE web_collections SET next_run=clock_timestamp(), login_retries=0,
+            login_error='', login_attempt_at=NULL WHERE id=%s""", (key,))
+        db.execute("""UPDATE campus_logins SET status='online', last_error='',
+            last_checked_at=now(), last_login_at=coalesce(last_login_at, now()) WHERE account_id=%s""",
+                   (job['account_id'],))
         return True
 
 
@@ -545,6 +555,9 @@ def queue(db, profile, selected=None):
     account, department = profile['account_id'], profile['department']
     with db.cursor(row_factory=dict_row) as cur:
         jobs = cur.execute(f"""SELECT j.id,j.account_id,j.root AS title,j.depth,j.page_limit,j.single_page,j.state,j.started,j.daily,to_char(j.daily_time,'HH24:MI') AS daily_time,j.next_run,j.message,
+                j.login_retries,j.login_error,
+                EXISTS (SELECT 1 FROM campus_logins l WHERE l.account_id=j.account_id AND l.enabled
+                    AND coalesce(l.campus_account,'')<>'' AND l.password IS NOT NULL) AS auto_login,
                 count(p.id) AS total,count(p.checked) AS completed,
                 count(DISTINCT p.ticket) AS articles,
                 count(*) FILTER(WHERE p.stage IN ('未变化','内容重复')) AS reused,

@@ -8,7 +8,7 @@ const props = defineProps<{teacher?:boolean}>()
 const endpoint = props.teacher ? '/api/staff/tasks' : '/api/admin/tasks'
 const reviewUrl = props.teacher ? '/staff/materials?view=review&ticket=' : '/admin/?view=review&ticket='
 interface Task {
-  auth_required?:boolean
+  auth_required?:boolean; auto_login?:boolean; login_retries?:number; login_error?:string
   id:number; kind:string; title:string; state:string; started:string; phase?:string
   depth?:number; page_limit?:number; single_page?:boolean; reused?:number; added?:number; revised?:number
   total?:number; completed?:number; daily?:boolean; daily_time?:string; next_run?:string; message?:string
@@ -63,11 +63,12 @@ async function refresh() {
       data.value = response
       error.value = ''
       const waiting = response.items.find(row => row.auth_required && row.id === selected.value)
-      if (waiting && prompted !== waiting.id) {
+      const manual = waiting && (!waiting.auto_login || (waiting.login_retries || 0) >= 3)
+      if (manual && prompted !== waiting.id) {
         prompted = waiting.id
         auth.value?.open(waiting.id)
       }
-      if (!waiting) prompted = 0
+      if (!manual) prompted = 0
     }
   } catch (e) {
     if (sequence === request) { data.value = undefined; error.value = (e as Error).message }
@@ -183,6 +184,10 @@ onBeforeUnmount(() => {
           </template>
           <small v-if="row.kind==='信息采集'">新增 {{ row.added }} · 修订 {{ row.revised }} · 复用 {{ row.reused }}</small>
           <p v-if="row.message">{{ row.message }}</p>
+          <p v-if="row.auth_required && row.auto_login && (row.login_retries || 0) < 3" class="login-note">
+            自动登录中 · 已尝试 {{ row.login_retries || 0 }} 次（掉线后最多重试 3 次）
+          </p>
+          <p v-if="row.auth_required && row.login_error" class="login-error">{{ row.login_error }}</p>
         </div>
         <div class="actions" v-if="row.kind==='信息采集'">
           <button :aria-expanded="selected===row.id" @click="expand(row.id)">{{ selected===row.id?'收起':'查看明细' }}</button>
@@ -241,7 +246,8 @@ h2,a{overflow-wrap:anywhere}
 small{color:#596a7e;font-size:13px}
 strong,a{color:#215fb3}
 strong[data-state=done]{color:#147259}
-strong[data-state=failed],[role=alert]{color:#a43626}
+strong[data-state=failed],[role=alert],.login-error{color:#a43626}
+.login-note{color:#506680}
 progress{display:block;width:100%;height:8px;accent-color:#276cc2;margin:8px 0}
 .pages{margin-top:16px;background:#f6f8fb;border-radius:14px;padding:0 16px;max-height:55vh;overflow:auto}
 .pages div{display:grid;gap:6px;padding:14px 0;border-bottom:1px solid #dce3ea;font-size:14px}

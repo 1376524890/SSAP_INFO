@@ -557,7 +557,26 @@ ALTER TABLE web_collections
     ADD CONSTRAINT web_collections_depth_check CHECK(depth >= 0),
     ADD CONSTRAINT web_collections_page_limit_check CHECK(page_limit >= 0),
     ADD COLUMN IF NOT EXISTS single_page boolean NOT NULL DEFAULT false,
-    ADD COLUMN IF NOT EXISTS manual_review boolean NOT NULL DEFAULT false;
+    ADD COLUMN IF NOT EXISTS manual_review boolean NOT NULL DEFAULT false,
+    ADD COLUMN IF NOT EXISTS login_retries integer NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS login_attempt_at timestamptz,
+    ADD COLUMN IF NOT EXISTS login_error text NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS login_at timestamptz;
+-- The campus account a staff member keeps for the school unified authentication of their own
+-- collection tasks. The password is stored encrypted with a key derived from SSAP_DB_SIGNING_KEY
+-- and is never returned by the API.
+CREATE TABLE IF NOT EXISTS campus_logins (
+    account_id bigint PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+    campus_account text NOT NULL DEFAULT '',
+    password bytea,
+    enabled boolean NOT NULL DEFAULT true,
+    status text NOT NULL DEFAULT 'offline',
+    last_error text NOT NULL DEFAULT '',
+    last_login_at timestamptz,
+    last_checked_at timestamptz,
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+REVOKE ALL ON campus_logins FROM PUBLIC;
 -- Each directory submission owns its traversal and schedule. Only the single-page
 -- attachment queue is shared across submissions of the same page.
 ALTER TABLE web_collections DROP CONSTRAINT IF EXISTS web_collections_account_id_source_id_root_key;
