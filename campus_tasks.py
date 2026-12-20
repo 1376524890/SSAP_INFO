@@ -295,13 +295,70 @@ def file_document(db, job, page, url, title, issued, link, name):
     return submit_page(db, job, page, url, title, text, issued, content=content, filename=name)
 
 
+_PRIOR = {}
+
+
+def _prior_index(db, job):
+    """Processed pages of earlier runs of this task (same source and root), newest first.
+
+    Keyed by basic metadata only: URL (or parent + attachment name for OA attachments whose
+    download address carries a login-session token), title and issue date. A page whose earlier
+    run passed with the same basic metadata is skipped without fetching it again."""
+    key = (job['id'], job.get('started'))
+    cached = _PRIOR.get(key)
+    if cached is not None:
+        return cached
+    rows = db.execute("""
+        SELECT COALESCE(x.url,''), COALESCE(x.parent_url,''), COALESCE(x.attachment_name,''),
+               COALESCE(x.title,''), COALESCE(x.issued,''), x.ticket
+        FROM (
+            SELECT p.url, p.parent_url, p.attachment_name, p.title, p.issued::text AS issued,
+                   p.ticket, p.checked, p.stage
+            FROM web_pages p JOIN web_collections j ON j.id=p.job
+            WHERE j.source_id=%s AND j.root=%s AND p.job<>%s
+            UNION ALL
+            SELECT e->>'url', e->>'parent_url', e->>'attachment_name', e->>'title', e->>'issued',
+                   nullif(e->>'ticket','')::bigint, (e->>'checked')::timestamptz, coalesce(e->>'stage','')
+            FROM web_collection_history h JOIN web_collections j ON j.id=h.job,
+                 jsonb_array_elements(h.pages) e
+            WHERE j.source_id=%s AND j.root=%s
+        ) x JOIN material_review_tickets t ON t.id=x.ticket
+        WHERE x.checked IS NOT NULL AND x.stage NOT LIKE '失败%%'
+        ORDER BY x.checked DESC""",
+        (job['source_id'], job['root'], job['id'], job['source_id'], job['root'])).fetchall()
+    by_url, by_parent = {}, {}
+    for url, parent, attachment, title, issued, ticket in rows:
+        by_url.setdefault((url, attachment, title, issued), ticket)
+        by_parent.setdefault((parent, attachment, title, issued), ticket)
+    if len(_PRIOR) >= 8:
+        _PRIOR.clear()
+    _PRIOR[key] = (by_url, by_parent)
+    return by_url, by_parent
+
+
+def prior_ticket(db, job, *, url, title, issued, attachment_name='', parent='', by_parent=False):
+    by_url, parent_map = _prior_index(db, job)
+    day = issued.isoformat() if hasattr(issued, 'isoformat') else (issued or '')
+    key = (parent if by_parent else url, attachment_name, title or '', day)
+    return (parent_map if by_parent else by_url).get(key)
+
+
 def process(db, job, page, url, depth, filename='', parent='', issued=None, caption=''):
     root = job['root']
+    oa = campus_oa.supported(root)
+    oa_notice = oa and not filename
+    prior = None
+    if oa_notice and url != campus_oa.INDEX and caption:
+        prior = prior_ticket(db, job, url=url, title=caption, issued=issued)
+    elif filename and (oa or caption):
+        prior = prior_ticket(db, job, url=url, title=caption or filename, issued=issued,
+                             attachment_name=filename, parent=parent, by_parent=oa)
+    if prior:
+        db.execute("UPDATE web_pages SET stage='未变化',ticket=%s,checked=now() WHERE id=%s", (prior, page))
+        return
     db.execute("UPDATE web_pages SET stage=%s WHERE id=%s", ('下载附件' if filename else '读取网页', page))
     db.commit()
     files, embedded, document = {}, [], None
-    oa = campus_oa.supported(root)
-    oa_notice = oa and not filename
     oa_files = {}
     if oa and url == campus_oa.INDEX:
         rows = campus_oa.retrieve(job, url).json()['items']
@@ -378,13 +435,20 @@ def process(db, job, page, url, depth, filename='', parent='', issued=None, capt
                             ON CONFLICT(job,url) DO NOTHING""",
                             [(job['id'], link, depth+1) for link in links])
             if oa:
-                metadata = []
+                metadata, skipped = [], []
                 by_id = {row["id"]: row for row in rows}
                 for link in links:
                     row = by_id[campus_oa.notice_id(link)]
-                    date = re.search(r'\b\d{4}-\d{2}-\d{2}\b', row['info'])
-                    metadata.append((row['title'], date[0] if date else None, job['id'], link))
+                    match = re.search(r'\b\d{4}-\d{2}-\d{2}\b', row['info'])
+                    day = match[0] if match else None
+                    metadata.append((row['title'], day, job['id'], link))
+                    prior = prior_ticket(db, job, url=link, title=row['title'], issued=day) if row['title'] else None
+                    if prior:
+                        skipped.append((prior, job['id'], link))
                 cur.executemany("UPDATE web_pages SET title=%s,issued=%s WHERE job=%s AND url=%s", metadata)
+                if skipped:
+                    cur.executemany("""UPDATE web_pages SET stage='未变化',ticket=%s,checked=now()
+                        WHERE job=%s AND url=%s""", skipped)
     db.execute("UPDATE web_pages SET attachment_name=%s,title=%s,issued=%s,stage='信息整理' WHERE id=%s",
                ('' if oa_notice else filename, title, issued, page))
     db.commit()
