@@ -7,6 +7,7 @@ const modal = ref<HTMLDialogElement>()
 const state = ref<State>({stage:'waiting'})
 const account = ref(''), password = ref(''), code = ref('')
 const pending = ref(false), error = ref(''), status = ref('')
+const limit = ref(false)
 let job = 0
 let dialog = ''
 let points:number[][] = []
@@ -26,6 +27,7 @@ async function update(action:string, extra:Record<string,unknown> = {}) {
   const current = dialog
   pending.value = true
   error.value = status.value = ''
+  limit.value = false
   try {
     for (let i=0; i<12; i++) {
       const response = await (i ? call('poll') : call(action,extra))
@@ -45,7 +47,11 @@ async function update(action:string, extra:Record<string,unknown> = {}) {
     error.value = (status.value || '学校页面未就绪') + '。请刷新状态或关闭后重新认证。'
     status.value = ''
   } catch (reason) {
-    if (current === dialog) error.value = (reason as Error).message
+    if (current === dialog) {
+      const message = (reason as Error).message
+      error.value = message
+      limit.value = /登录尝试.*上限|登录次数/.test(message)
+    }
   } finally {
     if (current === dialog) pending.value = false
   }
@@ -63,6 +69,7 @@ function close(ready=false) {
   if (!dialog) return
   if (!ready) void call('close').catch(() => { /* Server also expires disconnected windows. */ })
   dialog = account.value = password.value = code.value = error.value = status.value = ''
+  limit.value = false
 
   points = []
   state.value = {stage:'waiting'}
@@ -72,8 +79,8 @@ function close(ready=false) {
 onBeforeUnmount(() => close())
 defineExpose({open})
 
-function login() {
-  void update('login',{account:account.value,password:password.value})
+function login(ignoreLimit = false) {
+  void update('login',{account:account.value,password:password.value,override:ignoreLimit})
   password.value = ''
 }
 function verify() {
@@ -103,11 +110,12 @@ function finish(event:PointerEvent) {
   <Teleport to="body">
     <dialog ref="modal" aria-labelledby="oa-title" @cancel.prevent="close()">
       <header><strong id="oa-title">中央财经大学 · 统一身份认证</strong><button type="button" @click="close()">关闭</button></header>
-      <form v-if="state.stage==='login'" @submit.prevent="login">
+      <form v-if="state.stage==='login'" @submit.prevent="login()">
         <p>由智绘学工服务器临时打开学校统一身份认证页面。学校密码仅用于本次登录，登录成功后原采集任务自动继续。认证窗口保留 15 分钟，登录会话长期保留，直到学校登录失效或需要重新认证。</p>
         <label>学号或工号<input v-model.trim="account" required autocomplete="off" maxlength="128"></label>
         <label>学校密码<input v-model="password" type="password" required autocomplete="off" maxlength="512"></label>
         <button class="primary" :disabled="pending">登录并继续采集</button>
+        <button v-if="limit" type="button" :disabled="pending || !password" @click="login(true)">忽略限制，继续登录</button>
       </form>
       <template v-else-if="state.stage==='verify'">
         <p>请查看学校提示。可直接点击或拖动下方验证控件。需要输入验证码时，请先点击图中的验证码输入框。</p>

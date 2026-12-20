@@ -613,10 +613,13 @@ def oa_router(staff_member):
         if not row or not school(row[0]):
             raise HTTPException(409, "请由采集任务创建人从等待认证的任务继续")
         extra = {}
+        override = item.action == "login" and payload.get("override") is True
         if item.action in ("login", "challenge"):
             extra = {k: payload.get(k, "") for k in ("account", "password", "code")}
             if not all(isinstance(v, str) and len(v) <= 512 for v in extra.values()):
                 raise HTTPException(422, "认证信息格式错误")
+            if override:
+                extra["override"] = True
         attempt_id = None
         if item.action == "login":
             campus = extra["account"].strip()
@@ -625,10 +628,11 @@ def oa_router(staff_member):
             with security.connect_as(user) as db:
                 if identity.session_user(db, request, lock=True) != user:
                     raise HTTPException(401, "登录已失效")
-                if _login_attempts(db, campus) >= LOGIN_LIMIT:
+                if not override and _login_attempts(db, campus) >= LOGIN_LIMIT:
                     raise HTTPException(429, _login_attempt_message(campus))
                 attempt_id = db.execute("""INSERT INTO campus_login_attempts(account_id,campus_account,action,outcome)
-                    VALUES (%s,%s,'manual','running') RETURNING id""", (account, campus)).fetchone()[0]
+                    VALUES (%s,%s,%s,'running') RETURNING id""",
+                    (account, campus, 'manual-override' if override else 'manual')).fetchone()[0]
         with httpx.Client(trust_env=False, timeout=65) as client:
             try:
                 result = client.post(SERVICE, json={"handle":handle, "action":item.action,
