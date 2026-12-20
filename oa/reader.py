@@ -28,6 +28,21 @@ WIDTH, HEIGHT = 1100, 740
 MAX_FILE = 32 * 1024 * 1024
 SESSIONS = {}
 OPEN = asyncio.Lock()
+LOGIN_LIMIT = 3
+LOGIN_WINDOW = 24 * 3600
+LOGIN_ATTEMPTS = {}
+
+
+def login_allowed(account):
+    """At most three login attempts per school account in 24 hours (project rule, 2026-12-20)."""
+    now = monotonic()
+    recent = [t for t in LOGIN_ATTEMPTS.get(account, []) if now - t < LOGIN_WINDOW]
+    if len(recent) >= LOGIN_LIMIT:
+        LOGIN_ATTEMPTS[account] = recent
+        return False
+    recent.append(now)
+    LOGIN_ATTEMPTS[account] = recent
+    return True
 
 
 @dataclass
@@ -46,6 +61,7 @@ class Session:
     root: str = INDEX
     navigation_status: int = 0
     blocked_navigation: bool = False
+    account: str = ""
 
 
 async def dispose(key, session):
@@ -209,6 +225,14 @@ async def login(session, data):
         raise HTTPException(409, "未进入学校统一身份认证页面，请重新打开")
     if not data["account"].strip() or not data["password"]:
         raise HTTPException(400, "请输入学工号和密码")
+    account = data["account"].strip()
+    # The project rule (2026-12-20): never log two different school accounts in at the same time.
+    for other_key, other in SESSIONS.items():
+        if other is not session and (other.bound or other.submitted) and other.account != account:
+            raise HTTPException(429, "已有其他学校账号正在登录或已登录，不允许同时登录多个账号")
+    if not login_allowed(account):
+        raise HTTPException(429, f"学校账号 {account} 在 24 小时内登录尝试已达 {LOGIN_LIMIT} 次上限，已暂停登录，请稍后再试")
+    session.account = account
     form = await login_form(page)
     password = form.locator('input[type="password"]:visible').first
     account = form.locator('input[name="username"]:visible, #username:visible, input[type=text]:visible').first

@@ -577,6 +577,19 @@ CREATE TABLE IF NOT EXISTS campus_logins (
     updated_at timestamptz NOT NULL DEFAULT now()
 );
 REVOKE ALL ON campus_logins FROM PUBLIC;
+-- Every school unified-authentication login attempt, automatic or manual. The platform allows at
+-- most three attempts per school account in 24 hours and never two different school accounts at once.
+CREATE TABLE IF NOT EXISTS campus_login_attempts (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    account_id bigint REFERENCES accounts(id) ON DELETE SET NULL,
+    campus_account text NOT NULL DEFAULT '',
+    action text NOT NULL DEFAULT '',
+    outcome text NOT NULL DEFAULT '',
+    attempted_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS campus_login_attempts_recent
+    ON campus_login_attempts(campus_account, attempted_at DESC);
+REVOKE ALL ON campus_login_attempts FROM PUBLIC;
 -- Each directory submission owns its traversal and schedule. Only the single-page
 -- attachment queue is shared across submissions of the same page.
 ALTER TABLE web_collections DROP CONSTRAINT IF EXISTS web_collections_account_id_source_id_root_key;

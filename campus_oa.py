@@ -33,6 +33,10 @@ SUFFIX = "&from=list&spaceType=&spaceId="
 WAIT = "等待学校统一身份认证"
 SERVICE = "http://oa-reader:8091/action"
 RETRY_LIMIT = 3
+# The project login rule (2026-12-20): one school account at a time, at most three login attempts
+# per school account in a rolling window, for automatic and manual logins alike.
+LOGIN_LIMIT = 3
+LOGIN_WINDOW_HOURS = 24
 CHECK_INTERVAL = 30
 _LAST_PROBE = 0.0
 
@@ -329,6 +333,19 @@ def _session_state(job, probe=True):
         return False
 
 
+def _login_attempts(db, campus_account):
+    if not campus_account:
+        return 0
+    return int(db.execute("""SELECT count(*) FROM campus_login_attempts
+        WHERE campus_account=%s AND attempted_at > now() - make_interval(hours => %s)""",
+        (campus_account, LOGIN_WINDOW_HOURS)).fetchone()[0])
+
+
+def _login_attempt_message(campus_account):
+    return (f"学校账号 {campus_account} 在 {LOGIN_WINDOW_HOURS} 小时内登录尝试已达 {LOGIN_LIMIT} 次上限，"
+            "已暂停登录，请稍后再试")
+
+
 def _account_view(db, account_id):
     row = db.execute("""SELECT campus_account, password IS NOT NULL, enabled, status, last_error,
         last_login_at, last_checked_at FROM campus_logins WHERE account_id=%s""", (account_id,)).fetchone()
@@ -339,6 +356,7 @@ def _account_view(db, account_id):
         ORDER BY login_retries DESC, id DESC LIMIT 1""", (account_id, WAIT)).fetchone()
     configured = bool(row and row[0].strip() and row[1])
     enabled = bool(row and row[2]) if configured else False
+    attempts = _login_attempts(db, row[0]) if configured else 0
     status = "unconfigured"
     last_error = ""
     if configured:
@@ -348,7 +366,7 @@ def _account_view(db, account_id):
             last_error = (last[0] if last and last[0] else last_error)
             if not enabled:
                 status = "offline"
-            elif waiting[1] >= RETRY_LIMIT:
+            elif waiting[1] >= RETRY_LIMIT or attempts >= LOGIN_LIMIT:
                 status = "error"
             else:
                 status = "logging_in"
@@ -368,6 +386,9 @@ def _account_view(db, account_id):
         "waiting_jobs": int(waiting[0] or 0),
         "max_retries": int(waiting[1] or 0),
         "retry_limit": RETRY_LIMIT,
+        "login_attempts_used": attempts,
+        "login_attempt_limit": LOGIN_LIMIT,
+        "login_attempt_window_hours": LOGIN_WINDOW_HOURS,
     }
 
 
@@ -406,6 +427,16 @@ def _try_login(job):
                 WHERE account_id=%s""", (message, account_id))
         return
     with identity.connect() as db:
+        if _login_attempts(db, campus_account) >= LOGIN_LIMIT:
+            message = _login_attempt_message(campus_account)
+            db.execute("""UPDATE web_collections SET login_retries=%s, login_attempt_at=now(),
+                login_error=%s WHERE id=%s""", (RETRY_LIMIT, message, job_id))
+            db.execute("""UPDATE campus_logins SET status='error', last_error=%s, last_checked_at=now()
+                WHERE account_id=%s""", (message, account_id))
+            logger.warning("采集任务 %s 自动登录暂停：%s", job_id, message)
+            return
+        attempt_id = db.execute("""INSERT INTO campus_login_attempts(account_id,campus_account,action,outcome)
+            VALUES (%s,%s,'auto','running') RETURNING id""", (account_id, campus_account)).fetchone()[0]
         db.execute("""UPDATE web_collections SET login_retries=login_retries+1, login_attempt_at=now(),
             login_error='' WHERE id=%s AND state='paused' AND message=%s""", (job_id, WAIT))
         db.execute("UPDATE campus_logins SET status='logging_in', last_checked_at=now() WHERE account_id=%s",
@@ -413,6 +444,7 @@ def _try_login(job):
     ok, error = _auto_login({"account_id": account_id, "id": job_id, "root": root}, campus_account, password)
     if ok:
         with identity.connect() as db:
+            db.execute("UPDATE campus_login_attempts SET outcome='ok' WHERE id=%s", (attempt_id,))
             row = db.execute("""UPDATE web_collections SET state='queued', next_run=now(), message='',
                 login_error='', login_at=now() WHERE id=%s AND state='paused' AND message=%s RETURNING id""",
                 (job_id, WAIT)).fetchone()
@@ -427,12 +459,13 @@ def _try_login(job):
     else:
         attempts = retries + 1
         with identity.connect() as db:
+            db.execute("UPDATE campus_login_attempts SET outcome='failed' WHERE id=%s", (attempt_id,))
             row = db.execute("""UPDATE web_collections SET login_error=%s
                 WHERE id=%s AND state='paused' AND message=%s RETURNING login_retries""",
                 (error[:300], job_id, WAIT)).fetchone()
             if row:
                 attempts = row[0]
-                status = "error" if attempts >= RETRY_LIMIT else "logging_in"
+                status = "error" if attempts >= RETRY_LIMIT or _login_attempts(db, campus_account) >= LOGIN_LIMIT else "logging_in"
                 db.execute("""UPDATE campus_logins SET status=%s, last_error=%s, last_checked_at=now()
                     WHERE account_id=%s""", (status, error[:300], account_id))
         logger.warning("采集任务 %s 校园账号自动登录失败（%s/%s）：%s", job_id, attempts, RETRY_LIMIT, error)
@@ -551,15 +584,37 @@ def oa_router(staff_member):
             extra = {k: payload.get(k, "") for k in ("account", "password", "code")}
             if not all(isinstance(v, str) and len(v) <= 512 for v in extra.values()):
                 raise HTTPException(422, "认证信息格式错误")
+        attempt_id = None
+        if item.action == "login":
+            campus = extra["account"].strip()
+            if not campus or not extra["password"]:
+                raise HTTPException(422, "请输入学工号和密码")
+            with security.connect_as(user) as db:
+                if identity.session_user(db, request, lock=True) != user:
+                    raise HTTPException(401, "登录已失效")
+                if _login_attempts(db, campus) >= LOGIN_LIMIT:
+                    raise HTTPException(429, _login_attempt_message(campus))
+                attempt_id = db.execute("""INSERT INTO campus_login_attempts(account_id,campus_account,action,outcome)
+                    VALUES (%s,%s,'manual','running') RETURNING id""", (account, campus)).fetchone()[0]
         with httpx.Client(trust_env=False, timeout=65) as client:
             try:
                 result = client.post(SERVICE, json={"handle":handle, "action":item.action,
                     "points":item.points, "root":row[0], "target":job_key(account, item.job), **extra})
             except httpx.RequestError:
+                if attempt_id:
+                    with security.connect_as(user) as db:
+                        db.execute("UPDATE campus_login_attempts SET outcome='failed' WHERE id=%s", (attempt_id,))
                 raise HTTPException(503, "学校认证服务连接失败，请检查服务器网络") from None
         if not result.is_success:
+            if attempt_id:
+                with security.connect_as(user) as db:
+                    db.execute("UPDATE campus_login_attempts SET outcome='failed' WHERE id=%s", (attempt_id,))
             raise HTTPException(502, "学校认证失败或已超时，请重新打开认证窗口")
         status = result.json()
+        if attempt_id:
+            outcome = "ok" if status.get("stage") == "ready" else str(status.get("stage") or "")[:40]
+            with security.connect_as(user) as db:
+                db.execute("UPDATE campus_login_attempts SET outcome=%s WHERE id=%s", (outcome, attempt_id))
         if status.get("stage") == "ready":
             with security.connect_as(user) as db:
                 if identity.session_user(db, request, lock=True) != user:
