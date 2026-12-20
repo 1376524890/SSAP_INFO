@@ -344,10 +344,12 @@ def _auto_login(job, account, password):
                 _call_reader({"handle": handle, "action": "close"}, timeout=5)
 
 
-def _session_state(job, probe=True):
+def _session_state(job, probe=False):
+    """Whether the reader still holds a bound browser session for this job (local check only).
+
+    Never probes OA with the session: a status request from the API client every 30s was what
+    forced the school session offline minutes after login (2026-12-20, 「被迫下线」)."""
     payload = {"handle": job_key(job["account_id"], job["id"]), "action": "status"}
-    if probe:
-        payload["probe"] = True
     try:
         response = _call_reader(payload, timeout=12)
     except httpx.RequestError:
@@ -424,7 +426,7 @@ def _probe_account(account_id):
         jobs = db.execute("""SELECT id, root, state, daily FROM web_collections
             WHERE account_id=%s AND login_at IS NOT NULL
             ORDER BY (state IN ('queued','running')) DESC, id DESC LIMIT 6""", (account_id,)).fetchall()
-    return any(_session_state({"account_id": account_id, "id": job[0], "root": job[1]}, probe=True)
+    return any(_session_state({"account_id": account_id, "id": job[0], "root": job[1]})
                for job in jobs), jobs
 
 
@@ -435,10 +437,14 @@ def _due_login_jobs(db):
         WHERE j.state='paused' AND j.message=%s
           AND l.enabled AND coalesce(l.campus_account,'')<>'' AND l.password IS NOT NULL
           AND j.login_retries < %s
+          AND (SELECT count(*) FROM campus_login_attempts a
+               WHERE a.campus_account=l.campus_account
+                 AND a.attempted_at > now() - make_interval(mins => %s)) < %s
           AND (j.login_attempt_at IS NULL OR j.login_attempt_at <= now() - CASE j.login_retries
                WHEN 0 THEN interval '0 seconds' WHEN 1 THEN interval '5 seconds'
                WHEN 2 THEN interval '15 seconds' ELSE interval '60 seconds' END)
-        ORDER BY j.login_attempt_at NULLS FIRST, j.id LIMIT 5""", (WAIT, RETRY_LIMIT)).fetchall()
+        ORDER BY j.login_attempt_at NULLS FIRST, j.id LIMIT 5""",
+        (WAIT, RETRY_LIMIT, LOGIN_WINDOW_MINUTES, LOGIN_LIMIT)).fetchall()
 
 
 def _try_login(job):
@@ -456,11 +462,11 @@ def _try_login(job):
     with identity.connect() as db:
         if _login_attempts(db, campus_account) >= LOGIN_LIMIT:
             message = _login_attempt_message(campus_account)
-            db.execute("""UPDATE web_collections SET login_retries=%s, login_attempt_at=now(),
-                login_error=%s WHERE id=%s""", (RETRY_LIMIT, message, job_id))
+            db.execute("""UPDATE web_collections SET login_error=%s
+                WHERE id=%s AND state='paused' AND message=%s""", (message, job_id, WAIT))
             db.execute("""UPDATE campus_logins SET status='error', last_error=%s, last_checked_at=now()
                 WHERE account_id=%s""", (message, account_id))
-            logger.warning("采集任务 %s 自动登录暂停：%s", job_id, message)
+            logger.warning("采集任务 %s 等待登录窗口：%s", job_id, message)
             return
         attempt_id = db.execute("""INSERT INTO campus_login_attempts(account_id,campus_account,action,outcome)
             VALUES (%s,%s,'auto','running') RETURNING id""", (account_id, campus_account)).fetchone()[0]
@@ -752,7 +758,7 @@ def oa_router(staff_member):
             last = db.execute("""SELECT login_error FROM web_collections
                 WHERE account_id=%s AND state='paused' AND message=%s
                 ORDER BY login_retries DESC, id DESC LIMIT 1""", (account, WAIT)).fetchone()
-        alive = any(_session_state({"account_id": account, "id": job[0], "root": job[1]}, probe=True)
+        alive = any(_session_state({"account_id": account, "id": job[0], "root": job[1]})
                     for job in jobs)
         with security.connect_as(user) as db:
             if identity.session_user(db, request, lock=True) != user:

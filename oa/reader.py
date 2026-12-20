@@ -740,25 +740,9 @@ async def action(data: dict):
                 session = SESSIONS.get(key)
                 if not session or not session.bound or expired(session):
                     return {"alive": False}
-                if not data.get("probe"):
-                    return {"alive": True}
-                # A bound OA session keeps its browser context; verify the school still accepts it.
-                target = INDEX if trusted(session.root, OA) else session.root
-                try:
-                    response = await session.context.request.get(target, max_redirects=0, timeout=8000)
-                    try:
-                        location = response.headers.get("location", "")
-                        parts = urlsplit(location) if location else None
-                        alive = (200 <= response.status < 400 and (
-                            parts is None
-                            or (not trusted(location, AUTH)
-                                and "authserver" not in (parts.hostname or "")
-                                and "/login" not in parts.path.lower())))
-                    finally:
-                        await response.dispose()
-                except Error:
-                    alive = False
-                return {"alive": alive}
+                # Local presence only. Do not send a probe request to OA from this API context:
+                # it invalidated the school session shortly after login (2026-12-20 被迫下线).
+                return {"alive": True}
             session = await open_session(key, data["root"]) if command == "open" else SESSIONS.get(key)
             if not session:
                 if command == "close":
