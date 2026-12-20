@@ -81,7 +81,6 @@ defineExpose({open})
 
 function login(ignoreLimit = false) {
   void update('login',{account:account.value,password:password.value,override:ignoreLimit})
-  password.value = ''
 }
 function verify() {
   void update('challenge',{code:code.value})
