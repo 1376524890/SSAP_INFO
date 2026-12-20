@@ -34,9 +34,9 @@ WAIT = "等待学校统一身份认证"
 SERVICE = "http://oa-reader:8091/action"
 RETRY_LIMIT = 3
 # The project login rule (2026-12-20): one school account at a time, at most three login attempts
-# per school account in a rolling window, for automatic and manual logins alike.
+# per school account in any one-hour window, for automatic and manual logins alike.
 LOGIN_LIMIT = 3
-LOGIN_WINDOW_HOURS = 24
+LOGIN_WINDOW_HOURS = 1
 CHECK_INTERVAL = 30
 _LAST_PROBE = 0.0
 

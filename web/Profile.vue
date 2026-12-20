@@ -150,7 +150,7 @@ async function save(change: boolean) {
     </form>
     <form v-if="!profile.must_change && profile.role !== 'student'" class="sheet campus-account" @submit.prevent="saveCampus">
       <h2>OA 账号管理</h2>
-      <p class="campus-hint">校园账号用于本账号的学校 OA 采集任务登录。密码加密保存、不回显；学校要求输入验证码时请在任务页手动完成认证。同一时间只允许一个学校账号登录，每个学校账号 24 小时内最多尝试登录 3 次（自动与手动合计）。</p>
+      <p class="campus-hint">校园账号用于本账号的学校 OA 采集任务登录。密码加密保存、不回显；学校要求输入验证码时请在任务页手动完成认证。同一时间只允许一个学校账号登录，每个学校账号 1 小时内最多尝试登录 3 次（自动与手动合计）。</p>
       <div class="campus-status" :data-state="campus?.status || 'unconfigured'">
         <strong>{{ campusStatusText }}</strong>
         <span v-if="campus?.configured && campus.campus_account">账号 {{ campus.campus_account }}</span>

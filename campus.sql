@@ -578,7 +578,7 @@ CREATE TABLE IF NOT EXISTS campus_logins (
 );
 REVOKE ALL ON campus_logins FROM PUBLIC;
 -- Every school unified-authentication login attempt, automatic or manual. The platform allows at
--- most three attempts per school account in 24 hours and never two different school accounts at once.
+-- most three attempts per school account in one hour and never two different school accounts at once.
 CREATE TABLE IF NOT EXISTS campus_login_attempts (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     account_id bigint REFERENCES accounts(id) ON DELETE SET NULL,
