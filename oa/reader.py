@@ -29,12 +29,12 @@ MAX_FILE = 32 * 1024 * 1024
 SESSIONS = {}
 OPEN = asyncio.Lock()
 LOGIN_LIMIT = 3
-LOGIN_WINDOW = 3600
+LOGIN_WINDOW = 900
 LOGIN_ATTEMPTS = {}
 
 
 def login_allowed(account):
-    """At most three login attempts per school account in one hour (project rule, 2026-12-20)."""
+    """At most three login attempts per school account in 15 minutes (project rule, 2026-12-20)."""
     now = monotonic()
     recent = [t for t in LOGIN_ATTEMPTS.get(account, []) if now - t < LOGIN_WINDOW]
     if len(recent) >= LOGIN_LIMIT:
@@ -232,7 +232,7 @@ async def login(session, data):
         if other.account != account:
             raise HTTPException(429, "已有其他学校账号正在登录或已登录，不允许同时登录多个账号")
     if not login_allowed(account):
-        raise HTTPException(429, f"学校账号 {account} 在 1 小时内登录尝试已达 {LOGIN_LIMIT} 次上限，已暂停登录，请稍后再试")
+        raise HTTPException(429, f"学校账号 {account} 在 15 分钟内登录尝试已达 {LOGIN_LIMIT} 次上限，已暂停登录，请稍后再试")
     # One account must have only one live school session: close every older context before logging
     # in again, otherwise two browser contexts keep the same account logged in and the school
     # forces one of them offline (「被迫下线」) mid-collection.

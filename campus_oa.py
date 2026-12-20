@@ -52,9 +52,9 @@ WAIT = "等待学校统一身份认证"
 SERVICE = "http://oa-reader:8091/action"
 RETRY_LIMIT = 3
 # The project login rule (2026-12-20): one school account at a time, at most three login attempts
-# per school account in any one-hour window, for automatic and manual logins alike.
+# per school account in any 15-minute window, for automatic and manual logins alike.
 LOGIN_LIMIT = 3
-LOGIN_WINDOW_HOURS = 1
+LOGIN_WINDOW_MINUTES = 15
 CHECK_INTERVAL = 30
 _LAST_PROBE = 0.0
 
@@ -364,12 +364,12 @@ def _login_attempts(db, campus_account):
     if not campus_account:
         return 0
     return int(db.execute("""SELECT count(*) FROM campus_login_attempts
-        WHERE campus_account=%s AND attempted_at > now() - make_interval(hours => %s)""",
-        (campus_account, LOGIN_WINDOW_HOURS)).fetchone()[0])
+        WHERE campus_account=%s AND attempted_at > now() - make_interval(mins => %s)""",
+        (campus_account, LOGIN_WINDOW_MINUTES)).fetchone()[0])
 
 
 def _login_attempt_message(campus_account):
-    return (f"学校账号 {campus_account} 在 {LOGIN_WINDOW_HOURS} 小时内登录尝试已达 {LOGIN_LIMIT} 次上限，"
+    return (f"学校账号 {campus_account} 在 {LOGIN_WINDOW_MINUTES} 分钟内登录尝试已达 {LOGIN_LIMIT} 次上限，"
             "已暂停登录，请稍后再试")
 
 
@@ -415,7 +415,7 @@ def _account_view(db, account_id):
         "retry_limit": RETRY_LIMIT,
         "login_attempts_used": attempts,
         "login_attempt_limit": LOGIN_LIMIT,
-        "login_attempt_window_hours": LOGIN_WINDOW_HOURS,
+        "login_attempt_window_minutes": LOGIN_WINDOW_MINUTES,
     }
 
 

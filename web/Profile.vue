@@ -23,7 +23,7 @@ interface CampusLogin {
   status: 'unconfigured'|'offline'|'logging_in'|'online'|'error'
   last_error: string; last_login_at: string | null; last_checked_at: string | null
   waiting_jobs: number; max_retries: number; retry_limit: number
-  login_attempts_used: number; login_attempt_limit: number; login_attempt_window_hours: number
+  login_attempts_used: number; login_attempt_limit: number; login_attempt_window_minutes: number
 }
 const campus = ref<CampusLogin>()
 const campusAccount = ref('')
@@ -150,12 +150,12 @@ async function save(change: boolean) {
     </form>
     <form v-if="!profile.must_change && profile.role !== 'student'" class="sheet campus-account" @submit.prevent="saveCampus">
       <h2>OA 账号管理</h2>
-      <p class="campus-hint">校园账号用于本账号的学校 OA 采集任务登录。密码加密保存、不回显；学校要求输入验证码时请在任务页手动完成认证。同一时间只允许一个学校账号登录，每个学校账号 1 小时内最多尝试登录 3 次（自动与手动合计）。</p>
+      <p class="campus-hint">校园账号用于本账号的学校 OA 采集任务登录。密码加密保存、不回显；学校要求输入验证码时请在任务页手动完成认证。同一时间只允许一个学校账号登录，每个学校账号 15 分钟内最多尝试登录 3 次（自动与手动合计）。</p>
       <div class="campus-status" :data-state="campus?.status || 'unconfigured'">
         <strong>{{ campusStatusText }}</strong>
         <span v-if="campus?.configured && campus.campus_account">账号 {{ campus.campus_account }}</span>
         <small v-if="campus?.last_checked_at">最近检测 {{ campusStamp(campus.last_checked_at) }}</small>
-        <small v-if="campus?.configured">近 {{ campus.login_attempt_window_hours }} 小时登录尝试 {{ campus.login_attempts_used }} / {{ campus.login_attempt_limit }} 次</small>
+        <small v-if="campus?.configured">近 {{ campus.login_attempt_window_minutes }} 分钟登录尝试 {{ campus.login_attempts_used }} / {{ campus.login_attempt_limit }} 次</small>
         <small v-if="campus?.configured && campus.waiting_jobs">等待认证任务 {{ campus.waiting_jobs }} 个</small>
       </div>
       <p v-if="campus?.last_error" class="campus-hint campus-error">{{ campus.last_error }}</p>
