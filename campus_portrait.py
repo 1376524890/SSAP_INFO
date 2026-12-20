@@ -143,10 +143,13 @@ def collect(db, uid, allowed, focus, role, chart_only):
         FROM campus_student_records r JOIN campus_profile_batches b ON b.id=r.batch
         WHERE r.person_id=%s AND r.field=ANY(%s)
         ORDER BY r.term,r.field,r.item""", (uid, fields)).fetchall()
-    return assemble(uid, basic, fields, focus, role, chart_only, records)
+    activities = [] if chart_only else db.execute("""
+        SELECT kind,title,detail,event_at,event_end FROM ssap_activities_visible(%s)
+        WHERE person_id=%s ORDER BY event_at NULLS LAST,id""", (uid, uid)).fetchall()
+    return assemble(uid, basic, fields, focus, role, chart_only, records, activities)
 
 
-def assemble(uid, basic, fields, focus, role, chart_only, records):
+def assemble(uid, basic, fields, focus, role, chart_only, records, activities=()):
     info = basic.get("info") or {}
     groups = defaultdict(list)
     events = []
@@ -208,6 +211,21 @@ def assemble(uid, basic, fields, focus, role, chart_only, records):
             fact["含明确不发放的荣誉"] = True
         facts.append(fact)
     missing = [FIELDS[f] for f in fields if not any(key[1] == f for key in groups)]
+    if activities:
+        # Exam participation and other dated facts stay outside the growth records: they are kept as
+        # participation for direction-aware commentary, not as honours or grades (the owner's word, 2026-12-21).
+        aid = len(facts) + 1
+        shown = []
+        for kind, title, detail, _start, _end in activities:
+            detail = detail or {}
+            result = detail.get("结果") or detail.get("说明") or kind or ""
+            shown.append({"item": str(title)[:120], "value": str(result)[:120], "source": "考试与培训",
+                          "batch": "", "payment": "",
+                          "attributes": {str(k)[:40]: str(v).strip()[:80] for k, v in detail.items()
+                                         if v and not str(k).startswith("_")}})
+        evidence.append({"id": aid, "term": "", "category": "考试与培训", "rows": shown})
+        facts.append({"id": aid, "学期": "学期待核实", "类别": "考试与培训", "记录数": len(activities),
+                      "条目": [{"名称": r["item"], "结果": r["value"]} for r in shown[:60]]})
     group_ids = {key: index for index, key in enumerate(groups, 1)}
     for event in events:
         event["group"] = group_ids[event["term"], event["field"]]

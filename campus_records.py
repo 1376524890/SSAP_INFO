@@ -118,10 +118,12 @@ NAME_WORDS = {normal(word) for word in NAME + NAME_ROLE}
 # Synonyms are compared without spaces or punctuation.
 SPECS = {
     "awards": {"item": ("获奖名称", "奖项名称", "奖励名称", "荣誉称号", "荣誉名称", "获奖项目", "奖项", "奖励项目"), "default": "获奖",
+               "value": ("奖学金等级", "获奖等级", "奖项等级", "评定等级", "等级", "奖级"),
                "attrs": {"等级": ("获奖等级", "奖项等级", "评定等级", "奖级"), "级别": ("获奖级别", "级别"),
                          "是否发放": ("是否发放奖学金", "是否发放", "发放情况"), "金额": ("奖金", "奖励金额", "获奖金额", "金额"),
                          "牵头部门": ("牵头部门", "主办单位", "颁发单位"), "项目类别": ("项目类别", "奖项类别"),
-                         "人员类别": ("人员类别",), "备注": ("备注",)}},
+                         "人员类别": ("人员类别",), "专业": ("专业", "专业名称"),
+                         "学院": ("学院", "院系", "所在学院", "所属学院"), "备注": ("备注",)}},
     "grades": {"item": ("课程名称", "课程", "科目", "修读课程", "课程名"), "required": True,
                "value": ("总评成绩", "期末成绩", "综合成绩", "最终成绩", "总成绩", "成绩", "分数"),
                "attrs": {"学分": ("学分",), "课程编号": ("课程编号", "课程号"), "课程性质": ("课程性质", "课程类别", "课程类型"),
@@ -568,6 +570,53 @@ def unknown_columns(grid, columns, limit=12):
     return found
 
 
+# A table's 学院/班级/专业/姓名 column is where a student belongs, not the award or item itself.
+STRUCTURAL_ITEM_WORDS = {normal(word) for word in (
+    "序号", "学号", "姓名", "学院", "院系", "所属学院", "所在学院", "单位", "所在单位",
+    "班级", "行政班", "教学班", "专业", "专业名称", "年级", "负责人", "主持人", "团队负责人", "队长", "备注")}
+
+
+def title_item(title):
+    """The award or fact a list is about when the table has no column for it (e.g. a 三好学生认定名单
+    whose only columns are 序号 姓名 学号 学院). Reads the list's own title; never invents a name."""
+    text = re.sub(r"\.(?:pdf|xlsx?|xlsm|docx?|txt|wps)$", "", (title or "").strip(), flags=re.I)
+    text = re.sub(r"^附件\s*(?:\d+|[一二三四五六七八九十]+)?\s*[：:、.．\-\s]*", "", text)
+    text = re.sub(r"^20\d{2}\s*[-–—~至到]\s*20\d{2}\s*(?:学?年)?度?", "", text)
+    text = re.sub(r"^(?:中央财经大学|学校)", "", text)
+    text = re.sub(r"^20\d{2}\s*年", "", text)
+    text = re.sub(r"(?:拟)?(?:认定|获奖|推荐|受助|入选|表彰|评定|公示)?(?:学生)?名单.*$", "", text)
+    return text.strip(" ：:、．.-_")[:120]
+
+
+def repair_item_columns(kind, rows, columns, title):
+    """When the header the Agent took for the item is really 学院/姓名/学号 (or there is no item column),
+    use the list title as the item for every row and keep the row's scope columns as attributes."""
+    headers = columns.get("headers") or []
+    index = columns.get("item")
+    header = headers[index] if index is not None and index < len(headers) else ""
+    if index is not None and normal(header) not in STRUCTURAL_ITEM_WORDS:
+        return rows
+    item = title_item(title)
+    if not item or kind not in SPECS:
+        return rows
+    default = SPECS[kind].get("default", "")
+    for row in rows:
+        if row.get("field") != kind:
+            continue
+        row["item"] = item[:300]
+        if not row.get("value") and default:
+            row["value"] = default
+        if row.get("state") == "invalid" and str(row.get("message", "")).startswith("缺少项目名称"):
+            row["state"], row["message"] = "new", ""
+        scope = row.get("scope") or {}
+        if scope:
+            attrs = dict(row.get("attrs") or {})
+            for key, value in scope.items():
+                attrs.setdefault(key, value)
+            row["attrs"] = attrs
+    return rows
+
+
 def rows_of_sheet(grid, kind, columns, data_date, where="工作表", term="", lines_at=None):
     """One record per data row of a sheet: 学号, name, kind, term, item, value, attributes, and the
     row itself as evidence. A table inside a document's text is read the same way (spread_table):
@@ -686,7 +735,38 @@ def _named_by_agent(headers):
     return agent_schema(list(headers))
 
 
-def spread_table(lines, data_date, extra=None):
+def title_kind(title):
+    """The record kind a list title names when its table has no column saying what the row is.
+    Only used when the header and body are already a clean table (学号/姓名 rows)."""
+    text = str(title or "")
+    if re.search(r"奖学金|助学金|奖助|三好学生|优秀学生|优秀干部|荣誉称号|表彰|获奖|荣誉|十佳|先进个人|标兵|双优", text):
+        return "awards"
+    if re.search(r"竞赛|比赛|大赛", text):
+        return "competitions"
+    if re.search(r"立项|结项|科研|课题|专利|论文|项目", text):
+        return "research"
+    return None
+
+
+def soft_columns(grid, kind, extra=None):
+    """Columns by the known words when the header has a student column but no content column; the item
+    and value columns stay None and the list title names the item (repair_item_columns fills it)."""
+    more = (extra or {}).get(kind) or {}
+    for row in grid[:12]:
+        login, name = login_column(row), name_column(row)
+        if login is None and name is None:
+            continue
+        spec = SPECS[kind]
+        item = locate(row, (*spec["item"], *more.get("item", ())))
+        value = locate(row, (*spec.get("value", ()), *more.get("value", ())))
+        return {"login": login, "name": name, "headers": row, "term": locate(row, TERM),
+                "item": item, "value": value,
+                "attrs": {key: locate(row, (*names, *((more.get("attrs") or {}).get(key, ()))))
+                          for key, names in spec["attrs"].items()}}
+    return None
+
+
+def spread_table(lines, data_date, extra=None, title=""):
     """A table inside a document's text, read the way a workbook's sheet is: the cells of each row
     under their headers, then the kind and the columns by the known words (identify), else named by
     the information Agent, who is shown the header names alone (agent_schema). For the text of a
@@ -724,17 +804,25 @@ def spread_table(lines, data_date, extra=None):
             if "学号" in line:
                 continue
             tokens = line.split()
+            serial = headers[0] == "序号" and tokens[:1] and tokens[0].isdigit()
+            start = 1 if serial else 0
             at = next((index for index, token in enumerate(tokens)
-                       if NUMBER.fullmatch(token) and index >= 2 and PERSON.fullmatch(tokens[index - 1])), None)
-            if at is None:
+                       if NUMBER.fullmatch(token) and index >= start + 1), None)
+            if at is None or login_at is None or name_at is None:
                 continue
-            serial = headers[0] == "序号" and tokens[0].isdigit()
+            # A two-character name is often printed with a space (王 晨); join the pieces before 学号.
+            name_start = at - 1
+            while name_start > start and not PERSON.fullmatch("".join(tokens[name_start:at])):
+                name_start -= 1
+            name = "".join(tokens[name_start:at])
+            if not PERSON.fullmatch(name):
+                continue
             cells = [""] * len(headers)
             if serial:
                 cells[0] = tokens[0]
-            cells[name_at], cells[login_at] = tokens[at - 1], tokens[at]
-            for index, value in _spread(tokens[1:at - 1] if serial else tokens[:at - 1],
-                                        list(range(1 if serial else 0, name_at)), True).items():
+            cells[name_at], cells[login_at] = name, tokens[at]
+            for index, value in _spread(tokens[start:name_start],
+                                        list(range(start, name_at)), True).items():
                 cells[index] = value
             for index, value in _spread(tokens[at + 1:], list(range(login_at + 1, len(headers))), False).items():
                 cells[index] = value
@@ -743,6 +831,11 @@ def spread_table(lines, data_date, extra=None):
     if len(grid) < 2:
         return None, [], None
     found, columns, mapping = identify(grid, extra) + (None,)
+    if not found:
+        guessed_kind = title_kind(title)
+        columns = soft_columns(grid, guessed_kind, extra) if guessed_kind else None
+        if columns is not None:
+            found = guessed_kind
     if not found:
         guessed = _named_by_agent(tuple(headers))
         if guessed:
@@ -763,7 +856,8 @@ def spread_table(lines, data_date, extra=None):
                                        for line in lines[:header_at]) if day), None)
         if issued:
             default_term = term_by_month(int(issued[1]), int(issued[2]))
-    return found, rows_of_sheet(grid, found, columns, data_date, where="正文", term=default_term, lines_at=places), mapping
+    rows = rows_of_sheet(grid, found, columns, data_date, where="正文", term=default_term, lines_at=places)
+    return found, repair_item_columns(found, rows, columns, title), mapping
 
 
 def _alike(value):
@@ -772,7 +866,7 @@ def _alike(value):
     return re.sub(r"[\W_]+", "", unicodedata.normalize("NFKC", str(value or "")))
 
 
-def flat_table(lines, data_date):
+def flat_table(lines, data_date, title=""):
     """A list that a PDF shows as text (a 获奖名单 with names and no 学号, a record to a line, a merged
     获奖等级 on a line of its own). The information Agent reads it in stretches and copies each record's
     cells under their headers; a record is kept only when its cells are really in the stretch, in order,
@@ -786,10 +880,11 @@ def flat_table(lines, data_date):
     if not key or len(body) < 6:
         return None, [], None
     headers = kind = mapping = None
+    row_form = None      # True when each line carries a whole row (序号 姓名 学号 学院), not one cell
 
     def read(part):
         """The records the Agent copies from these ``(line, number)`` pairs, each with the number of its last line."""
-        nonlocal headers, kind, mapping
+        nonlocal headers, kind, mapping, row_form
         found, previous, at = [], None, 0
         while at < len(part):
             chunk, size = [], 0
@@ -802,9 +897,23 @@ def flat_table(lines, data_date):
                 size += len(line[0]) + 5
             at += len(chunk)
             proposal = None
-            for _ in range(2):          # now and then the Agent answers as if there were no lines: asked once more
+            raw = [line for line, _ in chunk]
+            if headers is not None and row_form is None:
+                row_form = any(len(line.split()) >= 3 and sum(1 for h in headers if str(h) and str(h) in line) >= 2
+                               for line in raw)
+            # Every later stretch gets the header at its front: the Agent needs a header to know the
+            # columns (a long list split into stretches lost every row after the first two when it was
+            # sent headerless chunks — 2026-12-21). Whole-row lines need one joined header line; a cell
+            # per line needs the header cells separately.
+            if headers is None:
+                sent = raw
+            elif row_form:
+                sent = [" ".join(str(h) for h in headers), *raw]
+            else:
+                sent = [*headers, *raw]
+            for _ in range(3):          # now and then the Agent answers as if there were no lines: asked again
                 try:
-                    proposal, _ = campus_intake.run_workflow({"mode": "record", "lines": [line for line, _ in chunk]},
+                    proposal, _ = campus_intake.run_workflow({"mode": "record", "lines": sent},
                                                              api_key=key, schema_only=True)
                 except (campus_intake.IntakeRejected, campus_intake.IntakeTimedOut, campus_intake.IntakeUnavailable):
                     proposal = None
@@ -891,8 +1000,9 @@ def flat_table(lines, data_date):
         if dated:
             default_term = term_of(dated[0], default_term)
             break
-    return named, rows_of_sheet([headers, *grid], named, columns, data_date, where="正文", term=default_term,
-                                lines_at=places), mapping
+    rows = rows_of_sheet([headers, *grid], named, columns, data_date, where="正文", term=default_term,
+                         lines_at=places)
+    return named, repair_item_columns(named, rows, columns, title), mapping
 
 
 def table_rows(body, data_date):
@@ -1165,6 +1275,13 @@ def stage(db, *, kind, filename, marks, data_date, department, created_by, sourc
                 notes.append(f"已有{current[2]}登记的{KINDS['contact']}（{current[1]}），这份资料没有覆盖")
         else:
             current = records.get((person_id, row["field"], row["term"], row["item"]))
+            if current is not None:
+                # Details only add, never remove (the owner's word, 2026-12-21): a later list that omits an
+                # attribute or carries only the generic result keeps what the record already knows.
+                default = SPECS.get(row["field"], {}).get("default", "")
+                if default and row["value"] == default and current[0] not in ("", default):
+                    row["value"] = current[0]
+                row["attrs"] = {**dict(current[1] or {}), **dict(row.get("attrs") or {})}
             if current is None:
                 row.update(state="new")
             elif same(current[0], row["value"]) and (current[1] or {}) == (row.get("attrs") or {}):
@@ -1378,7 +1495,7 @@ def stage_material(db, ticket_id, data_date, kind="", sheet="", *, account_id, o
         # A table laid out in cells (the text of a workbook), or one that names the student before the 学号,
         # is read as a sheet is, the information Agent naming what the known words did not (and the
         # platform learning it); the rest keeps the reader for a list whose 学号 comes first.
-        found, rows, mapping = spread_table((body or "").splitlines(), data_date, learned(db))
+        found, rows, mapping = spread_table((body or "").splitlines(), data_date, learned(db), title=title or filename or "")
         if found:
             if mapping:
                 origin.update(kind=found, header_mapping=mapping)
@@ -1386,7 +1503,7 @@ def stage_material(db, ticket_id, data_date, kind="", sheet="", *, account_id, o
             found, rows = table_rows(body, data_date)
             if not found and "|" not in body and re.search("名单|公示|结果|获奖|表彰|录取|入选|立项|结项|评定", title or ""):
                 # A list a PDF shows one cell to a line: the information Agent says which line is which cell.
-                found, rows, mapping = flat_table((body or "").splitlines(), data_date)
+                found, rows, mapping = flat_table((body or "").splitlines(), data_date, title=title or filename or "")
                 if found and mapping:
                     origin.update(kind=found, header_mapping=mapping)
         usable = [row for row in rows if row["state"] != "invalid"]
@@ -1601,15 +1718,16 @@ STARTED = datetime.now(campus_store.CAMPUS_TIME)
 
 
 def cutoff(db):
-    """Approved materials before this moment are not read by the unattended run. The owner may set it;
-    otherwise it is the last round's mark, or the start of the process on the first round, so nothing
-    filed before the intake existed is ever written without a person confirming it."""
+    """Approved materials before this moment are never read by the unattended run. The owner may set it;
+    otherwise this is the first moment the intake ever recorded work, fixed for good. Processed tickets
+    are excluded by ssap_record_candidates themselves, so this floor must not move forward as rounds run:
+    taking the latest audit time used to skip every material approved in the same batch (2026-12-21)."""
     value = os.getenv("SSAP_RECORD_INTAKE_SINCE", "").strip()
     if value:
         return datetime.fromisoformat(value)
-    last = db.execute("""SELECT max(recorded_at) FROM campus_audit
-                         WHERE action IN ('record-import-automatic', 'record-intake-skipped')""").fetchone()[0]
-    return last.astimezone(campus_store.CAMPUS_TIME) if last else STARTED
+    first = db.execute("""SELECT min(recorded_at) FROM campus_audit
+                          WHERE action IN ('record-import-automatic', 'record-import-staged', 'record-intake-skipped')""").fetchone()[0]
+    return first.astimezone(campus_store.CAMPUS_TIME) if first else STARTED
 
 
 def automatic(db):

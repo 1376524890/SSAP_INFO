@@ -47,7 +47,8 @@ def refresh(wanted=None):
     key = (uid, version, ticket)
     try:
         snapshot = campus_portrait.assemble(uid, source, list(campus_portrait.FIELDS),
-                                           ["经历之间的联系与证据局限"], "teacher", False, source["records"])
+                                           ["经历之间的联系与证据局限"], "teacher", False, source["records"],
+                                           source.get("activities") or [])
         result = campus_portrait.render(snapshot, campus_portrait.analyse(snapshot))
     except Exception as exc:
         with worker() as db:
