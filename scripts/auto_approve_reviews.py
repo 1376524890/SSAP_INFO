@@ -184,6 +184,9 @@ def refile(db, args):
         if outcome["reason"]:
             print(f"{outcome['id']:>4} 未重新整理：{outcome['reason']}")
             continue
+        if outcome["ticket"] is None:      # an attachment: queued on its task again, to be read like any other page
+            print(f"{outcome['id']:>4} → {outcome['stage']}")
+            continue
         status = db.execute("SELECT status, relevance, reviewer_note FROM material_review_tickets WHERE id=%s",
                             (outcome["ticket"],)).fetchone()
         print(f"{outcome['id']:>4} → 工单 {outcome['ticket']}  {status[0]}（{status[1] or '无判定'}）"
@@ -304,6 +307,9 @@ def retry(db, args):
     rows = db.execute("""
         SELECT p.id,p.job,j.root,j.state,p.stage,p.url,p.attachment_name,p.title FROM web_pages p
         JOIN web_collections j ON j.id=p.job WHERE p.stage LIKE '失败 · %' ORDER BY p.job,p.id""").fetchall()
+    if getattr(args, "jobs", ""):      # only the tasks named; the others' pages are left as they are
+        wanted = only_ids(args.jobs)
+        rows = [row for row in rows if row[1] in wanted]
     again, convert, kept, jobs = [], [], [], {}
     for page_id, job_id, root, state, stage, url, name, title in rows:
         reason = stage.split(" · ", 1)[1]
@@ -406,6 +412,8 @@ def main():
             command.add_argument("--apply", action="store_true", help="write; default only prints the plan")
         if name in ("reopen", "notices", "retry"):
             command.add_argument("--operator", default="", help="执行人的校内审计标识")
+        if name == "retry":
+            command.add_argument("--jobs", default="", help="comma-separated task ids; the pages of other tasks are left alone")
         if name == "apply":
             command.add_argument("--account", default="teacher01", help="login recorded as having taken the checkpoint")
             command.add_argument("--name", help="name of the checkpoint; default names the batch")

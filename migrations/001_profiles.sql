@@ -262,8 +262,26 @@ BEGIN
  INSERT INTO campus_audit(action,target,operator) VALUES ('unplaced-decide', action||':'||n||'/'||learned, actor->>'login');
  RETURN jsonb_build_object('decided', n, 'placed', learned, 'left', left_);
 END $$;
-REVOKE ALL ON FUNCTION ssap_unplaced_register(jsonb),ssap_unplaced_decide(bigint[],text,text) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION ssap_unplaced_register(jsonb),ssap_unplaced_decide(bigint[],text,text) TO ssap_app;
+-- The queue holds what is still wrong. A page the collection gave up on was read later, or its task was
+-- restarted or cancelled: its items go, and if the page fails again the loop registers that anew (the
+-- same thing twice is one item, so a row kept as dismissed would have hidden it). Called by the
+-- collection loop, which holds no session. Without an address: every pending failure of the task.
+CREATE OR REPLACE FUNCTION ssap_unplaced_forget(job bigint, address text DEFAULT NULL, why text DEFAULT '')
+RETURNS integer LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
+DECLARE n integer;
+BEGIN
+ DELETE FROM intake_unplaced WHERE state='pending' AND origin='collection_failure' AND job_id=ssap_unplaced_forget.job
+  AND (address IS NULL OR left(coalesce(seen->>'url',''),300)=left(coalesce(address,''),300));
+ GET DIAGNOSTICS n = ROW_COUNT;
+ IF n > 0 THEN
+  INSERT INTO campus_audit(action,target,operator) VALUES ('unplaced-resolved', 'collection:' || n || ':' || coalesce(why,''), 'collection');
+ END IF;
+ RETURN n;
+END $$;
+REVOKE ALL ON FUNCTION ssap_unplaced_register(jsonb),ssap_unplaced_decide(bigint[],text,text),
+ ssap_unplaced_forget(bigint,text,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION ssap_unplaced_register(jsonb),ssap_unplaced_decide(bigint[],text,text),
+ ssap_unplaced_forget(bigint,text,text) TO ssap_app;
 GRANT SELECT ON campus_profiles,ssap_staff,ssap_departments,ssap_demo,ssap_staff_scope,identity_spaces TO ssap_app;
 GRANT SELECT,INSERT,UPDATE ON accounts,campus_access,campus_roster_profiles,campus_student_records TO ssap_app;
 GRANT SELECT,INSERT,DELETE ON campus_profile_grants TO ssap_app;
@@ -679,6 +697,49 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp A
                    AND a.target LIKE t.id::text || ':%')
  ORDER BY t.id LIMIT greatest(coalesce(limit_rows,1),1)
 $$;
+-- Approved materials since ``since`` that name a student of the college and have no change list: a news
+-- page, or a list published without 学号. The table readers never saw most of them, because the candidate
+-- above wants 学号 in the text (2026-12-21: 46 students' competition and paper results were in the
+-- library and in nobody's record). Whether such a material says anything worth recording is not decided
+-- here: the information Agent reads it and judges (campus_records.prose_rows). The name is only the
+-- scope (a record is about an identified student); a name written without its · is found as well. A mark
+-- of its own, record-intake-named-skipped, says a material was read. ``after`` is the moment of the last
+-- scan that found nothing: what was approved since is looked at again.
+CREATE OR REPLACE FUNCTION ssap_record_named(limit_rows integer, since timestamptz, after timestamptz)
+RETURNS TABLE(ticket_id bigint) LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
+ WITH names AS (SELECT string_agg(DISTINCT regexp_replace(word, '([\\.+*?()[\]{}^$|])', '\\\1', 'g'), '|') AS words
+                FROM (SELECT a.name AS word FROM accounts a WHERE a.role='student' AND a.active
+                                                             AND length(coalesce(a.name,'')) BETWEEN 2 AND 12
+                      UNION SELECT replace(replace(replace(a.name, '·', ''), '•', ''), ' ', '')
+                      FROM accounts a WHERE a.role='student' AND a.active AND length(coalesce(a.name,'')) BETWEEN 2 AND 12) n)
+ SELECT t.id FROM material_review_tickets t JOIN campus_versions v ON v.id=t.version_id, names
+ WHERE t.status='approved' AND t.reviewed_at >= since AND (after IS NULL OR t.reviewed_at > after)
+   AND v.body ~ names.words
+   AND NOT EXISTS (SELECT 1 FROM campus_record_imports i WHERE i.source->>'ticket_id'=t.id::text)
+   AND NOT EXISTS (SELECT 1 FROM campus_audit a WHERE a.action='record-intake-named-skipped'
+                   AND a.target LIKE t.id::text || ':%')
+ ORDER BY t.id LIMIT greatest(coalesce(limit_rows,1),1)
+$$;
+-- The names, the 学号 and the class / major names of a college's students, for the intake, which holds no
+-- session: to find the places in a long text where a student is named, so that only those are read.
+CREATE OR REPLACE FUNCTION ssap_roster_terms(department text)
+RETURNS TABLE(names text[], logins text[], units text[], pairs text[]) LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path=pg_catalog,public,pg_temp AS $$
+ SELECT coalesce(array_agg(DISTINCT a.name) FILTER (WHERE coalesce(a.name,'')<>''), '{}'),
+        coalesce(array_agg(DISTINCT a.login) FILTER (WHERE a.login ~ '^[0-9]{8,14}$'), '{}'),
+        coalesce(array_agg(DISTINCT value) FILTER (WHERE coalesce(value,'')<>'' AND length(value)>=4), '{}'),
+        coalesce(array_agg(DISTINCT a.login || '=' || a.name) FILTER (WHERE coalesce(a.name,'')<>''), '{}')
+ FROM accounts a JOIN campus_access c ON c.account_id=a.id
+ CROSS JOIN LATERAL (VALUES (a.info->>'class_name'), (a.info->>'major')) v(value)
+ WHERE a.role='student' AND a.active AND (department IS NULL OR department='' OR c.department=department)
+$$;
+-- The hosts of the sites registered as a college's own (a source with a home page and that college).
+-- For the intake, which holds no session: a page published there that says 我院 names its own students.
+CREATE OR REPLACE FUNCTION ssap_college_sites(department text) RETURNS text[]
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
+ SELECT coalesce(array_agg(DISTINCT regexp_replace(homepage, '^https?://([^/:]+).*$', '\1')), '{}')
+ FROM campus_sources WHERE department=ssap_college_sites.department AND active AND coalesce(homepage,'')<>''
+$$;
 CREATE OR REPLACE FUNCTION ssap_record_source(ticket bigint) RETURNS TABLE(title text,category text,version_id bigint,
  body text,filename text,original bytea,department text,owner bigint)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
@@ -819,10 +880,12 @@ $$;
 REVOKE ALL ON FUNCTION ssap_roster_lookup(text[]),ssap_records_of(bigint[],text[]),ssap_contacts_of(bigint[]),ssap_student_names(bigint[]),
  ssap_record_lists(),ssap_stage_records(jsonb),ssap_apply_records(uuid,jsonb),
  ssap_record_candidates(integer,timestamptz),ssap_record_source(bigint),ssap_record_headers(),
+ ssap_record_named(integer,timestamptz,timestamptz),ssap_college_sites(text),ssap_roster_terms(text),
  ssap_roster_find(text,text,text,text,text,integer),ssap_activities_visible(bigint),ssap_activities_expire(date) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION ssap_roster_lookup(text[]),ssap_records_of(bigint[],text[]),ssap_contacts_of(bigint[]),ssap_student_names(bigint[]),
  ssap_record_lists(),ssap_stage_records(jsonb),ssap_apply_records(uuid,jsonb),
  ssap_record_candidates(integer,timestamptz),ssap_record_source(bigint),ssap_record_headers(),
+ ssap_record_named(integer,timestamptz,timestamptz),ssap_college_sites(text),ssap_roster_terms(text),
  ssap_roster_find(text,text,text,text,text,integer),ssap_activities_visible(bigint),ssap_activities_expire(date) TO ssap_app;
 GRANT SELECT,INSERT,UPDATE,DELETE ON campus_student_activities TO ssap_app;
 

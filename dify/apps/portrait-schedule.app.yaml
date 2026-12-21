@@ -102,6 +102,7 @@ workflow:
             type: bearer
             api_key: '{{#env.DIFY_PORTRAIT_DISPATCH_TOKEN#}}'
         headers: 'Content-Type: application/json'
+        params: ''
         body:
           type: none
           data: []

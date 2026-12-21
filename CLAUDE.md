@@ -291,7 +291,7 @@ python scripts/auto_approve_reviews.py retry       # 重新排队「失败 · �
 
 - **补上学院或班级会让该账号的会话失效**（`ssap_scope` 的快照含 `department` 和 `class_name`，`ssap_principal()` 要求快照与当前一致）。这是既有设计，防止换单位、换班后沿用旧授权；写测试时不要指望补全班级后原会话还能用。
 - **档案入库一个工作簿的每个可读工作表各成一份清单**（`campus_records.read_sheets`，一次最多 20 个；信息 Agent 最多被问 5 个工作表的表头），读不出的工作表连同原因放在 `unread` 里返回。`parse_workbook` 是取第一个的包装，`tests/python/test_records.py` 用它。
-- **读不成文本表格的文档不再交给信息 Agent**。`agent_rows` 与从未部署过的「档案提取」工作流已删：学生记录的正文不送模型，无人值守的循环遇到这类文档写一条 `record-intake-skipped` 后不再读。此前工作区里的未提交改动删了函数却留着调用点，`NameError` 会让循环每 30 秒报一次。
+- **读不成文本表格的文档**（2026-12-21 起）：单元格表格由程序抄，其余文字交给信息 Agent 读（5i）。此前的「档案提取」工作流和 `agent_rows` 仍是删掉的：让 Agent 逐行抄长表不可靠（5i）。此前工作区里的未提交改动删了函数却留着调用点，`NameError` 会让循环每 30 秒报一次。
 - **线上镜像 `pr55-f371681` 带着一处回归**：资料整理运行超时时保留工单的路径引用了已删除的变量（`campus_intake.submit` 的 `whole`，PR #55 CI 的 2 个 error 就是它）。修复在 `feat/student-record-intake`，部署该分支即消除。
 
 **任务中心的「索引入库」**（`campus_tasks.indexing`）：按资料版本汇总 `campus_dify_index`——`ready` 全真为「已可检索」；有 `last_error` 且未就绪为「索引失败」（带原因和 `next_attempt`）；有 `document_id` 未就绪为「建立索引中」；否则「排队中」。没有索引行的版本只在审核通过后 24 小时内显示（刚通过的资料要能看见它走完），已就绪的也是。教师按 `material_review_grants` 的审核范围看。`queue()` 的 profile 从 `campus_store.profile` 来才有 `insights`，测试里直接传字典时用 `.get`。
@@ -344,6 +344,45 @@ python scripts/auto_approve_reviews.py retry       # 重新排队「失败 · �
 **还没做**：图表（答复里只有表格和文字）；追问不带上下文（每个问题独立，「和他同班同学相比」要写全）；只覆盖本院的结构化数据，政策与公开资料仍走知识库那一路。
 
 改了 `QUESTION_ROUTER_INSTRUCTIONS` 要 `python3 dify/apps/render_dsl.py` 再 `./start.sh`；改了 `campus_teacher_sql.py` 随镜像，同样要 `./start.sh`。
+
+## 5i. 点名学生的资料入档、团队表、合并单元格与调度（2026-12-21 实测，用户口径）
+
+**用户口径**：判断交给 Agent，平台只给指导，不写关键词规则替它研判（「实际符合但是没有写在规则里面的会被错误拒绝」）；不要过度测试，直接上线用真实数据测。读法据此定成「表格由程序抄、文字由 Agent 读」。
+
+**调度**。Dify「成长档案更新调度」自 12-19 建立起 40 次全败（`HttpRequestNodeData.params Field required`）：`portrait_schedule_graph()` 的 HTTP 节点缺 `params`，导入和 `render_dsl --check` 都不报，只有运行时才败。补 `params=""` 后 13:00 整点运行成功。定时运行的记录在 Dify 库 `workflow_trigger_logs`，不在 `workflow_runs`。
+
+**信息 Agent 在这类任务上的实测行为（都踩过）**：
+- 密集的一段让它的最终工具调用超过模型单次 4096 token → 节点走 fail-branch，**一次 20–34 万 token**（内部反复重试）；第一份名单 11 次运行烧了 129 万。段要小，答不出就一分为二，再答不出就停。
+- 段一大它**只答队长、不答成员，不报错**；每行带行号让它报「写到第几行」仍会跳行。**长表不要让 Agent 逐行抄。**
+- 只看表头问它各列是什么，回答不稳：同一表头一次答对、一次答 unknown / general，有一次 110 秒超时；多加一句指导后单次 token 从 7 千翻到 1.5 万；还把「人员类别」认成结果列。所以规则先认列，Agent 只补规则没认出的列（`filled_in`），规则已认出的列不能被它改。
+- 引用依据时常抄半句、把小标题抄在前头 → 逐片核对，结果须在姓名同一行或下一行（名单常把姓名写一行、结果写下一行，不能落到前一个人身上）。
+- 相邻两段重叠处，同一件事会写成措辞不同的两行 → `remember` 合并。
+- 「这份资料值不值得读」它判断得又快又稳（一次调用约 2 秒、7 千 token）：教学简报、教师简介都被判为不值得读并给出理由。
+
+**现行读法**（`campus_records.py`）：
+- 候选：`ssap_record_candidates`（正文有学号等）之外，`ssap_record_named` 再给出**正文提到本院学生姓名**的资料。姓名只定范围，内容由 Agent 判断。每次启动后全量扫一次（约 2 秒），之后只看上次空扫描之后审核通过的；手工删标记重开，要重启才生效。审核时间早于 cutoff 的旧资料不是候选，要显式调 `stage_material` 读。
+- 文本：有单元格表格（`|`）→ `spread_table` 由程序抄全表（`cover` 记下占用的行）；其余文字 → `prose_rows` 交给 Agent（`table-schema` 工作流，`mode=prose`）。短文本（≤ 2600 字）整篇读；长文本**按位置读**（`passages`，2026-12-21 下午定）：名册里的姓名、学号、能对上学的掩码（`洛***`、`张*三`、`2023****82`）命中处带前文 900 字、后文 400 字，每个片段连同「名册在这些行里找到的本院学生」发给 Agent，它只为这些人记；三字以上姓名的学生没被记到时针对他追问一次（`again=true`）。此前的 `glance` 先研判再逐段读已去掉：教学简报、学院新闻按位置读每份通常 1 次调用，12 份长资料约 16 次调用、11 万 token（原估 100 万）。「值不值得读」不再单独问，候选本身就是点名了本院学生的资料。
+- 认列：竞赛类 `item` 增认 项目名称 / 作品名称 / 团队名称 / 队名，`value` 增认 奖项 / 获奖名称；`identify(…, prefer=标题所指的类别)`；表头只有「团队成员 / 队员 / 组员」时它就是学生列（`member_column`），单元格里的成员（顿号、逗号或空格分隔，可带学号）各成一行、角色「成员」，负责人 / 队长所在行的角色取自表头。
+- 合并单元格：文本里奖项名称为空的行沿用上一行的项目（`rows_of_sheet`，依据里注明「上一行合并的单元格」）；`campus_files.extract` 对声明到 XFD 列的 xlsx 按有值的宽度判断（此前 6 份被拒为「超过 256 列」）。
+- 匹配与写入：有学号按学号；只有姓名时，「学院自己的网站（`ssap_college_sites`）且自述我院」或「名单注明学院」且学院内同名唯一的直接写（直接写要求文本自己说明了学生身份：有年级专业或角色；名单直接写了学院名的除外），其余留「请确认」。依据对不上的行留「请核对」，不丢。
+- **按姓名匹配上的行必须走到比对**（`stage`，2026-12-21 两次事故的根因）。13:29 和 15:35 各有一次把林源卿的「国家级」项目记录改成「成果」、属性只剩 `{学院, 角色}`。根因不是「没读已有记录」：13:30 加的 `if person_id not in ids:` 补读分支是对的，但**不可达**——`if not person:` 块里「名单注明学院、同名唯一 → 直接写」那一支给 `person` 赋了值后，落到块末那句无条件 `continue`，整行带着 `state=new` 进了清单，比对整段跳过；`ssap_apply_records` 对 `new` 行是 `INSERT … ON CONFLICT DO UPDATE`，于是覆盖值和属性。修法：`continue` 只留在没匹配到人的 `else` 里。线上核对：同一行现在是 `conflict`、`old_value=国家级`、值和四个属性都在；无人值守对 `conflict` 不写。回归用例 `tests/python/test_named_row.py`（修复前 2 失败，修复后 3 通过）。查同类：`campus_record_changes c JOIN campus_record_rows r … WHERE c.action='update' AND r.old_value IS NULL AND r.state='applied' AND r.message LIKE '没有学号%'`——12-21 核对只有林源卿一份记录中过。**以后给 `stage` 的 `if not person:` 块加分支，匹配成功的路径必须落到下面的比对，不能靠块末的 `continue`。**
+- 类别为「新闻」的资料，文字部分只由 Agent 读。
+
+**实测**：学院三篇新闻 10 条记录直接写入（刘馨月、庞钰欣、张泽凯、刘庭佳的职业规划大赛奖项；王慧婷、丁宇、马月慧的全国密码技术竞赛二等奖；冯宗林、徐守正、赵启成的 WSDM 论文），画像随之重生成；「创新大赛北京赛区」157 行、「财经院校创新创业大赛」34 行、iCAN 35 行，本院 10 人的行留待确认；社会性奖助基金获奖名单 837 行 0 无效。
+
+**运维**：
+- `refile` 现在也处理附件：丢弃中断的工单，把页面在其任务上重新排队并唤醒任务。`retry --jobs 9,22` 只重排指定任务的页面。
+- 待归置：页面后来被读到时 `ssap_unplaced_forget(job, url)` 删去它的失败项；任务 restart / cancel 时清掉该任务的。此前 1406 条待处理里只有 205 条是真的。
+- 以 `ssap_app` 身份、没有会话时看不到 `campus_record_rows`（行级安全）：核对清单的行要用库所有者身份（`docker exec … psql -U demo`）。`campus_record_rows` 的 `id` 与 `row_no` 不是一回事。
+- OA：任务 22 的会话在学校那边过期后，任务停在「等待学校统一身份认证」，不消耗登录尝试；reader 日志有 `OA action=read status=409 reason=…`，平台侧 `campus_oa.retrieve` 把所有错误并成一句话。
+- 改了这些要 `./start.sh`：`campus_records.py`、`campus_files.py`、`campus_tasks.py`、`migrations/001_profiles.sql`（每次启动重跑）、`build_graphs.py`（先 `render_dsl.py`）。
+- **`detail()` 里的 `_candidates(db, [key])` 在 58ba5c6 引入时就没定义 `key`**（参数名是 `import_id`），教师上传工作簿（`POST /api/records/workbook`）、按资料入档、确认、逐行处理的接口都会 500。12-18 之后没有教师上传过，所以线上没触发；RLS 套件 `test_record_intake` 自那以后一直是 error。2026-12-21 修为 `_candidates(db, [import_id]).get(UUID(str(import_id)), 0)`（`_candidates` 的键是 uuid 对象，`listing()` 也按 uuid 取，不要改成 str）。**部署前先跑 `tests/isolated/run.sh`**，这个错误 CI 不显现（CI 跑的是提交，这段当时没提交）。
+
+- `./start.sh` 在 migrate 一步 `DeadlockDetected` 时按设计停下，旧容器继续服务：与线上的资料整理回调或问答撞锁（`sessions` 与 `request_contexts`）。13:35 实测一次（任务 9 重读附件的回调正在进来），回调结束后重跑即过。
+
+**教学简报里有学生的竞赛结果**。教务处《本科教学工作简报》被信息 Agent 读到的三期里，有计算机设计大赛全国三等奖（冯宗林等 7 人）、全国大学生信息安全竞赛全国二等奖（马艺萌等 4 人）、全国大学生文学作品大赛二等奖，都在「请确认」里。其余几期是 `glance` 只看开头（目录）就判了不值得读，还有一期 7 万字只读了前 4.3 万字，里面有没有同类结果**没有核对**：一期的后半部分要几十次调用，先问过用户再读。
+
+**没做 / 待定**：团队奖的成员是否也记（同一张表里既有团体奖也有个人奖学金，成员目前只带角色）；全校名单里只有姓名的行要人逐条确认（约 50 人）；PDF 名单（`flat_table`）里 Agent 把赛题当成了结果；OA 16 条公告等重新认证后重读；教师问「某某获得过什么奖」只查 `awards`，竞赛记录在 `competitions` 里，要问「比赛 / 竞赛」或看画像才读到。
 
 ## 6. 验证链路（真实 Dify）
 
