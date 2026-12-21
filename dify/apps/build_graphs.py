@@ -1843,6 +1843,26 @@ def table_schema_graph(agent_binding=None):
               "headers 为 [\"获奖等级\",\"项目名称\",\"负责人\",\"所在学院\"]，rows 为 [[\"一等奖\",\"智能平台\",\"张三\",\"信息学院\"],"
               "[\"一等奖\",\"金融科技\",\"李四\",\"金融学院\"],[\"二等奖\",\"助农电商\",\"王五\",\"会计学院\"]]。"
               "只抄 lines 里有的记录，不要推算后面的，不要改写文字，结尾不完整的记录不要返回。"
+              "如果 mode 为 prose（此时必须同时返回 headers、rows 和 upto，没有值得记的行时 rows 为 []、upto 填 text 最后一行的行号）：text 是一篇新闻、通知或公示的正文，一行一项；"
+              "title 是它的标题；college 是平台登记的学院名称，正文里的「我院」「我系」「本院」指的就是它。"
+              "平台在给 college 的学生建立成长档案，需要的是正文对具体学生说出的、可以拿正文核对的事实，例如获得的奖项和等级、参加的比赛和结果、"
+              "发表或录用的论文、立项或结项的项目、担任的职务、参加的实习实践、培训考试、得到的资助。这段正文里有没有这样的事实、有哪些，由你读后判断；"
+              "有哪些就记哪些，一个学生的一件事一行，按 headers 的顺序填写。"
+              "只是出现了名字而没有说这个人做了什么、得到了什么的，不算事实。"
+              "姓名抄正文里的完整姓名；学号、学院、年级专业、角色、时间，正文对这个学生明确写了才填，没有就留空字符串，不要按别人的信息或常理补；"
+              "类别按这件事的性质，从 credits、courses、grades、awards（荣誉、奖学金、表彰）、discipline、competitions（竞赛、比赛）、"
+              "research（论文、专利、课题和大创等创新训练项目）、student_work（学生工作任职）、practice（实习、社会实践、志愿服务）、"
+              "hardship（困难认定）、funding（资助的申请与审核）、disbursement（实际发放）、activities（考试、培训、讲座等有时效的安排）里选最贴切的一个；"
+              "名称是这件事在正文里的名称；结果是正文对这件事的说法（等级、名次、结论等），正文没有说就留空。"
+              "名称、结果、依据都请尽量照抄正文原词，不要改写：依据是正文里写到这个学生这件事的那一句或相邻几句，平台靠它在原文里找到这一行，找不到的行只能留给人工核对。"
+              "text 的每一行开头有一个数字，是这一行在正文里的行号；text 可能是从一篇较长的资料里截出的几段，行号不连续，没有发来的行不必管，只记发来的行里写到的。"
+              "students 不为空时，它是平台拿名册在这些行里找到的 college 的学生姓名：只为这些学生记，别人的不记；其中某个姓名在行里其实是别人名字的一部分时，不给这个人记。students 为空时按上面的办法自己判断。"
+              "again 为 true 表示上一次的答复里没有 students 里的这个学生，而这些行里确实出现了他的姓名：请只看他，行里写到了他的什么就记什么（结果写在同一句前头的也算他的），确实没有写到他的事实时 rows 为 []。"
+              "正文里的表格同样逐行记，依据只抄这一行本身；"
+              "一个团队的成员结果相同：负责人自己一行，其余成员可以合成一行，把他们的姓名用「、」连着写进姓名这一格；成员不要省略。"
+              "一次最多写 20 行；写不完时，写到哪一行就停，把其中最后一行完整写完的行号填进 upto，后面的留给下一次；全部写完时 upto 填 text 最后一行的行号。"
+              "proposal 仅返回 JSON 字符串，形状为 {\"headers\":[\"姓名\",\"学号\",\"学院\",\"年级专业\",\"类别\",\"名称\",\"结果\",\"角色\",\"时间\",\"依据\"],"
+              "\"rows\":[[每行按 headers 的顺序]],\"upto\":行号}。"
               "\n{{#start.schema#}}"),
         outputs=[declared_output("proposal", "string", "表型和表头映射的 JSON 字符串")])
     end = node("end", "end", 610, 300, title="返回候选映射", outputs=[
@@ -2394,7 +2414,11 @@ def portrait_schedule_graph():
                     method="post", url="{{#env.SSAP_API_BASE_URL#}}/api/dify/portraits/dispatch",
                     authorization={"type": "api-key", "config": {
                         "type": "bearer", "api_key": "{{#env.DIFY_PORTRAIT_DISPATCH_TOKEN#}}"}},
-                    headers="Content-Type: application/json", body={"type": "none", "data": []},
+                    headers="Content-Type: application/json", params="",
+                    # Every HTTP node carries params: Dify 1.20.0 requires it when a run loads the graph, and
+                    # an import accepts the node without it. Without it each hourly run failed before it began
+                    # (40 of 40, 2026-12-19 to 2026-12-21).
+                    body={"type": "none", "data": []},
                     timeout={"max_connect_timeout": 10, "max_read_timeout": 15, "max_write_timeout": 10},
                     retry_config={"max_retries": 2, "retry_enabled": True, "retry_interval": 2000,
                                   "exponential_backoff": {"enabled": False, "max_interval": 3000, "multiplier": 2}})

@@ -109,6 +109,9 @@ def restart(db, job):
         FROM web_collections j JOIN web_pages p ON p.job=j.id WHERE j.id=%s GROUP BY j.id''', (job,))
     db.execute('DELETE FROM web_pages WHERE job=%s', (job,))
     db.execute('INSERT INTO web_pages(job,url,depth) SELECT id,root,0 FROM web_collections WHERE id=%s', (job,))
+    # Every page is read again: what the queue held for the old run is over, and a page that fails
+    # again is registered anew (2026-12-21: 1,200 of 1,406 pending items were of pages long since read).
+    db.execute("SELECT ssap_unplaced_forget(%s, NULL, 'restart')", (job,))
     db.execute("""UPDATE web_collections SET state='queued',limited=false,started=now(),
                next_run=now(),message='',login_retries=0,login_error='',login_attempt_at=NULL
                WHERE id=%s""", (job,))
@@ -123,6 +126,7 @@ def control(db, account, job, action, *, administrator=False):
     if action == 'cancel':
         owner, root = db.execute("SELECT account_id,root FROM web_collections WHERE id=%s", (job,)).fetchone()
         cancel(db, job)
+        db.execute("SELECT ssap_unplaced_forget(%s, NULL, 'cancel')", (job,))
         campus_oa.release(dict(account_id=owner, root=root, id=job))
     elif action == 'pause' and state in ('running', 'queued'):
         db.execute("UPDATE web_collections SET state='paused' WHERE id=%s", (job,))
@@ -234,13 +238,15 @@ def refile(db, ticket_ids):
 
     Such a ticket carries no judgement, so nothing can be suggested for it. The interrupted ticket is
     removed and the page filed again (campus_intake.submit), which gives it what every collected page
-    gets: the Agent's judgement and the platform's decision on it.
+    gets: the Agent's judgement and the platform's decision on it. An attachment has no page text to
+    file again: its ticket is removed and it is queued on its task, to be read like any other page
+    (2026-12-21: 17 教务处 forms had waited since a deploy interrupted their runs).
     """
     outcomes = []
     for ticket_id in ticket_ids:
         with db.cursor(row_factory=dict_row) as cur:
             page = cur.execute(f"""
-                SELECT p.id, p.url, p.title, p.issued, t.material->>'body' AS body, j.manual_review, p.attachment_name, j.account_id, j.source_id, j.origin,
+                SELECT p.id, p.job, p.url, p.title, p.issued, t.material->>'body' AS body, j.manual_review, p.attachment_name, j.account_id, j.source_id, j.origin,
                        {ACCESS} AS allowed
                   FROM material_review_tickets t JOIN web_pages p ON p.ticket=t.id
                   JOIN web_collections j ON j.id=p.job
@@ -251,10 +257,16 @@ def refile(db, ticket_ids):
         reason = None
         if not page:
             reason = "不是待审核、没有判定的采集网页"
-        elif page["attachment_name"]:
-            reason = "请在采集任务中重新采集附件"
         elif not page["allowed"]:
             reason = "采集权限已失效"
+        elif page["attachment_name"]:
+            review.discard(db, ticket_id)
+            db.execute("UPDATE web_pages SET stage='queued',checked=NULL,ticket=NULL WHERE id=%s", (page["id"],))
+            db.execute("""UPDATE web_collections SET state='queued',next_run=now(),message=''
+                         WHERE id=%s AND state IN ('done','partial','failed')""", (page["job"],))
+            db.commit()
+            outcomes.append({"id": ticket_id, "ticket": None, "stage": "已重新排队", "reason": None})
+            continue
         elif len(lines) != 4 or not lines[1].startswith("原文链接：") or not lines[2].startswith("发文日期："):
             reason = "无法还原网页正文"
         if reason:
@@ -393,6 +405,7 @@ def process(db, job, page, url, depth, filename='', parent='', issued=None, capt
                 with db.cursor() as cur:
                     cur.executemany("""INSERT INTO web_pages(job,url,depth,attachment_name,title,parent_url,issued)
                         VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(job,url) DO NOTHING""", retries)
+        db.execute("SELECT ssap_unplaced_forget(%s, %s, 'read')", (job['id'], url))
         db.execute("UPDATE web_pages SET stage='未变化',ticket=%s,checked=now() WHERE id=%s", (prior, page))
         return
     db.execute("UPDATE web_pages SET stage=%s WHERE id=%s", ('下载附件' if filename else '读取网页', page))
@@ -504,6 +517,9 @@ def process(db, job, page, url, depth, filename='', parent='', issued=None, capt
                                     content=content if filename else None, filename=filename if oa else '')
     else:
         stage, ticket = (f'发现 {len(files)} 份附件' if files else '目录或未识别正文'), None
+    if not stage.startswith('失败'):
+        # The page was read: what the queue held for it is over (a page that fails again is registered anew).
+        db.execute("SELECT ssap_unplaced_forget(%s, %s, 'read')", (job['id'], url))
     db.execute('UPDATE web_pages SET stage=%s,ticket=%s,checked=now() WHERE id=%s', (stage, ticket, page))
 
 

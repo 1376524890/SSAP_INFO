@@ -19,6 +19,7 @@ MAX_TEXT = 300_000
 MAX_PAGES = 400
 MAX_ROWS = 50_000
 MAX_COLUMNS = 256
+WIDE_ROWS = 3000     # rows read of a sheet that reports more columns than that: 16,384 cells each
 # What an Office file may expand to when it is opened.
 MAX_OFFICE = 512 * 1024 * 1024
 # What an information run sees between the start and the end of a text it reads in part
@@ -313,11 +314,23 @@ def extract(filename, content, *, ocr_pages=0):
                     if sheet.sheet_state != "visible":
                         continue
                     yield f"工作表：{sheet.title}"
+                    held, width = [], 0
                     for i, row in enumerate(sheet.values, 1):
-                        if i > MAX_ROWS or len(row) > MAX_COLUMNS:
+                        # The width that counts is the one with values. A sheet formatted to its last column
+                        # (A1:XFD43) reports 16,384 of them, and six real lists were refused as too wide
+                        # (2026-12-21: 43 rows and 428 cells in the first of them). A sheet of ordinary
+                        # width is written out exactly as before, so nothing already filed reads as changed.
+                        used = max((index for index, cell in enumerate(row) if cell is not None), default=-1) + 1
+                        if i > MAX_ROWS or used > MAX_COLUMNS or len(row) > MAX_COLUMNS and i > WIDE_ROWS:
                             raise ValueError(f"工作表超过 {MAX_ROWS:,} 行或 {MAX_COLUMNS} 列")
-                        if any(cell is not None for cell in row):
+                        if not any(cell is not None for cell in row):
+                            continue
+                        if len(row) <= MAX_COLUMNS:
                             yield " | ".join("" if cell is None else str(cell) for cell in row)
+                        else:
+                            held, width = held + [(used, row[:used])], max(width, used)
+                    for used, cells in held:       # one width for the whole sheet, as an ordinary sheet has
+                        yield " | ".join("" if cell is None else str(cell) for cell in (*cells, *([None] * (width - used))))
             finally:
                 book.close()
         elif kind == ".xls":

@@ -35,7 +35,8 @@ def client_for(login, password):
     response = client.post("/api/login", json=dict(login=login, password=password))
     response.raise_for_status()
     if response.json()["home"] == "/password":
-        new = secrets.token_urlsafe(24)
+        # A special character is part of the rule; a token of url-safe characters has none a third of the time.
+        new = secrets.token_urlsafe(24) + "!a1"
         client.post("/api/password", json=dict(current=password, password=new)).raise_for_status()
         client.post("/api/login", json=dict(login=login, password=new)).raise_for_status()
     return client

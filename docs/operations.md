@@ -9,7 +9,7 @@ docker compose exec app python identity.py create actual-login teacher
 docker compose exec -T app python campus_operations.py --operator actual-operator grant actual-login 信息学院 --position 辅导员 --insights
 ```
 
-授予学生院系时使用学生账号并省略岗位和研判参数。变更授权后账号需要重新登录。账号暂停、密码修改和角色调整仍由 `identity.py` 管理。部署账号应填写审计所用的实际操作人标识。
+授予学生院系时使用学生账号并省略岗位和研判参数。变更授权后账号需要重新登录。账号暂停、密码修改和角色调整仍由 `identity.py` 管理。部署账号应填写审计所用的实际操作人标识。用户自己设置的新密码须为 8 至 256 个字符，并包含字母、数字和特殊字符。
 
 ## 来源、资料和更新
 

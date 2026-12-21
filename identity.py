@@ -25,6 +25,18 @@ def credential(password):
     salt = secrets.token_bytes(16)
     return salt, password_hash(password, salt)
 
+def password_problem(password):
+    """Why a user cannot set ``password``, or ``None``. The rule (2026-12-21): 8 to 256 characters with a
+    letter, a digit and a special character in it, and nothing more (no case rule, no word list)."""
+    if not 8 <= len(password) <= 256:
+        return "新密码需要 8 至 256 个字符"
+    missing = [name for name, found in (
+        ("字母", any(c.isalpha() for c in password)),
+        ("数字", any(c.isdigit() for c in password)),
+        ("特殊字符", any(not c.isalnum() and not c.isspace() for c in password)),
+    ) if not found]
+    return "新密码需要同时包含字母、数字和特殊字符，缺少" + "、".join(missing) if missing else None
+
 def initialize(db):
     db.execute("""CREATE TABLE IF NOT EXISTS accounts (
         id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -154,9 +166,10 @@ def manage():
                        (args.login, args.role, salt, digest))
             return
         if args.action == "password":
-            password = getpass.getpass("新密码（至少 12 个字符）：")
-            if not 12 <= len(password) <= 256:
-                parser.error("密码长度须在 12 至 256 个字符之间")
+            password = getpass.getpass("新密码（8 至 256 个字符，含字母、数字和特殊字符）：")
+            problem = password_problem(password)
+            if problem:
+                parser.error(problem)
             salt, digest = credential(password)
         row = db.execute("SELECT id,role FROM accounts WHERE login=%s FOR UPDATE", (args.login,)).fetchone()
         if not row:
