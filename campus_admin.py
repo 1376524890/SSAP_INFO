@@ -100,7 +100,8 @@ def audit(ctx, action, target):
 
 class Password(BaseModel):
     current: str = Field(max_length=256)
-    password: str = Field(min_length=12, max_length=256)
+    # The rule is identity.password_problem's and is reported in its words, not pydantic's.
+    password: str = Field(min_length=1, max_length=256)
 
 
 @router.post("/password")
@@ -110,11 +111,11 @@ def password(
     campus_material_review.check_origin(request)
     if not user:
         raise HTTPException(401, "请登录")
-    if len(item.password.strip()) < 12 or item.password.strip() in (
-        item.current.strip(),
-        user["login"],
-    ):
-        raise HTTPException(422, "新密码不能使用原密码或账号")
+    problem = identity.password_problem(item.password)
+    if problem is None and item.password.strip() in (item.current.strip(), user["login"]):
+        problem = "新密码不能使用原密码或账号"
+    if problem:
+        raise HTTPException(422, problem)
     with identity.connect() as db:
         if identity.session_user(db, request, restricted=True, lock=True) != user:
             raise HTTPException(401, "请重新登录")

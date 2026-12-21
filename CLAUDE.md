@@ -86,6 +86,7 @@
 - **采集器的正文识别**（2026-12-15，`campus_crawler.extract`，规则见 `docs/web-collection-tasks.md`）：先认内容系统标记的正文容器，没有标记时按自有文字的分布找主区域。两个踩过的坑：① 清理规则曾整体删除 `<form>`，而 VSB 9 把新闻正文包在投票表单里，`ie.cufe.edu.cn` 一个任务 100 页有 53 页因此被删光正文；② 旧回退规则是「整页链接数 > 段落数即目录页」，模板不在选择器表里的站点全部中招（VSB 9 的正文 id 带编号，`#vsb_content` 对不上）。
 - **BeautifulSoup 4.13 的元素相等和哈希按内容算**：两个内容相同的 `<p>x</p>` 相等且同哈希。`Tag` 对象做字典键或集合成员时，每次查找都会序列化整棵子树，5000 段的页面要 40 秒以上。一律按 `id(tag)` 作键。
 - `Knowledge` 是 frozen dataclass 且有 `@lru_cache` 方法 → **所有字段必须可哈希**；`datasets: dict` 用 `field(compare=False, hash=False)`。
+- **密码规则**（2026-12-21 用户口径：8 位以上，字母、特殊字符和数字，不用过于复杂）：用户自己设置的密码 8–256 个字符，字母、数字、特殊字符各至少一个，**仅此而已**（不分大小写、不查常见密码，不要再加严）。判定只在 `identity.password_problem` 一处，`/api/password`（`campus_admin.password`）和 `identity.py password` 都调它，不合规时 422 带中文原因；个人信息页只写提示和 `minlength`。空格不算特殊字符。体验账号和 `SSAP_ADMIN_PASSWORD` 是部署方写在 `.env` 里的，仍是 ≥12 / ≥16。
 
 ## 5. 合成语料 → 平台版本（让真实引用通过校验）
 

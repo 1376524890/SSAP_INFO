@@ -174,7 +174,7 @@ async function save(change: boolean) {
     </form>
     <form class="sheet" @submit.prevent="save(true)">
       <h2>修改密码</h2>
-      <p>新密码需要 12 至 256 个字符。修改后所有设备需要重新登录。</p>
+      <p>新密码需要 8 至 256 个字符，并包含字母、数字和特殊字符。修改后所有设备需要重新登录。</p>
       <label
         >当前密码<input v-model="current" required type="password" autocomplete="current-password"
       /></label>
@@ -183,7 +183,7 @@ async function save(change: boolean) {
           v-model="password"
           required
           type="password"
-          minlength="12"
+          minlength="8"
           maxlength="256"
           autocomplete="new-password"
       /></label>
