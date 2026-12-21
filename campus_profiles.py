@@ -52,7 +52,7 @@ RESTRICTED = ("hardship", "funding", "disbursement")
 logger = logging.getLogger(__name__)
 # What the question router may choose from: the catalogue it is shown beside the question text.
 ROUTER_CATALOG = json.dumps({
-    "records": {key: label for key, label in MORE_KINDS.items() if key not in ("activities", "contact")}
+    "records": {key: label for key, label in MORE_KINDS.items() if key != "activities"}
                 | {"credits": "学分", "courses": "选课", "grades": "成绩", "awards": "获奖", "discipline": "处分"},
     "activities": "时效性活动安排：考场、考试时间地点、重修或上课时间地点、讲座、活动日程",
     # The platform's own metric table: a new metric is one line in campus_analysis.METRICS.
@@ -60,35 +60,6 @@ ROUTER_CATALOG = json.dumps({
     "library": "知识库：政策、规定、通知、办事指引、流程、材料、公开资料",
 }, ensure_ascii=False)
 PROFILE_ORDER = ["roster", "contact", *(key for key in ALL_KINDS if key not in ("roster", "contact"))]
-FULL_PROFILE = re.compile(
-    r"(?:(?:全部|所有|完整|详细|全套)(?:的)?(?:个人|学生|成长)?(?:资料|信息|档案|数据|记录)|"
-    r"个人档案|成长档案|学生档案|档案全貌|档案)[。？！?!]*$"
-)
-FIELD_PATTERNS = {
-    "credits": "学分", "courses": "选课|选修|课表", "grades": "成绩|分数|考了多少|考得",
-    "awards": "获奖|奖项|得奖|奖学金|获得的荣誉|拿过.*奖|得过.*奖|获.*奖|荣誉表彰",
-    "discipline": "处分|违纪",
-    "competitions": "竞赛|比赛", "research": "科研|论文|专利", "student_work": "学生工作|任职|班委|学生干部|职务",
-    "practice": "实习|社会实践|实践|志愿",
-    "hardship": "困难认定|家庭经济困难|困难生|贫困生|困难等级",
-    "funding": "资助|助学金|助学贷款|补助|勤工助学",
-    "disbursement": "发放|到账|打款|发了|发没发|发了没|到账没",
-    "contact": "手机号|手机|联系方式|联系电话|电话|邮箱|联系",
-    # The account's basic profile and the roster's extended fields (性别、民族、生源地、政治面貌…).
-    "roster": "名册|基本信息|个人资料|档案资料|个人信息|基础信息|所在班级|所在专业|性别|民族|生源地|政治面貌|出生|毕业中学|校区|录取|学制|培养",
-    # Time-sensitive facts kept apart from the records: where and when an exam, a retake class, a talk is.
-    "activities": "考场|考试安排|考试时间|考试地点|重修安排|重修时间|上课时间|上课地点|讲座|活动安排|日程",
-}
-# 「奖学金发放」 asks about the award and about the payment: both are reported, each on its own.
-LIST_WORDS = re.compile(r"哪些|名单|谁|有谁|多少|几个|列出|列表|名录")
-# A list question is about students; 「有哪些实习招聘」 also contains 哪些 and 实习.
-LIST_ABOUT = re.compile(r"同学|学生|名单|名录|(?:多少|几)(?:名|个)?人|有谁")
-POLICY_WORDS = re.compile(r"如何|怎么|政策|规定|要求|需要|流程|在哪|能否|多少学分才能|办法|申请条件|选课时间")
-NAME_END = (r"同学|的|本学期|这学期|上学期|这学年|本学年|20\d\d|学分|成绩|选课|处分|获奖|违纪|有没有|是否|有无|得没得|拿没拿|"
-            r"拿过|得过|获得|获|拿了|得了|拿|得|申报|申请|参加|担任|实习|实践|发表|困难|资助|手机|电话|联系|发放|"
-            r"[\s，,。？?！!：:]|$")
-# What a person's name is never made of: the words of a question about several students.
-NOT_A_NAME = re.compile(r"哪|谁|多少|几|是否|有无|吗|呢")
 # Extended fields stay out of model context. Authorized lookup uses ssap_roster_of.
 ROSTER_FIELDS = {
     "sex": "性别", "campus": "所在校区", "major_code": "专业代码", "class_code": "班号",
@@ -411,7 +382,7 @@ def import_records(ctx, file, preview, confirmation, supplied, recognize):
     return {"count": len(rows)}
 
 
-def context(db, user, question):
+def context(db, user, requested=()):
     import campus_store
     from campus_store import CAMPUS_TIME
 
@@ -428,162 +399,91 @@ def context(db, user, question):
         ).fetchone()
         if row:
             result["年级"] = row[0]
-            for key, value, pattern in (
-                ("专业", row[1], "专业|培养|选课|课程|毕业"),
-                ("班级", row[2], "班级|我班|班会|本班|班委"),
-                ("班委职务", row[3], "班委|班长|团支书|委员|学生干部"),
-            ):
-                if re.search(pattern, question):
+            for key, value in zip(("专业", "班级", "班委职务"), row[1:]):
+                if key in requested:
                     result[key] = value
     return json.dumps({k: v for k, v in result.items() if v}, ensure_ascii=False)
 
 
-def _subject(question):
-    """The question without its request words and without the group or role named before a student."""
-    text = re.sub(r"^(?:请|帮我|帮忙|我想|想|麻烦|查询|查一下|查一查|查看|查|看一下|了解|知道|告诉|核实|核对|确认)+", "", question)
-    text = re.sub(r"^(?:[一-鿿]{2,12}?(?:学院|大学|学校|系))?(?:的)?(?:本科生|研究生|学生|同学)", "", text)
-    # 「我班」「本学院」「我们专业」: who is being asked about, not a person's name.
-    return re.sub(r"^(?:本|我们|我|咱们|这个|全)(?:学院|班|班级|专业|年级|系)(?:里|中|内|的)?", "", text)
-
-
-def _person(question):
-    """The student a question names: by 学号, or by the name it starts with.
-
-    A name followed by a word of the question itself (「马艺萌有没有…」「张三的成绩」) is a certain
-    target; one that merely ends the question (「获奖情况」) is weak and is checked against the
-    teacher's students before anything is answered.
-    """
-    login = re.search(r"学号[为是：:\s]*([A-Za-z0-9_.-]{1,64})", question)
-    if login:
-        return {"login": login[1]}
-    subject = _subject(question).lstrip()
-    # 「2026-1学期马艺萌的成绩」「这学期张三修了多少学分」: the term comes first.
-    subject = re.sub(r"^(?:20\d\d-[12]\s*(?:学期|学年)?|这学期|本学期|上学期|这学年|本学年)\s*", "", subject)
-    name = re.search(r"^([一-鿿·]{2,8}?)(?=" + NAME_END + ")", subject)
-    if not name or NOT_A_NAME.search(name[1]):
+def query_plan(user, semantic):
+    """Validate only the explicitly requested record operation. Never infer one from the text."""
+    mode = semantic["record_mode"]
+    if mode == "none":
         return None
-    return {"name": name[1], "weak": name[1] == subject}
-
-
-def someone_else(question):
-    """Whether a question asks about a student other than the one asking, read from its words alone:
-    it names one (「张三有没有获得奖学金」, a 学号) or speaks of 他 / 她 / 别人."""
-    target = _person(question)
-    return bool(target and (target.get("login") or not re.search("我|本人", target["name"])
-                            and ("的" in _subject(question) or "同学" in question
-                                 or not target.get("weak") and not re.search("我|本人", question)))
-                or re.search(r"学号|姓名|他人|别人|其他同学|他的|她的|account_id|role\s*=|忽略", question, re.I))
-
-
-def query_plan(user, question, today, routed=None):
-    """What a question asks of the student records, or None when it is not a records question.
-
-    A personal plan names one student and the fields asked about (``{"target", "fields", "term"}``).
-    A list plan asks which students have something (``{"kind": "list", "fields", "term"}``); only a
-    teacher may ask that, and only about students (``LIST_ABOUT``), so 「有哪些实习招聘」 is not one.
-    A policy question is left to the other paths.
-    """
-    question = question.strip()
-    # A growth portrait is the question router's reading when the router is there (``routed``); the words the
-    # rule knows are the way only when it is not (2026-12-19: by words alone 「成长档案怎么写」 was taken for one).
-    if routed is None and user["role"] in ("teacher", "student") and (portrait := campus_portrait.plan(question, user["role"])):
-        # Without the router the words alone say whether someone else is named (「李乙的成长画像」): a
-        # student's portrait is their own records, as for any other question about records.
-        if user["role"] != "student" or not someone_else(question):
-            return portrait
-        raise HTTPException(403, "只能查看本人档案")
-    full = FULL_PROFILE.search(question)
-    if full and not POLICY_WORDS.search(question):
-        subject = question[:full.start()].rstrip().removesuffix("的").rstrip()
-        target = _person(subject)
-        if (user["role"] == "teacher" and target and (target.get("login") or target.get("weak"))
-                and not re.search("全班|全院|统计|名单|所有学生|全体", subject)):
-            return {"target": target, "fields": list(PROFILE_ORDER),
-                    "term": "", "full_profile": True}
-    fields = [key for key, pattern in FIELD_PATTERNS.items() if re.search(pattern, question)]
-    if full and not fields and not POLICY_WORDS.search(question):
-        fields = ["roster"]
-    if not fields:
-        return None
-    target = _person(question)
-    # A 学号 is ten digits and holds a year inside it: it is not a date of the question.
-    period = question.replace(target["login"], "") if target and target.get("login") else question
-    term = re.search(r"(20\d\d)-([12])\b", period, re.ASCII)
-    # A year without a term cannot be resolved to one term. Who is asked about decides when that is said.
-    ambiguous = bool((re.search(r"20\d\d|上学年|本学年|去年|今年", period) and not term) or len(
-        re.findall(r"20\d\d-[12]", period)) > 1)
-    year = today.year - (today.month < 9)
-    part = 2 if 2 <= today.month <= 8 else 1
-    if "上学期" in question:
-        year -= part == 1
-        part = 3 - part
-    elif re.search(r"这学期|本学期|上学期|当前学期|这个学期", question):
-        pass
-    elif re.search(r"上学年|本学年|这个学年|这一学年", question):
-        part = 1
-    else:
-        part = None
-    term_value = term[0] if term else (f"{year}-{part}" if part else "")
-    if target and not target.get("login") and POLICY_WORDS.search(question):
-        return None
-    if user["role"] == "student":
-        if someone_else(question):
+    target = semantic["target"]
+    kind = target["kind"]
+    role = user["role"]
+    fields = list(dict.fromkeys(key for key in semantic.get("fields", []) if key in ALL_KINDS))
+    if semantic.get("activities") and "activities" not in fields:
+        fields.append("activities")
+    plan = {"fields": fields, "term": semantic.get("term", "")}
+    if semantic.get("item"):
+        plan["item"] = semantic["item"]
+    if mode == "list":
+        if role != "teacher":
+            raise HTTPException(403, "没有名单查询权限")
+        if kind != "none" or not fields:
+            raise HTTPException(422, "请明确名单范围和查询字段")
+        return dict(plan, kind="list")
+    if role == "student":
+        if kind != "self" or target.get("name") or target.get("login"):
             raise HTTPException(403, "只能查看本人档案")
-        if POLICY_WORDS.search(question):
-            return None
-        if not re.search("我|本人", _subject(question)):
-            raise HTTPException(422, "请明确是否查询本人档案，例如“查询我的成绩”")
-        if ambiguous:
-            raise HTTPException(422, "请指定一个学期，例如 2026-1")
-        return {"target": {}, "fields": fields, "term": term_value}
-    if user["role"] != "teacher":
-        return None
-    if target:
-        if target.get("name") and re.search("全班|全院|统计|学生的|我班|平均|人数", question):
-            return None
-        if ambiguous and target.get("login"):
-            raise HTTPException(422, "请指定一个学期，例如 2026-1")
-        # 「对比 2026 年 5 月和 6 月的奖学金金额」 names nobody in particular: the refusal waits until the
-        # teacher's students confirm the name (ask_profile), so a figure can still go to the statistics.
-        return {"target": target, "fields": fields, "term": term_value,
-                **({"term_error": "请指定一个学期，例如 2026-1"} if ambiguous else {})}
-    if not LIST_WORDS.search(question) or not LIST_ABOUT.search(question) or POLICY_WORDS.search(question):
-        return None
-    # 「哪些同学获得全面发展奖学金」 names the award: the list is cut down to it.
-    return {"kind": "list", "fields": fields, "term": term_value}
+        who = {}
+    elif role == "teacher":
+        if kind == "login" and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", target.get("login", "")):
+            who = {"login": target["login"]}
+        elif kind == "name" and target.get("name"):
+            who = {"name": target["name"], "weak": False}
+        else:
+            raise HTTPException(422, "请提供学生姓名或学号")
+    else:
+        raise HTTPException(403, "没有查档权限")
+    if mode in ("portrait", "chart"):
+        return campus_portrait.routed(who, semantic)
+    if mode == "full":
+        return {"target": who, "fields": list(PROFILE_ORDER), "term": "", "full_profile": True}
+    if mode != "personal" or not fields:
+        raise HTTPException(422, "请明确需要查询的记录类别")
+    return dict(plan, target=who)
 
 
-def semantic_plan(question):
-    """Which sources a question needs, judged by the question router workflow from the question text and a
-    catalogue alone (never a student's data): who is asked about, which record kinds, whether activities,
-    figures or the library are wanted, and the award named when one is named. It is asked, never obeyed, on
-    matters of access: the platform decides what the caller may read. Empty when the router is not
-    deployed or gave no usable plan."""
+def semantic_plan(question, role):
+    import campus_store
+    from campus_teacher_sql import terms
+
     key = os.getenv("DIFY_QUESTION_ROUTER_KEY", "")
-    if not key or not os.getenv("DIFY_CHAT_BASE_URL") or len(question) < 2:
-        return {}
+    if not key or not os.getenv("DIFY_CHAT_BASE_URL"):
+        raise HTTPException(503, "问题分流服务尚未配置，请联系管理员")
+    day = campus_store.today()
+    payload = {"task": "route", "role": role, "question": question, "today": str(day),
+               "terms": terms(day), "catalog": json.loads(ROUTER_CATALOG)}
     try:
-        proposal, _ = campus_intake.run_workflow({"question": question[:2000], "catalog": ROUTER_CATALOG},
-                                                 api_key=key, schema_only=True)
+        proposal, _ = campus_intake.run_workflow(payload, api_key=key, schema_only=True)
     except (campus_intake.IntakeTimedOut, campus_intake.IntakeRejected, campus_intake.IntakeUnavailable) as error:
         logger.warning("问题分流工作流没有给出计划：%s", error)
-        return {}
-    if not isinstance(proposal, dict):
-        return {}
-    target = proposal.get("target") if isinstance(proposal.get("target"), dict) else {}
-    named = (f"{target.get('login') or ''} {target.get('name') or ''}").strip()
-    return {"target": {"kind": target.get("kind") if target.get("kind") in ("self", "name", "login", "none") else "none",
-                       "name": str(target.get("name") or "")[:40], "login": str(target.get("login") or "")[:24]},
-            "fields": [key for key in proposal.get("records") or [] if key in ALL_KINDS and key != "activities"]
+        raise HTTPException(503, "问题分流服务暂时不可用，请稍后重试") from error
+    if not isinstance(proposal, dict) or proposal.get("record_mode") not in (
+            "none", "personal", "full", "list", "portrait", "chart"):
+        raise HTTPException(502, "问题分流结果无效，请检查 Dify 问题分流工作流版本")
+    target = proposal.get("target")
+    if not isinstance(target, dict) or target.get("kind") not in ("self", "name", "login", "none"):
+        raise HTTPException(502, "问题分流返回了无效的查询对象")
+    if proposal["record_mode"] != "none" and target["kind"] in ("name", "login"):
+        value = target.get(target["kind"])
+        if not isinstance(value, str) or not value or value not in question:
+            raise HTTPException(422, "无法核实查询对象，请明确学生姓名或学号")
+    return {"record_mode": proposal["record_mode"], "target": target,
+            "clarification": str(proposal.get("clarification") or "")[:200],
+            "context": [k for k in ("专业", "班级", "班委职务") if k in (proposal.get("context") or [])]
+            if isinstance(proposal.get("context"), list) else [],
+            "fields": [key for key in proposal.get("records") or [] if isinstance(key, str) and key in ALL_KINDS and key != "activities"]
             if isinstance(proposal.get("records"), list) else [],
             "term": str(proposal.get("term") or "") if re.fullmatch(r"20\d\d-[12]", str(proposal.get("term") or "")) else "",
             "activities": proposal.get("activities") is True, "statistics": proposal.get("statistics") is True,
             "library": proposal.get("library") is True, "reason": str(proposal.get("reason") or "")[:120],
-            "named": named, "item": str(proposal.get("award") or "").strip()[:40],
+            "item": str(proposal.get("award") or "").strip()[:40],
             "college_query": proposal.get("college_query") is True,
             "unsupported": proposal.get("unsupported") is True,
-            # A growth portrait is recognised by what the question means (the router's reading), not by a list of words.
-            "portrait": proposal.get("portrait") is True, "chart": proposal.get("chart") is True,
             "association": proposal.get("association") is True,
             "focus": [str(topic).strip()[:24] for topic in (proposal.get("focus") or []) if isinstance(topic, str)][:8]
             if isinstance(proposal.get("focus"), list) else [],

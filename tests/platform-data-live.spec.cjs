@@ -103,7 +103,7 @@ test('教师导入脱敏奖学金，按审核状态核验金额与知识库目�
   expect(receipt.ok()).toBeTruthy()
   const {version, catalog_id:catalogId} = await receipt.json()
   const response = await page.request.post(base + '/api/questions', {headers:origin,
-    data:{text:'已通过的奖学金金额有多少？', save_history:true}})
+    data:{analysis:{metric:'scholarship_amount',months:[],review_status:'已通过'},text:'已通过的奖学金金额有多少？', save_history:true}})
   expect(response.ok()).toBeTruthy()
   const answer = await response.json()
   expect(answer.analysis.periods[0]).toMatchObject({month:'',value:123.45})
@@ -111,10 +111,10 @@ test('教师导入脱敏奖学金，按审核状态核验金额与知识库目�
   expect(answer.sources[0].original_url).toBe('/api/staff/data/versions/' + version + '/reference')
   const read = await page.request.get(base + answer.sources[0].citation_url)
   expect((await read.json()).catalog_id).toBe(catalogId)
-  const people = await page.request.post(base + '/api/questions', {headers:origin, data:{text:'获奖奖学金人数有多少？'}})
+  const people = await page.request.post(base + '/api/questions', {headers:origin, data:{analysis:{metric:'scholarship_students',months:[]},text:'获奖奖学金人数有多少？'}})
   expect((await people.json()).analysis.periods[0].value).toBeNull()
   const periods = await page.request.post(base + '/api/questions', {headers:origin,
-    data:{text:'对比 2026-05 和 2026-06 的奖学金金额'}})
+    data:{analysis:{metric:'scholarship_amount',months:['2026-05','2026-06']},text:'对比 2026-05 和 2026-06 的奖学金金额'}})
   expect((await periods.json()).analysis.comparison).toBeNull()
   const student = await browser.newPage()
   try {
@@ -145,7 +145,7 @@ test('Dify 信息 Agent 提议映射后，实际导入并关联目录', async ({
   const read = async () => (await page.request.get(referenceUrl)).json()
   expect(await read()).toMatchObject({agent_run:expect.any(String),mapping_changed:false,catalog_id:receipt.catalog_id})
   await expect.poll(async () => (await read()).indexed, {timeout:90000}).toBe(true)
-  const question = await page.request.post(base + '/api/questions', {headers:origin, data:{text:'2026-05 的名册学生人数'}})
+  const question = await page.request.post(base + '/api/questions', {headers:origin, data:{analysis:{metric:'students',months:['2026-05']},text:'2026-05 的名册学生人数'}})
   expect((await question.json()).analysis).toMatchObject({
     periods:[{month:'2026-05',value:6}], sources:[{version:receipt.version,catalog_id:receipt.catalog_id,indexed:true}],
   })

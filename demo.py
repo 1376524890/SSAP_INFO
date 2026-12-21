@@ -497,7 +497,7 @@ def portrait_analysis(item: PortraitRequest, request: Request, user=Depends(teac
         question = item.question.strip() or "综合评估当前群体的成长记录覆盖、跨学期变化与领域联系，给出有依据的教师跟进建议。"
         if len(question) < 2 or "【平台统计结果】" in question or "【本轮附件摘录】" in question:
             raise HTTPException(422, "请填写完整问题并移除平台保留标记")
-        routed = campus_profiles.semantic_plan(question) if item.question.strip() else {}
+        routed = campus_profiles.semantic_plan(question, user["role"]) if item.question.strip() else {}
         result = campus_teacher_sql.answer(request, user, question, locked_session, cohort=before)
         if routed.get("library") and result["status"] != "clarify":
             lookup = "请仅检索与以下问题相关的政策及工作资料，说明适用范围和来源：" + question
@@ -839,7 +839,7 @@ class Question(BaseModel):
     attachment_ids: list[UUID] = Field(default_factory=list, max_length=3)
 
 
-def ask_via_dify(item, request, user, question):
+def ask_via_dify(item, request, user, question, *, requested_context=()):
     """Dify Chatflow owns classification, retrieval and generation.
 
     This function only does what Dify must never do: session binding, citation
@@ -873,7 +873,8 @@ def ask_via_dify(item, request, user, question):
             result = unavailable
         else:
             try:
-                result = campus_dify_chat.chat(db, request, user, provider_item, remote_conv, ephemeral=bool(attachments))
+                result = campus_dify_chat.chat(db, request, user, provider_item, remote_conv, ephemeral=bool(attachments),
+                                               requested_context=requested_context)
             except campus_dify_chat.ChatError as error:
                 logger.warning("Dify chat 失败：%s", error)
                 result = unavailable
@@ -1151,21 +1152,15 @@ def dify_profile_query(request: Request, request_context_id: str = Query(min_len
 
 
 def ask_profile(request, user, plan):
-    """One records question through the one-time profile handle; None when the named student is not
-    one the teacher may ask about, so the question goes on to the other paths."""
+    """Resolve the requested student under the authenticated account's grants."""
     target = plan["target"]
     if user["role"] != "student" and not (target.get("name") or target.get("login")):
         return None   # a teacher or an administrator has no record of their own to read here
     if target.get("name") and not target.get("login"):
         with security.connect_as(user) as db:
             locked_session(db, request, user)
-            # 「已通过的奖学金金额有多少」 asks for a figure, not for a student called 已通过: a name that
-            # none of the teacher's granted students bears is not a records question. A 学号 is always
-            # taken as named, and the lookup then says whether it may be read.
             if not db.execute("SELECT 1 FROM ssap_students(NULL,%s) LIMIT 1", (target["name"],)).fetchone():
                 return None
-    if plan.get("term_error"):
-        raise HTTPException(422, plan["term_error"])
     key = os.getenv("DIFY_PROFILE_QUERY_KEY")
     base = os.getenv("DIFY_CHAT_BASE_URL", "").rstrip("/")
     if not key or not base:
@@ -2038,61 +2033,6 @@ def ask(item: Question, request: Request, user=Depends(signed_in)):
     return answer_question(item, request, user)
 
 
-LIBRARY_WORDS = re.compile(r"如何|怎么|规定|政策|要求|流程|需要注意|安排|时间|地点|什么时候|在哪|申请|办理|材料|条件|截止|区别|影响")
-
-
-# When only the router saw who is asked about, every field the caller may read is read; the ones without a
-# record are not mentioned (campus_profiles.lookup, quiet).
-STRUCTURED_DEFAULT = [key for key in campus_profiles.ALL_KINDS
-                      if key not in campus_profiles.RESTRICTED and key not in ("contact", "roster")]
-
-
-def combined_plan(user, question, rule, semantic):
-    """规则计划与语义计划的并集。规则定下的对象、字段和类别一定保留，语义计划只增不减：它认出的对象和
-    字段并进来，它认为还要读知识库或统计的也并进来。只有语义计划认出对象时，把该人所有可读字段查一遍。
-    Returns ``{"plan", "library", "statistics"}``; ``plan`` is a personal plan, a list plan, or None."""
-    target = semantic.get("target") or {}
-    library = bool(semantic.get("library")) or bool(LIBRARY_WORDS.search(question))
-    statistics = bool(semantic.get("statistics"))
-    if rule is not None and rule.get("kind") == "list":
-        # A list question: the award it names is the router's reading, carried into the list.
-        return {"plan": dict(rule, **({"item": semantic["item"]} if semantic.get("item") else {})),
-                "library": library, "statistics": statistics}
-    # Who is asked about is the router's reading (the rule's regex only knows a name at the head of a
-    # sentence); whether that person may be read is decided here by role, as always.
-    if user["role"] == "student" and target.get("kind") in ("name", "login"):
-        raise HTTPException(403, "只能查看本人档案")
-    semantic_target = None
-    if target.get("kind") == "login" and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", target.get("login") or ""):
-        semantic_target = {"login": target["login"]}
-    elif target.get("kind") == "name" and target.get("name"):
-        semantic_target = {"name": target["name"], "weak": False}
-    elif target.get("kind") == "self" and user["role"] == "student":
-        semantic_target = {}
-    plan = dict(rule) if rule is not None else None
-    if plan is not None and semantic_target is not None:
-        plan["target"] = semantic_target   # the router's reading, for a name anywhere in the sentence
-        plan.pop("term_error", None)
-    if plan is None and semantic_target is not None:
-        # No field word matched, but the router saw who is asked about: every readable field is read and
-        # only what has a record is told.
-        plan = {"target": semantic_target, "fields": list(semantic.get("fields") or []),
-                "term": semantic.get("term") or "", "quiet": True}
-    if plan is not None:
-        plan["fields"] = [key for key in plan["fields"] if key in campus_profiles.ALL_KINDS]
-        for key in [*(semantic.get("fields") or []), *(["activities"] if semantic.get("activities") else [])]:
-            if key not in plan["fields"]:
-                plan["fields"].append(key)
-        if not plan["fields"]:
-            plan["fields"] = list(STRUCTURED_DEFAULT)
-        if semantic.get("term") and not plan.get("term"):
-            plan["term"] = semantic["term"]
-        # The award the question names, as the router read it; the rule has no word list for this.
-        if semantic.get("item"):
-            plan["item"] = semantic["item"]
-    return {"plan": plan, "library": library, "statistics": statistics}
-
-
 def compose_answer(parts, checked, skipped):
     """The parts of one answer, each under its own heading, and a last line saying which sources were read
     and which were not, so that a missing one can be seen and said."""
@@ -2114,149 +2054,72 @@ def answer_question(item, request, user):
         raise HTTPException(422, "问题使用了平台保留标记")
     if item.attachments and user["role"] != "student":
         raise HTTPException(403, "教师附件须使用对话上传接口")
-    attached = bool(item.attachments or item.attachment_ids)
-    # The question router reads the question first (the question text and the catalogue alone, never a
-    # student's data): whether a growth portrait is being asked for is its reading, not a list of words.
-    routed = {} if attached or item.analysis is not None else campus_profiles.semantic_plan(question)
-    if user["role"] == "teacher" and routed.get("college_query"):
-        result = campus_teacher_sql.answer(request, user, question, locked_session)
-        if routed.get("library") and result["status"] != "clarify":
-            policy = ask_via_dify(item, request, user, question)
-            return compose_answer([("本院数据", result), ("政策与公开资料", policy)], ["本院数据库", "知识库"], [])
-        return result
-    # Who may be asked about is decided here, by rule, before any record is read; those refusals stand.
-    rule = campus_profiles.query_plan(user, question, campus_store.today(), routed=routed or None)
-    if routed:
-        # The words the rule knows only corroborate the router (「成长档案怎么写」 names no student). Who may
-        # be read is decided after, by role and by grant, as always; for a student that is the router's
-        # reading of whom the question names.
-        asked = routed.get("portrait") or routed.get("chart") or (
-            rule is not None and rule.get("portrait")
-            and (routed.get("target") or {}).get("kind") in ("self", "name", "login"))
-        read = campus_portrait.routed(question, user["role"], routed) if asked else None
-        if read:
-            rule = dict(read, portrait=True)
-    if rule and rule.get("portrait"):
-        if item.analysis is not None:
-            raise HTTPException(422, "成长画像仅使用已入档记录，请单独提问。")
-        # An attachment joined to the question is not refused (2026-12-19): the portrait is drawn from the records alone.
-        if user["role"] == "student" and routed and (routed.get("target") or {}).get("kind") in ("name", "login"):
-            raise HTTPException(403, "只能查询本人记录")
-        campus_progress.report("正在核实学生身份和可查阅的成长记录")
-        snapshot = ask_profile(request, user, rule)
-        if snapshot is None:
-            raise HTTPException(403, "无法核实查询对象或查档权限")
-        if snapshot.get("status") == "clarify":
-            return snapshot
-        proposal = campus_portrait.analyse(snapshot)
-        campus_progress.report("正在核对分析依据和资料来源")
-        with security.connect_as(user) as db:
-            locked_session(db, request, user)
-            if campus_profiles.lookup(db, campus_store.profile(db, user), rule) != snapshot:
-                raise HTTPException(409, "档案或查阅权限已变化，请重新查询。")
-        result = campus_portrait.render(snapshot, proposal)
-        if (snapshot["evidence"] and "application/x-ndjson" in request.headers.get("accept", "")
-                and not request.headers.get("X-SSAP-Portrait")):
-            result["answer"] = ("**成长图表已生成。请刷新当前页面后重新提问，以加载新版图表。**\n\n"
-                                + result["answer"])
-        return result
-    if rule and rule.get("full_profile") and not attached and item.analysis is None:
-        # An explicit dossier request has one authoritative source. A name miss or a
-        # clarification must never trigger a search of unrelated knowledge bases.
-        answer = ask_profile(request, user, rule)
-        if answer is None:
-            raise HTTPException(403, "无法核实查询对象或查档权限")
-        return answer
-    # What the question needs is judged by the router from the question text; it only adds to the rule.
-    semantic = routed
-    combined = combined_plan(user, question, rule, semantic)
-    plan = combined["plan"]
-    chat = request.app.state.dify_chat
-    dify_ready = bool(chat and chat.keys.get(user["role"]))
-    if plan is not None or (semantic and dify_ready):
-        # 按需多路: the records answer from PostgreSQL under the caller's grants, a list from the classes the
-        # teacher may list, and the library when the question also asks about rules or arrangements, when a
-        # figure is wanted, or when the records did not answer it completely. Each part keeps to its own
-        # permissions; the answer says which sources were read.
-        parts, checked, skipped = [], [], []
-        if plan is not None and not attached:
+    if item.analysis is not None:
+        return ask_about_data(item, request, user, question)
+    if item.attachments or item.attachment_ids:
+        return ask_via_dify(item, request, user, question)
+
+    campus_progress.report("正在判断问题需要哪些资料")
+    routed = campus_profiles.semantic_plan(question, user["role"])
+    if routed["clarification"]:
+        return {"mode": "unanswered", "status": "clarify", "sources": [],
+                "pending_fields": [], "answer": routed["clarification"]}
+    parts = []
+    if routed["college_query"]:
+        if user["role"] != "teacher":
+            raise HTTPException(403, "没有本院数据查询权限")
+        parts.append(("本院数据", campus_teacher_sql.answer(request, user, question, locked_session)))
+    else:
+        plan = campus_profiles.query_plan(user, routed)
+        if plan:
             if plan.get("kind") == "list":
                 with security.connect_as(user) as db:
                     locked_session(db, request, user)
-                    parts.append(("学生档案（名单）", campus_profiles.list_records(db, campus_store.profile(db, user), plan)))
+                    result = campus_profiles.list_records(db, campus_store.profile(db, user), plan)
+                parts.append(("学生名单", result))
+            elif plan.get("portrait"):
+                parts.append(("成长画像", answer_portrait(request, user, plan)))
             else:
-                answered = ask_profile(request, user, plan)
-                if answered is None:
-                    skipped.append("学生档案（授权范围内没有这名学生）")
-                else:
-                    parts.append(("学生档案", answered))
-            if parts:
-                checked.append("学生档案" + ("（含活动安排）" if "activities" in plan.get("fields", []) else ""))
-        if item.analysis is not None:
-            return ask_about_data(item, request, user, question)
-        if not parts and not dify_ready:
-            pass   # nothing from the records and no library to read: the paths below (figures by keyword, table metrics)
-        else:
-            # Complete: everything asked was answered, or nothing was on record for a question about records
-            # alone (the library holds no personal facts, so reading it would only cost time). A question that
-            # also asked about arrangements, or got only part of what it asked, goes on to the library.
-            signals = combined["library"] or combined["statistics"] or "activities" in (plan or {}).get("fields", [])
-            complete = bool(parts) and all(part.get("status") == "answered" or (part.get("status") == "no_evidence" and not signals)
-                                           for _, part in parts)
-            if attached or combined["library"] or combined["statistics"] or not complete:
-                parts.append(("知识库", ask_via_dify(item, request, user, question)))
-                checked.append("知识库")
-            elif parts[0][1].get("status") == "no_evidence":
-                skipped.append("知识库（档案里没有相关记录，知识库不含个人事实）")
-            else:
-                skipped.append("知识库（学生档案已完整回答）")
-            return compose_answer(parts, checked, skipped)
-    if item.analysis is not None:
-        return ask_about_data(item, request, user, question)
-    if item.attachment_ids:
-        return ask_via_dify(item, request, user, question)
-    if user["role"] == "teacher" and (semantic.get("stats") or semantic.get("unsupported")):
-        return ask_about_statistics(item, request, user, question, semantic)
-    if user["role"] == "teacher" and not semantic and "奖学金" in question and any(
-            word in question for word in ("金额", "人数", "多少", "条数", "记录数", "跨期", "对比")):
-        # No router deployed (CI, or the workflow is down): the figures are read from the words, as before.
-        return ask_about_statistics(item, request, user, question, keyword_statistics(question))
-    if user["role"] == "teacher" and not semantic and any(word in question for word in ("表格", "数据表", "名册", "报名表", "签到表")):
-        months = sorted({f"{year}-{int(month):02d}" for year, month in
-                         re.findall(r"(20[0-9]{2})(?:-|年)(1[0-2]|0?[1-9])(?=月|\D|$)", question)})
-        metric = next((key for name, key in (
-            ("到场率", "attendance_rate"), ("签到率", "attendance_rate"),
-            ("到场人次", "attendance"), ("签到人次", "attendance"), ("报名人次", "registrations"),
-            ("活动场次", "activities"), ("学生人数", "students"),
-        ) if name in question), None)
-        if metric is not None:
-            if 1 <= len(months) <= 12:
-                query = AnalysisRequest(metric=metric, months=months)
-                return ask_about_data(item.model_copy(update={"analysis": query}), request, user, question)
-            return {"mode": "unanswered", "status": "clarify", "sources": [],
-                    "pending_fields": ["统计月份"], "answer": "请提供完整的统计月份，例如 2026-10 和 2026-11。"}
-    if user["role"] == "teacher" and request.app.state.dify_chat and request.app.state.dify_chat.keys.get("teacher"):
-        return ask_via_dify(item, request, user, question)
-    return ask_via_dify(item, request, user, question)
+                answer = ask_profile(request, user, plan)
+                if answer is None:
+                    raise HTTPException(403, "无法核实查询对象或查档权限")
+                parts.append(("学生档案", answer))
+        if routed["statistics"] or routed["unsupported"]:
+            if user["role"] != "teacher":
+                raise HTTPException(403, "没有统计查询权限")
+            parts.append(("授权统计", ask_about_statistics(item, request, user, question, routed)))
+    if routed["library"] and not any(part.get("status") == "clarify" for _, part in parts):
+        parts.append(("知识库", ask_via_dify(item, request, user, question, requested_context=routed["context"])))
+    if not parts:
+        raise HTTPException(502, "问题分流没有返回可用的查询来源，请重新提问")
+    if len(parts) == 1:
+        return parts[0][1]
+    answer = compose_answer(parts, [label for label, _ in parts], [])
+    for _, part in parts:
+        if "portrait" in part:
+            answer["portrait"] = part["portrait"]
+    return answer
 
 
-def keyword_statistics(question):
-    """The statistics parameters read from the words of the question, for a deployment without the
-    question router. Only the奖学金 figures are recognised; everything else asks the caller to say."""
-    stats = {"metric": "", "months": sorted({f"{year}-{int(month):02d}" for year, month in
-                                              re.findall(r"(20[0-9]{2})(?:-|年)(1[0-2]|0?[1-9])(?=月|\D|$)", question)}),
-             "status": next((state for state in campus_analysis.REVIEW_STATES if state in question),
-                            "已通过" if any(word in question for word in ("审核通过", "通过审核", "审批通过")) else ""),
-             "basis": "申请" if any(word in question for word in ("申请人数", "申请了", "提交", "待审核")) else ""}
-    people = any(word in question for word in ("人数", "多少人", "几个人", "几人"))
-    money = any(word in question for word in ("金额", "多少钱", "多少元", "总额"))
-    if people and not money:
-        stats["metric"] = "scholarship_students"
-    elif money and not people:
-        stats["metric"] = "scholarship_amount"
-    elif any(word in question for word in ("记录", "几条", "条数", "记录数", "多少条")):
-        stats["metric"] = "scholarship_records"
-    return {"stats": stats, "unsupported": False}
+def answer_portrait(request, user, plan):
+    campus_progress.report("正在核实学生身份和可查阅的成长记录")
+    snapshot = ask_profile(request, user, plan)
+    if snapshot is None:
+        raise HTTPException(403, "无法核实查询对象或查档权限")
+    if snapshot.get("status") == "clarify":
+        return snapshot
+    proposal = campus_portrait.analyse(snapshot)
+    campus_progress.report("正在核对分析依据和资料来源")
+    with security.connect_as(user) as db:
+        locked_session(db, request, user)
+        if campus_profiles.lookup(db, campus_store.profile(db, user), plan) != snapshot:
+            raise HTTPException(409, "档案或查阅权限已变化，请重新查询。")
+    result = campus_portrait.render(snapshot, proposal)
+    if (snapshot["evidence"] and "application/x-ndjson" in request.headers.get("accept", "")
+            and not request.headers.get("X-SSAP-Portrait")):
+        result["answer"] = ("**成长图表已生成。请刷新当前页面后重新提问，以加载新版图表。**\n\n"
+                            + result["answer"])
+    return result
 
 
 def ask_about_statistics(item, request, user, question, semantic):
@@ -2277,16 +2140,14 @@ def ask_about_statistics(item, request, user, question, semantic):
         return notice("clarify", "平台可核验的统计有：" + offered + "。请说明要其中哪一项、哪个统计月份。", ("统计指标", "统计月份"))
     metric = plan["metric"]
     basis = (semantic.get("stats") or {}).get("basis") or ""
-    if metric == "scholarship_students" and any(word in basis for word in ("申请", "提交", "报名")):
+    if metric == "scholarship_students" and basis == "applications":
         return notice("no_evidence", "目前去重人数按审核通过且评定获奖的记录核验，没有申请或提交人数。", ("统计口径",))
-    if metric in ("scholarship_amount", "scholarship_approved_amount") and any(
-            word in question for word in ("实发", "实际发放", "到账", "已打款")):
+    if metric in ("scholarship_amount", "scholarship_approved_amount") and basis == "paid":
         return notice("no_evidence", "奖学金评定表提供记录金额，核验实际发放需要财务发放记录。")
     months = plan["months"]
     if len(months) > 12:
         return notice("clarify", "一次最多核验 12 个完整的统计月份。", ("统计月份",))
-    if not months and re.search(r"20[0-9]{2}|[0-9一二三四五六七八九十]+月|上月|本月|今年|去年|学期", question):
-        # A period was asked for but could not be pinned down to months.
+    if plan["unknown_months"] or (not months and metric not in campus_analysis.SCHOLARSHIP_METRICS):
         return notice("clarify", "请明确统计月份，例如 2026-10。", ("统计月份",))
     # No period at all: the tables that carry no period label are checked, as before.
     scholarship = metric.startswith("scholarship_")
@@ -2299,15 +2160,12 @@ def ask_about_statistics(item, request, user, question, semantic):
         if scholarship:
             names = campus_analysis.mentioned_awards(db, scope, question, months)
             if category and category not in names:
-                category = ""   # not a category the caller's tables hold: the platform decides, not the model
+                return notice("clarify", "未能核实奖学金名称，请提供完整名称。", ("奖学金名称",))
             if not category and len(names) > 1:
                 return notice("clarify", "请指定一个奖学金名称进行核验。", ("奖学金名称",))
             category = category or next(iter(names), "")
     analysis = AnalysisRequest(metric=metric, months=months, category=category, review_status=status, major=plan["major"])
-    answer = ask_about_data(item.model_copy(update={"analysis": analysis}), request, user, question)
-    if plan["unknown_months"]:
-        answer["answer"] = "（有些月份没能识别：" + "、".join(plan["unknown_months"]) + "，已按能识别的月份核验）\n" + answer.get("answer", "")
-    return answer
+    return ask_about_data(item.model_copy(update={"analysis": analysis}), request, user, question)
 
 
 def ask_about_data(item, request, user, question):

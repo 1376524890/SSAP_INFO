@@ -432,7 +432,7 @@ def _platform_version_id(value):
     return number if number <= 2**63 - 1 else None
 
 
-def chat(db, request, user, item, dify_conversation_id="", *, ephemeral=False):
+def chat(db, request, user, item, dify_conversation_id="", *, ephemeral=False, requested_context=()):
     """One Dify turn. Returns (result, dify_conversation_id). Caller enforces permissions."""
     from campus_security import connect_as
     from campus_history import provider_user  # psycopg-dependent; keep module importable without it
@@ -452,7 +452,7 @@ def chat(db, request, user, item, dify_conversation_id="", *, ephemeral=False):
     campus_progress.report("正在连接问答服务")
     with campus_progress.listening(context_hash):
         stream = chat_client.ask(user["role"], item.text, alias, dify_conversation_id, context_id,
-                                 campus_profiles.context(db, user, item.text))
+                                 campus_profiles.context(db, user, requested_context))
     campus_progress.report("正在核验回答和引用来源")
     parsed = parse_stream(stream)
     budget = stream.get("budget") or {}

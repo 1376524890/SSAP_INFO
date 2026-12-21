@@ -254,7 +254,7 @@ async def stream_workflow(intake, *, service_url=None, api_key=None, schema_only
     base = (service_url or os.getenv("DIFY_CHAT_BASE_URL", "")).rstrip("/")
     headers = {"Authorization": "Bearer " + (api_key or os.getenv("DIFY_INGEST_WORKFLOW_KEY", ""))}
     input_key = "schema" if schema_only or wall else "intake"
-    deadline = RUN_TIMEOUT
+    deadline = 25 if schema_only and isinstance(intake, dict) and intake.get("task") == "route" else RUN_TIMEOUT
     node_error = None
     if wall:
         deadline = {"posts": 150, "taxonomy": 150, "evidence": 150, "report": 300}[intake["phase"]]

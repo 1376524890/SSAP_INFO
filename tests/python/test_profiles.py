@@ -2,7 +2,6 @@
 
 import os
 import unittest
-from datetime import date
 from io import BytesIO
 from uuid import uuid4
 
@@ -65,11 +64,11 @@ class Profiles(unittest.TestCase):
         self.assertEqual(roles, ["teacher"])
         for word in self.row:
             self.assertNotIn(word, body)
-        profile = profiles.context(self.db, self.student, "我可以申请吗")
+        profile = profiles.context(self.db, self.student, ())
         self.assertIn("2026", profile)
         for word in (self.login, "李明", "网络二班", "班长"):
             self.assertNotIn(word, profile)
-        self.assertIn("班长", profiles.context(self.db, self.student, "班委申请条件"))
+        self.assertIn("班长", profiles.context(self.db, self.student, ("班委职务",)))
 
     def test_conflict_and_stale_preview(self):
         with self.assertRaises(HTTPException):
@@ -171,21 +170,22 @@ class Profiles(unittest.TestCase):
         file.file.seek(0)
         admin.import_records(file, False, preview["confirmation"], ctx=self.ctx)
 
-        def ask(scope, text):
-            plan = profiles.query_plan(scope, text, date(2026, 12, 16))
+        def ask(scope, field, term="", **target):
+            plan = profiles.query_plan(scope, {"record_mode": "personal", "fields": [field], "term": term,
+                                               "target": {"kind": next(iter(target), "self"), **target}})
             self.assertIsNotNone(plan)
             username = self.login if scope["role"] == "student" else "T" + self.login
             self.db.execute("UPDATE accounts SET must_change=false WHERE login=%s", (username,))
             sign_in(self.db, username, username)
             return profiles.lookup(self.db, scope, plan)
 
-        answer = ask(self.student, "我这学期修了多少学分")
+        answer = ask(self.student, "credits", "2026-1")
         self.assertIn("3.5", answer["answer"])
         self.assertNotIn("体育", answer["answer"])
         self.assertIn("档案里已确认：学分。", answer["answer"])
-        self.assertIn("没有记录（已授权，档案中未登记）：处分。", ask(self.student, "我的处分记录")["answer"])
+        self.assertIn("没有记录（已授权，档案中未登记）：处分。", ask(self.student, "discipline")["answer"])
         with self.assertRaises(HTTPException):
-            ask(self.student, "查询学号12345的成绩")
+            ask(self.student, "grades", login="12345")
         staff = admin.Account(
             role="teacher",
             name="教师",
@@ -198,23 +198,22 @@ class Profiles(unittest.TestCase):
             "account_id": admin.save_account(self.ctx, staff)["id"],
             "department": self.department,
         }
-        self.assertIn("3.5", ask(teacher, "查询李明本学期学分")["answer"])
+        self.assertIn("3.5", ask(teacher, "credits", "2026-1", name="李明")["answer"])
         # Every record of the college's students is the teacher's to read (2026-12-18); nothing on record is said so.
-        self.assertIn("处分暂无可核实的记录", ask(teacher, "查询李明的处分")["answer"])
+        self.assertIn("处分暂无可核实的记录", ask(teacher, "discipline", name="李明")["answer"])
         self.import_people(self.headers, ["S" + self.login, *self.row[1:]])
-        self.assertEqual(ask(teacher, "查询李明的学分")["status"], "clarify")
+        self.assertEqual(ask(teacher, "credits", name="李明")["status"], "clarify")
         self.import_people(self.headers, [self.login, "李明", "网络二班"])
-        self.assertIn("3.5", ask(teacher, "学号" + self.login + "本学期的学分")["answer"])   # another class of the same college
+        self.assertIn("3.5", ask(teacher, "credits", "2026-1", login=self.login)["answer"])   # another class of the same college
 
     def test_committee_change_and_term_selection(self):
         self.import_people(["学号", "姓名", "是否班委", "班委职务"], [self.login, "李明", "否", None])
-        profile = profiles.context(self.db, self.student, "班委有哪些工作")
+        profile = profiles.context(self.db, self.student, ("班委职务",))
         self.assertNotIn("班长", profile)
         self.assertIn("否", profile)
-        self.assertIsNone(profiles.query_plan(self.student, "我需要多少学分才能毕业", date(2026, 12, 16)))
-        self.assertEqual(
-            profiles.query_plan(self.student, "我上学期的成绩", date(2026, 12, 16))["term"], "2025-2"
-        )
+        from campus_teacher_sql import terms
+        from datetime import date
+        self.assertEqual(terms(date(2026, 12, 16))["上一学期"], "2025-2")
 
     def test_workbook_never_grants_access(self):
         login = "T" + self.login
@@ -264,7 +263,7 @@ class TurnDate(unittest.TestCase):
         import json
         with identity.connect() as db:
             student = sign_in(db, "student01", os.environ["STUDENT_DEMO_PASSWORD"])
-            first = json.loads(profiles.context(db, student, "我班最近有什么讲座"))
+            first = json.loads(profiles.context(db, student, ("班级",)))
         self.assertRegex(first["本轮日期"], r"^\d{4}-\d{2}-\d{2} 星期[一二三四五六日] \d{2}:\d{2}$")
         self.assertEqual(first["学院或部门"], "信息学院")
         build = __import__("dify.apps.build_graphs", fromlist=["build_graphs"])

@@ -294,33 +294,44 @@ class Terms(unittest.TestCase):
 
 
 class QuestionRouting(unittest.TestCase):
-    def test_personal_list_and_policy_questions_are_told_apart(self):
+    def test_explicit_record_permissions(self):
         import campus_profiles as profiles
-        teacher, student = {"account_id": 2, "role": "teacher"}, {"account_id": 1, "role": "student"}
-        plan = profiles.query_plan(teacher, "马艺萌有没有获得奖学金", DAY)
-        self.assertEqual(plan["target"], {"name": "马艺萌", "weak": False})
-        self.assertEqual(plan["fields"], ["awards"])
-        self.assertEqual(profiles.query_plan(teacher, "一共都有哪些同学有奖学金", DAY), {"kind": "list", "fields": ["awards"], "term": ""})
-        self.assertEqual(profiles.query_plan(teacher, "本学院有哪些同学得了奖学金", DAY)["kind"], "list")
-        # Which award a list question names is the router's judgement (semantic_plan), not a rule's.
-        self.assertNotIn("item", profiles.query_plan(teacher, "本学院有哪些同学获得全面发展奖学金", DAY))
-        self.assertEqual(profiles.query_plan(teacher, "马艺萌的奖学金发放了吗", DAY)["fields"], ["awards", "disbursement"])
-        self.assertEqual(profiles.query_plan(teacher, "学号 2023312349 的获奖记录", DAY)["target"], {"login": "2023312349"})
-        # A figure with dates in it names nobody in particular: not refused here, the name is confirmed later.
-        figure = profiles.query_plan(teacher, "对比 2026-05 和 2026-06 的奖学金金额", DAY)
-        self.assertEqual((figure["target"], figure["term_error"]), ({"name": "对比", "weak": False}, "请指定一个学期，例如 2026-1"))
-        self.assertEqual(profiles.query_plan(teacher, "本班2026年有哪些同学获得奖学金", DAY),
-                         {"kind": "list", "fields": ["awards"], "term": ""})
-        # A 学号 or the student themself is asked about: a year without its term is refused at once.
-        for certain in (teacher, student):
-            with self.assertRaises(HTTPException) as refused:
-                profiles.query_plan(certain, "学号 2023312349 在 2026 年的获奖记录" if certain is teacher else "我 2026 年的成绩", DAY)
-            self.assertEqual(refused.exception.status_code, 422)
-        for text in ("张三如何申请奖学金", "最近有哪些实习招聘", "学生活动申请教室"):
-            self.assertIsNone(profiles.query_plan(teacher, text, DAY), text)
-        self.assertEqual(profiles.query_plan(student, "我有没有获得奖学金", DAY), {"target": {}, "fields": ["awards"], "term": ""})
+        student, teacher = {"role": "student"}, {"role": "teacher"}
+        self.assertIsNone(profiles.query_plan(student, {"record_mode": "none", "fields": ["competitions"]}))
+        for mode in ("personal", "list", "full", "portrait", "chart"):
+            with self.assertRaises(HTTPException) as denied:
+                profiles.query_plan(student, {"record_mode": mode, "target": {"kind": "name", "name": "张三"},
+                                              "fields": ["grades"]})
+            self.assertEqual(denied.exception.status_code, 403)
+        self.assertEqual(profiles.query_plan(teacher, {"record_mode": "list", "target": {"kind": "none"},
+                                                       "fields": ["awards"]})["kind"], "list")
         with self.assertRaises(HTTPException):
-            profiles.query_plan(student, "张三有没有获得奖学金", DAY)
+            profiles.query_plan(student, {"record_mode": "personal", "target": {"kind": "self"}, "fields": []})
+
+    @unittest.skipUnless(os.getenv("DIFY_QUESTION_ROUTER_KEY") and os.getenv("DIFY_CHAT_BASE_URL"), "需要真实 Dify 分流服务")
+    def test_live_question_routing(self):
+        import campus_profiles as profiles
+        for text in ("最近有什么可以报名的比赛吗", "我可以参加哪些竞赛", "最近有哪些实习招聘",
+                     "学生活动申请教室", "我需要多少学分才能毕业", "成长档案怎么写", "张三如何申请奖学金"):
+            route = profiles.semantic_plan(text, "student")
+            self.assertTrue(route["library"], text)
+            self.assertFalse(route["clarification"] or route["college_query"] or route["statistics"], text)
+            self.assertIsNone(profiles.query_plan({"role": "student"}, route), text)
+        for text, role, field in (("我参加过哪些比赛", "student", "competitions"),
+                                  ("我有没有获得奖学金", "student", "awards"),
+                                  ("马艺萌有没有获得奖学金", "teacher", "awards"),
+                                  ("学号 2023312349 的获奖记录", "teacher", "awards")):
+            route = profiles.semantic_plan(text, role)
+            self.assertIn(field, profiles.query_plan({"role": role}, route)["fields"], text)
+        for text in ("本学院有哪些同学得了奖学金", "本学院有哪些同学获得全面发展奖学金"):
+            route = profiles.semantic_plan(text, "teacher")
+            self.assertTrue(route["college_query"] or route["record_mode"] == "list", text)
+        for text in ("对比 2026-05 和 2026-06 的奖学金金额", "已通过的奖学金金额有多少？", "2026-05 的名册学生人数"):
+            route = profiles.semantic_plan(text, "teacher")
+            self.assertTrue(route["statistics"] or route["college_query"], text)
+            self.assertEqual(route["record_mode"], "none")
+        with self.assertRaises(HTTPException):
+            profiles.query_plan({"role": "student"}, profiles.semantic_plan("张三有没有获得奖学金", "student"))
 
 
 if __name__ == "__main__":
