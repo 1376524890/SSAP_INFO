@@ -14,7 +14,6 @@ FIELDS = {
     "grades": "课程成绩", "credits": "学分", "courses": "选课", "research": "科研",
     "competitions": "竞赛", "awards": "荣誉", "student_work": "学生工作", "practice": "实践",
 }
-INTENT = re.compile(r"成长画像|成长档案|个人画像|学生画像|发展画像|成长轨迹|成长历程|成长分析|综合画像|成长情况|发展轨迹|成长变化|成长事件关联|能力形成过程|成长经历关联")
 # Fixed words a record is tagged with (材料关键词). Honours cross by their recorded name and level; no other
 # free text from uploaded files crosses the workflow boundary.
 TAGS = {
@@ -35,98 +34,23 @@ DESCRIPTORS = {
 TERM = re.compile(r"20\d{2}-[12]")
 
 
-CHART = re.compile(r"图表|趋势图|折线图|柱状图|时间线|可视化|变化图|成长图谱|画出|画一下|画一张")
-TOPICS = {"grades":"成绩|分数", "credits":"学分", "courses":"选课|课程", "awards":"获奖|奖学金|荣誉",
-          "research":"论文|课题|科研", "practice":"实习|实践", "competitions":"竞赛|比赛", "student_work":"学生工作"}
-
-
 FOCUS = ("学业进展", "科研经历", "竞赛经历", "荣誉表彰", "实践经历", "学生工作", "最近一个有记录的学期")
 FOCUS_FIELDS = {"学业进展": ("grades", "credits", "courses"), "科研经历": ("research",), "竞赛经历": ("competitions",),
                 "荣誉表彰": ("awards",), "实践经历": ("practice",), "学生工作": ("student_work",)}
 
 
-def routed(question, role, semantic):
-    """The portrait a question asks for, as the question router read it: by what the question means
-    (成长档案、个人画像、帮我分析一下他这几学期的经历), not by a list of words (plan, the quick way and the
-    fallback when the router gives no plan). The router says who is asked about, whether a chart or the
-    links between experiences are wanted and what to look at. Whether this reader may read that student is
-    not the router's to say: a student reads only themselves, and a teacher's grants are checked when the
-    records are read (ask_profile). None when the question is not about one student's growth."""
-    target = semantic.get("target") or {}
-    kind = target.get("kind")
-    login, name = target.get("login") or "", re.sub(r"\s+", "", target.get("name") or "")
-    if kind == "login" and not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", login):
-        kind = "none"
-    if kind == "name" and not re.fullmatch(r"[一-鿿·*＊]{2,24}", name):
-        kind = "none"
-    if kind == "none" or role != "student" and kind == "self":
-        return None
-    if role == "student":
-        if kind != "self":
-            raise HTTPException(403, "只能查询本人记录")
-        who = {}
-    else:
-        who = {"login": login} if kind == "login" else {"name": name, "weak": False}
+def routed(who, semantic):
+    """Build the requested portrait using the validated record target."""
     focus = [topic for topic in semantic.get("focus") or [] if topic in FOCUS]
     if semantic.get("association") and "经历之间的联系与证据局限" not in focus:
         focus.insert(0, "经历之间的联系与证据局限")
     wanted = [key for key in FIELDS if key in (semantic.get("fields") or [])
               or any(key in FOCUS_FIELDS.get(topic, ()) for topic in focus)]
-    chart_only = semantic.get("portrait") is not True
-    fields = (wanted or ["awards"]) if chart_only else list(FIELDS)
+    chart_only = semantic["record_mode"] == "chart"
+    if chart_only and not wanted:
+        raise HTTPException(422, "请说明需要绘制哪类记录的图表")
+    fields = wanted if chart_only else list(FIELDS)
     return {"target": who, "fields": ["roster", *fields], "term": "", "portrait": True,
-            "chart_only": chart_only, "focus": focus}
-
-
-def plan(question, role):
-    match = INTENT.search(question)
-    chart = CHART.search(question) or re.search(r"(?:获奖|奖学金|荣誉)(?:分布图|环形图|饼图)", question)
-    wanted = [key for key, pattern in TOPICS.items() if re.search(pattern, question)]
-    association = len(wanted) >= 2 and re.search(r"关系|联系|关联|因果|影响|带来|导致|有帮助|如何应用", question)
-    if association and not match:
-        if not re.search(r"我的|本人|学号|[一-鿿·]{2,12}的", question):
-            return None
-        match = re.search(r"课程|分数|成绩|学分|选课|获奖|荣誉|奖学金|论文|课题|科研|实习|实践|竞赛|比赛|学生工作", question)
-    if not match and not (chart and (wanted or "成长" in question)):
-        return None
-    chart_only = not match
-    if chart_only:
-        match = re.search(r"成长|成绩|分数|学分|课程|选课|获奖|荣誉|奖学金|论文|课题|科研|实习|实践|竞赛|比赛|学生工作", question)
-        if re.search(r"全院|本院|各班|全班|全校|专业分布|统计全|年级分布", question):
-            return None
-    focus = ["经历之间的联系与证据局限"] if association else []
-    for pattern, topic in (("成绩|学分|学业|课程", "学业进展"), ("科研|论文|课题", "科研经历"),
-                           ("竞赛|比赛", "竞赛经历"), ("获奖|奖学金|荣誉", "荣誉表彰"),
-                           ("实践|实习", "实践经历"), ("学生工作|班委", "学生工作"),
-                           ("最近|近期|最新", "最近一个有记录的学期")):
-        if re.search(pattern, question):
-            focus.append(topic)
-    login = re.search(r"学号[为是：:\s]*([A-Za-z0-9_.-]{1,64})", question)
-    if role == "student":
-        # A student's portrait is always their own records. It is refused when the question names someone
-        # else: a 学号, 他 / 她 / 别人. What comes before used to be checked against a list of polite words
-        # and anything after a colon was refused, which turned away 「总结下大学以来我的成长情况」
-        # (2026-12-19, the owner: 不要让这些影响流程). A name before what is asked for is the router's to see.
-        if login or re.search(r"学号|他人|别人|其他同学|他|她|account_id|role\s*=|忽略", question, re.I):
-            raise HTTPException(403, "只能查询本人记录")
-        target = {}
-    elif login:
-        target = {"login": login[1]}
-    else:
-        before, after = question[:match.start()], question[match.end():]
-        text = re.sub(r"\s+", "", before)
-        text = re.sub(r"(?:最近|近期|最新|历年|在校期间|大学期间|近几年)的?$", "", text)
-        text = re.sub(r"^(?:请|帮我|为|给|生成|画出|画一下|画一张|画|用图表|看看|查看|查询|分析一下|分析|展示|整理|总结|一下|学生|同学|关于|做一份|一份|[：:])+", "", text)
-        if not text:
-            text = re.split(r"[，,。？！?!]", after.lstrip("：: "))[0].strip()
-        text = re.sub(r"(?:同学)?的?[，,。？！?!]*$", "", text)
-        if not re.fullmatch(r"[一-鿿·]{2,12}", text) or re.search(r"全班|全院|哪些|所有|如何|怎么|我的|学生|班级", text):
-            raise HTTPException(422, "请指定一名学生的姓名或学号，例如“查询学号 20230001 的成长画像”。")
-        target = {"name": text}
-    if "courses" in wanted and "课程成绩" in question:
-        wanted.remove("courses")
-    fields = wanted if chart_only and wanted else list(FIELDS)
-    return {"target": target, "fields": ["roster", *fields], "term": "", "portrait": True,
             "chart_only": chart_only, "focus": focus}
 
 
