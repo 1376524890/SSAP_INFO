@@ -14,7 +14,8 @@ import logging
 import os
 import re
 import time
-from urllib.parse import parse_qs, quote, urlencode, urljoin, urlsplit
+from pathlib import Path, PurePosixPath
+from urllib.parse import parse_qs, quote, unquote, urlencode, urljoin, urlsplit
 
 from cryptography.fernet import Fernet
 import httpx
@@ -61,6 +62,31 @@ _LAST_PROBE = 0.0
 
 class LoginRequired(Exception):
     pass
+
+
+class DownloadBroken(ValueError):
+    """The school answered a file's address with a page or with nothing. The session or the school's
+    download service is at fault, not the file: the page is read again after a new authentication
+    (2026-12-20: from 13:50 every attachment of task 21 came back as a non-file — 131 Office files
+    「已损坏」, 55 PDF, 38 .doc, 11 .xls — and was filed as a broken file)."""
+
+
+BINARY = {".pdf", ".doc", ".dot", ".docx", ".dotx", ".xls", ".xlsx", ".xlsm", ".pptx", ".wps", ".zip", ".rar", ".7z", ".mp4"}
+SIGNATURES = (b"%PDF-", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", b"PK\x03\x04", b"Rar!\x1a\x07", b"7z\xbc\xaf\x27\x1c",
+              b"{\\rtf")
+
+
+def file_like(name, content):
+    """Whether the bytes are the kind of file the name promises.
+
+    A binary extension needs a binary signature; anything else only needs to be there at all. A
+    page or an empty body under a file's name is the school's answer, not the file."""
+    if not content:
+        return False
+    suffix = Path(unquote(name)).suffix.lower()
+    if suffix in BINARY:
+        return any(content.startswith(mark) for mark in SIGNATURES)
+    return True
 
 
 def notice_id(url):
@@ -231,7 +257,13 @@ def attachment(job, url, referer):
                 raise LoginRequired()
             if not response.is_success:
                 raise ValueError("学校公告附件下载失败")
-            return response.content
+            content = response.content
+            name = parse_qs(urlsplit(url).query).get("filename", [""])[0]
+            if not file_like(name or current, content):
+                # Not the file: an empty body or a page in its place. Keep the page for a new
+                # authentication instead of filing the school's answer as a broken document.
+                raise DownloadBroken(f"学校返回的不是附件文件（{len(content)} 字节）")
+            return content
     raise ValueError("学校公告附件重定向次数过多")
 
 
