@@ -1,0 +1,21 @@
+dify/apps/agent-prompts.md
+  s_1bea7b228322fc::t_fdc8d2c7d3729a 7
+dify/apps/build_graphs.py
+  s_1bea7b228322fc::t_ae8e75e87460e0 2082-2084
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "d020e92f0e32d7918a642de32d8ae759aece5e88f2781b2fe77006ae72d6c040",
+  "prompts": {},
+  "sessions": {
+    "s_1bea7b228322fc": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "26d78430-8b64-41bc-8fd0-81a0ca2b4dce",
+        "model": "unknown"
+      },
+      "human_author": "MarkTom <plk161211@163.com>"
+    }
+  }
+}
