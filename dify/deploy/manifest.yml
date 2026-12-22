@@ -48,6 +48,7 @@ skills:
   - {name: trend-analysis, path: dify/skills/trend-analysis/SKILL.md}
   - {name: evidence-audit, path: dify/skills/evidence-audit/SKILL.md}
   - {name: report-writing, path: dify/skills/report-writing/SKILL.md}
+  - {name: hot-question-writing, path: dify/skills/hot-question-writing/SKILL.md}
 agents:
   student:
     name: 智绘学工-学生问答 Agent（自动部署）
@@ -89,9 +90,20 @@ agents:
     workflow_tools: []
     enable_api: false
     enable_site: false
+  suggestions:
+    name: 智绘学工-热点选题 Agent（自动部署）
+    description: 热点选题：从校友圈最新快照的议题与帖子里，为学生和教师问答页写出落脚到具体事件的推荐问题
+    role: 热点选题
+    icon: "\U0001F4AC"
+    prompt: suggestions
+    skills: [hot-question-writing]
+    workflow_tools: []
+    enable_api: false
+    enable_site: false
 applications:
   knowledge-maintenance: {name: 智绘学工-知识库归档与清理, file: knowledge-maintenance.app.yaml, mode: workflow, agent: null, service_api: true}
   validity-review: {name: 智绘学工-资料有效期复核, file: validity-review.app.yaml, mode: workflow, agent: null, service_api: true}
+  question-suggestions: {name: 智绘学工-热点选题, file: question-suggestions.app.yaml, mode: workflow, agent: suggestions, service_api: true}
   growth-portrait: {name: 智绘学工-学生成长画像, file: growth-portrait.app.yaml, mode: workflow, agent: null, service_api: true}
   question-router: {name: 智绘学工-问题分流, file: question-router.app.yaml, mode: workflow, agent: null, service_api: true}
   student-retrieval: {name: 智绘学工-学生资料检索工具, file: student-retrieval.app.yaml, mode: workflow, agent: null, service_api: false}

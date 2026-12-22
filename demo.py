@@ -41,6 +41,7 @@ import campus_tasks
 import campus_turn_budget
 import campus_wall
 import campus_wall_pipeline
+import campus_wall_questions
 from fastapi import (Depends, FastAPI, File, Form, HTTPException, Path, Query, Request,
                      Response, UploadFile)
 from fastapi.responses import JSONResponse, FileResponse, RedirectResponse, StreamingResponse
@@ -95,6 +96,9 @@ async def lifespan(app):
             tasks.create_task(campus_validity_review.run(stopped))
         if wall_keys:
             tasks.create_task(campus_wall_pipeline.run(wall_keys, stopped))
+        # The chat pages' suggested questions follow the latest published snapshot.
+        if campus_wall_questions.configured():
+            tasks.create_task(campus_wall_questions.run(stopped))
         try:
             yield
         finally:
@@ -546,6 +550,18 @@ def staff_wall_retry(item: WallRetry, request: Request, user=Depends(staff_membe
         if request.url.path.endswith("/analysis-retry"):
             return campus_wall_pipeline.retry_analysis(db, item.scope, item.board, item.run_id)
         return campus_wall_pipeline.retry_index(db, item.scope, item.board, item.run_id, config[2])
+
+
+@app.get("/api/questions/suggestions")
+def question_suggestions(request: Request, board: Literal["today", "week"] = "today",
+                         user=Depends(signed_in)):
+    """What to ask about the campus wall right now: the questions the 热点选题 Agent wrote for
+    this role from the newest published snapshot. Students and teachers get their own sets; a
+    teacher without insight authorization still sees the questions (they carry no post text), the
+    answer itself is authorized as always when asked."""
+    with security.connect_as(user) as db:
+        locked_session(db, request, user)
+        return {"board": board, "questions": campus_wall_questions.current(db, user["role"], board)}
 
 
 @app.get("/api/citations/{version_id}")

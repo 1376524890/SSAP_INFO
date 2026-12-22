@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, onDeactivated, onActivated, ref} from 'vue'
-import {askWithProgress, type AnalysisQuery, type Answer, type Profile} from './api'
+import { computed, nextTick, onActivated, onDeactivated, onMounted, ref} from 'vue'
+import {askWithProgress, suggestions, type AnalysisQuery, type Answer, type Profile, type Suggestion} from './api'
 import {isAtLatest, showLatest} from './conversation-scroll'
 import Icon from './Icon.vue'
 import ChatFiles from './ChatFiles.vue'
@@ -15,11 +15,21 @@ const stage = ref('正在提交问题')
 const props = defineProps<{profile: Profile; portraitDraft?:string}>()
 const emit = defineEmits<{consumed:[]}>()
 type Turn = {question: string; answer?: Answer}
-const examples = [
+// The cards follow the campus wall: what the 热点选题 Agent wrote for teachers from the newest
+// snapshot, each labelled with its topic. Until the first set exists the page's own examples stand in.
+const examples = ref<[string, string][]>([
   ['看本院议题', '本院近期有哪些实习就业议题？'],
   ['理解统计口径', '议题事件数是怎么算出来的？'],
   ['核对工作资料', '实习证明的适用范围和办理渠道是什么？'],
-]
+])
+onMounted(async () => {
+  try {
+    const live: Suggestion[] = await suggestions()
+    if (live.length) examples.value = live.map(item => [item.topic, item.question])
+  } catch {
+    // The page keeps its own examples; the cards are an entry point, not a requirement.
+  }
+})
 const params = new URLSearchParams(location.search)
 const draft = ref(params.get('q') ?? '')
 const questionLength = computed(() => Array.from(draft.value.trim()).length)

@@ -444,6 +444,22 @@ CREATE INDEX IF NOT EXISTS campus_wall_index_deadline ON campus_wall_observation
 CREATE INDEX IF NOT EXISTS campus_wall_observations_recent ON campus_wall_observations(scope,board,observed_at DESC,id DESC);
 CREATE INDEX IF NOT EXISTS campus_wall_observations_due ON campus_wall_observations(next_attempt)
     WHERE status='complete' AND result IS NULL AND NOT failed;
+-- The questions the 热点选题 Agent wrote for the chat pages from one published snapshot (2026-12-22):
+-- one row per question, per audience; the next snapshot of the board replaces the whole set.
+-- The platform keeps only what cites a real rank of a real topic and carries no digits or identity hints.
+CREATE TABLE IF NOT EXISTS campus_question_suggestions (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    board text NOT NULL CHECK (board IN ('today','week')),
+    observation_id bigint NOT NULL REFERENCES campus_wall_observations(id) ON DELETE CASCADE,
+    audience text NOT NULL CHECK (audience IN ('student','teacher')),
+    topic text NOT NULL,
+    rank integer NOT NULL,
+    question text NOT NULL,
+    run_id text NOT NULL DEFAULT '',
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS campus_question_suggestions_current
+    ON campus_question_suggestions(audience, board, id DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS campus_wall_catalog_id ON campus_wall_observations(catalog_id)
     WHERE catalog_id IS NOT NULL;
 

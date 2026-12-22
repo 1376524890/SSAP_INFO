@@ -38,7 +38,8 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "dify" / "apps"))
 from build_graphs import (  # noqa: E402
-    INFO_AGENT_PROMPT, INSIGHTS_AGENT_PROMPT, STAFF_AGENT_PROMPT, STUDENT_AGENT_PROMPT, agent_soul,
+    INFO_AGENT_PROMPT, INSIGHTS_AGENT_PROMPT, STAFF_AGENT_PROMPT, SUGGESTIONS_AGENT_PROMPT, STUDENT_AGENT_PROMPT,
+    agent_soul,
 )
 
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -50,7 +51,7 @@ SKILLS = "/workspaces/current/skills"
 TOOLS = "/workspaces/current/tool-provider/workflow"
 MAX_RESPONSE = 12 * 1024 * 1024
 PROMPTS = {"student": STUDENT_AGENT_PROMPT, "staff": STAFF_AGENT_PROMPT, "info": INFO_AGENT_PROMPT,
-           "insights": INSIGHTS_AGENT_PROMPT}
+           "insights": INSIGHTS_AGENT_PROMPT, "suggestions": SUGGESTIONS_AGENT_PROMPT}
 
 
 class DeploymentError(RuntimeError):
@@ -794,9 +795,10 @@ class Deployment:
         # 3. The tool apps that embed no Agent, then their tool providers.
         for kind in ("student-retrieval", "staff-retrieval", "staff-insights", "authorized-data"):
             self.tool(kind, self.application(kind, env=env))
-        # 4. The two Agents that own no tools (insights, info) come first: the
-        #    topic-analysis tool embeds the insights Agent, and the staff Agent binds that tool.
-        for slug in ("insights", "info"):
+        # 4. The Agents that own no tools (insights, info, suggestions) come first: the
+        #    topic-analysis tool embeds the insights Agent, the staff Agent binds that tool, and the
+        #    question-suggestions workflow embeds the suggestions Agent.
+        for slug in ("insights", "info", "suggestions"):
             self.agent(slug)
         # 5. The topic-analysis tool, now that its embedded Agent exists.
         self.tool("topic-analysis", self.application("topic-analysis", binding=self.agents["insights"], env=env))
@@ -804,7 +806,7 @@ class Deployment:
         # 6. The two Q&A Agents bind their tools and Skills into their Soul.
         for slug in ("student", "staff"):
             self.agent(slug)
-        print("Roster Agent 就绪：student / staff / info / insights", flush=True)
+        print("Roster Agent 就绪：student / staff / info / insights / suggestions", flush=True)
         # 7. Apps that embed an Agent node.
         ingest_token = self.state.setdefault("ingest_token", secrets.token_urlsafe(32))
         self.save()
@@ -815,7 +817,7 @@ class Deployment:
         self.api_key("profile-query", f"/apps/{profile_app}/api-keys", {}, revision=profile_app)
         schema_app = self.application("table-schema", binding=self.agents["info"])
         self.api_key("table-schema", f"/apps/{schema_app}/api-keys", {}, revision=schema_app)
-        for application, agent in (("knowledge-maintenance", None), ("validity-review", None), ("batch-review", "info"), ("conversation-title", None), ("wall-information", None), ("wall-analysis", "insights"), ("question-router", None), ("growth-portrait", None)):
+        for application, agent in (("knowledge-maintenance", None), ("validity-review", None), ("batch-review", "info"), ("conversation-title", None), ("wall-information", None), ("wall-analysis", "insights"), ("question-router", None), ("growth-portrait", None), ("question-suggestions", "suggestions")):
             app_id = self.application(application, binding=self.agents[agent] if agent else None)
             self.api_key(application, f"/apps/{app_id}/api-keys", {}, revision=app_id)
         self.application("student-qa", binding=self.agents["student"], env=env)
@@ -866,6 +868,7 @@ class Deployment:
             "DIFY_WALL_ANALYSIS_KEY": self.keys["wall-analysis"]["token"],
             "DIFY_PROFILE_QUERY_KEY": self.keys["profile-query"]["token"],
             "DIFY_TABLE_SCHEMA_KEY": self.keys["table-schema"]["token"],
+            "DIFY_QUESTION_SUGGESTIONS_KEY": self.keys["question-suggestions"]["token"],
             # The address Dify containers reach the platform on; an uploaded original is served
             # there so the information Agent can read it back.
             "SSAP_PLATFORM_URL": self.platform_url,
