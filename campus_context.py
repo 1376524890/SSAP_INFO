@@ -19,7 +19,12 @@ from campus_store import CAMPUS_TIME
 
 logger = logging.getLogger(__name__)
 TTL_SECONDS = 600
-MAX_USES = 12  # enough for the three teacher tools plus retrieval retries
+# One handle serves every tool callback of one turn (a retrieval is two: resolve and authorize). Twelve
+# was spent by a turn that called the statistics tool a few times before it gave up (2026-12-22: 17
+# callbacks, the last 11 refused as 「exhausted」, the turn stopped as a loop although the teacher had
+# every right). The turn budget (campus_turn_budget, 40 callbacks) is the real ceiling; this only
+# bounds one handle.
+MAX_USES = 40
 
 
 def initialize(db):

@@ -1259,7 +1259,7 @@ def dify_retrieval_authorize(item: AuthorizeRequest, request: Request):
         # Dify app issued it, so a student handle can never authorize teacher material.
         scope = campus_context.resolve(db, context_id=item.request_context_id, app=None, token_scopes=scopes)
         if not scope.get("valid"):
-            raise HTTPException(403, "请求上下文无效或无权访问")
+            raise HTTPException(403, {"message": "请求上下文无效或无权访问", "reason": scope.get("reason", "")})
         app = scope["app"]
         current = campus_store.profile(db, scope)
         scope["insights"] = current["insights"] and current["department"] == scope["department"]
@@ -1326,7 +1326,9 @@ def dify_insights(request: Request, department: str = "", request_context_id: st
         with connect() as db:
             scope = campus_context.resolve(db, context_id=request_context_id, app="teacher_chat", token_scopes=scopes)
         if not scope.get("valid"):
-            raise HTTPException(403, "请求上下文无效或无权访问")
+            # The reason reaches the Agent through the tool's access field: "exhausted" tells it that
+            # another call of this turn will be refused too, and it answers instead of trying again.
+            raise HTTPException(403, {"message": "请求上下文无效或无权访问", "reason": scope.get("reason", "")})
         with connect() as db:
             current_scope = campus_store.profile(db, scope, insights=True)
         if current_scope["department"] != scope["department"]:

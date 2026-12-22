@@ -463,6 +463,17 @@ RETRIEVAL_OUTPUT = r'''import json
 
 TOOL_NAME = "__TOOL_NAME__"
 
+# What a refusal from the platform means for the Agent, by the reason campus_context.resolve gives.
+REFUSED = {
+    "exhausted": "本轮工具调用额度已用尽，本轮再调用任何工具都会被拒绝；请直接根据已有信息作答，不要再调用工具",
+    "expired": "请求上下文已过期，本轮不能再调用工具；请直接根据已有信息作答",
+    "scope_changed": "提问者的权限或学院在本次问答中发生了变化，本轮不能再调用工具；请如实说明",
+    "department_not_in_token_scope": "当前账号无权查看该学院的统计；请如实说明当前账号无权查看，不要猜测内容",
+    "unknown": "请求上下文无效，本轮不能再调用工具；请直接根据已有信息作答",
+    "app_mismatch": "请求上下文与本工具不匹配；请如实说明本次未能查询",
+}
+
+
 def main(body: str, status_code: int) -> dict:
     try:
         data = json.loads(body) if body and body.strip().startswith("{") else {}
@@ -472,8 +483,16 @@ def main(body: str, status_code: int) -> dict:
     out = {"items": [], "count": 0, "tool_name": TOOL_NAME, "access": "granted" if code == 200 else "denied",
            "rejected": [], "note": ""}
     if code != 200 or not isinstance(data, dict):
-        out["access"] = "error"
-        out["note"] = "platform_authorize_failed: 平台未完成候选资料授权"
+        if code == 403:
+            # Why, in words the Agent can act on: an exhausted handle refuses every further call of this
+            # turn, so the only thing left is to answer with what it has (2026-12-22: a teacher turn
+            # retried the statistics tool eleven times against 「exhausted」 and was stopped as a loop).
+            reason = str(((data.get("detail") or {}) if isinstance(data.get("detail"), dict) else {}).get("reason") or "")
+            out["access"] = "denied"
+            out["note"] = REFUSED.get(reason, "平台拒绝了本次调用（无权访问或上下文无效），不要重复调用，请如实说明后作答")
+        else:
+            out["access"] = "error"
+            out["note"] = "platform_authorize_failed: 平台未完成候选资料授权"
         return {"items": json.dumps(out, ensure_ascii=False), "count": 0}
     authorized = data.get("authorized") or []
     # Keep the platform's real category; never overwrite it with the Agent's category guess.
@@ -1012,6 +1031,16 @@ def staff_graph(agent_binding=None):
 
 INSIGHTS_NORMALISE = r'''import json
 
+# What a refusal from the platform means for the Agent, by the reason campus_context.resolve gives.
+REFUSED = {
+    "exhausted": "本轮工具调用额度已用尽，本轮再调用任何工具都会被拒绝；请直接根据已有信息作答，不要再调用工具",
+    "expired": "请求上下文已过期，本轮不能再调用工具；请直接根据已有信息作答",
+    "scope_changed": "提问者的权限或学院在本次问答中发生了变化，本轮不能再调用工具；请如实说明",
+    "department_not_in_token_scope": "当前账号无权查看该学院的统计；请如实说明当前账号无权查看，不要猜测内容",
+    "unknown": "请求上下文无效，本轮不能再调用工具；请直接根据已有信息作答",
+    "app_mismatch": "请求上下文与本工具不匹配；请如实说明本次未能查询",
+}
+
 def main(body: str, status_code: int, period: str, topic: str) -> dict:
     try:
         data = json.loads(body) if body and body.strip().startswith("{") else {}
@@ -1021,7 +1050,8 @@ def main(body: str, status_code: int, period: str, topic: str) -> dict:
     out = {"period": period, "topic": topic, "access": "granted" if code == 200 else "denied",
            "reports": [], "threshold": None, "definitions": [], "note": ""}
     if code == 403:
-        out["note"] = "access_denied: 当前凭据无权访问该院系统计"
+        reason = str(((data.get("detail") or {}) if isinstance(data.get("detail"), dict) else {}).get("reason") or "")
+        out["note"] = "access_denied: " + REFUSED.get(reason, "当前凭据无权访问该院系统计，不要重复调用，请如实说明后作答")
         return {"payload": json.dumps(out, ensure_ascii=False), "report_count": 0}
     if code != 200 or not isinstance(data, dict):
         out["access"] = "error"
