@@ -5,6 +5,7 @@ the newest campus-wall snapshot, down to the concrete matter (「英语期末试
 and the platform keeps only what the snapshot supports. These are the rules of that check, and the
 loop that serves and replaces a set.
 """
+import json
 import os
 import unittest
 from datetime import timedelta
@@ -20,7 +21,7 @@ import campus_wall_questions as questions
 import campus_wall_semantics as semantic
 from identity import connect
 
-TOPIC, OTHER = "考试划重点争议", "校园公共空间行为"
+TOPIC, OTHER, TOTHER = "考试划重点争议", "校园公共空间行为", "课程复习与备考"
 # The posts the two tests publish; setUp and tearDown find the rows by them.
 CONTENT = ("举报划重点的人是怎么想的，微信 abc_12345", "图书馆沙发上有人外放视频")
 
@@ -29,10 +30,10 @@ def evidence():
     """What ``material`` builds from a row, for the validator alone."""
     return {"board": "today", "board_label": "校友圈今日榜", "snapshot": 1, "observed_on": "2026-12-22",
             "sample_count": 150, "topics": [
-                {"topic": TOPIC, "count": 9, "finding": "", "analysis": "", "keywords": [],
+                {"topic": TOPIC, "count": 9, "finding": "", "keywords": [],
                  "posts": [{"rank": 3, "summary": "", "excerpt": "", "heat": 1},
                            {"rank": 5, "summary": "", "excerpt": "", "heat": 1}]},
-                {"topic": OTHER, "count": 7, "finding": "", "analysis": "", "keywords": [],
+                {"topic": OTHER, "count": 7, "finding": "", "keywords": [],
                  "posts": [{"rank": 21, "summary": "", "excerpt": "", "heat": 1}]},
             ]}
 
@@ -78,6 +79,20 @@ class KeepOnlyWhatTheSnapshotSupports(unittest.TestCase):
             item("teacher", TOPIC, 5, "教务处会统一说明考试范围吗"),
         ]}, evidence())
         self.assertEqual([(entry["audience"], entry["rank"]) for entry in kept], [("student", 3)])
+
+    def test_one_slice_per_topic_under_the_agent_budget(self):
+        topic = {"topic": TOTHER, "count": 9, "finding": "长" * 135, "keywords": ["a"],
+                 "posts": [{"rank": rank, "summary": "摘要" * 50, "excerpt": "正文" * 80, "heat": 1} for rank in range(1, 9)]}
+        whole = {"board": "today", "board_label": "校友圈今日榜", "snapshot": 1, "observed_on": "2026-12-22",
+                 "sample_count": 150, "topics": [dict(topic, count=3), dict(topic, topic=TOPIC, count=9)]}
+        pieces = questions.slices(whole)
+        self.assertEqual([piece["topic"]["topic"] for piece in pieces], [TOPIC, TOTHER], "hottest first")
+        for piece in pieces:
+            self.assertLessEqual(len(json.dumps(piece, ensure_ascii=False)), questions.SLICE_CHARS)
+        self.assertEqual(pieces[0]["topics_on_board"], [TOTHER, TOPIC])
+        # A topic too big even without excerpts loses posts until it fits, and keeps at least one.
+        self.assertTrue(all(piece["topic"]["posts"] for piece in pieces))
+        self.assertFalse(pieces[0]["topic"]["posts"][0]["excerpt"])
 
     def test_a_proposal_without_questions_is_not_a_proposal(self):
         with self.assertRaises(ValueError):
@@ -150,6 +165,10 @@ class SuggestedQuestionSets(unittest.TestCase):
                     def run(intake, *, api_key=None, wall=False):
                         self.assertEqual(intake["phase"], "questions")
                         self.assertEqual(intake["snapshot"], first["id"])
+                        # One run carries one topic, under the Agent node's budget, hottest first.
+                        self.assertEqual(intake["topic"]["topic"], TOPIC)
+                        self.assertEqual(intake["topics_on_board"], [TOPIC])
+                        self.assertLessEqual(len(json.dumps(intake, ensure_ascii=False)), questions.SLICE_CHARS)
                         # A bad rank and a digit are refused by the platform, the rest is kept.
                         return {"questions": [
                             item("student", TOPIC, 1, "举报老师划重点之后，教务处会统一说明考试范围吗？"),
@@ -169,6 +188,7 @@ class SuggestedQuestionSets(unittest.TestCase):
 
                     def later(intake, *, api_key=None, wall=False):
                         return {"questions": [item("student", TOPIC, 3, "课堂没划重点，考试范围去哪里查？")]}, "run-2"
+
 
                     second = self.publish(db, now + timedelta(minutes=1), entries)
                     with patch.object(campus_intake, "run_workflow", later):

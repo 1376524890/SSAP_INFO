@@ -80,7 +80,7 @@ workflow:
         selected: false
         version: '2'
         agent_node_kind: dify_agent
-        agent_task: '任务：为问答页写推荐问题。输入 JSON 的 board_label 是榜单名，observed_on 是观测日期，topics 是各展示议题及其帖子。
+        agent_task: '任务：为问答页写推荐问题。输入 JSON 的 board_label 是榜单名，observed_on 是观测日期，topic 是这次的展示议题及其帖子，topics_on_board 是这次榜单的全部议题名。
 
           {{#start.schema#}}'
         agent_declared_outputs:

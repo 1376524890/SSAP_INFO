@@ -436,7 +436,8 @@ with identity.connect() as db:
 
 学生端和教师端问答页欢迎卡片不再是写死的示例：每发布一份新快照，热点选题 Agent（`agents.suggestions`，只绑 `hot-question-writing` Skill）读这份快照的议题归纳和帖子，为两种身份各写几条问题，**落脚到具体事件**（「举报老师划重点之后，教务处会统一说明考试范围吗」），不要宽泛议题（「学业压力」）。设计与核对规则见 [docs/wall-question-suggestions.md](docs/wall-question-suggestions.md)。平台侧是 `campus_wall_questions.py`（表 `campus_question_suggestions`，接口 `GET /api/questions/suggestions`，`demo.lifespan` 起循环），Dify 侧是 `question-suggestions` 工作流（Start → Agent → Code → End），`DIFY_QUESTION_SUGGESTIONS_KEY` 由 `dify_deploy.py` 注入、`compose.yaml` 透传。
 
-- **判断交给 Agent，平台只核对依据**：每条问题的 `rank` 必须是该议题自己的帖子、`topic` 必须是平台算出的展示议题、不含阿拉伯数字、经 `details.clean` 不变、6–40 字一行。核对不过的丢掉不重问。
+- **判断交给 Agent，平台只核对依据**：每条问题的 `rank` 必须是该议题自己的帖子、`topic` 必须是平台算出的展示议题、不含阿拉伯数字、`details.clean` 之后没有「（已脱敏）」标记、6–40 字一行。核对不过的丢掉不重问。**不能用 `clean(text)==text` 判断「没有个人信息」**：`clean` 做 NFKC，把全角「，」「？」变成半角，正常中文问题全被丢掉（隔离库里跑出来的）。
+- **Agent 节点的任务文本不能塞整份快照**（2026-12-22 线上实测）：8 个议题 64 条帖子 1.2 万+ 字符一次交给 agent_backend，它建好运行后一次模型都不调，150 秒后被截止时间停掉，三次都 0 token、运行记录 `stopped`；同一应用拿 2 千字符的单议题输入 4.6 秒答完。所以平台**按议题分片、一个议题一次运行**（`slices`，≤2400 字符），研判段落不发。这与 `wall_analysis_graph` 的 ≤1900 字符分片同一道理；再给 Agent 节点加大输入先按这个上限切。
 - `campus_intake.stream_workflow(wall=True)` 按 `intake["phase"]` 查**截止时间字典**：新加 phase 必须同时加进那个字典，否则 `KeyError`。
 - 新表的 `GRANT … TO ssap_app` 在 `migrations/001_profiles.sql` 末尾那一条长 `GRANT` 里，表本身建在 `campus.sql`（`campus_store.initialize` 先于 001 跑）；**两边都要加**，只加一边是权限错误。
 - 失败的快照把 `next_attempt` 推后一小时，上一份集合继续用；不要让它在循环里每几秒重试。

@@ -13,6 +13,7 @@ and fit one line. What passes is stored per board and audience and served to the
 until the next snapshot replaces it.
 """
 import asyncio
+import json
 import logging
 import os
 
@@ -34,6 +35,10 @@ AUDIENCES = ("student", "teacher")
 PER_AUDIENCE = 4
 MIN_QUESTION, MAX_QUESTION = 6, 40
 MAX_POSTS_PER_TOPIC = 8
+EXCERPT = 160
+# One Agent run carries one topic. The Agent node took a 2k-char topic in 4.6 s and stalled on the
+# whole snapshot (12k+ chars, no model call at all); this keeps every run well inside what worked.
+SLICE_CHARS = 2400
 # How long a stored set may be served when the collector is quiet. The next published snapshot
 # replaces it anyway; this only bounds how old a page may look.
 KEEP_DAYS = 14
@@ -51,25 +56,27 @@ def configured():
 def material(row):
     """The evidence of one published snapshot as the dashboard shows it, without identities.
 
-    Per visible topic: its finding (证据归纳) and analysis (议题研判), and the posts behind it with
-    rank, summary and engagement. Posts go through the same cleaning rule as the teacher library
-    volumes, and only the opening of each is given: the Agent writes a question, not a digest.
+    Per visible topic: its finding (证据归纳), and the posts behind it with rank, summary and
+    engagement. Posts go through the same cleaning rule as the teacher library volumes, and only
+    the opening of each is given: the Agent writes a question, not a digest. The topic's 研判
+    paragraph is left out on purpose — it restates the finding and, with the posts, made the
+    Agent's input several times the size the Agent node accepts (2026-12-22: 12k–35k chars
+    stalled with no model call; the same Agent answered a 2k-char topic in 4.6 s).
     """
     state = row["semantic_state"]
     tags = semantic.resolved_tags(state)
     entries = {entry["rank"]: entry for entry in row["raw_entries"]}
-    findings, analysis = state.get("findings", {}), (row["result"] or {}).get("details", {})
+    findings = state.get("findings", {})
     topics = []
     for topic, count in semantic.visible_topics(tags).items():
         picked = sorted((tag for tag in tags if tag["topic"] == topic), key=lambda tag: tag["rank"])[:MAX_POSTS_PER_TOPIC]
         topics.append({
             "topic": topic, "count": count,
             "finding": details.clean(findings.get(topic, {}).get("text", "")),
-            "analysis": details.clean(analysis.get(topic, "")),
             "keywords": [details.clean(word) for word in picked[0]["keywords"]] if picked else [],
             "posts": [{
                 "rank": tag["rank"], "summary": details.clean(tag["summary"]),
-                "excerpt": details.clean(entries[tag["rank"]]["content"])[:160],
+                "excerpt": details.clean(entries[tag["rank"]]["content"])[:EXCERPT],
                 "heat": sum(entries[tag["rank"]].get(key) or 0 for key in
                             ("view_count", "like_count", "comment_count", "interaction_count")),
             } for tag in picked],
@@ -78,6 +85,26 @@ def material(row):
     return {"board": row["board"], "board_label": wall.BOARDS[row["board"]], "snapshot": row["id"],
             "observed_on": observed.strftime("%Y-%m-%d"), "sample_count": len(row["raw_entries"]),
             "topics": topics}
+
+
+def slices(evidence, limit=SLICE_CHARS):
+    """One payload per topic, each under the Agent node's input budget, in the order the Agent
+    should meet them (hottest first). A topic that alone exceeds the budget loses its excerpts
+    first and then its posts until it fits; a topic that still does not fit is left out."""
+    head = {key: evidence[key] for key in ("board", "board_label", "snapshot", "observed_on")}
+    head["topics_on_board"] = [topic["topic"] for topic in evidence["topics"]]
+    result = []
+    for topic in sorted(evidence["topics"], key=lambda item: -item["count"]):
+        item = dict(topic)
+        while len(json.dumps(dict(head, topic=item), ensure_ascii=False)) > limit and item["posts"]:
+            if any(post["excerpt"] for post in item["posts"]):
+                for post in item["posts"]:
+                    post["excerpt"] = ""
+            else:
+                item["posts"] = item["posts"][:-1]
+        if item["posts"] and len(json.dumps(dict(head, topic=item), ensure_ascii=False)) <= limit:
+            result.append(dict(head, topic=item))
+    return result
 
 
 def due(db):
@@ -171,13 +198,38 @@ def current(db, audience, board="today"):
 # ---------------------------------------------------------------------------
 
 def generate(db, row):
+    """One Agent run per topic: the evidence is sliced small enough for the Agent node, the
+    proposals are merged and checked against the whole snapshot. A topic whose run fails is
+    skipped (logged) rather than failing the set — the other topics' questions still serve."""
     evidence = material(row)
     if not evidence["topics"]:
         store(db, row, [], "")
         return []
+    proposals, run_ids, failed = [], [], 0
+    for piece in slices(evidence):
+        try:
+            proposal, run_id = ask(piece)
+        except campus_intake.WallWorkflowError as exc:
+            logger.warning("热点选题失败 快照=%s 议题=%s 原因=%s 运行编号=%s",
+                           row["id"], piece["topic"]["topic"], exc.category, exc.run_id)
+            if exc.category == "credentials":
+                raise
+            failed += 1
+            continue
+        run_ids.append(run_id)
+        proposals.extend(proposal.get("questions") or [] if isinstance(proposal, dict) else [])
+    if failed and not run_ids:
+        raise campus_intake.WallWorkflowError("workflow", "")
+    questions = validated({"questions": proposals}, evidence)
+    store(db, row, questions, ",".join(run_ids))
+    return questions
+
+
+def ask(piece):
+    """One workflow run for one topic's evidence; errors leave as WallWorkflowError with the phase set."""
     try:
-        proposal, run_id = campus_intake.run_workflow(
-            {"phase": "questions", **evidence}, api_key=os.environ["DIFY_QUESTION_SUGGESTIONS_KEY"], wall=True)
+        return campus_intake.run_workflow(
+            {"phase": "questions", **piece}, api_key=os.environ["DIFY_QUESTION_SUGGESTIONS_KEY"], wall=True)
     except campus_intake.WallWorkflowError as exc:
         exc.phase = "questions"
         raise
@@ -189,9 +241,6 @@ def generate(db, row):
             getattr(exc, "run_id", ""))
         error.phase = "questions"
         raise error from exc
-    questions = validated(proposal, evidence)
-    store(db, row, questions, run_id)
-    return questions
 
 
 def refresh():
