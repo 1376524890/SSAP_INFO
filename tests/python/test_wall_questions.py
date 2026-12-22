@@ -21,6 +21,8 @@ import campus_wall_semantics as semantic
 from identity import connect
 
 TOPIC, OTHER = "考试划重点争议", "校园公共空间行为"
+# The posts the two tests publish; setUp and tearDown find the rows by them.
+CONTENT = ("举报划重点的人是怎么想的，微信 abc_12345", "图书馆沙发上有人外放视频")
 
 
 def evidence():
@@ -87,10 +89,24 @@ class KeepOnlyWhatTheSnapshotSupports(unittest.TestCase):
 class SuggestedQuestionSets(unittest.TestCase):
     ENV = {"DIFY_QUESTION_SUGGESTIONS_KEY": "test", "DIFY_CHAT_BASE_URL": "http://dify.invalid/v1"}
 
-    def publish(self, db, observed, entries):
-        """A complete, published snapshot of the today board, as the wall pipeline leaves one."""
+    def setUp(self):
+        # The two tests publish on different boards, and the snapshots are committed (the loop reads
+        # on its own connection), so the rows would outlive the test and become the "newest" snapshot
+        # of the 全校 board for any later test that reads it. They are removed before and after.
+        self.clear()
+        self.addCleanup(self.clear)
+
+    @staticmethod
+    def clear():
+        with connect() as db:
+            db.execute("DELETE FROM campus_wall_observations WHERE scope=%s AND raw_entries IS NOT NULL "
+                       "AND raw_entries->0->>'content' = ANY(%s)", (wall.SCHOOL, list(CONTENT)))
+            db.commit()
+
+    def publish(self, db, observed, entries, board="today"):
+        """A complete, published snapshot of one board, as the wall pipeline leaves one."""
         observation = wall.Observation.model_validate({
-            "schema_version": 3, "run_id": uuid4(), "scope": wall.SCHOOL, "board": "today",
+            "schema_version": 3, "run_id": uuid4(), "scope": wall.SCHOOL, "board": board,
             "observed_at": observed, "limit": 150, "status": "complete", "entries": entries})
         wall.receive(db, observation)
         with db.cursor(row_factory=dict_row) as cursor:
@@ -107,6 +123,8 @@ class SuggestedQuestionSets(unittest.TestCase):
         """, (Jsonb(row["semantic_state"]), Jsonb({"facts": fixed, "information": {"topics": [TOPIC]}}),
               Jsonb({"summary": "追问考试范围", "details": {TOPIC: "等待教务处说明"}, "run_id": "test",
                      "evidence_refs": {TOPIC: [1]}}), row["id"]))
+        # refresh() reads on its own connection: the snapshot must be committed for it to be due.
+        db.commit()
         return row
 
     def test_material_is_clean_and_the_set_follows_the_newest_snapshot(self):
@@ -127,8 +145,7 @@ class SuggestedQuestionSets(unittest.TestCase):
                     self.assertNotIn("abc_12345", evidence_["topics"][0]["posts"][0]["excerpt"])
                     self.assertEqual(evidence_["topics"][0]["finding"], "帖子追问举报划重点之后的处理")
                     # Nothing is stored yet: the newest published snapshot is due.
-                    with db.cursor(row_factory=dict_row) as cursor:
-                        self.assertEqual(questions.due(cursor)["id"], first["id"])
+                    self.assertEqual(questions.due(db)["id"], first["id"])
 
                     def run(intake, *, api_key=None, wall=False):
                         self.assertEqual(intake["phase"], "questions")
@@ -148,8 +165,7 @@ class SuggestedQuestionSets(unittest.TestCase):
                         "举报老师划重点之后，教务处会统一说明考试范围吗？", "学生追问考试范围，学院要不要先说明？"]))
                     self.assertEqual({entry["topic"] for entry in stored}, {TOPIC})
                     # Now the set is current: nothing is due until a newer snapshot is published.
-                    with db.cursor(row_factory=dict_row) as cursor:
-                        self.assertIsNone(questions.due(cursor))
+                    self.assertIsNone(questions.due(db))
 
                     def later(intake, *, api_key=None, wall=False):
                         return {"questions": [item("student", TOPIC, 3, "课堂没划重点，考试范围去哪里查？")]}, "run-2"
@@ -162,7 +178,8 @@ class SuggestedQuestionSets(unittest.TestCase):
                     self.assertTrue(db.execute("SELECT 1 FROM campus_audit WHERE action='wall-questions' AND target=%s",
                                                (f"today:{second['id']}",)).fetchone())
                     # A set older than KEEP_DAYS is no longer served.
-                    db.execute("UPDATE campus_question_suggestions SET created_at=now()-interval '2 days'")
+                    db.execute("UPDATE campus_question_suggestions SET created_at=now()-(%s||' days')::interval",
+                               (str(questions.KEEP_DAYS + 1),))
                     self.assertEqual(questions.current(db, "student"), [])
             finally:
                 db.rollback()
@@ -178,22 +195,22 @@ class SuggestedQuestionSets(unittest.TestCase):
         with connect() as db:
             try:
                 with patch.dict(os.environ, self.ENV):
-                    row = self.publish(db, now, entries)
+                    row = self.publish(db, now, entries, board="week")
                     questions.store(db, row, [item("student", TOPIC, 1, "上一个快照的问题还留着吗？")], "run-0")
-                    with db.cursor(row_factory=dict_row) as cursor:
-                        self.assertIsNone(questions.due(cursor))
-                    self.publish(db, now + timedelta(minutes=1), entries)
+                    db.commit()
+                    self.assertIsNone(questions.due(db))
+                    newer = self.publish(db, now + timedelta(minutes=1), entries, board="week")
 
                     def failing(intake, *, api_key=None, wall=True):
+                        self.assertEqual(intake["snapshot"], newer["id"])
                         raise campus_intake.WallWorkflowError("busy", "run-x")
 
                     with patch.object(campus_intake, "run_workflow", failing):
                         self.assertEqual(questions.refresh(), 0)
-                    with db.cursor(row_factory=dict_row) as cursor:
-                        self.assertIsNone(questions.due(cursor), "a failed snapshot waits before it is tried again")
-                        cursor.execute("SELECT next_attempt>now() FROM campus_wall_observations WHERE id=%s", (row["id"],))
-                        self.assertTrue(cursor.fetchone()["next_attempt"])
-                    self.assertEqual(questions.current(db, "student"), [{"question": "上一个快照的问题还留着吗？", "topic": TOPIC}])
+                    self.assertIsNone(questions.due(db), "a failed snapshot waits before it is tried again")
+                    self.assertTrue(db.execute("SELECT next_attempt>now() FROM campus_wall_observations WHERE id=%s",
+                                               (newer["id"],)).fetchone()[0])
+                    self.assertEqual(questions.current(db, "student", "week"), [{"question": "上一个快照的问题还留着吗？", "topic": TOPIC}])
             finally:
                 db.rollback()
 

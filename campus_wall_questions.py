@@ -17,6 +17,7 @@ import logging
 import os
 
 from psycopg import OperationalError
+from psycopg.rows import dict_row
 
 import campus_intake
 import campus_operations
@@ -82,25 +83,27 @@ def material(row):
 def due(db):
     """The newest published snapshot of a board whose stored set is older than the snapshot.
 
-    One row per call, both boards considered; a set is current for a snapshot when at least one
-    audience was written after the snapshot was published. A snapshot that failed is held back
-    through ``next_attempt`` so a broken run is not retried every few seconds.
+    One row per call, both boards considered, as a dict row (the caller indexes it by name); a set
+    is current for a snapshot when at least one audience was written after the snapshot was
+    published. A snapshot whose run failed is held back through ``next_attempt`` so it is not
+    retried every few seconds.
     """
-    rows = db.execute("""
-        WITH latest AS (
-            SELECT DISTINCT ON (board) id FROM campus_wall_observations
-            WHERE scope=%s AND result IS NOT NULL AND raw_entries IS NOT NULL
-              AND info->'facts' ? 'topics'
-              AND result->>'run_id' IS DISTINCT FROM 'simulated-local'
-            ORDER BY board, observed_at DESC, id DESC
-        )
-        SELECT w.* FROM latest JOIN campus_wall_observations w USING(id)
-        WHERE w.next_attempt<=now() AND NOT EXISTS (
-            SELECT 1 FROM campus_question_suggestions s
-            WHERE s.observation_id=w.id AND s.created_at>=w.published_at)
-        ORDER BY w.board LIMIT 1
-    """, (wall.SCHOOL,)).fetchall()
-    return rows[0] if rows else None
+    with db.cursor(row_factory=dict_row) as cur:
+        row = cur.execute("""
+            WITH latest AS (
+                SELECT DISTINCT ON (board) id FROM campus_wall_observations
+                WHERE scope=%s AND result IS NOT NULL AND raw_entries IS NOT NULL
+                  AND info->'facts' ? 'topics'
+                  AND result->>'run_id' IS DISTINCT FROM 'simulated-local'
+                ORDER BY board, observed_at DESC, id DESC
+            )
+            SELECT w.* FROM latest JOIN campus_wall_observations w USING(id)
+            WHERE w.next_attempt<=now() AND NOT EXISTS (
+                SELECT 1 FROM campus_question_suggestions s
+                WHERE s.observation_id=w.id AND s.created_at>=w.published_at)
+            ORDER BY w.board LIMIT 1
+        """, (wall.SCHOOL,)).fetchone()
+    return row
 
 
 # ---------------------------------------------------------------------------
@@ -111,8 +114,10 @@ def validated(proposal, evidence):
     """Keep only what the snapshot supports: real ranks, real topics, clean bounded one-liners.
 
     A question must cite one of its topic's own ranks; it carries no digits (counts, dates and
-    prices read as facts the platform did not check), nothing ``details.clean`` would alter
-    (contacts, accounts, identity hints), and exactly one line ending in a question mark.
+    prices read as facts the platform did not check), nothing the wall's redaction rule would
+    mask (contacts, accounts, identity hints: ``details.clean`` puts 「（已脱敏）」 where it found
+    one — it also normalises punctuation, so the marker is what is checked, not equality), and
+    exactly one line ending in a question mark.
     """
     if not isinstance(proposal, dict) or not isinstance(proposal.get("questions"), list):
         raise ValueError("热点选题 Agent 未返回问题列表")
@@ -130,7 +135,7 @@ def validated(proposal, evidence):
         text = " ".join(question.split())
         if not MIN_QUESTION <= len(text) <= MAX_QUESTION or any(c.isdecimal() for c in text):
             continue
-        if details.clean(text) != text or not text.isprintable():
+        if not text.isprintable() or details.MASK in details.clean(text):
             continue
         text = text.rstrip("？?") + "？"
         if text.casefold() in seen:
