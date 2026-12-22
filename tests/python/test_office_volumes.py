@@ -93,6 +93,21 @@ class ALongWorkbookIsFiledInVolumes(unittest.TestCase):
         self.assertIn("一行超过分档上限", str(refused.exception))
 
 
+class SimilarityOfAVolumeIsNotRecomputedPerCandidate(unittest.TestCase):
+    def test_a_known_shingle_set_gives_the_same_score_without_rebuilding_it(self):
+        import campus_version_governance as governance
+        timetable = " | ".join(f"CS{number:05d} | 课程{number} | 周一第{number % 9 + 1}节 沙河校区 教学楼{number % 7}-{number % 40:02d}"
+                              for number in range(4000)) * 3          # ~290k characters, like a filed volume
+        other = "课程00001 | 周一第2节 沙河校区 教学楼1-01 | 任课教师 张老师"
+        direct = governance.similarity(timetable, other)
+        known = governance.shingles(timetable)
+        self.assertEqual(governilarity := governance.similarity(timetable, other, known=known), direct)
+        self.assertGreater(direct, 0)
+        # The set is the caller's: a different set gives the score of that set, nothing is rebuilt.
+        self.assertEqual(governance.similarity(timetable, other, known=set()), 0.0)
+        self.assertEqual(governance.similarity("短文本", "短文"), round(__import__("difflib").SequenceMatcher(None, "短文本", "短文").ratio(), 6))
+
+
 @unittest.skipUnless(shutil.which("soffice"), "LibreOffice is not in this image")
 class LibreOfficeReadsWhatAntiwordCannot(unittest.TestCase):
     def test_a_document_converts_to_text(self):
