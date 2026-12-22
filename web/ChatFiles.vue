@@ -18,18 +18,22 @@ const types = '.png,.jpg,.jpeg,.webp,.txt,.md,.csv,.json,.pdf,.docx,.xlsx,.pptx'
 const labels: Record<string,string> = {pending:'归档审核中', approved:'已审核，等待索引',
   published:'已发布', data_imported:'已结构化入库', withdrawn:'已撤回', superseded:'已替换', needs_edit:'退回修改', rejected:'退回'}
 const ids = computed(() => files.value.map(item => item.id))
-const blocked = computed(() => busy.value || queued.value.length > 0)
+const reading = ref(false)
+let revision = 0
+const blocked = computed(() => busy.value || reading.value || queued.value.length > 0)
 const tableFile = (item: Stored) => /\.(csv|xlsx)$/i.test(item.filename)
 
 async function refresh() {
+  const request = ++revision
   const key = conversation.value
+  reading.value = Boolean(key)
   if (!key) { files.value = []; return }
   try {
     const data = await api<Stored[]>('/api/conversations/' + key + '/attachments')
-    if (conversation.value === key) files.value = data
+    if (request === revision && conversation.value === key) files.value = data
   } catch (failure) {
-    if (conversation.value === key) error.value = (failure as Error).message
-  }
+    if (request === revision && conversation.value === key) error.value = (failure as Error).message
+  } finally { if (request === revision) reading.value = false }
 }
 watch(conversation, () => { void refresh() }, {immediate:true})
 
@@ -82,7 +86,7 @@ async function remove(item: Stored) {
   } catch (failure) { error.value = (failure as Error).message }
 }
 function clear() { queued.value = []; files.value = []; error.value = ''; status.value = {} }
-defineExpose({open: () => picker.value?.click(), clear, ids, blocked, refresh})
+defineExpose({open: () => picker.value?.click(), clear, ids, blocked, refresh, uploading: busy})
 </script>
 
 <template>

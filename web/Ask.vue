@@ -126,7 +126,7 @@ async function send() {
 </script>
 
 <template>
-  <ConversationHistory ref="historyPanel" v-model="conversation" :busy="busy" panel-id="student-history-panel"
+  <ConversationHistory ref="historyPanel" v-model="conversation" :busy="busy || Boolean(attachments?.uploading)" panel-id="student-history-panel"
     class="ask-layout" @reset="resetConversation" @restore="restoreConversation" @failure="error = $event">
     <div class="ask-card" :class="{'ask-mobile': student}">
       <div v-if="student" class="conversation-bar">
@@ -207,7 +207,7 @@ async function send() {
         <span>正在追问：{{ context.title }}</span>
         <button type="button" class="link-button" :disabled="busy" @click="clearContext">换个问题</button>
       </div>
-      <ChatFiles v-if="student" ref="attachments" v-model="conversation" :disabled="busy" />
+      <ChatFiles v-if="student" ref="attachments" v-model="conversation" :disabled="busy || historyPanel?.historyBusy" />
       <p v-if="tooLong" role="alert" class="notice ask-error">已输入 {{ questionLength }} 个字符，最多 4000 个。请精简后发送，原文已保留。</p>
       <label class="sr-only" for="question">输入问题</label>
       <div class="input-row chat-composer">

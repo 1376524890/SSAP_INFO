@@ -55,10 +55,13 @@ const pending = ref(false)
 const stamp = (value:string) => new Date(value).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false})
 let timer:number
 let sequence = 0
+let refreshing = false
+const detailLimit = ref(100)
 async function refresh() {
+  refreshing = true
   const request = ++sequence
   try {
-    const response = await api<Queue>(endpoint+'?selected='+selected.value)
+    const response = await api<Queue>(endpoint+'?selected='+selected.value+'&detail_limit='+detailLimit.value)
     if (sequence === request) {
       data.value = response
       error.value = ''
@@ -71,10 +74,13 @@ async function refresh() {
       if (!manual) prompted = 0
     }
   } catch (e) {
-    if (sequence === request) { data.value = undefined; error.value = (e as Error).message }
+    if (sequence === request) error.value = (e as Error).message
+  } finally {
+    if (sequence === request) refreshing = false
   }
 }
 function expand(id:number) {
+  detailLimit.value = 100
   selected.value = selected.value === id ? 0 : id
   if (data.value) { data.value.pages = []; data.value.history = [] }
   void refresh()
@@ -135,7 +141,7 @@ function publication(page:Page) {
 onMounted(() => {
   window.addEventListener('collection-auth',requestAuth)
   void refresh()
-  timer = window.setInterval(() => { if (!document.hidden && !pending.value) void refresh() }, 5000)
+  timer = window.setInterval(() => { if (!document.hidden && !pending.value && !refreshing) void refresh() }, 5000)
 })
 onBeforeUnmount(() => {
   window.removeEventListener('collection-auth',requestAuth)
@@ -226,6 +232,8 @@ onBeforeUnmount(() => {
           <span>{{ labels[p.stage] || p.stage }} {{ publication(p) }}</span>
           <a v-if="p.ticket" :href="reviewUrl+p.ticket">工单 #{{ p.ticket }}</a>
         </div>
+        <button v-if="data && data.pages.length < (row.total || 0)" type="button"
+          @click="detailLimit += 100; refresh()">加载更多（{{ data.pages.length }} / {{ row.total }}）</button>
       </div>
     </article>
   </section>

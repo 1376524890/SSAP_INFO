@@ -425,10 +425,23 @@ def list_tickets(db, account_id, status, limit, cursor):
                     (SELECT ({RANK}), submitted_at, id FROM material_review_tickets WHERE id=%(cursor)s))
              ORDER BY {RANKED} DESC, t.submitted_at DESC, t.id DESC LIMIT %(size)s
         """, {"account": account_id, "status": status, "cursor": cursor, "size": limit + 1}).fetchall()
+    ids = [int(row["id"]) for row in rows[:limit] if row["status"] == "pending"]
+    if ids:
+        # Only fetch decision fields for the visible page. Never return the private inputs.
+        with db.cursor(row_factory=dict_row) as query:
+            decisions = {r["id"]: r for r in query.execute("""
+                SELECT t.id,t.status,t.relevance,t.is_synthetic,t.summary,t.runtime_metrics,t.version_evidence,
+                       t.quality_flags,t.document,t.source_id,jsonb_build_object('title',t.material->>'title') AS material,
+                       EXISTS (SELECT FROM web_pages WHERE ticket=t.id) OR
+                       EXISTS (SELECT FROM web_revisions WHERE ticket=t.id) AS collected
+                FROM material_review_tickets t WHERE t.id=ANY(%s)
+            """, (ids,))}
     for row in rows[:limit]:
         if row["status"] == "pending":
-            # What the platform suggests, so that the queue never shows a suggestion it will not act on.
-            action, reason = suggestion(db, pending(db, row["id"]), collected=collected_page(db, row["id"]))
+            decision = decisions.get(int(row["id"]))
+            if not decision or decision["status"] != "pending":
+                continue
+            action, reason = suggestion(db, decision, collected=decision["collected"])
             row["suggestion"] = {"action": action, "reason": reason}
     return {"items": rows[:limit], "next_cursor": rows[limit - 1]["id"] if len(rows) > limit else None}
 

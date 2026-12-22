@@ -855,7 +855,7 @@ class Question(BaseModel):
     attachment_ids: list[UUID] = Field(default_factory=list, max_length=3)
 
 
-def ask_via_dify(item, request, user, question, *, requested_context=()):
+def ask_via_dify(item, request, user, question, *, requested_context=(), turn=None):
     """Dify Chatflow owns classification, retrieval and generation.
 
     This function only does what Dify must never do: session binding, citation
@@ -863,7 +863,7 @@ def ask_via_dify(item, request, user, question, *, requested_context=()):
     """
     dify_chat = request.app.state.dify_chat
     attachments = item.attachments
-    provider_item = item
+    provider_item = item.model_copy(update={"text": question})
     attachment_dependencies = []
     unavailable = {"mode": "unavailable", "status": "unavailable", "answer": campus_dify_chat.UNAVAILABLE_ANSWER}
     with security.connect_as(user) as db:
@@ -883,8 +883,7 @@ def ask_via_dify(item, request, user, question, *, requested_context=()):
                          "excerpt": campus_attachments.excerpt(attachment.text, question)} for attachment in attachments]
             provider_item = item.model_copy(update={"text": "【本轮附件摘录】" + json.dumps(
                 {"question": question, "attachments": excerpts}, ensure_ascii=False)})
-        remote_conv = (campus_history.dify_conversation(db, user, item.conversation_id, initial_scope)
-                       if item.conversation_id and not attachments else "")
+        remote_conv = turn["remote"] if turn and not attachments else ""
         if dify_chat is None or not dify_chat.keys.get(user["role"]):
             result = unavailable
         else:
@@ -958,7 +957,7 @@ def ask_via_dify(item, request, user, question, *, requested_context=()):
         result["sources"] = [campus_store.source_metadata(row) for row in sources]
         if user["role"] == "student" and sources:
             history = campus_store.replacement_history(db, scope, dependencies)
-            result["answer"] = campus_store.answer_validity(result["answer"], question, sources, history)
+            result["answer"] = campus_store.answer_validity(result["answer"], item.text.strip(), sources, history)
         notices = [campus_store.reference_notice(row) for row in sources if row["state"] == "archived"]
         if notices:
             remote_conv = ""
@@ -1020,16 +1019,15 @@ def ask_via_dify(item, request, user, question, *, requested_context=()):
             result["answer"] = "以下内容来自本轮附件，知识库尚未核实。\n\n" + result["answer"]
         if attachments:
             result["attachment_names"] = [attachment.name for attachment in attachments]
-        if (item.save_history or item.conversation_id) and (not attachments or attachment_dependencies):
-            result["conversation_id"] = campus_history.append(
-                db, user, item.conversation_id, question, result, history_dependencies, statistics_department,
-                dify_conversation_id=remote_conv if result["status"] in ("answered", "partial", "clarify") else "",
-                scope=scope, attachment_ids=attachment_dependencies)
+        if turn is not None:
+            turn.update(versions=history_dependencies, department=statistics_department,
+                        attachments=attachment_dependencies,
+                        remote=remote_conv if result["status"] in ("answered", "partial", "clarify") else "")
         if user["role"] == "student" and item.event_id and not attachments and scope["department"]:
             db.execute("""
                 INSERT INTO campus_events(department, source, external_id, topic, event_day, unanswered)
                 VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING
-            """, (scope["department"], campus_insights.QA_SOURCE, item.event_id, campus_store.classify(question),
+            """, (scope["department"], campus_insights.QA_SOURCE, item.event_id, campus_store.classify(item.text.strip()),
                   campus_store.today(), result["mode"] in ("unanswered", "unavailable")))
     return result
 
@@ -1602,10 +1600,10 @@ def staff_material_source_register(item: SourceDraft, request: Request, user=Dep
 
 
 @app.get("/api/admin/tasks")
-def staff_tasks(request: Request, selected: int | None = None, user=Depends(admin)):
+def staff_tasks(request: Request, selected: int | None = None, detail_limit: int = Query(100, ge=1), user=Depends(admin)):
     with security.connect_as(user) as db:
         locked_session(db, request, user)
-        return campus_tasks.queue(db, campus_store.profile(db, user), selected)
+        return campus_tasks.queue(db, campus_store.profile(db, user), selected, detail_limit)
 
 
 @app.post("/api/admin/tasks")
@@ -1626,10 +1624,10 @@ def control_collection(job: int, action: Literal["pause", "resume", "restart", "
 
 
 @app.get("/api/staff/tasks")
-def teacher_collections(request: Request, selected: int | None = None, user=Depends(teacher)):
+def teacher_collections(request: Request, selected: int | None = None, detail_limit: int = Query(100, ge=1), user=Depends(teacher)):
     with security.connect_as(user) as db:
         locked_session(db, request, user)
-        return campus_tasks.queue(db, dict(campus_store.profile(db, user), collections_only=True), selected)
+        return campus_tasks.queue(db, dict(campus_store.profile(db, user), collections_only=True), selected, detail_limit)
 
 
 @app.post("/api/staff/tasks")
@@ -2070,10 +2068,45 @@ def answer_question(item, request, user):
         raise HTTPException(422, "问题使用了平台保留标记")
     if item.attachments and user["role"] != "student":
         raise HTTPException(403, "教师附件须使用对话上传接口")
+    save = (item.save_history or item.conversation_id) and not item.attachments
+    recent, remote, last = [], "", None
+    if save or item.conversation_id:
+        with security.connect_as(user) as db:
+            locked_session(db, request, user)
+            initial = campus_store.profile(db, user)
+            initial_access = campus_history.history_scope(db, initial)
+            if item.conversation_id:
+                recent, remote, last = campus_history.context(db, user, item.conversation_id, initial)
+    turn = dict(remote=remote, versions=set(), department="", attachments=[])
+    prompt = campus_history.contextual_question(question, recent)
+    answer = route_question(item, request, user, prompt, turn)
+    if save:
+        with security.connect_as(user) as db:
+            locked_session(db, request, user)
+            scope = campus_store.profile(db, user)
+            if campus_history.history_scope(db, scope) != initial_access:
+                raise HTTPException(409, "权限已变化，请重新提问")
+            if item.conversation_id:
+                campus_history.require(db, user, item.conversation_id, lock=True)
+                if campus_history.context(db, user, item.conversation_id, scope) != (recent, remote, last):
+                    raise HTTPException(409, "对话内容或资料权限已变化，请重新打开对话")
+            if turn["attachments"]:
+                campus_chat_files.active(db, user, scope, item.conversation_id, turn["attachments"])
+            if campus_store.allowed_ids(db, scope, turn["versions"], lock=True) != turn["versions"]:
+                raise HTTPException(409, "资料权限已变化，请重新提问")
+            answer["conversation_id"] = campus_history.append(
+                db, user, item.conversation_id, question, answer, turn["versions"],
+                scope["department"] if "analysis" in answer else turn["department"],
+                dify_conversation_id=turn["remote"], scope=scope, attachment_ids=turn["attachments"],
+                context_ids=[key for key, _, _ in recent])
+    return answer
+
+
+def route_question(item, request, user, question, turn):
     if item.analysis is not None:
-        return ask_about_data(item, request, user, question)
+        return ask_about_data(item, request, user, item.text.strip())
     if item.attachments or item.attachment_ids:
-        return ask_via_dify(item, request, user, question)
+        return ask_via_dify(item, request, user, question, turn=turn)
 
     campus_progress.report("正在判断问题需要哪些资料")
     routed = campus_profiles.semantic_plan(question, user["role"])
@@ -2084,7 +2117,7 @@ def answer_question(item, request, user):
     if routed["college_query"]:
         if user["role"] != "teacher":
             raise HTTPException(403, "没有本院数据查询权限")
-        parts.append(("本院数据", campus_teacher_sql.answer(request, user, question, locked_session)))
+        parts.append(("本院数据", campus_teacher_sql.answer(request, user, question, locked_session, current_question=item.text.strip())))
     else:
         plan = campus_profiles.query_plan(user, routed)
         if plan:
@@ -2105,15 +2138,16 @@ def answer_question(item, request, user):
                 raise HTTPException(403, "没有统计查询权限")
             parts.append(("授权统计", ask_about_statistics(item, request, user, question, routed)))
     if routed["library"] and not any(part.get("status") == "clarify" for _, part in parts):
-        parts.append(("知识库", ask_via_dify(item, request, user, question, requested_context=routed["context"])))
+        parts.append(("知识库", ask_via_dify(item, request, user, question, requested_context=routed["context"], turn=turn)))
     if not parts:
         raise HTTPException(502, "问题分流没有返回可用的查询来源，请重新提问")
     if len(parts) == 1:
         return parts[0][1]
     answer = compose_answer(parts, [label for label, _ in parts], [])
     for _, part in parts:
-        if "portrait" in part:
-            answer["portrait"] = part["portrait"]
+        for field in ("portrait", "analysis"):
+            if field in part:
+                answer[field] = part[field]
     return answer
 
 
@@ -2189,8 +2223,6 @@ def ask_about_data(item, request, user, question):
     with security.connect_as(user) as db:
         locked_session(db, request, user)
         scope = campus_store.profile(db, user, insights=True)
-        continuation = (campus_history.dify_conversation(db, user, item.conversation_id, scope)
-                        if item.conversation_id else "")
         settings = item.analysis
         campus_progress.report("正在计算授权范围内的表格数据")
         result = campus_tasks.calculate(db, scope, settings.metric, sorted(set(settings.months)) or [""],
@@ -2230,10 +2262,6 @@ def ask_about_data(item, request, user, question):
         answer = {"mode": "statistics", "status": "answered" if coverage == total else (
             "partial" if coverage else "no_evidence"), "answer": text, "analysis": result,
                   "sources": [campus_store.source_metadata(row) for row in catalog]}
-        if item.save_history or item.conversation_id:
-            answer["conversation_id"] = campus_history.append(
-                db, user, item.conversation_id, question, answer, set(), scope["department"],
-                dify_conversation_id=continuation, scope=scope)
     return answer
 
 
