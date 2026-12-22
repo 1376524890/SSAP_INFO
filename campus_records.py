@@ -2291,12 +2291,15 @@ def stage_roster(db, records, headers, ticket_id, title, department, created_by,
     logins = [r.login for r in records]
     people = {row[1]: row for row in db.execute(
         "SELECT person_id, login, name, department, class_name FROM ssap_roster_lookup(%s)", (logins,)).fetchall()}
+    # No session in the unattended run: accounts are read through the owner function, never directly.
+    infos = dict(db.execute("SELECT person_id, info FROM ssap_roster_account_info(%s)",
+                            ([p[0] for p in people.values()],)).fetchall())
     marks = []
     for r in records:
         person = people.get(r.login)
         if not person or (department and person[3] != department):
             continue
-        info = db.execute("SELECT info FROM accounts WHERE id=%s", (person[0],)).fetchone()[0] or {}
+        info = infos.get(person[0]) or {}
         for key, label in (("grade", "年级"), ("major", "专业"), ("class_name", "班级")):
             new = getattr(r, key, "")
             old = info.get(key) or ""

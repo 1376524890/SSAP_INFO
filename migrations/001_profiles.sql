@@ -967,3 +967,13 @@ BEGIN
 END $$;
 GRANT EXECUTE ON FUNCTION ssap_roster_apply(uuid,bigint[]) TO ssap_app;
 REVOKE ALL ON FUNCTION ssap_roster_apply(uuid,bigint[]) FROM PUBLIC;
+
+-- The account fields of given students (年级, 专业, 班级 in ``info``) for the unattended record intake,
+-- which holds no session and would otherwise see no row of ``accounts`` (row-level security). Used by
+-- campus_records.stage_roster to compare a roster table with what the accounts say.
+CREATE OR REPLACE FUNCTION ssap_roster_account_info(ids bigint[]) RETURNS TABLE(person_id bigint, info jsonb)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
+ SELECT id, info FROM accounts WHERE id = ANY(ids) AND role='student'
+$$;
+GRANT EXECUTE ON FUNCTION ssap_roster_account_info(bigint[]) TO ssap_app;
+REVOKE ALL ON FUNCTION ssap_roster_account_info(bigint[]) FROM PUBLIC;
