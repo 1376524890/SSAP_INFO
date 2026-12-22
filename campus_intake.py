@@ -257,7 +257,8 @@ async def stream_workflow(intake, *, service_url=None, api_key=None, schema_only
     deadline = 25 if schema_only and isinstance(intake, dict) and intake.get("task") == "route" else RUN_TIMEOUT
     node_error = None
     if wall:
-        deadline = {"posts": 150, "taxonomy": 150, "evidence": 150, "report": 300}[intake["phase"]]
+        deadline = {"posts": 150, "taxonomy": 150, "evidence": 150, "report": 300,
+                    "questions": 150}[intake["phase"]]
     payload = {"inputs": {input_key: json.dumps(intake, ensure_ascii=False)}, "response_mode": "streaming",
                "user": WORKFLOW_USER}
     started = monotonic()

@@ -1,0 +1,285 @@
+app:
+  name: 智绘学工-热点选题
+  description: 智绘学工-热点选题（Agent 调度联调）
+  mode: workflow
+  icon: 💬
+  icon_background: '#FEF3C7'
+  icon_type: emoji
+  use_icon_as_answer_icon: false
+dependencies:
+- type: marketplace
+  current_identifier: null
+  value:
+    marketplace_plugin_unique_identifier: langgenius/openai_api_compatible:0.0.87@f91aff12eb99ddf7a35c82403f25f086fd65391914c3f5d48ce6f702bc7274ef
+    version: null
+kind: app
+site:
+  chat_color_theme: null
+  chat_color_theme_inverted: false
+  copyright: null
+  custom_disclaimer: ''
+  default_language: zh-Hans
+  description: null
+  icon: 💬
+  icon_background: '#FEF3C7'
+  icon_type: emoji
+  input_placeholder: null
+  privacy_policy: null
+  show_workflow_steps: true
+  title: 智绘学工-热点选题
+  use_icon_as_answer_icon: false
+version: 0.7.0
+workflow:
+  conversation_variables: []
+  environment_variables: []
+  features: {}
+  graph:
+    nodes:
+    - id: start
+      type: custom
+      width: 244
+      height: 90
+      position:
+        x: 30
+        y: 300
+      positionAbsolute:
+        x: 30
+        y: 300
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: start
+        title: 读取榜单证据
+        desc: ''
+        selected: false
+        variables:
+        - variable: schema
+          label: 最新快照的议题与帖子 JSON
+          type: paragraph
+          required: true
+          max_length: 48000
+          options: []
+    - id: agent
+      type: custom
+      width: 244
+      height: 200
+      position:
+        x: 310
+        y: 300
+      positionAbsolute:
+        x: 310
+        y: 300
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: agent
+        title: 热点选题 Agent
+        desc: ''
+        selected: false
+        version: '2'
+        agent_node_kind: dify_agent
+        agent_task: '任务：为问答页写推荐问题。输入 JSON 的 board_label 是榜单名，observed_on 是观测日期，topics 是各展示议题及其帖子。
+
+          {{#start.schema#}}'
+        agent_declared_outputs:
+        - id: null
+          name: proposal
+          type: string
+          description: 推荐问题列表的 JSON 字符串：{"questions":[{audience, topic, rank, question}]}
+          required: true
+          file: null
+          array_item: null
+          children: []
+          check: null
+          failure_strategy:
+            retry:
+              enabled: true
+              max_retries: 2
+              retry_interval_ms: 500
+            on_failure: fail_branch
+            default_value: null
+        agent_output_routes:
+          enabled: false
+          routes: []
+        error_strategy: fail-branch
+        retry_config:
+          max_retries: 0
+          retry_enabled: false
+          retry_interval: 0
+          exponential_backoff:
+            enabled: false
+            max_interval: 10000
+            multiplier: 2
+    - id: normalise
+      type: custom
+      width: 244
+      height: 90
+      position:
+        x: 620
+        y: 300
+      positionAbsolute:
+        x: 620
+        y: 300
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: code
+        title: 整理问题 JSON
+        desc: ''
+        selected: false
+        code_language: python3
+        code: "import json\n\ndef main(text: str) -> dict:\n    raw = (text or \"\").strip()\n    raw = raw.replace(\"```json\", \"\").replace(\"```\", \"\").strip()\n    start, end = raw.find(\"{\"), raw.rfind(\"}\")\n    questions = []\n    if 0 <= start < end:\n        try:\n            questions = (json.loads(raw[start:end + 1]) or {}).get(\"questions\") or []\n        except Exception:\n            questions = []\n    if not isinstance(questions, list):\n        questions = []\n    clean = []\n    for item in questions[:24]:\n        if not isinstance(item, dict):\n            continue\n        audience = item.get(\"audience\")\n        topic = str(item.get(\"topic\") or \"\")[:24]\n        rank = item.get(\"rank\")\n        question = \" \".join(str(item.get(\"question\") or \"\").split())\n        try:\n            rank = int(rank)\n        except Exception:\n            continue\n        clean.append({\"audience\": audience if audience in (\"student\", \"teacher\") else \"\",\n \
+          \                     \"topic\": topic, \"rank\": rank, \"question\": question[:60]})\n    return {\"proposal\": json.dumps({\"questions\": clean}, ensure_ascii=False)}\n"
+        variables:
+        - variable: text
+          value_selector:
+          - agent
+          - proposal
+        outputs:
+          proposal:
+            type: string
+    - id: end
+      type: custom
+      width: 244
+      height: 90
+      position:
+        x: 900
+        y: 300
+      positionAbsolute:
+        x: 900
+        y: 300
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: end
+        title: 返回推荐问题
+        desc: ''
+        selected: false
+        outputs:
+        - variable: proposal
+          value_selector:
+          - normalise
+          - proposal
+          value_type: string
+    - id: failed
+      type: custom
+      width: 244
+      height: 90
+      position:
+        x: 620
+        y: 540
+      positionAbsolute:
+        x: 620
+        y: 540
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: code
+        title: 选题失败
+        desc: ''
+        selected: false
+        code_language: python3
+        code: "def main(error_message: str) -> dict:\n    return {\"proposal\": \"\"}\n"
+        variables:
+        - variable: error_message
+          value_selector:
+          - agent
+          - error_message
+        outputs:
+          proposal:
+            type: string
+    - id: failed_end
+      type: custom
+      width: 244
+      height: 90
+      position:
+        x: 900
+        y: 540
+      positionAbsolute:
+        x: 900
+        y: 540
+      sourcePosition: right
+      targetPosition: left
+      selected: false
+      data:
+        type: end
+        title: 返回空结果
+        desc: ''
+        selected: false
+        outputs:
+        - variable: proposal
+          value_selector:
+          - failed
+          - proposal
+          value_type: string
+    edges:
+    - id: start-source-agent
+      source: start
+      sourceHandle: source
+      target: agent
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: start
+        targetType: agent
+    - id: agent-source-normalise
+      source: agent
+      sourceHandle: source
+      target: normalise
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: agent
+        targetType: code
+    - id: normalise-source-end
+      source: normalise
+      sourceHandle: source
+      target: end
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: code
+        targetType: end
+    - id: agent-fail-branch-failed
+      source: agent
+      sourceHandle: fail-branch
+      target: failed
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: agent
+        targetType: code
+    - id: failed-source-failed_end
+      source: failed
+      sourceHandle: source
+      target: failed_end
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: code
+        targetType: end
+    viewport:
+      x: 0
+      y: 0
+      zoom: 0.8
+  rag_pipeline_variables: []

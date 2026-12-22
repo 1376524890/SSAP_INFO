@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { isAtLatest, showLatest } from './conversation-scroll'
 import ChatFiles from './ChatFiles.vue'
 import ConversationHistory from './ConversationHistory.vue'
 import AnswerText from './AnswerText.vue'
 import PortraitCharts from './PortraitCharts.vue'
 import AnswerProgress from './AnswerProgress.vue'
-import { askWithProgress, dateTime, params, type Answer, type Citation } from './api'
+import { askWithProgress, dateTime, params, suggestions, type Answer, type Citation, type Suggestion } from './api'
 
 const stage = ref('正在提交问题')
 const outcomeLabel = (answer: Answer) => {
@@ -23,6 +23,29 @@ const tooLong = computed(() => questionLength.value > 4000)
 const context = ref<{document: string; title: string}>()
 const composer = ref<HTMLInputElement>()
 const attachments = ref<InstanceType<typeof ChatFiles>>()
+// The welcome chips follow the campus wall: what the 热点选题 Agent wrote for this role from the
+// newest snapshot, each with the topic it came from. Until the first set exists (a fresh instance,
+// the wall not yet collected) the page's own examples stand in.
+const examples: Suggestion[] = [
+  {question: '我的成长画像', topic: ''},
+  {question: '画出我的成绩趋势图', topic: ''},
+  {question: '实习证明需要准备哪些材料？', topic: ''},
+  {question: '就业协议与实习协议有什么区别？', topic: ''},
+  {question: '学院活动怎么报名？', topic: ''},
+]
+const fallback: Suggestion[] = [
+  {question: '本院近期有哪些实习就业议题？', topic: ''},
+  {question: '议题事件数是怎么算出来的？', topic: ''},
+]
+const chips = ref<Suggestion[]>(props.student ? examples : fallback)
+onMounted(async () => {
+  try {
+    const live = await suggestions()
+    if (live.length) chips.value = live
+  } catch {
+    // The page keeps its own examples; the questions are an entry point, not a requirement.
+  }
+})
 
 function suggest(text: string) {
   draft.value = text
@@ -114,12 +137,11 @@ async function send() {
       <div v-if="!turns.length && !pendingQuestion" class="card ask-welcome">
         <p v-if="student" class="chat-caption">学生服务</p>
         <h2>{{ student ? '今天想办什么？' : '查询本院议题和授权工作资料' }}</h2>
-        <p v-if="student">查政策、办事流程、实习就业或学院活动。</p>
+        <p v-if="student">查政策、办事流程、实习就业或学院活动。<span v-if="chips[0]?.topic"> 校园墙正在议论的事，点一下就能问。</span></p>
         <div class="chips">
-          <button type="button" class="chip" v-for="example in (student
-            ? ['我的成长画像', '画出我的成绩趋势图', '实习证明需要准备哪些材料？', '就业协议与实习协议有什么区别？', '学院活动怎么报名？']
-            : ['本院近期有哪些实习就业议题？', '议题事件数是怎么算出来的？'])"
-            :key="example" @click="suggest(example)">{{ example }}</button>
+          <button type="button" class="chip" v-for="item in chips" :key="item.question" @click="suggest(item.question)">
+            {{ item.question }}<small v-if="item.topic" class="chip-topic">{{ item.topic }}</small>
+          </button>
         </div>
       </div>
       <article v-for="(turn, index) in turns" :key="index" class="turn">
@@ -212,6 +234,7 @@ async function send() {
 .ask-mobile .ask-welcome .chips { gap: 7px; margin-top: 4px; }
 .ask-mobile .ask-welcome .chip { color: var(--blue); background: var(--surface); border: 1px solid transparent; border-radius: 7px; }
 .ask-mobile .ask-welcome .chip:hover { background: var(--surface); }
+.chip-topic { margin-left: 7px; padding: 1px 6px; border-radius: 9px; background: #e8f0fb; color: var(--muted); font-size: .68rem; }
 
 .ask-mobile { width: min(100%, 1050px); margin-inline: auto; padding: clamp(16px, 2.3vw, 32px); overflow: visible; }
 .ask-mobile .turns { flex: 1 1 auto; min-height: 0; }

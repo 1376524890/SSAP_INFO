@@ -431,3 +431,14 @@ with identity.connect() as db:
 - 采集「榜单没有帖子列表」的根因是打开小程序前没有 AT-SPI 客户端注册（Chromium 只在有读屏客户端时才发布页面树）；修法是在 `runner.py` 开采集前先触发 `self.wechat.bus`（PR #27）。2026-12-11 之前它以未提交改动的形式留在 `~/SSAP_INFO` 工作区、并经 `install.sh` 同步到了运行目录，实测有效（续作后两榜各 150 条）。
 - **议题分类是接收时的关键词匹配，不是 Dify 做的**：`campus_store.TOPICS` 只有 16 个词，且是按平台资料类别（实习证明/就业签约/学院活动/政策与办事）设计的。真实校友圈内容（考研、考试、食堂、宿舍、情绪）几乎不命中：实测 300 条里 296 条进「其他议题」，`实习` 出现 25 次但因不是「实习证明」不命中。看板因此只有一个议题。这是**议题口径的产品问题**，不是链路故障；调整 `TOPICS` 需同步评估 `MIN_EVENTS=10` 的展示门槛。
 - 旧的 `/api/staff/campus-wall`（议题看板，按周聚合）与新的 `/api/staff/campus-wall/dashboard`（校园议题观察）是两套数据：前者的周期全部 `missing`，因为采集端按新契约上报，不填旧表。
+
+### 8.1 问答页的推荐问题跟着榜单走（2026-12-22，用户口径）
+
+学生端和教师端问答页欢迎卡片不再是写死的示例：每发布一份新快照，热点选题 Agent（`agents.suggestions`，只绑 `hot-question-writing` Skill）读这份快照的议题归纳和帖子，为两种身份各写几条问题，**落脚到具体事件**（「举报老师划重点之后，教务处会统一说明考试范围吗」），不要宽泛议题（「学业压力」）。设计与核对规则见 [docs/wall-question-suggestions.md](docs/wall-question-suggestions.md)。平台侧是 `campus_wall_questions.py`（表 `campus_question_suggestions`，接口 `GET /api/questions/suggestions`，`demo.lifespan` 起循环），Dify 侧是 `question-suggestions` 工作流（Start → Agent → Code → End），`DIFY_QUESTION_SUGGESTIONS_KEY` 由 `dify_deploy.py` 注入、`compose.yaml` 透传。
+
+- **判断交给 Agent，平台只核对依据**：每条问题的 `rank` 必须是该议题自己的帖子、`topic` 必须是平台算出的展示议题、不含阿拉伯数字、经 `details.clean` 不变、6–40 字一行。核对不过的丢掉不重问。
+- `campus_intake.stream_workflow(wall=True)` 按 `intake["phase"]` 查**截止时间字典**：新加 phase 必须同时加进那个字典，否则 `KeyError`。
+- 新表的 `GRANT … TO ssap_app` 在 `migrations/001_profiles.sql` 末尾那一条长 `GRANT` 里，表本身建在 `campus.sql`（`campus_store.initialize` 先于 001 跑）；**两边都要加**，只加一边是权限错误。
+- 失败的快照把 `next_attempt` 推后一小时，上一份集合继续用；不要让它在循环里每几秒重试。
+- 改了 `SUGGESTIONS_AGENT_PROMPT`、Skill 或图：`python3 dify/apps/render_dsl.py` 再 `./start.sh`。`dify/apps/agent-prompts.md` 是提示词的镜像文档，没有程序核对，改提示词时手工同步。
+- **问答 Agent 的运行时硬上限仍未加**（见 5d）：热点选题工作流的 Agent 节点每运行只有一次输出，受平台 150 秒截止约束，但没有打 `patch_runtime.py` 的按节点上限。

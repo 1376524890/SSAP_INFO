@@ -104,6 +104,8 @@ export interface Answer {
   official_entry_url?: string | null
 }
 
+export interface Suggestion {question: string; topic: string}
+
 export class ApiError extends Error {
   constructor(message: string, readonly code?: string, readonly ticketId?: string) { super(message) }
 }
@@ -163,6 +165,13 @@ export async function askWithProgress(progress: (message: string) => void, init:
 
 export function route(path: string, parameters: Record<string, string>) {
   return path + '?' + new URLSearchParams(parameters).toString()
+}
+
+// What the campus wall is talking about right now, as questions to ask; empty when nothing is
+// published yet, in which case the page keeps its own examples.
+export async function suggestions(): Promise<Suggestion[]> {
+  const result = await api<{board: string; questions: Suggestion[]}>('/api/questions/suggestions')
+  return result.questions
 }
 
 export const params = new URLSearchParams(location.search)
