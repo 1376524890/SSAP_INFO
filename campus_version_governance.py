@@ -89,7 +89,19 @@ def scan(body):
                   "正文仅含附件链接" if LINK_ONLY.search(body) and not rest else "")
 
 
-def similarity(left, right):
+def shingles(text):
+    """Character trigrams of a long text: what similarity() compares."""
+    return {text[i:i + 3] for i in range(max(1, len(text) - 2))}
+
+
+def similarity(left, right, *, known=None):
+    """Dice over character trigrams for long texts, SequenceMatcher for short ones.
+
+    ``known`` is ``shingles(left)`` when the same left text is compared against many others: the
+    set is not rebuilt per candidate (2026-12-22: a 290,000-character volume of the whole-campus
+    timetable rebuilt its 257,000 trigrams for each of 1,756 published versions — two minutes per
+    duplicate check, past the information workflow's 110-second deadline, which filed every volume
+    as a timed-out ticket)."""
     if not left or not right:
         return 0.0
     if left == right:
@@ -97,8 +109,8 @@ def similarity(left, right):
     if max(len(left), len(right)) <= 256:
         return round(SequenceMatcher(None, left, right, autojunk=False).ratio(), 6)
     # Character trigrams keep the cost bounded for long, repetitive documents.
-    a = {left[i:i + 3] for i in range(max(1, len(left) - 2))}
-    b = {right[i:i + 3] for i in range(max(1, len(right) - 2))}
+    a = known if known is not None else shingles(left)
+    b = shingles(right)
     return round(2 * len(a & b) / (len(a) + len(b)), 6)
 
 
@@ -181,10 +193,11 @@ def comparison(intake, lookup):
     automatic = re.fullmatch(r"(?:text|web|file)-[a-f0-9]{24}", intake["document"])
     # A one-digit change in a long collected notice can change a deadline or amount.
     collected = re.fullmatch(r"web-[a-f0-9]{48}", intake["document"])
+    known = shingles(normalized) if len(normalized) > 256 else None
     for row in versions + lookup.get("candidates", []):
         prior = normalize(row["body"])
         old_title, previous_fields, _ = parse_document(row["body"])
-        score = similarity(normalized, prior)
+        score = similarity(normalized, prior, known=known)
         same_document = row["document"] == intake["document"]
         incoming_number = values(fields, "文号") or values(fields, "资料编号")
         prior_number = values(previous_fields, "文号") or values(previous_fields, "资料编号")

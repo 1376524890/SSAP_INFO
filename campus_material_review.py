@@ -15,7 +15,7 @@ import campus_files
 from campus_dify import review_index_category
 import campus_operations as operations
 import campus_freshness
-from campus_version_governance import comparison, normalize, similarity
+from campus_version_governance import shingles, similarity, comparison, normalize
 from campus_files import OMISSION
 from campus_version_payload import WORK_INFORMATION, work_information
 from campus_store import today
@@ -164,6 +164,8 @@ def matching_documents(db, source_id, document, position, body, threshold):
     if not body:
         return [], 0
     normalized = normalize(body)
+    # One shingle set for the submitted text, however many versions it is compared with.
+    left = shingles(normalized) if len(normalized) > 256 else None
     candidates, match_count = [], 0
     with db.cursor(name="material_similarity_candidates", row_factory=dict_row) as query:
         query.execute("""
@@ -180,7 +182,7 @@ def matching_documents(db, source_id, document, position, body, threshold):
             ORDER BY version_id DESC
         """, (source_id, document, position, source_id, document, position))
         for row in query:
-            score = similarity(normalized, normalize(row["body"]))
+            score = similarity(normalized, normalize(row["body"]), known=left)
             if score < threshold:
                 continue
             match_count += 1
