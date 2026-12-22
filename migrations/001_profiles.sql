@@ -744,6 +744,8 @@ $$;
 -- ``effective_on`` is the material's own day (its 发文日期): the date a list is dated when it is
 -- compared with what is on record, so that a 拟推荐 公示 of 13 November read on 22 December is not
 -- taken for newer than the 获奖名单 of 1 December (2026-12-22). The day it was read is the fallback.
+-- The return type changed on 2026-12-22: CREATE OR REPLACE cannot change it, so the old one goes first.
+DROP FUNCTION IF EXISTS ssap_record_source(bigint);
 CREATE OR REPLACE FUNCTION ssap_record_source(ticket bigint) RETURNS TABLE(title text,category text,version_id bigint,
  body text,filename text,original bytea,department text,owner bigint,effective_on date)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
