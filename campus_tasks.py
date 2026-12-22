@@ -432,6 +432,7 @@ def process(db, job, page, url, depth, filename='', parent='', issued=None, capt
     db.commit()
     files, embedded, document = {}, [], None
     oa_files = {}
+    volumes = None
     if oa and url == campus_oa.INDEX:
         rows = campus_oa.retrieve(job, url).json()['items']
         links = [campus_oa.DETAIL + row['id'] + campus_oa.SUFFIX for row in rows]
@@ -459,12 +460,12 @@ def process(db, job, page, url, depth, filename='', parent='', issued=None, capt
             content, _ = fetch_for_job(job, url, urljoin(root, '/'), referer=parent)
         filename, previous = filed_name(filename, content), filename
         # A text longer than one material may hold comes back as several volumes, filed one by one.
-        _, _, texts = campus_intake.read_upload(UploadFile(BytesIO(content), filename=filename),
-                                                ocr_pages=campus_files.MAX_PAGES, volumes=True)
+        _, _, volumes = campus_intake.read_upload(UploadFile(BytesIO(content), filename=filename),
+                                                  ocr_pages=campus_files.MAX_PAGES, volumes=True)
         # A queued file's own name is its title unless a person gave it another one.
         title, final = caption if caption and caption != previous else filename, url
-        texts = [f'来源网页：{parent}\n{text}' for text in (texts if isinstance(texts, list) else [texts])]
-        text = texts[0]
+        volumes = [f'来源网页：{parent}\n{text}' for text in (volumes if isinstance(volumes, list) else [volumes])]
+        text = volumes[0]
     else:
         body, final = fetch_for_job(job, url, urljoin(root, '/') if job['single_page'] else root)
         try:
@@ -536,9 +537,10 @@ def process(db, job, page, url, depth, filename='', parent='', issued=None, capt
     elif document is not None:
         stage, ticket = file_document(db, job, page, final, title, issued, document, files[document])
     elif filename or (text and not job['single_page']):
-        if filename and len(texts) > 1:
-            # Only a file's text comes back in volumes (campus_files.extract); a page is one text.
-            stage, ticket = file_volumes(db, job, page, final, title, texts, issued, content, filename if oa else '')
+        # ``volumes`` is set only where a queued file was read; a page is one text. (An OA notice
+        # names its original file in ``filename`` too, 2026-12-22: that is not a volume.)
+        if volumes and len(volumes) > 1:
+            stage, ticket = file_volumes(db, job, page, final, title, volumes, issued, content, filename if oa else '')
         else:
             stage, ticket = submit_page(db, job, page, final, title, text, issued,
                                         content=content if filename else None, filename=filename if oa else '')

@@ -8,6 +8,7 @@ from fastapi import HTTPException
 
 import campus_crawler as crawler
 import campus_intake
+import campus_oa
 import campus_operations
 import campus_store
 import campus_tasks
@@ -155,6 +156,51 @@ class DirectoryQueue(unittest.TestCase):
                 # proxy swallows that commit, so the whole filing rolls back with the test's rows.
                 self.assertRaises(StopIteration, campus_tasks.process, NoCommit(db), job, *page)
                 self.assertEqual(len(reached), 1, "the page reached the information workflow")
+            finally:
+                db.rollback()
+
+    def test_an_oa_notice_reaches_the_information_workflow(self):
+        """An OA notice is read as a document and filed under a file name of its own; that name is
+        not a volume (2026-12-22: the first OA notice after the volumes change paused task 22)."""
+        reached = []
+
+        def workflow(intake):
+            reached.append(intake["document"])
+            raise StopIteration("the test stops at the workflow call")
+
+        notice = campus_oa.DETAIL + "1180394777861049229" + campus_oa.SUFFIX
+
+        class Read:
+            content = "关于对《研究生指导教师岗位管理办法（征求意见稿）》征求意见的通知\n各学院：请于本周内反馈意见。".encode()
+            headers = {"content-type": "text/plain"}
+
+        with identity.connect() as db, \
+                patch.object(campus_oa, "retrieve", return_value=Read()), \
+                patch.object(campus_oa, "attachments", return_value={}), \
+                patch.object(campus_intake, "run_workflow", workflow), \
+                patch.dict(os.environ, {'DIFY_INGEST_WORKFLOW_KEY': 'test', 'DIFY_CHAT_BASE_URL': 'http://dify.invalid/v1'}):
+            try:
+                department = uuid4().hex
+                source = uuid4().hex
+                account = db.execute("""INSERT INTO accounts(login,role,salt,digest)
+                    VALUES (%s,'teacher',%s,%s) RETURNING id""",
+                    (uuid4().hex, *identity.credential(uuid4().hex))).fetchone()[0]
+                db.execute("""INSERT INTO identity_spaces(account_id,role,department,insights)
+                            VALUES (%s,'teacher',%s,true)""", (account, department))
+                db.execute('INSERT INTO material_review_grants(account_id,department) VALUES (%s,%s)',
+                           (account, department))
+                campus_operations.register(db, campus_operations.Source(key=source, name='智绘学工',
+                    kind='人工补充', owner='智绘学工', homepage='https://oa.cufe.edu.cn/', department=department,
+                    cadence='每日'))
+                key = campus_tasks.create(db, account, campus_tasks.Directory(
+                    root=campus_oa.INDEX, source_id=source, depth=0), 'https://oa.cufe.edu.cn')['id']
+                job = db.execute("SELECT row_to_json(j) FROM web_collections j WHERE id=%s", (key,)).fetchone()[0]
+                page_id = db.execute("INSERT INTO web_pages(job,url,depth,title) VALUES (%s,%s,1,%s) RETURNING id",
+                                     (key, notice, '征求意见的通知')).fetchone()[0]
+                page = db.execute("SELECT id,url,depth,attachment_name,parent_url,issued,title FROM web_pages WHERE id=%s",
+                                  (page_id,)).fetchone()
+                self.assertRaises(StopIteration, campus_tasks.process, NoCommit(db), job, *page)
+                self.assertEqual(len(reached), 1, "the OA notice reached the information workflow")
             finally:
                 db.rollback()
 
