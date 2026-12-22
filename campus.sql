@@ -901,7 +901,7 @@ ALTER TABLE campus_student_records ADD COLUMN IF NOT EXISTS import_id uuid;
 CREATE TABLE IF NOT EXISTS campus_record_imports (
     id uuid PRIMARY KEY,
     department text NOT NULL,
-    kind text NOT NULL CHECK (kind IN ('workbook','document')),
+    kind text NOT NULL CHECK (kind IN ('workbook','document','roster')),
     filename text NOT NULL,
     fingerprint text NOT NULL DEFAULT '',
     source jsonb NOT NULL DEFAULT '{}'::jsonb,
@@ -927,7 +927,7 @@ CREATE TABLE IF NOT EXISTS campus_record_rows (
     login text NOT NULL,
     name_in_source text NOT NULL DEFAULT '',
     field text NOT NULL CHECK (field = ANY (ARRAY['credits','courses','grades','awards','discipline','competitions','research',
-                                             'student_work','practice','hardship','funding','disbursement','contact'])),
+                                             'student_work','practice','hardship','funding','disbursement','contact','activities','roster'])),
     term text NOT NULL DEFAULT '',
     item text NOT NULL,
     value text NOT NULL,

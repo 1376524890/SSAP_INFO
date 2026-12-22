@@ -741,11 +741,15 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp A
  SELECT coalesce(array_agg(DISTINCT regexp_replace(homepage, '^https?://([^/:]+).*$', '\1')), '{}')
  FROM campus_sources WHERE department=ssap_college_sites.department AND active AND coalesce(homepage,'')<>''
 $$;
+-- ``effective_on`` is the material's own day (its 发文日期): the date a list is dated when it is
+-- compared with what is on record, so that a 拟推荐 公示 of 13 November read on 22 December is not
+-- taken for newer than the 获奖名单 of 1 December (2026-12-22). The day it was read is the fallback.
 CREATE OR REPLACE FUNCTION ssap_record_source(ticket bigint) RETURNS TABLE(title text,category text,version_id bigint,
- body text,filename text,original bytea,department text,owner bigint)
+ body text,filename text,original bytea,department text,owner bigint,effective_on date)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
  SELECT t.material->>'title', t.material->>'category', t.version_id, v.body, w.filename, w.original, t.material->>'department',
-        (SELECT a.id FROM accounts a WHERE a.role='admin' ORDER BY a.id LIMIT 1)
+        (SELECT a.id FROM accounts a WHERE a.role='admin' ORDER BY a.id LIMIT 1),
+        nullif(t.material->>'effective_on','')::date
  FROM material_review_tickets t LEFT JOIN campus_versions v ON v.id=t.version_id
  LEFT JOIN campus_workbooks w ON w.ticket_id=t.id
  WHERE t.id=ticket AND t.status='approved'
@@ -904,3 +908,60 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp A
 $$;
 REVOKE ALL ON FUNCTION ssap_college_roster() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION ssap_college_roster() TO ssap_app;
+DO $$
+BEGIN
+    -- A roster change list (2026-12-22): its rows say what would change in a student's 年级/专业/班级.
+    -- Shown like record rows, applied to the accounts (campus_records.roster_from_material), never written
+    -- to the growth records. Runs after the activities widening above, so both stay allowed.
+    IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='campus_record_rows'::regclass
+               AND conname='campus_record_rows_field_check' AND strpos(pg_get_constraintdef(oid),'roster')=0) THEN
+        ALTER TABLE campus_record_rows DROP CONSTRAINT campus_record_rows_field_check;
+        ALTER TABLE campus_record_rows ADD CONSTRAINT campus_record_rows_field_check
+            CHECK (field = ANY (ARRAY['credits','courses','grades','awards','discipline','competitions','research',
+                                        'student_work','practice','hardship','funding','disbursement','contact','activities','roster']));
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='campus_record_imports'::regclass
+               AND conname='campus_record_imports_kind_check' AND strpos(pg_get_constraintdef(oid),'roster')=0) THEN
+        ALTER TABLE campus_record_imports DROP CONSTRAINT campus_record_imports_kind_check;
+        ALTER TABLE campus_record_imports ADD CONSTRAINT campus_record_imports_kind_check
+            CHECK (kind IN ('workbook','document','roster'));
+    END IF;
+END $$;
+
+-- Write the confirmed rows of a roster change list (campus_records.stage_roster) into the accounts:
+-- one row is one field of one student (年级, 专业, 班级). An administrator confirms; the unattended run
+-- never calls this (a 班级 change is a person's decision). Runs as the owner like ssap_roster_import:
+-- accounts and campus_profile_changes are the administrator's to write. The old value is kept in the
+-- row (old_value) and in campus_profile_changes (one line per student, the fields it changed).
+CREATE OR REPLACE FUNCTION ssap_roster_apply(import uuid, ids bigint[]) RETURNS integer LANGUAGE plpgsql SECURITY DEFINER
+SET search_path=pg_catalog,public,pg_temp AS $$
+DECLARE
+ head_ campus_record_imports%ROWTYPE; w campus_record_rows%ROWTYPE; key_ text; n integer := 0; new_batch uuid;
+ done bigint[] := ARRAY[]::bigint[];
+BEGIN
+ IF ssap_admin() IS NOT TRUE THEN RAISE EXCEPTION '需要管理员确认'; END IF;
+ SELECT * INTO head_ FROM campus_record_imports WHERE id=import FOR UPDATE;
+ IF NOT FOUND OR head_.kind<>'roster' THEN RAISE EXCEPTION '不是名册变更清单'; END IF;
+ SELECT id INTO new_batch FROM campus_profile_batches WHERE source='roster:'||import::text LIMIT 1;
+ IF new_batch IS NULL THEN
+   new_batch := gen_random_uuid();
+   INSERT INTO campus_profile_batches(id, source, operator_login) VALUES (new_batch, 'roster:'||import::text, coalesce(ssap_principal()->>'login','roster'));
+ END IF;
+ FOR w IN SELECT * FROM campus_record_rows WHERE import_id=import AND id = ANY(coalesce(ids, ARRAY[]::bigint[]))
+           AND field='roster' AND state IN ('new','update','conflict') ORDER BY id LOOP
+  key_ := CASE w.item WHEN '年级' THEN 'grade' WHEN '专业' THEN 'major' WHEN '班级' THEN 'class_name' ELSE w.attrs->>'key' END;
+  IF key_ IS NULL OR key_ NOT IN ('grade','major','class_name') OR w.person_id IS NULL THEN CONTINUE; END IF;
+  UPDATE accounts SET info = info || jsonb_build_object(key_, w.value) WHERE id=w.person_id AND role='student';
+  INSERT INTO campus_profile_changes(batch, person_id, fields) VALUES (new_batch, w.person_id, ARRAY[key_])
+   ON CONFLICT (batch, person_id) DO UPDATE SET fields=(SELECT array_agg(DISTINCT f) FROM unnest(campus_profile_changes.fields||EXCLUDED.fields) f);
+  UPDATE campus_record_rows SET state='applied', old_value=coalesce(w.old_value,'') WHERE id=w.id;
+  done := done || w.person_id; n := n + 1;
+ END LOOP;
+ UPDATE campus_record_imports SET status='applied', decided_by=ssap_uid(), decided_at=now(),
+        counts=counts || jsonb_build_object('applied', coalesce((counts->>'applied')::int,0) + n)
+  WHERE id=import;
+ INSERT INTO campus_audit(action, target, operator) VALUES ('roster-apply', import::text || ':' || n, coalesce(ssap_principal()->>'login','roster'));
+ RETURN n;
+END $$;
+GRANT EXECUTE ON FUNCTION ssap_roster_apply(uuid,bigint[]) TO ssap_app;
+REVOKE ALL ON FUNCTION ssap_roster_apply(uuid,bigint[]) FROM PUBLIC;

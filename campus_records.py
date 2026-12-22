@@ -31,7 +31,7 @@ from functools import lru_cache
 from hashlib import sha256
 from io import BytesIO, StringIO
 from urllib.parse import urlsplit
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, HTTPException, Query, UploadFile
 from psycopg import OperationalError
@@ -53,7 +53,7 @@ from campus_store import today
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/admin/record-intake")
 
-KINDS = campus_profiles.ALL_KINDS
+KINDS = campus_profiles.ALL_KINDS | {"roster": "名册（年级、专业、班级）"}
 RESTRICTED = campus_profiles.RESTRICTED
 STATES = {"new": "新增", "same": "已有相同记录，补充证据", "update": "更新已有记录", "stale": "旧表，不覆盖已有记录",
           "conflict": "同日资料与已有记录不一致", "unmatched": "学号未匹配", "invalid": "内容无法识别",
@@ -890,7 +890,11 @@ def spread_table(lines, data_date, extra=None, title="", cover=None):
                 break
         tokens = line.split()
         name_at, login_at = name_column(tokens), login_column(tokens)
-        if len(tokens) >= 3 and name_at is not None and login_at is not None and name_at < login_at:
+        if len(tokens) >= 3 and name_at is not None and login_at is not None:
+            # Either order: a list may name the student before the 学号 (项目名称 主持人 主持人学号) or
+            # after it (序号 所在学院 学号 姓名 年级 …: the 2026 大类专业分流结果, 2026-12-22). Before
+            # this, only the first was recognised and the second was left to the information Agent to
+            # copy cell by cell, which shifted every row by one student.
             header_at, headers = number, tokens
             break
     if header_at is None:
@@ -912,28 +916,48 @@ def spread_table(lines, data_date, extra=None, title="", cover=None):
                 continue
             tokens = line.split()
             serial = headers[0] == "序号" and tokens[:1] and tokens[0].isdigit()
-            start = 1 if serial else 0
-            at = next((index for index, token in enumerate(tokens)
-                       if NUMBER.fullmatch(token) and index >= start + 1), None)
-            if at is None or login_at is None or name_at is None:
-                continue
-            # A two-character name is often printed with a space (王 晨); join the pieces before 学号.
+        start = 1 if serial else 0
+        at = next((index for index, token in enumerate(tokens)
+                   if NUMBER.fullmatch(token) and index >= start + 1), None)
+        if at is None or login_at is None or name_at is None:
+            continue
+        cells = [""] * len(headers)
+        if serial:
+            cells[0] = tokens[0]
+        if name_at < login_at:
+            # The name comes before the 学号. A two-character name is often printed with a space
+            # (王 晨); join the pieces before 学号.
             name_start = at - 1
             while name_start > start and not PERSON.fullmatch("".join(tokens[name_start:at])):
                 name_start -= 1
             name = "".join(tokens[name_start:at])
             if not PERSON.fullmatch(name):
                 continue
-            cells = [""] * len(headers)
-            if serial:
-                cells[0] = tokens[0]
             cells[name_at], cells[login_at] = name, tokens[at]
             for index, value in _spread(tokens[start:name_start],
                                         list(range(start, name_at)), True).items():
                 cells[index] = value
             for index, value in _spread(tokens[at + 1:], list(range(login_at + 1, len(headers))), False).items():
                 cells[index] = value
-            grid.append(cells)
+        else:
+            # The 学号 comes before the name (序号 所在学院 学号 姓名 年级 …): the token after the 学号
+            # is the name — a two-character name printed with a space may take two tokens — the tokens
+            # before the 学号 fill the columns before it, those after the name the columns after it.
+            # One token is a name; two may be one name printed with a space (王 晨). Take the one
+            # that is a name, the single token first.
+            name = tokens[at + 1] if at + 1 < len(tokens) else ""
+            if not PERSON.fullmatch(name) and at + 2 < len(tokens) and PERSON.fullmatch(tokens[at + 1] + tokens[at + 2]):
+                name, name_end = tokens[at + 1] + tokens[at + 2], at + 2
+            else:
+                name_end = at + 1
+            if not PERSON.fullmatch(name):
+                continue
+            cells[login_at], cells[name_at] = tokens[at], name
+            for index, value in _spread(tokens[start:at], list(range(start, login_at)), False).items():
+                cells[index] = value
+            for index, value in _spread(tokens[name_end + 1:], list(range(name_at + 1, len(headers))), True).items():
+                cells[index] = value
+        grid.append(cells)
         places.append(number + 1)
     if len(grid) < 2:
         return None, [], None
@@ -1008,6 +1032,93 @@ def _alike(value):
     """Text as a copied cell is compared with the line it was copied from: a PDF's text carries zero-width
     spaces and non-breaking spaces that the eye never sees; letters and digits alone remain."""
     return re.sub(r"[\W_]+", "", unicodedata.normalize("NFKC", str(value or "")))
+
+
+ROSTER_COLUMNS = {"class_name": ("现班级", "班级", "行政班级", "新班级"), "major": ("现专业", "专业", "专业名称", "新专业"),
+                  "grade": ("年级",), "department": ("所在学院", "学院", "院系")}
+# A table is a roster when it names students by 学号 and has no record column: the columns it carries
+# are the ones an account has (2026-12-22: the 2026 大类专业分流结果 — 序号 所在学院 学号 姓名 年级 原大类/专业
+# 原班级 现专业 现班级 — was left to the information Agent to copy cell by cell, which shifted every
+# row by one student; and its 现班级 is the very fact the account's 班级 lacks after a 分流).
+
+
+def roster_table(lines, title=""):
+    """The account rows of a roster shown as text: ``(records, headers)`` or ``(None, None)``.
+
+    Read by the program alone — the 学号 says where each row is, the name follows or precedes it,
+    the other cells fill their columns — so a list the whole college is on (289 rows) is copied
+    exactly and no model sees it. ``records`` are ``ImportedAccount`` rows with the account's
+    fields (学院, 年级, 专业, 班级) and nothing else; a row without a 学号 is skipped.
+    """
+    import campus_admin
+    header_at = headers = None
+    for number, line in enumerate(lines[:400]):
+        if "|" in line:
+            continue
+        tokens = line.split()
+        if len(tokens) < 3:
+            continue
+        name_at, login_at = name_column(tokens), login_column(tokens)
+        if name_at is None or login_at is None:
+            continue
+        placed = {index: key for index, token in enumerate(tokens)
+                  for key, words in ROSTER_COLUMNS.items() if "".join(token.split()) in words}
+        if placed:
+            header_at, headers, columns = number, tokens, placed
+            break
+    if header_at is None:
+        return None, None
+    name_at, login_at = name_column(headers), login_column(headers)
+    records, seen = [], {}
+    for line in lines[header_at + 1:]:
+        tokens = line.split()
+        if len(tokens) < 3:
+            continue
+        start = 1 if headers[0] == "序号" and tokens[0].isdigit() else 0
+        at = next((index for index, token in enumerate(tokens) if NUMBER.fullmatch(token) and index >= start), None)
+        if at is None:
+            continue
+        if name_at < login_at:
+            name_start = at - 1
+            while name_start > start and not PERSON.fullmatch("".join(tokens[name_start:at])):
+                name_start -= 1
+            name = "".join(tokens[name_start:at])
+            cells = _spread(tokens[start:name_start], list(range(start, name_at)), True)
+            cells |= _spread(tokens[at + 1:], list(range(login_at + 1, len(headers))), False)
+        else:
+            name = tokens[at + 1] if at + 1 < len(tokens) else ""
+            if not PERSON.fullmatch(name) and at + 2 < len(tokens) and PERSON.fullmatch(tokens[at + 1] + tokens[at + 2]):
+                name, name_end = tokens[at + 1] + tokens[at + 2], at + 2
+            else:
+                name_end = at + 1
+            # After the name the cells line up with their columns; a column short of tokens keeps its
+            # share (a 现专业 printed with a space is two tokens) only when there are more tokens than
+            # columns — the usual roster row has exactly as many.
+            after = tokens[name_end + 1:]
+            columns_after = list(range(name_at + 1, len(headers)))
+            if len(after) == len(columns_after):
+                cells = dict(zip(columns_after, after))
+            else:
+                cells = _spread(after, columns_after, True)
+            cells |= _spread(tokens[start:at], list(range(start, login_at)), False)
+        if not PERSON.fullmatch(name):
+            continue
+        fields = {"login": tokens[at], "name": name, "role": "student"}
+        for index, value in cells.items():
+            key = columns.get(index)
+            if key and value and key not in fields:
+                fields[key] = value[:160]
+        if not fields.get("department"):
+            continue
+        try:
+            item = campus_admin.ImportedAccount(**fields)
+        except ValueError:
+            continue
+        if item.login in seen:
+            continue
+        seen[item.login] = len(records)
+        records.append(item)
+    return (records, headers) if len(records) >= 2 else (None, None)
 
 
 def flat_table(lines, data_date, title=""):
@@ -1680,6 +1791,25 @@ def same(left, right):
     return (left or "").strip() == (right or "").strip()
 
 
+# A result has stages: a 公示 names who is 拟推荐, a later 名单 says who 获奖或认定. The same item
+# on record at a later stage is not contradicted by an earlier-stage list, whatever the day either was
+# read; and a later-stage list replaces the earlier one as any newer record does (2026-12-22, the owner:
+# 先拟推荐后获奖，应该能理清这个逻辑关系).
+STAGES = (
+    ("拟推荐", "拟评", "拟获奖", "入围", "候选", "申报", "申请", "公示"),
+    ("获奖", "认定", "通过", "评定", "入选", "批准"),
+)
+
+
+def stage_of(value):
+    """0 for an earlier-stage result (拟推荐…), 1 for a later one (获奖…), None when neither says."""
+    text = (value or "").strip()
+    for number, words in enumerate(STAGES):
+        if any(word in text for word in words):
+            return number
+    return None
+
+
 def takes(day, current):
     """Whether a sheet dated ``day`` may replace a contact detail kept as ``(source, date)``: a later
     date always, the same date unless the student confirmed the detail themselves."""
@@ -1765,6 +1895,7 @@ def suggest(db, row, department):
 
 def stage(db, *, kind, filename, marks, data_date, department, created_by, source=None, note="", automatic=False,
           operator="system"):
+    """``kind``: the kind of list (workbook, document, roster)."""
     """Match every row to a student by 学号, compare it with what is already on record, and store the
     change list. The same file staged again gives the list already made for it: ``(id, created)``."""
     source, marks = source or {}, [dict(row) for row in marks]
@@ -1786,6 +1917,9 @@ def stage(db, *, kind, filename, marks, data_date, department, created_by, sourc
         if person:
             row["person_id"] = person[0]
         if row["state"] == "invalid":
+            continue
+        if row["field"] == "roster":
+            # Already compared with the account in stage_roster (old value → new value); no record to consult.
             continue
         # A row whose quoted passage was not found in the text (prose_row) waits for a person, whoever it matches.
         held = row.pop("confirm", "")
@@ -1857,10 +1991,15 @@ def stage(db, *, kind, filename, marks, data_date, department, created_by, sourc
                 if default and row["value"] == default and current[0] not in ("", default):
                     row["value"] = current[0]
                 row["attrs"] = {**dict(current[1] or {}), **dict(row.get("attrs") or {})}
+            stage, current_stage = stage_of(row["value"]), stage_of(current[0]) if current else None
             if current is None:
                 row.update(state="new")
             elif same(current[0], row["value"]) and (current[1] or {}) == (row.get("attrs") or {}):
                 row.update(state="same")
+            elif stage is not None and current_stage is not None and stage < current_stage:
+                # On record: the later stage. This list says who was 拟推荐; it does not undo the 获奖.
+                row.update(state="stale", old_value=current[0], old_attrs=current[1],
+                           message=f"已有「{current[0]}」的记录，这份资料写的是「{row['value']}」（更早的阶段），没有覆盖")
             elif current[2] is None or data_date >= current[2]:
                 row.update(state="conflict" if current[2] == data_date else "update",
                            old_value=current[0], old_attrs=current[1])
@@ -1872,7 +2011,7 @@ def stage(db, *, kind, filename, marks, data_date, department, created_by, sourc
             # A record that would be written is the person's decision, not the unattended run's.
             row.update(state="conflict", message=held + "，请核对后决定是否写入")
         row["message"] = "；".join(notes + ([row["message"]] if row.get("message") and row["state"] in ("invalid", "stale", "unmatched", "conflict") else []))
-    payload = {"department": department or "", "kind": "document" if source.get("version_id") and source.get("from_text") else "workbook",
+    payload = {"department": department or "", "kind": kind if kind == "roster" else "document" if source.get("version_id") and source.get("from_text") else "workbook",
                "filename": filename[:300], "fingerprint": digest, "source": source, "data_date": data_date.isoformat(),
                "automatic": automatic, "created_by": created_by, "note": note[:2000], "operator": operator, "rows": marks}
     staged = db.execute("SELECT ssap_stage_records(%s)", (Jsonb(payload),)).fetchone()[0]
@@ -2057,13 +2196,27 @@ def parse_workbook(raw, filename, data_date, kind="", sheet="", *, extra=None, a
 
 def stage_material(db, ticket_id, data_date, kind="", sheet="", *, account_id, operator, automatic=False):
     """Stage the change list of an approved material: its stored workbook, or the table in its text."""
-    source = db.execute("""SELECT title, category, version_id, body, filename, original, department, owner
+    source = db.execute("""SELECT title, category, version_id, body, filename, original, department, owner, effective_on
                            FROM ssap_record_source(%s)""", (ticket_id,)).fetchone()
     if not source:
         raise HTTPException(404, "资料不存在或尚未审核通过")
-    title, category, version_id, body, filename, original, department, owner = source
+    title, category, version_id, body, filename, original, department, owner, effective_on = source
+    # The material's own day (发文日期) dates its rows; 0001-01-01 means long-term, no day. Only a caller
+    # who names no day at all falls back to today (the unattended run did, and a 13 November 公示 read on
+    # 22 December then beat a 获奖名单 of 1 December: the order of 拟推荐 → 获奖 was lost, 2026-12-22).
+    if effective_on and effective_on.year > 1 and (data_date is None or automatic):
+        data_date = effective_on
     origin = {"ticket_id": ticket_id, "title": (title or "")[:200], "version_id": version_id}
     note = f"来自已审核资料「{(title or '')[:120]}」"
+    if original is None:
+        # A roster shown as text (the 分流结果: 学号, 姓名, 年级, 专业, 班级 and no record column) is the
+        # account's own information, not a growth record. The program copies it by 学号 (roster_table); the
+        # information Agent is not asked, and no record row is made of it. Its rows wait as a roster update
+        # for an administrator to apply (roster_from_material), which fills or changes 年级/专业/班级.
+        records, headers = roster_table((body or "").splitlines(), title or "")
+        if records:
+            return stage_roster(db, records, headers, ticket_id, title, department, account_id or owner,
+                                operator, automatic, note)
     if original is not None:
         found, rows, title_, mapping = parse_workbook(original, filename or title or "资料.xlsx", data_date, kind, sheet,
                                                       extra=learned(db), agent=agent_schema)
@@ -2125,6 +2278,56 @@ def stage_material(db, ticket_id, data_date, kind="", sheet="", *, account_id, o
                                department=department or "", created_by=account_id or owner, source=dict(origin, kind=found),
                                note=note, automatic=automatic, operator=operator)
     return import_id, created, found
+
+
+def stage_roster(db, records, headers, ticket_id, title, department, created_by, operator, automatic, note):
+    """The change list of a roster material: one row per student whose 年级/专业/班级 would change.
+
+    The rows are shown like any change list (old value → new value, 「以这份为准」 or 「跳过」), but
+    they are written to the accounts, not to the growth records: ``apply`` hands a confirmed roster
+    list to ``roster_from_material``. A student the college does not hold is not listed; a student
+    whose account already says the same is listed as 「无变化」."""
+    import campus_admin
+    logins = [r.login for r in records]
+    people = {row[1]: row for row in db.execute(
+        "SELECT person_id, login, name, department, class_name FROM ssap_roster_lookup(%s)", (logins,)).fetchall()}
+    marks = []
+    for r in records:
+        person = people.get(r.login)
+        if not person or (department and person[3] != department):
+            continue
+        info = db.execute("SELECT info FROM accounts WHERE id=%s", (person[0],)).fetchone()[0] or {}
+        for key, label in (("grade", "年级"), ("major", "专业"), ("class_name", "班级")):
+            new = getattr(r, key, "")
+            old = info.get(key) or ""
+            if not new or new == old:
+                continue
+            marks.append({"locator": f"正文 · {r.login}", "evidence": " ".join(str(r.login)), "field": "roster",
+                          "term": "", "item": label, "value": new, "old_value": old, "attrs": {"login": r.login, "key": key},
+                          "login": r.login, "name_in_source": r.name, "person_id": person[0],
+                          "state": "new" if not old else "update", "message": ""})
+    origin = {"ticket_id": ticket_id, "title": (title or "")[:200], "kind": "roster", "roster": True,
+              "headers": list(headers)[:20]}
+    if not marks:
+        campus_admin.audit((db, {"account_id": created_by, "login": operator}), "record-intake-roster",
+                           f"{ticket_id}: 名册表里没有需要更新的年级、专业或班级")
+        raise HTTPException(422, "名册表里本院学生的年级、专业、班级与账号一致，没有需要更新的")
+    import_id, created = stage(db, kind="roster", filename=(title or "名册")[:300], marks=marks, data_date=today(),
+                               department=department or "", created_by=created_by, source=origin,
+                               note=note + "的名册表（年级、专业、班级；由程序按学号抄录，确认后更新账号）",
+                               automatic=automatic, operator=operator)
+    return import_id, created, "roster"
+
+
+def roster_from_material(db, import_id, ids, user):
+    """Write the confirmed rows of a roster change list into the students' accounts (ssap_roster_apply).
+
+    One row is one field of one student (年级, 专业 or 班级): the new value replaces the old one in
+    ``accounts.info``, the old value stays on the row, and ``campus_profile_changes`` keeps which
+    fields changed for whom. An administrator confirms; nothing enters the growth records. A student
+    whose class changed keeps no session that saw the old class: ssap_principal() compares the
+    account's current 班级 with the session's snapshot and refuses it, by the existing design."""
+    return db.execute("SELECT ssap_roster_apply(%s,%s)", (_key(import_id), list(ids))).fetchone()[0]
 
 
 # ---- Administrative entry points -------------------------------------------------------------------
@@ -2245,6 +2448,13 @@ def apply(import_id: str, item: Apply, ctx=campus_admin.admin_context):
         f"SELECT id FROM campus_record_rows WHERE import_id=%s AND state IN {states} ORDER BY id", (key,)).fetchall()]
     if not ids:
         raise HTTPException(409, "没有可写入的行：请先处理未匹配的学号，或勾选「同日不一致也以这份为准」")
+    if (head[1] or {}).get("kind") == "roster":
+        # The rows say what changes in a student's 年级/专业/班级: written to the accounts, as a roster
+        # import writes them, with the old value kept in campus_profile_changes. Nothing enters the
+        # growth records, and the unattended run never does this (a person confirms a 班级 change).
+        written = roster_from_material(db, key, ids, user)
+        campus_admin.audit(ctx, "record-intake-confirm", f"{import_id}:roster:{written}")
+        return detail(db, key) | {"result": {"applied": written, "roster": True}, "withdrawn": False}
     result = db.execute("SELECT ssap_apply_records(%s,%s)", (key, Jsonb({
         "rows": [{"id": row_id} for row_id in ids], "operator": user["login"], "account_id": user["account_id"]}))).fetchone()[0]
     withdrawn = bool(item.withdraw_source and (head[1] or {}).get("version_id")
@@ -2371,6 +2581,12 @@ def automatic(db):
                 return True
             # No session here, so the list's rows are hidden by row-level security: the function takes them
             # itself (it runs as the owner) and only writes what the unattended rules allow.
+            if kind == "roster":
+                # A 班级/专业 change is an account change: left for an administrator to confirm.
+                logger.info("档案入库：资料 %s 是名册表，清单 %s 等待管理员确认后更新账号", ticket_id, import_id)
+                db.execute("INSERT INTO campus_audit(action,target,operator) VALUES ('record-intake-roster', %s, 'record-intake')",
+                           (f"{ticket_id}:{import_id}",))
+                return True
             result = db.execute("SELECT ssap_apply_records(%s,%s)", (import_id, Jsonb({
                 "automatic": True, "operator": "record-intake"}))).fetchone()[0]
             logger.info("档案入库：资料 %s 的变更清单 %s，自动处理 %s", ticket_id, import_id, result)
