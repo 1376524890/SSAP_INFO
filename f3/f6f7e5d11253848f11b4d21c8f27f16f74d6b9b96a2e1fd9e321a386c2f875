@@ -1,0 +1,25 @@
+campus_material_review.py
+  s_1bea7b228322fc::t_617628529c760b 18,167-168,185
+campus_version_governance.py
+  s_1bea7b228322fc::t_80d68030d62b28 92-104,112-113,196,200
+dify/apps/ingest-review.app.yaml
+  s_1bea7b228322fc::t_ef92964edd6fbd 173-186
+tests/python/test_office_volumes.py
+  s_1bea7b228322fc::t_f4c32817003d80 96-110
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "f3f6f7e5d11253848f11b4d21c8f27f16f74d6b9b96a2e1fd9e321a386c2f875",
+  "prompts": {},
+  "sessions": {
+    "s_1bea7b228322fc": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "26d78430-8b64-41bc-8fd0-81a0ca2b4dce",
+        "model": "unknown"
+      },
+      "human_author": "MarkTom <plk161211@163.com>"
+    }
+  }
+}
