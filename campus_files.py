@@ -376,11 +376,16 @@ def extract(filename, content, *, ocr_pages=0, volumes=None):
                 sheets = list(xls_sheets(content))
             except ValueError as first_error:
                 # A workbook xlrd cannot open (WPS, encrypted) is converted to .xlsx and read like one.
+                # LibreOffice opens a broken file as an empty workbook; sheet titles alone are not content.
                 try:
-                    yield from extract("converted.xlsx", libreoffice(content, kind, "xlsx"), ocr_pages=ocr_pages)
+                    converted = extract("converted.xlsx", libreoffice(content, kind, "xlsx"), ocr_pages=ocr_pages)
+                    rows = [line for line in converted.splitlines() if not line.startswith("工作表：")]
+                    if len(rows) < 3 and not any(" | " in line for line in rows):
+                        raise ValueError("LibreOffice opened the file but found no table")
                 except ValueError as fallback_error:
                     LOG.debug("LibreOffice could not read the .xls either: %s", fallback_error)
                     raise ValueError("无法读取旧版 Excel 文件，请检查是否加密或损坏") from fallback_error
+                yield converted
             else:
                 for title, rows, _, visible in sheets:
                     if not visible:
