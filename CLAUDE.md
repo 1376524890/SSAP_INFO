@@ -385,6 +385,17 @@ python scripts/auto_approve_reviews.py retry       # 重新排队「失败 · �
 
 **没做 / 待定**：团队奖的成员是否也记（同一张表里既有团体奖也有个人奖学金，成员目前只带角色）；全校名单里只有姓名的行要人逐条确认（约 50 人）；PDF 名单（`flat_table`）里 Agent 把赛题当成了结果；OA 16 条公告等重新认证后重读；教师问「某某获得过什么奖」只查 `awards`，竞赛记录在 `competitions` 里，要问「比赛 / 竞赛」或看画像才读到。
 
+## 5j. OA 采集的附件：下载校验、旧版 Office 兜底、超长附件分档（2026-12-22 实测）
+
+**报错要看 reader 日志，不看平台的 stage 文字。** 平台把 reader 的 422/502 一律写成「学校公告读取失败，请检查下载权限及学校服务」，真正的原因只在 `ssap_info-oa-reader-1` 的日志里（`OA action=read status=422 reason=…` / `error=TimeoutError`）。查任务状态用 `web_pages.stage` 按 `checked` 分桶：**某个时刻之后跨所有类型全部失败，是会话/下载端的问题，不是文件坏**——12-20 13:50 前 71 个附件全部成功，之后 131 个 Office「已损坏」、55 个 PDF「无法读取」、38 个 .doc「不是 OLE」、11 个 .xls 读不出，全是学校返回的页面/空内容。
+
+- **下载校验**（`campus_oa.file_like`）：二进制扩展名必须有二进制文件头，空内容或网页都不算文件 → `DownloadBroken`，与 `LoginRequired` 同样处理（释放会话、任务暂停等待认证、页面留待重读）。此前 `_session_lost` 只认「被迫下线」标记页。**不要把学校的答复当成坏文件入档。**
+- **`.doc`/`.xls` 读不出时用 LibreOffice 兜底**（`campus_files.libreoffice`，镜像里 `libreoffice-writer-nogui` + `libreoffice-calc-nogui`，约 200 秒一层）：antiword/xlrd 失败后转换再读；都失败仍给平台原来的「无法读取旧版 Word/Excel 文件」。线上核对：xlsx↔xls、docx→doc→antiword/LibreOffice 都读出中文；一次转换约 1 秒。**Writer 不能把 Calc 文档转成 .doc**，拿 xlsx 试 .doc 路径会报「source file could not be loaded」，那是测试文件的问题。
+- **超长附件分档**（`campus_files.extract(volumes=…)` + `campus_tasks.file_volumes`）：抽取文本超过 30 万字的附件按上限切卷，每卷重复标题行和表头，各卷作为独立资料入库（「（第 k 部分，共 n 部分）」），页面记第一卷的工单；文档键 `sha(source\nurl\n第k部分)`（`Material.document` 只允许 ASCII）。教师上传路径不分卷，仍是「请先分档」。
+- **reader 的第三条路**（`oa/reader.py` `original_document`）：公告正文是内嵌 Office 查看器、没有打印入口（11/15），或两个入口都没出现（4/15）时，从页面 `attsdata` 取正文文件，用同一浏览器会话下载返回（`context.request.get`）；content-type 只能是平台认的四种。仍取不到时记 `OA read without a known control` 日志（可见控件、iframe、正文开头）。**这部分改了要重建 oa-reader 镜像**（`oa/Dockerfile` 层，随 `./start.sh`）。
+- **重读失败页**：`scripts/auto_approve_reviews.py retry --jobs 21,22 --apply --operator …` 按 stage 前缀挑（「正文或整理结果不符合要求」「学校公告读取失败」等），**不处理「不支持的文件类型」**——那 19 页（.zip/.rar/.mp4/.xlsm/.wps）是 12-20 旧构建记下的，现在的代码都认，手工 `UPDATE … stage='queued', checked=NULL`。重读需要学校会话：**一个账号同一时间只能一个会话**，两个任务各认证一次，前一个跑完再认证下一个（reader 在下一次登录时会关掉旧会话）。
+- **agent 不得自行登录学校账号**（硬规则）：诊断时可以问 reader 的 `status`（本地，不发 OA 请求）；学校返回「被迫下线」页就说明会话已被踢，本地 `alive: True` 不可信。下载原件做诊断要走 `campus_oa.attachment`（现成会话），登录只能由人在任务页完成。
+
 ## 6. 验证链路（真实 Dify）
 
 ```bash
