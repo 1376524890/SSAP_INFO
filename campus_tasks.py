@@ -154,9 +154,9 @@ def cancel(db, job):
     db.execute('DELETE FROM web_collections WHERE id=%s', (job,))
 
 
-def submit_page(db, job, page, url, title, text, issued, *, content=None, filename=''):
+def submit_page(db, job, page, url, title, text, issued, *, content=None, filename='', document=''):
     source = job['source_id']
-    document = 'web-' + sha256(f'{source}\n{url}'.encode()).hexdigest()[:48]
+    document = document or 'web-' + sha256(f'{source}\n{url}'.encode()).hexdigest()[:48]
     body = f'{title}\n原文链接：{url}\n发文日期：{issued or "未标明"}\n\n{text}'
     original = None
     if content is not None:
@@ -231,6 +231,26 @@ def submit_page(db, job, page, url, title, text, issued, *, content=None, filena
         ON CONFLICT(document) DO UPDATE SET digest=excluded.digest,ticket=excluded.ticket,
         content_hash=excluded.content_hash,normalized_hash=excluded.normalized_hash,checked=now()""", (document, digest, ticket, fingerprint, normalized))
     return '修订' if previous else '新增', ticket
+
+
+def file_volumes(db, job, page, url, title, texts, issued, content, filename):
+    """A document too long for one material is filed as several, each its own document.
+
+    A whole-semester timetable is one workbook with more text than a material may hold
+    (2026-12-22: the OA's 开课课表, refused at 300,000 characters). Its volumes are filed like any
+    other collected text — reviewed, indexed and cited one by one — under the file's name with the
+    volume number; each has its own document keyed like submit_page's, so a later edition of the
+    timetable revises the volumes whose rows changed and leaves the rest alone. The page keeps the
+    first volume's ticket. The workbook's bytes are not attached to a volume: they are the whole
+    file, and a volume is a part of it (the download address stays in the citation)."""
+    source = job['source_id']
+    first = None
+    for number, part in enumerate(texts, 1):
+        document = 'web-' + sha256(f'{source}\n{url}\n第{number}部分'.encode()).hexdigest()[:48]
+        name = f'{title}（第 {number} 部分，共 {len(texts)} 部分）'
+        _, ticket = submit_page(db, job, page, url, name, part, issued, document=document)
+        first = first or ticket
+    return f'分档入库 {len(texts)} 部分', first
 
 
 def refile(db, ticket_ids):
@@ -412,6 +432,7 @@ def process(db, job, page, url, depth, filename='', parent='', issued=None, capt
     db.commit()
     files, embedded, document = {}, [], None
     oa_files = {}
+    volumes = None
     if oa and url == campus_oa.INDEX:
         rows = campus_oa.retrieve(job, url).json()['items']
         links = [campus_oa.DETAIL + row['id'] + campus_oa.SUFFIX for row in rows]
@@ -438,10 +459,13 @@ def process(db, job, page, url, depth, filename='', parent='', issued=None, capt
         else:
             content, _ = fetch_for_job(job, url, urljoin(root, '/'), referer=parent)
         filename, previous = filed_name(filename, content), filename
-        _, _, text = campus_intake.read_upload(UploadFile(BytesIO(content), filename=filename), ocr_pages=campus_files.MAX_PAGES)
+        # A text longer than one material may hold comes back as several volumes, filed one by one.
+        _, _, volumes = campus_intake.read_upload(UploadFile(BytesIO(content), filename=filename),
+                                                  ocr_pages=campus_files.MAX_PAGES, volumes=True)
         # A queued file's own name is its title unless a person gave it another one.
         title, final = caption if caption and caption != previous else filename, url
-        text = f'来源网页：{parent}\n{text}'
+        volumes = [f'来源网页：{parent}\n{text}' for text in (volumes if isinstance(volumes, list) else [volumes])]
+        text = volumes[0]
     else:
         body, final = fetch_for_job(job, url, urljoin(root, '/') if job['single_page'] else root)
         try:
@@ -507,6 +531,12 @@ def process(db, job, page, url, depth, filename='', parent='', issued=None, capt
                         VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(job,url) DO NOTHING""", retries)
     db.execute("UPDATE web_pages SET attachment_name=%s,title=%s,issued=%s WHERE id=%s",
                ('' if oa_notice else filename, title, issued, page))
+    if volumes and len(volumes) > 1 and not historical:
+        # A document too long for one material is filed as several volumes (campus_tasks.file_volumes);
+        # the analysis queue holds one text, so the volumes are submitted here, in the reader's turn.
+        stage, ticket = file_volumes(db, job, page, final, title, volumes, issued, content, filename if oa else '')
+        finish_page(db, job, page, url, stage, ticket)
+        return
     if not historical and (document is not None or filename or (text and not job['single_page'])):
         original = content if filename else None
         name = filename if oa else ''
@@ -587,7 +617,7 @@ def step(analysis=False):
         try:
             worker = analyse_page if analysis else process
             worker(db, job, *page)
-        except (campus_oa.LoginRequired, crawler.AuthenticationRequired) as auth_error:
+        except (campus_oa.LoginRequired, campus_oa.DownloadBroken, crawler.AuthenticationRequired) as auth_error:
             db.rollback()
             if campus_oa.supported(job['root']):
                 with suppress(httpx.RequestError):

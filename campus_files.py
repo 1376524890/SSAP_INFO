@@ -2,8 +2,11 @@
 import csv
 import io
 import json
+import logging
 import re
+import shutil
 import subprocess
+import tempfile
 from datetime import datetime, time
 from html.parser import HTMLParser
 from pathlib import Path
@@ -33,6 +36,7 @@ OLE = bytes.fromhex("D0CF11E0A1B11AE1")
 OLE_PARTS = ((b"W\x00o\x00r\x00k\x00b\x00o\x00o\x00k", "Excel"), (b"B\x00o\x00o\x00k\x00", "Excel"),
              (b"P\x00o\x00w\x00e\x00r\x00P\x00o\x00i\x00n\x00t", "PowerPoint"))
 CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+LOG = logging.getLogger(__name__)
 
 
 def check_office_size(data):
@@ -255,7 +259,35 @@ def pdf_pages(data, content, ocr_pages):
         yield f"第 {number} 页\n{pages[number]}"
 
 
-def extract(filename, content, *, ocr_pages=0):
+def libreoffice(content, suffix, target):
+    """A legacy Office file converted by LibreOffice, for the binaries antiword and xlrd cannot parse.
+
+    The school hands out .doc and .xls files written by WPS or by newer Word versions (2026-12-22:
+    seven real OLE files from the OA announcements that antiword refused). LibreOffice reads those;
+    it is the fallback, after the quick readers, and only where the image carries it. Returns the
+    converted bytes, or raises ValueError when even this reader cannot open the file."""
+    if not shutil.which("soffice"):
+        raise ValueError("未安装 LibreOffice，无法读取此旧版 Office 文件")
+    with tempfile.TemporaryDirectory(prefix="ssap-lo-") as work:
+        source = Path(work) / ("input" + suffix)
+        source.write_bytes(content)
+        profile = Path(work) / "profile"
+        out = Path(work) / "out"
+        out.mkdir()
+        try:
+            run = subprocess.run(["soffice", "--headless", "--norestore", "--nolockcheck", "--nodefault",
+                                  f"-env:UserInstallation={profile.as_uri()}", "--convert-to", target,
+                                  "--outdir", str(out), str(source)],
+                                 capture_output=True, timeout=240, check=True, cwd=work)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as error:
+            raise ValueError(f"LibreOffice 无法转换此旧版 Office 文件：{type(error).__name__}") from None
+        result = out / ("input." + target.split(":")[0])
+        if not result.is_file() or result.stat().st_size == 0:
+            raise ValueError("LibreOffice 没有从此旧版 Office 文件读出内容（可能已加密）")
+        return result.read_bytes()
+
+
+def extract(filename, content, *, ocr_pages=0, volumes=None):
     """The text of one file. ``ocr_pages`` is how many scanned PDF pages may be read by OCR here."""
     if not 0 < len(content) <= MAX_FILE:
         raise ValueError(f"文件须大于 0 且不超过 {MAX_FILE // 1024 // 1024} MiB")
@@ -288,9 +320,15 @@ def extract(filename, content, *, ocr_pages=0):
             try:
                 result = subprocess.run(["antiword", "-m", "UTF-8.txt", "-w", "0", "-"], input=content,
                                         capture_output=True, timeout=60, check=True)
-            except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
-                raise ValueError("无法读取旧版 Word 文件，请检查是否加密或损坏") from error
-            yield result.stdout.decode("utf-8").replace("\f", "\n")
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                # WPS and newer Word writers leave antiword nothing; LibreOffice may still read it.
+                try:
+                    yield from libreoffice_text(content, kind)
+                except ValueError as fallback_error:
+                    LOG.debug("LibreOffice could not read a .doc either: %s", fallback_error)
+                    raise ValueError("无法读取旧版 Word 文件，请检查是否加密或损坏") from fallback_error
+            else:
+                yield result.stdout.decode("utf-8").replace("\f", "\n")
         elif kind == ".wps":
             raise ValueError("无法读取 WPS 文件，请另存为 DOCX 或 PDF 格式")
         elif kind == ".mp4":
@@ -334,15 +372,25 @@ def extract(filename, content, *, ocr_pages=0):
             finally:
                 book.close()
         elif kind == ".xls":
-            for title, rows, _, visible in xls_sheets(content):
-                if not visible:
-                    continue
-                yield f"工作表：{title}"
-                for i, row in enumerate(rows, 1):
-                    if i > MAX_ROWS:
-                        raise ValueError(f"工作表超过 {MAX_ROWS:,} 行或 {MAX_COLUMNS} 列")
-                    if any(cell is not None for cell in row):
-                        yield " | ".join("" if cell is None else xls_text(cell) for cell in row)
+            try:
+                sheets = list(xls_sheets(content))
+            except ValueError as first_error:
+                # A workbook xlrd cannot open (WPS, encrypted) is converted to .xlsx and read like one.
+                try:
+                    yield from extract("converted.xlsx", libreoffice(content, kind, "xlsx"), ocr_pages=ocr_pages)
+                except ValueError as fallback_error:
+                    LOG.debug("LibreOffice could not read the .xls either: %s", fallback_error)
+                    raise ValueError("无法读取旧版 Excel 文件，请检查是否加密或损坏") from fallback_error
+            else:
+                for title, rows, _, visible in sheets:
+                    if not visible:
+                        continue
+                    yield f"工作表：{title}"
+                    for i, row in enumerate(rows, 1):
+                        if i > MAX_ROWS:
+                            raise ValueError(f"工作表超过 {MAX_ROWS:,} 行或 {MAX_COLUMNS} 列")
+                        if any(cell is not None for cell in row):
+                            yield " | ".join("" if cell is None else xls_text(cell) for cell in row)
         else:
             from pptx import Presentation
             for i, slide in enumerate(Presentation(data).slides, 1):
@@ -353,16 +401,54 @@ def extract(filename, content, *, ocr_pages=0):
                     if shape.has_table:
                         yield from (" | ".join(cell.text for cell in row.cells) for row in shape.table.rows)
 
+    limit = volumes or MAX_TEXT
     parts, length = [], 0
     for part in read():
         # PDF text layers often carry codes a font did not map; they are not content.
         part = CONTROL.sub("", part).strip()
         if not part:
             continue
-        length += len(part) + bool(parts)
-        if length > MAX_TEXT:
-            raise ValueError(f"单份资料抽取文本超过 {MAX_TEXT:,} 字符，请先分档")
+        if len(part) > limit:
+            raise ValueError(f"单份资料抽取文本超过 {MAX_TEXT:,} 字符，且有一行超过分档上限" if volumes
+                             else f"单份资料抽取文本超过 {MAX_TEXT:,} 字符，请先分档")
+        if length + len(part) + bool(length) > limit:
+            if not volumes:
+                raise ValueError(f"单份资料抽取文本超过 {MAX_TEXT:,} 字符，请先分档")
+            parts.append(None)        # the volume boundary
+            length = 0
+        length += len(part) + bool(length)
         parts.append(part)
     if not parts:
         raise ValueError("没有提取到正文；扫描 PDF 或图片请先 OCR")
-    return "\n".join(parts)
+    if not volumes:
+        return "\n".join(parts)
+    # Filed in volumes: a whole-semester timetable is one workbook with more text than one material
+    # may hold (2026-12-22). Every volume after the first opens with the document's heading and the
+    # table's header row, so a reader of any volume knows what its rows are.
+    books, book = [], []
+    for part in parts:
+        if part is None:
+            books.append(book)
+            book = []
+        else:
+            book.append(part)
+    books.append(book)
+    head, size = [], 0
+    for part in books[0][:HEAD_LINES]:
+        head.append(part)
+        size += len(part) + 1
+        if " | " in part or size > HEAD_CHARS:
+            break
+    return ["\n".join(book if number == 1 else [*head, *book]) for number, book in enumerate(books, 1)]
+
+
+HEAD_LINES, HEAD_CHARS = 20, 4000   # what a volume repeats of the document's start
+
+
+def libreoffice_text(content, kind):
+    """The text of a legacy Word file antiword could not parse, through LibreOffice."""
+    text = libreoffice(content, kind, "txt:Text").decode("utf-8-sig", "replace")
+    lines = [line.rstrip() for line in text.splitlines() if line.strip()]
+    if not lines:
+        raise ValueError("无法读取旧版 Word 文件，请检查是否加密或损坏")
+    yield from lines

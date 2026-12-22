@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from io import BytesIO
 from time import monotonic
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
@@ -686,6 +686,108 @@ async def print_notice(page, button, popups):
     raise HTTPException(422, "未识别到 OA 网页打印或 WPS 打印设置")
 
 
+DOCUMENT_TYPES = ("doc", "docx", "dot", "dotx", "wps", "pdf", "xls", "xlsx", "ppt", "pptx", "txt", "rtf")
+# What the platform's campus_tasks.accepts for a read: the bytes decide the real kind afterwards.
+ORIGINAL_TYPES = ((b"%PDF-", "application/pdf"),
+                  (b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", "application/msword"),
+                  (b"PK\x03\x04", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"))
+
+
+def attsdata_links(html_text):
+    """Download addresses in a notice page's attachment data, as the platform reads them
+    (campus_oa._attachment_links): (file id, address, name) for documents only."""
+    import html as html_module
+    result = []
+    for match in re.finditer(r"""attsdata=(["'])(.*?)\1""", html_text, re.S):
+        try:
+            data = json.loads(html_module.unescape(match.group(2)))
+        except ValueError:
+            continue
+        if not isinstance(data, list):
+            continue
+        for item in data:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("filename") or "").strip()
+            file_id = str(item.get("fileUrl") or item.get("id") or "").strip()
+            extension = str(item.get("extension") or "").lower().lstrip(".")
+            if not name or not file_id or extension not in DOCUMENT_TYPES:
+                continue
+            version = str(item.get("v") or "")
+            params = {"method": "download", "fileId": file_id}
+            if version:
+                params["v"] = version
+            created = str(item.get("createdate") or "")[:10]
+            if created:
+                params["createDate"] = created
+            params["filename"] = name
+            link = OA + "/seeyon/" + ("fileDownload.do" if version else "fileUpload.do") + "?" + urlencode(params, quote_via=quote)
+            result.append((file_id, link, name[:200]))
+    return result
+
+
+async def original_document(page, button, why):
+    """The notice's own document, downloaded with the page's session.
+
+    A notice whose body is an embedded Office document (the online viewer) shows 「查看原文」 but
+    no print control; and some notices open with neither control. In both cases the body is a file
+    in the page's attachment data, and reading that file is the notice. The first document in the
+    data that comes back as a real file is returned; when none does, the caller's own verdict stands
+    and the page's shape is logged for the next look."""
+    candidates = []
+    try:
+        candidates += [link for _, link, _ in attsdata_links(await page.content())]
+        if await button.count():
+            # 「查看原文」 is usually a script link; when it is a file address, that is the body.
+            href = ((await button.get_attribute("href")) or "").strip()
+            if href.startswith("/"):
+                href = OA + href
+            if href.startswith(OA + "/seeyon/") and ("fileDownload" in href or "fileUpload" in href):
+                candidates.insert(0, href)
+    except Error:
+        pass
+    for link in candidates[:6]:
+        try:
+            response = await page.context.request.get(link, headers={"Referer": page.url}, timeout=30000)
+        except Error:
+            continue
+        body = await response.body()
+        if response.ok and 0 < len(body) <= MAX_FILE:
+            # The platform names the file from these bytes (campus_files.kind_of); it only needs one
+            # of the four content types it knows.
+            mime = next((mime for mark, mime in ORIGINAL_TYPES if body.startswith(mark)), "")
+            if mime:
+                LOG.info("OA original document taken from attsdata link=%s bytes=%d type=%s", short_url(link), len(body), mime)
+                return Response(body, media_type=mime)
+    await log_page_shape(page, why, candidates)
+    return None
+
+
+async def log_page_shape(page, why, candidates):
+    """What a notice page showed when no known control did: for the log, to recognise the shape next time."""
+    details = []
+    try:
+        for frame in page.frames[:8]:
+            try:
+                labels = await frame.locator("button:visible, a:visible, input[type=button]:visible, [onclick]:visible").evaluate_all(
+                    "els => els.map(e => (e.innerText || e.value || '').trim().slice(0, 16)).filter(Boolean).slice(0, 24)")
+            except Error:
+                labels = []
+            try:
+                words = (await frame.locator("body").inner_text(timeout=800)).replace("\n", " ")[:120]
+            except Error:
+                words = ""
+            details.append(f"{short_url(frame.url)}={labels}|{words!r}")
+        try:
+            frames = await page.evaluate("() => [...document.querySelectorAll('iframe')].map(f => f.id + ':' + f.src.slice(0, 120))")
+        except Error:
+            frames = []
+    except Error:
+        frames = []
+    LOG.warning("OA read without a known control why=%s frames=%s candidates=%s shape=%s",
+                why, frames, [short_url(link) for link in candidates[:6]], json.dumps(details, ensure_ascii=False)[:1600])
+
+
 async def read(session, key):
     if not session.bound or not re.fullmatch(r"-?[0-9]{1,20}", key):
         raise HTTPException(403, "请重新认证")
@@ -706,11 +808,21 @@ async def read(session, key):
         except Error:
             if not trusted(page.url, OA) or not page.url.startswith(OA + "/seeyon/bulData.do") or await page.locator("input[type=password]").count():
                 raise HTTPException(409, "请重新登录") from None
+            # No print control and no 「查看原文」 in time (2026-12-22: four of fifteen notices the
+            # dashboard could not read). The body may still be a file in the page's data.
+            original = await original_document(page, button, "controls missing")
+            if original is not None:
+                return original
             raise
         if await printer.is_visible():
             return await print_notice(page, printer, popups)
         if await page.locator("iframe#officeEditorFrame, iframe#officeTransIframe1").count():
-            raise HTTPException(422, "内嵌文档未提供打印入口")
+            # The body is shown in the online Office viewer with no print control (2026-12-22: eleven
+            # of fifteen unreadable notices). Read the viewer's file instead of refusing the page.
+            original = await original_document(page, button, "embedded viewer")
+            if original is None:
+                raise HTTPException(422, "内嵌文档未提供打印入口")
+            return original
         async with page.expect_download(timeout=25000) as pending:
             await button.click()
         download = await pending.value

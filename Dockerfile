@@ -8,9 +8,11 @@ RUN npm run typecheck && npm run build
 FROM python:3.12-slim
 # Debian package mirror for the OCR packages. The default is deb.debian.org; where it is slow or
 # unreachable, pass a mirror through APT_MIRROR (compose.yaml forwards the variable from .env).
+# LibreOffice (without a GUI) is the fallback reader for legacy .doc/.xls files that antiword and
+# xlrd cannot parse — WPS and newer Word writers produce them (2026-12-22, the OA announcements).
 ARG APT_MIRROR=deb.debian.org
 RUN sed -i "s|deb.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list.d/debian.sources \
-    && apt-get update && apt-get install -y --no-install-recommends libarchive-tools antiword tesseract-ocr tesseract-ocr-eng tesseract-ocr-chi-sim \
+    && apt-get update && apt-get install -y --no-install-recommends libarchive-tools antiword tesseract-ocr tesseract-ocr-eng tesseract-ocr-chi-sim libreoffice-writer-nogui libreoffice-calc-nogui \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY requirements.txt ./
