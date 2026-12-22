@@ -536,7 +536,8 @@ def process(db, job, page, url, depth, filename='', parent='', issued=None, capt
     elif document is not None:
         stage, ticket = file_document(db, job, page, final, title, issued, document, files[document])
     elif filename or (text and not job['single_page']):
-        if len(texts) > 1:
+        if filename and len(texts) > 1:
+            # Only a file's text comes back in volumes (campus_files.extract); a page is one text.
             stage, ticket = file_volumes(db, job, page, final, title, texts, issued, content, filename if oa else '')
         else:
             stage, ticket = submit_page(db, job, page, final, title, text, issued,

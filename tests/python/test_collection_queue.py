@@ -1,15 +1,33 @@
 """Directory boundary checks and transactional PostgreSQL queue integration."""
 import os
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 from fastapi import HTTPException
 
 import campus_crawler as crawler
+import campus_intake
 import campus_operations
 import campus_store
 import campus_tasks
 import identity
+
+
+class NoCommit:
+    """The connection a test owns, with its commits swallowed: everything rolls back at the end."""
+
+    def __init__(self, db):
+        self._db = db
+
+    def __getattr__(self, name):
+        return getattr(self._db, name)
+
+    def cursor(self, *args, **options):
+        return self._db.cursor(*args, **options)
+
+    def commit(self):
+        pass
 
 
 class DirectoryRules(unittest.TestCase):
@@ -89,6 +107,54 @@ class DirectoryQueue(unittest.TestCase):
                 with self.assertRaises(HTTPException) as missing:
                     campus_tasks.control(db, account, job, 'pause')
                 self.assertEqual(missing.exception.status_code, 404)
+            finally:
+                db.rollback()
+
+    def test_a_read_page_reaches_the_information_workflow(self):
+        """The last step of reading a page hands it to the information workflow. A notice page is
+        one text (only a file's text may come back in volumes); nothing before the workflow call
+        may depend on a name only the attachment path defines (2026-12-22: the first notice page
+        of three collections paused the task with 「处理异常」 for exactly that reason)."""
+        reached = []
+
+        def workflow(intake):
+            reached.append(intake["document"])
+            raise StopIteration("the test stops at the workflow call")
+
+        # A news article the crawler recognises (a marked body inside the page, with its date).
+        prose = ''.join(f'<p>各学院须在第{index}周前完成期中教学检查的部署与安排，并将结果报送教务处。</p>'
+                        for index in range(1, 7))
+        page_html = ('<!DOCTYPE html><html><head><meta charset="utf-8"><title>关于期中教学检查安排的通知</title></head><body>'
+                     '<div class="show"><h2 align="center">关于期中教学检查安排的通知</h2>'
+                     '<p class="sTime"><span>发布时间 ：2026年12月01日</span><span>来源 ：教务处</span></p>'
+                     f'<div id="vsb_content_4" class="con"><div class="v_news_content">{prose}</div></div></div>'
+                     '</body></html>').encode()
+        with identity.connect() as db, \
+                patch.object(campus_tasks, 'fetch_for_job', return_value=(page_html, 'https://ssap.example.edu/x.htm')), \
+                patch.object(campus_intake, 'run_workflow', workflow), \
+                patch.dict(os.environ, {'DIFY_INGEST_WORKFLOW_KEY': 'test', 'DIFY_CHAT_BASE_URL': 'http://dify.invalid/v1'}):
+            try:
+                department = uuid4().hex
+                source = uuid4().hex
+                account = db.execute("""INSERT INTO accounts(login,role,salt,digest)
+                    VALUES (%s,'teacher',%s,%s) RETURNING id""",
+                    (uuid4().hex, *identity.credential(uuid4().hex))).fetchone()[0]
+                db.execute("""INSERT INTO identity_spaces(account_id,role,department,insights)
+                            VALUES (%s,'teacher',%s,true)""", (account, department))
+                db.execute('INSERT INTO material_review_grants(account_id,department) VALUES (%s,%s)',
+                           (account, department))
+                campus_operations.register(db, campus_operations.Source(key=source, name='智绘学工',
+                    kind='人工补充', owner='智绘学工', homepage='https://ssap.example.edu/', department=department,
+                    cadence='每日'))
+                key = campus_tasks.create(db, account, campus_tasks.Directory(
+                    root='https://ssap.example.edu/x.htm', source_id=source), 'https://ssap.example.edu')['id']
+                job = db.execute("SELECT row_to_json(j) FROM web_collections j WHERE id=%s", (key,)).fetchone()[0]
+                page = db.execute("SELECT id,url,depth,attachment_name,parent_url,issued,title FROM web_pages WHERE job=%s",
+                                  (key,)).fetchone()
+                # The original is committed before the workflow runs (campus_intake.submit); the
+                # proxy swallows that commit, so the whole filing rolls back with the test's rows.
+                self.assertRaises(StopIteration, campus_tasks.process, NoCommit(db), job, *page)
+                self.assertEqual(len(reached), 1, "the page reached the information workflow")
             finally:
                 db.rollback()
 
