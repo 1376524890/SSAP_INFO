@@ -152,10 +152,14 @@ class DirectoryQueue(unittest.TestCase):
                 job = db.execute("SELECT row_to_json(j) FROM web_collections j WHERE id=%s", (key,)).fetchone()[0]
                 page = db.execute("SELECT id,url,depth,attachment_name,parent_url,issued,title FROM web_pages WHERE job=%s",
                                   (key,)).fetchone()
-                # The original is committed before the workflow runs (campus_intake.submit); the
-                # proxy swallows that commit, so the whole filing rolls back with the test's rows.
-                self.assertRaises(StopIteration, campus_tasks.process, NoCommit(db), job, *page)
-                self.assertEqual(len(reached), 1, "the page reached the information workflow")
+                # Reading queues the page for analysis (campus_tasks.analyse_page); the proxy
+                # swallows the commits inside, so everything rolls back with the test's rows.
+                campus_tasks.process(NoCommit(db), job, *page)
+                self.assertEqual(db.execute("SELECT count(*) FROM web_analysis_queue WHERE page=%s",
+                                            (page[0],)).fetchone()[0], 1, "the read page waits for analysis")
+                self.assertEqual(reached, [], "reading alone does not start the workflow")
+                self.assertRaises(StopIteration, campus_tasks.analyse_page, NoCommit(db), job, *page)
+                self.assertEqual(len(reached), 1, "the analysis reached the information workflow")
             finally:
                 db.rollback()
 
@@ -199,7 +203,10 @@ class DirectoryQueue(unittest.TestCase):
                                      (key, notice, '征求意见的通知')).fetchone()[0]
                 page = db.execute("SELECT id,url,depth,attachment_name,parent_url,issued,title FROM web_pages WHERE id=%s",
                                   (page_id,)).fetchone()
-                self.assertRaises(StopIteration, campus_tasks.process, NoCommit(db), job, *page)
+                campus_tasks.process(NoCommit(db), job, *page)
+                self.assertEqual(db.execute("SELECT count(*) FROM web_analysis_queue WHERE page=%s",
+                                            (page[0],)).fetchone()[0], 1, "the OA notice waits for analysis")
+                self.assertRaises(StopIteration, campus_tasks.analyse_page, NoCommit(db), job, *page)
                 self.assertEqual(len(reached), 1, "the OA notice reached the information workflow")
             finally:
                 db.rollback()
