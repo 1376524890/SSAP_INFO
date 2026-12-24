@@ -28,9 +28,10 @@ export interface Citation {
 }
 
 export interface Material extends Citation {
+  id: number
   wall_observation_id?: number | null
   document: string
-  body: string
+  body?: string
   category: string
   keywords: string[]
   activity_at: string | null
@@ -113,6 +114,11 @@ export class ApiError extends Error {
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await checkedResponse(path, init)
   return response.json()
+}
+
+export async function apiWithHeaders<T>(path: string, init?: RequestInit): Promise<{data: T; headers: Headers}> {
+  const response = await checkedResponse(path, init)
+  return {data: await response.json(), headers: response.headers}
 }
 
 async function checkedResponse(path: string, init?: RequestInit) {
