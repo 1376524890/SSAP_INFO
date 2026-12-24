@@ -6,7 +6,7 @@ import TeacherAsk from './TeacherAsk.vue'
 import MaterialCatalog from './MaterialCatalog.vue'
 import { type LiveResponse, type WallPeriod } from './campus-wall-types'
 import Icon from './Icon.vue'
-import { api, route, type Insights, type Material, type Profile, type Topic } from './api'
+import { api, apiWithHeaders, route, type Insights, type Material, type Profile, type Topic } from './api'
 
 const CampusWallDashboard = defineAsyncComponent(() => import('./CampusWallDashboard.vue'))
 const MaterialReview = defineAsyncComponent(() => import('./MaterialReview.vue'))
@@ -80,8 +80,17 @@ const desktopWorkspace = computed(() => askPage.value || libraryPage.value || re
 const insights = ref<Insights>()
 const boardLoading = ref(false)
 const library = ref<Material[]>()
+const libraryTotal = ref<number | null>(null)
 const libraryLoading = ref(false)
+const libraryLoadingMore = ref(false)
 const libraryError = ref('')
+const libraryMoreError = ref('')
+const bodies = ref<Record<number, string>>({})
+const bodyLoading = ref(false)
+const bodyError = ref('')
+let libraryRequest = 0
+let libraryFilterTimer: number | undefined
+let bodyRequest = 0
 const materialSearch = ref<HTMLInputElement>()
 const materialRows = ref<HTMLUListElement>()
 const error = ref('')
@@ -103,10 +112,17 @@ const activeReport = computed(() => {
 })
 const selectedTopic = computed(() => activeReport.value?.topics.find(topic => topic.topic === params.value.get('name')))
 const categories = [...(props.profile.insights ? ['校园墙明细'] : []), '政策', '办事指引', '工作资料', '活动', '官方入口', '就业实习', '新闻', '学工数据', '通用知识', '学生信息', '校园热点']
-const matches = computed(() => (library.value ?? []).filter(item => (category.value === '校园墙明细'
-  ? item.wall_observation_id != null
-  : (!category.value || category.value === item.category) && (item.wall_observation_id == null || !!filter.value.trim()))
-  && [item.title, item.publisher, ...item.keywords, ...(item.wall_observation_id ? [item.body] : [])].some(value => value.toLowerCase().includes(filter.value.trim().toLowerCase()))))
+// The server sends X-Total-Count with a filtered, paged index. Older responses (and UI preview
+// mocks) have no header and carry the whole list with bodies; those keep the client-side filter.
+const matches = computed(() => {
+  const rows = library.value ?? []
+  if (libraryTotal.value !== null) return rows
+  return rows.filter(item => (category.value === '校园墙明细'
+    ? item.wall_observation_id != null
+    : (!category.value || category.value === item.category) && (item.wall_observation_id == null || !!filter.value.trim()))
+    && [item.title, item.publisher, ...item.keywords, ...(item.wall_observation_id && item.body ? [item.body] : [])].some(value => value.toLowerCase().includes(filter.value.trim().toLowerCase())))
+})
+const matchCount = computed(() => libraryTotal.value ?? matches.value.length)
 const reader = ref<HTMLElement>()
 // On a desktop the list and the reader are two scroll areas side by side. Picking another document
 // from the list must open it at its top, not wherever the previous one was left; the list keeps its
@@ -119,13 +135,47 @@ watch(selectedDocument, async () => {
 const selected = computed(() => matches.value.find(item => item.document === selectedDocument.value) ?? matches.value[0])
 const pageSize = 40
 const visibleLimit = ref(pageSize)
+function libraryPath(offset = 0) {
+  const query = new URLSearchParams()
+  const q = filter.value.trim()
+  if (q) query.set('search', q)
+  if (category.value) query.set('category', category.value)
+  if (offset) { query.set('offset', String(offset)); query.set('limit', String(pageSize)) }
+  const text = query.toString()
+  return '/api/staff/materials' + (text ? '?' + text : '')
+}
 watch([filter, category], () => {
   visibleLimit.value = pageSize
   materialRows.value?.closest('.document-index')?.scrollTo({top: 0})
   materialRows.value?.scrollTo({top: 0})
+  if (libraryTotal.value === null) return
+  window.clearTimeout(libraryFilterTimer)
+  libraryFilterTimer = window.setTimeout(() => void loadLibrary(), 200)
 })
-const visibleMaterials = computed(() => matches.value.slice(0, visibleLimit.value))
+const visibleMaterials = computed(() => libraryTotal.value === null ? matches.value.slice(0, visibleLimit.value) : matches.value)
 async function showMoreMaterials(event: MouseEvent) {
+  if (libraryTotal.value !== null) {
+    if (libraryLoadingMore.value || (library.value?.length ?? 0) >= libraryTotal.value) return
+    const generation = libraryRequest
+    const start = library.value?.length ?? 0
+    libraryLoadingMore.value = true
+    libraryMoreError.value = ''
+    try {
+      const {data, headers} = await apiWithHeaders<Material[]>(libraryPath(start))
+      if (generation !== libraryRequest) return
+      const total = headers.get('X-Total-Count')
+      if (total !== null) libraryTotal.value = Number(total)
+      library.value = [...(library.value ?? []), ...data]
+      await nextTick()
+      if (event.detail === 0 && library.value.length >= (libraryTotal.value ?? 0))
+        materialRows.value?.children[start]?.querySelector('button')?.focus()
+    } catch (failure) {
+      if (generation === libraryRequest) libraryMoreError.value = (failure as Error).message || '暂时无法读取更多资料。'
+    } finally {
+      if (generation === libraryRequest) libraryLoadingMore.value = false
+    }
+    return
+  }
   const start = visibleLimit.value
   visibleLimit.value += pageSize
   await nextTick()
@@ -154,7 +204,7 @@ const formatChange = (topic: Topic) => topic.change === null ? '暂无可比数�
 const askUrl = (q: string) => route('/staff/ask', {q})
 
 let request: AbortController | undefined
-onBeforeUnmount(() => request?.abort())
+onBeforeUnmount(() => { request?.abort(); window.clearTimeout(libraryFilterTimer) })
 async function loadDashboard() {
   request?.abort()
   if (!props.profile.insights) return
@@ -181,14 +231,58 @@ async function loadDashboard() {
   finally { if (!controller.signal.aborted) boardLoading.value = false }
 }
 
+const currentLibraryKey = () => filter.value.trim() + '\u0000' + category.value
+
 async function loadLibrary() {
-  if (libraryLoading.value) return
+  const generation = ++libraryRequest
+  const key = currentLibraryKey()
   libraryLoading.value = true
+  libraryLoadingMore.value = false
   libraryError.value = ''
-  try { library.value = await api<Material[]>('/api/staff/materials') }
-  catch (failure) { libraryError.value = (failure as Error).message || '暂时无法读取资料。' }
-  finally { libraryLoading.value = false }
+  libraryMoreError.value = ''
+  try {
+    const {data, headers} = await apiWithHeaders<Material[]>(libraryPath())
+    if (generation !== libraryRequest) return
+    const total = headers.get('X-Total-Count')
+    libraryTotal.value = total === null ? null : Number(total)
+    library.value = data
+    visibleLimit.value = pageSize
+    // Filters changed while this page was in flight: ask again with the current ones.
+    if (libraryTotal.value !== null && key !== currentLibraryKey()) void loadLibrary()
+  } catch (failure) {
+    if (generation === libraryRequest) libraryError.value = (failure as Error).message || '暂时无法读取资料。'
+  } finally {
+    if (generation === libraryRequest) libraryLoading.value = false
+  }
 }
+
+const selectedBody = computed(() => {
+  const item = selected.value
+  if (!item) return ''
+  return item.body ?? bodies.value[item.id] ?? ''
+})
+async function loadBody() {
+  const item = selected.value
+  if (!item || item.body !== undefined || item.id in bodies.value) { bodyLoading.value = false; return }
+  const ticket = ++bodyRequest
+  bodyLoading.value = true
+  bodyError.value = ''
+  try {
+    const full = await api<Material>('/api/staff/materials/' + item.id)
+    if (ticket === bodyRequest) bodies.value = {...bodies.value, [item.id]: full.body ?? ''}
+  } catch (failure) {
+    if (ticket === bodyRequest) bodyError.value = (failure as Error).message || '暂时无法读取资料正文。'
+  } finally {
+    if (ticket === bodyRequest) bodyLoading.value = false
+  }
+}
+watch(selected, () => {
+  bodyRequest++
+  bodyError.value = ''
+  const item = selected.value
+  if (item && item.body === undefined && !(item.id in bodies.value)) void loadBody()
+  else bodyLoading.value = false
+}, {immediate: true})
 
 watch([current, insights], () => {
   if (methodPage.value && insights.value) {
@@ -304,7 +398,7 @@ watch(current, () => {
         <div v-else-if="!uploadPage" class="document-grid" :class="{'library-blank': !selected}">
           <section class="card document-index" aria-labelledby="document-index-title" :aria-busy="libraryLoading">
             <div class="work-section-header"><h2 id="document-index-title">资料检索结果</h2>
-              <span v-if="library" role="status">{{ matches.length }} 份</span>
+              <span v-if="library" role="status">{{ matchCount }} 份</span>
             </div>
             <div v-if="library?.length || filter || category" class="document-filters">
               <label class="sr-only" for="material-search">搜索工作资料</label>
@@ -332,15 +426,16 @@ watch(current, () => {
                 </button>
               </li>
             </ul>
-            <div v-if="matches.length > pageSize" class="library-page-controls">
-              <span role="status">显示 {{ visibleMaterials.length }} / {{ matches.length }} 份</span>
-              <button v-if="visibleLimit < matches.length" type="button" class="button secondary" @click="showMoreMaterials">加载更多资料</button>
+            <div v-if="matchCount > pageSize" class="library-page-controls">
+              <span role="status">显示 {{ visibleMaterials.length }} / {{ matchCount }} 份</span>
+              <button v-if="visibleMaterials.length < matchCount" type="button" class="button secondary" :disabled="libraryLoadingMore" @click="showMoreMaterials">{{ libraryLoadingMore ? '正在加载…' : '加载更多资料' }}</button>
             </div>
+            <p v-if="libraryMoreError" role="alert" class="notice">{{ libraryMoreError }} <button type="button" class="link-button" @click="showMoreMaterials($event)">重试</button></p>
             </template>
             <div v-else-if="library" class="material-state" role="status">
-              <strong>{{ library.length ? '没有匹配的资料' : '当前暂无已发布资料' }}</strong>
-              <p>{{ library.length ? '可更换关键词或选择校园墙明细。' : '审核通过的资料会显示在这里。' }}</p>
-              <a v-if="!library.length" class="button" href="/staff/materials?view=submit">提交第一份资料</a>
+              <strong>{{ library.length || matchCount || filter || category ? '没有匹配的资料' : '当前暂无已发布资料' }}</strong>
+              <p>{{ library.length || matchCount || filter || category ? '可更换关键词或选择校园墙明细。' : '审核通过的资料会显示在这里。' }}</p>
+              <a v-if="!library.length && !matchCount && !filter && !category" class="button" href="/staff/materials?view=submit">提交第一份资料</a>
             </div>
           </section>
           <article v-if="selected" :key="selected.document" ref="reader" class="card document-reader" aria-labelledby="material-reader-title">
@@ -360,7 +455,10 @@ watch(current, () => {
               <div><dt>有效期</dt><dd>{{ selected.effective_on }} 至 {{ selected.expires_on || '以原文为准' }}</dd></div>
             </dl>
             <section class="reader-copy" aria-label="资料正文">
-              <h3>资料正文</h3><p class="preserve reader-body">{{ selected.body }}</p>
+              <h3>资料正文</h3>
+              <p v-if="bodyError" role="alert" class="preserve reader-body">{{ bodyError }} <button type="button" class="link-button" @click="loadBody">重新加载</button></p>
+              <p v-else-if="bodyLoading" role="status" class="preserve reader-body">正在加载正文…</p>
+              <p v-else class="preserve reader-body">{{ selectedBody }}</p>
             </section>
           </article>
         </div>

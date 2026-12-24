@@ -257,11 +257,29 @@ def student_services(document: str = "", user=Depends(student)):
 
 
 @app.get("/api/staff/materials")
-def staff_materials(search: str = "", category: str = "", user=Depends(teacher)):
+def staff_materials(response: Response, search: str = "", category: str = "", offset: int = Query(0, ge=0),
+                    limit: int = Query(40, ge=1, le=200), user=Depends(teacher)):
+    """Library index: metadata only, filtered and paged, with the total in X-Total-Count.
+
+    Bodies are served one at a time by ``/api/staff/materials/{version_id}``; sending every
+    published body with the index made opening the library download about 30 MB.
+    """
     with security.connect_as(user) as db:
         scope = campus_store.profile(db, user)
-        return [(row | campus_store.source_metadata(row))
-                for row in campus_store.materials(db, scope, category=category, search=search)]
+        rows, total = campus_store.materials_library(db, scope, category=category, search=search,
+                                                     offset=offset, limit=limit)
+    response.headers["X-Total-Count"] = str(total)
+    return [(row | campus_store.source_metadata(row)) for row in rows]
+
+
+@app.get("/api/staff/materials/{version_id}")
+def staff_material(version_id: int = Path(ge=1), user=Depends(teacher)):
+    with security.connect_as(user) as db:
+        scope = campus_store.profile(db, user)
+        matches = campus_store.materials(db, scope, version_id=version_id)
+        if not matches:
+            raise HTTPException(404, "资料当前不可查看")
+        return matches[0] | campus_store.source_metadata(matches[0])
 
 
 STAFF_ATTACHMENT_LIMIT = campus_files.MAX_FILE
