@@ -251,6 +251,54 @@ def materials(db, scope, *, category="", document="", search="", version_id=0, v
     return [dict(zip(columns, row)) for row in rows]
 
 
+def materials_library(db, scope, *, category="", search="", offset=0, limit=40):
+    """One page of the teacher library index, without bodies, plus the number of matches.
+
+    Mirrors the admin inventory (``campus_admin.inventory``): the list carries only metadata so
+    opening the library does not ship every document body; the reader asks for one version's
+    body when it is opened. Filtering matches what the page used to do in the browser: 「校园墙
+    明细」 is the wall-observation rows, the default view leaves them out unless a search word is
+    given, and a search word also looks inside wall-observation bodies.
+    """
+    wall_only = category == "校园墙明细"
+    filters = """
+          AND (%(category)s = '' OR v.category = %(category)s)
+          AND (NOT %(wall_only)s OR v.wall_observation_id IS NOT NULL)
+          AND (%(wall_only)s OR %(search)s <> '' OR v.wall_observation_id IS NULL)
+          AND (%(search)s = '' OR strpos(lower(concat_ws(' ', v.title, v.publisher,
+               array_to_string(v.keywords, ' '))), lower(%(search)s)) > 0
+               OR (v.wall_observation_id IS NOT NULL
+                   AND strpos(lower(v.body), lower(%(search)s)) > 0))
+    """
+    params = dict(scope, today=today(), insights=scope.get("insights", False),
+                  category="" if wall_only else category, wall_only=wall_only,
+                  search=search.strip(), offset=max(offset, 0), limit=max(limit, 1))
+    # The window count rides on the same scan: a separate count query repeats the expensive
+    # teacher-files check in visibility() (about half a second each).
+    rows = db.execute("""
+        SELECT v.id, v.wall_observation_id, v.document, v.title, v.category, v.keywords, v.publisher, v.audience,
+               v.state, v.event_cutoff, v.version, v.effective_on, v.expires_on,
+               CASE WHEN a.version_id IS NOT NULL THEN '/api/citations/' || v.id
+                    ELSE COALESCE(NULLIF(v.original_url, ''), '/api/citations/' || v.id) END AS original_url,
+               v.official_url,
+               v.activity_at, v.activity_end_at, v.location, s.name AS source,
+               count(*) OVER() AS total
+    """ + visibility() + filters + """
+        ORDER BY v.effective_on DESC, v.id DESC LIMIT %(limit)s OFFSET %(offset)s
+    """, params)
+    columns = [column.name for column in rows.description]
+    result = [dict(zip(columns, row)) for row in rows.fetchall()]
+    if result:
+        total = result[0]["total"]
+        for row in result:
+            row.pop("total", None)
+    elif params["offset"]:
+        total = db.execute("SELECT count(*) " + visibility() + filters, params).fetchone()[0]
+    else:
+        total = 0
+    return result, total
+
+
 def replacement_history(db, scope, current_ids):
     """Return only dates and version names for history within the caller's scope."""
     if not current_ids:
