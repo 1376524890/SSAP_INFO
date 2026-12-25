@@ -894,6 +894,8 @@ def spread_table(lines, data_date, extra=None, title="", cover=None):
             if not any(cells) or abs(len(cells) - len(headers)) > 2:
                 continue
             grid.append((cells + [""] * len(headers))[:len(headers)])
+            places.append(number + 1)
+            continue
         else:
             if "学号" in line:
                 continue

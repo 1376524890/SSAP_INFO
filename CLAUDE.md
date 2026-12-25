@@ -411,6 +411,14 @@ python scripts/auto_approve_reviews.py retry       # 重新排队「失败 · �
 - **缓存**：复用 `campus_student_records` 上 002 迁移的 `portrait_change` 触发器（INSERT/UPDATE/DELETE 都会 `ssap_mark_student`：`data_version+1`、清空 `portrait`、`pg_notify('ssap_portrait_dirty')`）；跨分区改 `field` 用一条 `UPDATE` 原地移动也会触发行级触发器（已测）。前端保存/删除后重新拉名册，并把当前学生的旧画像结果清掉、提示「重新查看画像」。不要另写绕开触发器的写库路径。
 - 改了 `campus/record_edit.py`、`migrations/004_record_edit.sql` 要 `./start.sh`（迁移每次启动重跑）。回归用例：`tests/rls_live.py::test_record_editing`（增删改、改键/跨分区、外学院拒绝、缓存失效、历史）。
 
+## 5l. 采集任务 24 大面积「资料整理服务不可用」（2026-12-25/26）
+
+- 现象：任务 #24 在 21:58–22:55 有 842 页 `失败 · 资料整理服务不可用`，并非网站抓取失败。
+- 根因：21:58 启动的上一版 app 容器没有接入 `ssap_qa_dify_default`（无固定 IP 172.31.250.17）。证据：Dify 在该时段没有任何「资料入库审核」运行，22:00 的成长档案调度回调平台也 503；用 `./start.sh` 重新部署后 22:56 起 Dify 运行与新增恢复。**不要用裸 `docker compose up` 重建 app**（见第 1 节）；重建后核对 `docker inspect ssap_info-app-1` 三个网络和 `172.31.250.17`。
+- 处理：`python scripts/auto_approve_reviews.py retry --jobs 24 --apply --operator admin` 重新排队 842 页（`资料整理服务不可用` 在 `AGAIN` 里），成功读取后待归置的失败项自动清除。
+- 防护：`campus_tasks.service_outage()` 识别连接层 503（连接失败/未配置/提前关闭/工单回执无法核对等）；`step` 捕获后把任务置 `paused` 并保留当前分析页在 `web_analysis_queue`（阶段回到「等待分析」），不再逐页标记失败。单个文档导致的「资料整理服务未能完成工作流」仍按单页失败处理。
+- 顺手修复：`campus/records.spread_table` 的 `|` 表格分支缺少 `continue`，导致后台档案入库循环报 `UnboundLocalError: serial` 每 30 秒重复一次（6adb2ad 引入）；已补 `continue` 与 `places.append`，回归 `tests/python/test_records.py::PipeTables`。
+
 ## 6. 验证链路（真实 Dify）
 
 ```bash

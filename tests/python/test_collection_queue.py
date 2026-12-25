@@ -46,6 +46,19 @@ class DirectoryRules(unittest.TestCase):
         self.assertTrue(crawler.in_scope(endpoint + '&page=2', endpoint))
         self.assertFalse(crawler.in_scope('https://oa.cufe.edu.cn/seeyon/', endpoint))
 
+    def test_only_a_service_outage_pauses_the_task(self):
+        outage = HTTPException(503, {"code": "service_unreachable",
+                                     "message": "资料整理服务连接失败或返回格式无效"})
+        self.assertTrue(campus_tasks.service_outage(outage))
+        self.assertTrue(campus_tasks.service_outage(
+            HTTPException(503, {"code": "service_unreachable", "message": "未配置资料整理服务"})))
+        # One page the workflow could not finish is a row's failure, not an outage of the service.
+        self.assertFalse(campus_tasks.service_outage(
+            HTTPException(503, {"code": "service_unreachable", "message": "资料整理服务未能完成工作流"})))
+        self.assertFalse(campus_tasks.service_outage(
+            HTTPException(422, {"code": "material_rejected", "message": "正文无法读取"})))
+        self.assertFalse(campus_tasks.service_outage(HTTPException(503, "资料整理服务不可用")))
+
     def test_invalid_addresses(self):
         for address in ('file:///', 'https://localhost/', 'https://user@ssap.cyberpioneer.club/',
                         'https://ssap.cyberpioneer.club/staff/%252e%252e/', 'https://ssap.cyberpioneer.club/?token='):

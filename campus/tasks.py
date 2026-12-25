@@ -159,6 +159,20 @@ def cancel(db, job):
     db.execute('DELETE FROM web_collections WHERE id=%s', (job,))
 
 
+# A failure to reach the information workflow at all (not one page the workflow refused): the whole
+# task pauses instead of marking every queued page failed. On 2026-12-25 an app container without the
+# Dify network burnt 832 pages this way in under an hour.
+OUTAGE = ("连接失败", "未配置", "提前关闭", "无法核对工单回执", "工单格式不正确", "返回格式无效")
+
+
+def service_outage(exc):
+    """Whether an HTTPException means the information workflow is unreachable as a whole."""
+    detail = exc.detail if isinstance(exc, HTTPException) and isinstance(exc.detail, dict) else {}
+    return (isinstance(exc, HTTPException) and exc.status_code == 503
+            and detail.get("code") == "service_unreachable"
+            and any(mark in str(detail.get("message", "")) for mark in OUTAGE))
+
+
 def submit_page(db, job, page, url, title, text, issued, *, content=None, filename='', document=''):
     source = job['source_id']
     document = document or 'web-' + sha256(f'{source}\n{url}'.encode()).hexdigest()[:48]
@@ -645,6 +659,14 @@ def step(analysis=False):
             return True
         except (ValueError, OSError, httpx.HTTPError, HTTPException, crawler.ParserRejectedMarkup) as exc:
             db.rollback()
+            if service_outage(exc):
+                # Pause the task and leave the page queued: the next round would fail the same way, and
+                # a service that comes back should not have to re-read hundreds of pages.
+                db.execute("UPDATE web_collections SET state='paused', message=%s WHERE id=%s",
+                           ('资料整理服务不可用，任务已暂停；请检查资料整理服务连接后恢复任务', key))
+                if analysis:
+                    db.execute("UPDATE web_pages SET stage='等待分析' WHERE id=%s", (page[0],))
+                return True
             code = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else getattr(exc, 'status_code', '')
             if isinstance(exc, HTTPException):
                 reason = {403:'权限已变化', 409:'资料重复或版本冲突', 422:'正文或整理结果不符合要求',

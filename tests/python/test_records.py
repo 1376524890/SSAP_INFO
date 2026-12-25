@@ -296,6 +296,17 @@ class Terms(unittest.TestCase):
             self.assertEqual(records.term_of(value, "2026-1"), want, value)
 
 
+class PipeTables(unittest.TestCase):
+    def test_a_pipe_table_is_read_like_a_sheet(self):
+        lines = ["| 学号 | 姓名 | 获奖名称 | 获奖等级 |", "| 2023000001 | 张甲 | 国家奖学金 | 一等奖 |"]
+        kind, rows, mapping = records.spread_table(lines, DAY)
+        self.assertIsNone(mapping)
+        self.assertEqual((kind, rows[0]["login"], rows[0]["item"], rows[0]["value"], rows[0]["term"]),
+                         ("awards", "2023000001", "国家奖学金", "一等奖", "2026-1"))
+        self.assertEqual(rows[0]["attrs"], {"等级": "一等奖"})
+        self.assertEqual(rows[0]["locator"], "正文第 2 行")
+
+
 class QuestionRouting(unittest.TestCase):
     def test_explicit_record_permissions(self):
         import campus.profiles as profiles

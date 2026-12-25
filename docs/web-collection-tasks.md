@@ -78,7 +78,7 @@ docker compose exec -T app python scripts/auto_approve_reviews.py restore 3 --ap
 
 ## 部署与验收
 
-沿用 ./start.sh，镜像安装 requirements.txt，应用启动执行 campus/schema.sql 并启动采集服务。复用 DIFY_CHAT_BASE_URL、DIFY_INGEST_WORKFLOW_KEY、资料回调授权和现有知识库配置。缺少整理服务配置时任务暂停，恢复配置后从队列继续执行。无需另建 Dify 应用。
+沿用 ./start.sh，镜像安装 requirements.txt，应用启动执行 campus/schema.sql 并启动采集服务。复用 DIFY_CHAT_BASE_URL、DIFY_INGEST_WORKFLOW_KEY、资料回调授权和现有知识库配置。缺少整理服务配置时任务暂停，恢复配置后从队列继续执行。无需另建 Dify 应用。 如果资料整理服务连接层不可用（未配置、连接失败、响应提前关闭、回执无法核对等），任务会暂停并保留当前页在队列里，而不是把后续排队页逐条标成失败；检查好 Dify 网络/配置后在任务页恢复任务即可继续。
 
 1. 使用有来源审核权限的教师提交学校公开新闻或政策栏目。核对栏目链接和分页在相同目录内。仅处理静态 HTML，动态脚本、登录页面、目录外详情和独立附件不在采集范围内。
 2. 观察任务页数变化，暂停后重新启动应用，继续采集。核对域外链接、目录外链接、重复链接和禁止抓取的页面没有进入审核。
