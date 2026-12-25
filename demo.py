@@ -50,6 +50,7 @@ import campus.admin as campus_admin
 import campus.maintenance as campus_maintenance
 import campus.validity_review as campus_validity_review
 import campus.progress as campus_progress
+import campus.record_edit as campus_record_edit
 import campus.records as campus_records
 import campus.unplaced as campus_unplaced
 from fastapi.staticfiles import StaticFiles
@@ -112,6 +113,7 @@ app.include_router(campus_admin.router)
 app.include_router(campus_unplaced.admin_router)
 app.include_router(campus_unplaced.staff_router)
 app.include_router(campus_records.router)
+app.include_router(campus_record_edit.router)
 
 @app.middleware("http")
 async def private_response(request: Request, call_next):

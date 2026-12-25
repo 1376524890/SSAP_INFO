@@ -401,6 +401,16 @@ python scripts/auto_approve_reviews.py retry       # 重新排队「失败 · �
 - **重读失败页**：`scripts/auto_approve_reviews.py retry --jobs 21,22 --apply --operator …` 按 stage 前缀挑（「正文或整理结果不符合要求」「学校公告读取失败」等），**不处理「不支持的文件类型」**——那 19 页（.zip/.rar/.mp4/.xlsm/.wps）是 12-20 旧构建记下的，现在的代码都认，手工 `UPDATE … stage='queued', checked=NULL`。重读需要学校会话：**一个账号同一时间只能一个会话**，两个任务各认证一次，前一个跑完再认证下一个（reader 在下一次登录时会关掉旧会话）。
 - **agent 不得自行登录学校账号**（硬规则）：诊断时可以问 reader 的 `status`（本地，不发 OA 请求）；学校返回「被迫下线」页就说明会话已被踢，本地 `alive: True` 不可信。下载原件做诊断要走 `campus_oa.attachment`（现成会话），登录只能由人在任务页完成。
 
+## 5k. 教师手动编辑学生成长档案（2026-12-25）
+
+**用户口径**：教师端「学生画像」栏目增加学生档案编辑；教师可手动增删改学生档案，**本学院教师有权限修改本学院学生成长档案**；操作直接改后端数据库；注意缓存等机制避免 bug。
+
+- 入口在 `web/StudentPortraits.vue`（每条学生记录与个人画像处的「编辑档案」），接口 `campus/record_edit.py`（`/api/staff/portraits/records`，GET/POST/PUT/DELETE），写库统一经 `ssap_teacher_record_edit`（`migrations/004_record_edit.sql`）。
+- 权限在数据库函数内核对：教师必须有学院且目标学生 `campus_access.department` 等于教师当前身份的 `department`；外学院教师即使持有 `campus_profile_grants` 字段授权也拒绝（可读不可写）。管理员可写任意在校生；学生调接口 403。可编辑类别为 `campus_student_records` 的全部 12 类（含处分、困难认定、资助申请与审核、实际发放）；联系方式、活动安排不在其中。
+- 每次写操作以「教师手动编辑」批（`campus_profile_batches`）写入并在 `campus_record_changes` 留痕：`action` 扩展为 `insert/update/delete`、`new_value` 可空、`import_id` 可空、新增 `old_field/old_term/old_item`（改键时保留原键）。管理员端 `campus/records.history()` 改为 LEFT JOIN，人工记录的来源显示「教师手动编辑」。
+- **缓存**：复用 `campus_student_records` 上 002 迁移的 `portrait_change` 触发器（INSERT/UPDATE/DELETE 都会 `ssap_mark_student`：`data_version+1`、清空 `portrait`、`pg_notify('ssap_portrait_dirty')`）；跨分区改 `field` 用一条 `UPDATE` 原地移动也会触发行级触发器（已测）。前端保存/删除后重新拉名册，并把当前学生的旧画像结果清掉、提示「重新查看画像」。不要另写绕开触发器的写库路径。
+- 改了 `campus/record_edit.py`、`migrations/004_record_edit.sql` 要 `./start.sh`（迁移每次启动重跑）。回归用例：`tests/rls_live.py::test_record_editing`（增删改、改键/跨分区、外学院拒绝、缓存失效、历史）。
+
 ## 6. 验证链路（真实 Dify）
 
 ```bash

@@ -44,9 +44,10 @@ interface Staged extends Detail {
   unread?: string[]
 }
 interface Change {
-  id: number; field: string; term: string; item: string; action: 'insert' | 'update'; action_label: string
-  old_value: string | null; new_value: string; old_attrs: object | null; new_attrs: object | null
-  import_id: string; data_date: string; changed_at: string; source: string; kind: string
+  id: number; field: string; term: string; item: string; action: 'insert' | 'update' | 'delete'; action_label: string
+  old_value: string | null; new_value: string | null; old_attrs: object | null; new_attrs: object | null
+  import_id: string | null; data_date: string; changed_at: string; source: string; kind: string
+  old_field?: string | null; old_term?: string | null; old_item?: string | null
 }
 interface Outcome { applied: number; skipped: number; stale: number; status: string }
 
@@ -336,9 +337,10 @@ onMounted(() => { void perform(() => loadList()) })
       <table v-if="history.length">
         <thead><tr><th scope="col">时间</th><th scope="col">类别</th><th scope="col">学期</th><th scope="col">项目</th><th scope="col">动作</th><th scope="col">旧值 → 新值</th><th scope="col">来源</th><th scope="col">资料日期</th></tr></thead>
         <tbody><tr v-for="change in history" :key="change.id">
-          <td>{{ dateTime(change.changed_at) }}</td><td>{{ change.kind }}</td><td>{{ change.term || '—' }}</td><td>{{ change.item }}</td>
+          <td>{{ dateTime(change.changed_at) }}</td><td>{{ change.kind }}</td><td>{{ change.term || '—' }}</td>
+          <td>{{ change.item }}<small v-if="change.old_item && (change.old_item !== change.item || change.old_term !== change.term || change.old_field !== change.field)">（原：{{ change.old_term }} · {{ change.old_item }}）</small></td>
           <td>{{ change.action_label }}</td>
-          <td>{{ change.old_value || '—' }}<span v-if="attrs(change.old_attrs)" class="attrs">{{ attrs(change.old_attrs) }}</span> → {{ change.new_value }}<span v-if="attrs(change.new_attrs)" class="attrs">{{ attrs(change.new_attrs) }}</span></td>
+          <td>{{ change.old_value || '—' }}<span v-if="attrs(change.old_attrs)" class="attrs">{{ attrs(change.old_attrs) }}</span> → {{ change.new_value ?? '—' }}<span v-if="attrs(change.new_attrs)" class="attrs">{{ attrs(change.new_attrs) }}</span></td>
           <td>{{ change.source }}</td><td>{{ change.data_date }}</td>
         </tr></tbody>
       </table>

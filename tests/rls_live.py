@@ -662,6 +662,131 @@ class Security(unittest.TestCase):
                     if label == "point":
                         self.assertEqual(plans[-1]["Plan"]["Actual Rows"], 1)
 
+    def test_record_editing(self):
+        """A teacher of the college adds, corrects and deletes a college student's growth records
+        directly; another college's teacher (even with a field grant) cannot; every write invalidates
+        the cached portrait and is kept in history."""
+        teacher = self.users[self.t]
+        other = self.users[self.u]
+        a, b = (self.users[key] for key in (self.a, self.b))
+        root = "/api/staff/portraits/records"
+        teacher_id = teacher["account_id"]
+
+        def portrait_state(person):
+            with psycopg.connect(os.environ["SSAP_MIGRATION_URL"]) as owner:
+                return owner.execute(
+                    "SELECT data_version,portrait_version,portrait FROM campus_student_data_state WHERE person_id=%s",
+                    (person,)).fetchone()
+
+        try:
+            # Read: same college (either class) only.
+            listing = self.clients[self.t].get(root, params={"login": self.a})
+            self.assertEqual(listing.status_code, 200, listing.text)
+            payload = listing.json()
+            self.assertEqual(payload["student"]["name"], "张甲")
+            self.assertIn("grades", payload["fields"])
+            self.assertIn("数学", [row["item"] for row in payload["records"]])
+            self.assertEqual(self.clients[self.t].get(root, params={"login": self.c}).status_code, 403)
+            # Add a record in a new term; it is immediately on record, logged and invalidates the cache.
+            before = portrait_state(a["account_id"])
+            body = {"login": self.a, "field": "grades", "term": "2025-2", "item": "编辑测试课程",
+                    "value": "88", "attrs": {"课程性质": "必修", "学分": "3"}}
+            added = self.clients[self.t].post(root, json=body)
+            self.assertEqual(added.status_code, 200, added.text)
+            record = next(row for row in added.json()["records"] if row["item"] == "编辑测试课程")
+            self.assertEqual((record["value"], record["attrs"], record["source"]),
+                             ("88", {"课程性质": "必修", "学分": "3"}, "教师手动编辑"))
+            change = next(row for row in added.json()["history"] if row["action"] == "insert")
+            self.assertEqual(change["changed_by_login"], self.t)
+            self.assertEqual(self.clients[self.t].post(root, json=body).status_code, 409)
+            after = portrait_state(a["account_id"])
+            self.assertGreater(after[0], before[0])
+            self.assertIsNone(after[2])
+            with security.connect_as(a) as db:
+                self.assertIn("编辑测试课程", self.ask(db, a, "grades")["answer"])
+            # Another college's teacher cannot write, with or without a grant for this college.
+            self.assertEqual(self.clients[self.u].post(root, json={**body, "login": self.a}).status_code, 403)
+            with security.connect_as(self.manager) as admin:
+                admin.execute("INSERT INTO campus_profile_grants VALUES(%s,%s,%s,'grades')",
+                              (other["account_id"], self.dep, self.room))
+            try:
+                denied = self.clients[self.u].post(root, json={**body, "login": self.a, "term": "2025-1",
+                                                               "item": "越权编辑"})
+                self.assertEqual(denied.status_code, 403)
+            finally:
+                with security.connect_as(self.manager) as admin:
+                    admin.execute("DELETE FROM campus_profile_grants WHERE teacher_id=%s AND department=%s",
+                                  (other["account_id"], self.dep))
+            # Students have no access to the editor.
+            self.assertEqual(self.clients[self.a].post(root, json=body).status_code, 403)
+            # Update value and attributes; that old value stays in history.
+            original = {key: body[key] for key in ("field", "term", "item")}
+            updated = self.clients[self.t].put(root, json={**body, "value": "91",
+                                                           "attrs": {"课程性质": "必修"},
+                                                           "original": {**original, "login": self.a}})
+            self.assertEqual(updated.status_code, 200, updated.text)
+            record = next(row for row in updated.json()["records"] if row["item"] == "编辑测试课程")
+            self.assertEqual((record["value"], record["attrs"]), ("91", {"课程性质": "必修"}))
+            change = next(row for row in updated.json()["history"] if row["action"] == "update")
+            self.assertEqual((change["old_value"], change["new_value"], change["old_attrs"]),
+                             ("88", "91", {"课程性质": "必修", "学分": "3"}))
+            # Changing the key (term, item) replaces it in place; the old key stays in history.
+            moved = self.clients[self.t].put(root, json={
+                "login": self.a, "field": "grades", "term": "2025-1", "item": "编辑测试课程（改）",
+                "value": "91", "attrs": {},
+                "original": {"login": self.a, "field": "grades", "term": "2025-2", "item": "编辑测试课程"}})
+            self.assertEqual(moved.status_code, 200, moved.text)
+            items = [row["item"] for row in moved.json()["records"]]
+            self.assertIn("编辑测试课程（改）", items)
+            self.assertNotIn("编辑测试课程", items)
+            change = next(row for row in moved.json()["history"]
+                          if row["action"] == "update" and row["item"] == "编辑测试课程（改）")
+            self.assertEqual((change["old_term"], change["old_item"]), ("2025-2", "编辑测试课程"))
+            # Changing the category moves the row to another partition.
+            crossed = self.clients[self.t].put(root, json={
+                "login": self.a, "field": "courses", "term": "2025-1", "item": "编辑测试课程（改）",
+                "value": "选修", "attrs": {},
+                "original": {"login": self.a, "field": "grades", "term": "2025-1", "item": "编辑测试课程（改）"}})
+            self.assertEqual(crossed.status_code, 200, crossed.text)
+            self.assertTrue(any(row["field"] == "courses" and row["item"] == "编辑测试课程（改）"
+                                for row in crossed.json()["records"]))
+            for bad in ({"login": self.a, "field": "contact", "term": "2025-1", "item": "x", "value": "1"},
+                        {"login": self.a, "field": "grades", "term": "2025-3", "item": "x", "value": "1"},
+                        {"login": self.a, "field": "grades", "term": "2025-1", "item": " ", "value": "1"}):
+                self.assertEqual(self.clients[self.t].post(root, json=bad).status_code, 422)
+            missing = {"login": self.a, "field": "courses", "term": "2025-1", "item": "不存在"}
+            self.assertEqual(self.clients[self.t].delete(root, params=missing).status_code, 404)
+            # Delete removes it and invalidates the portrait again.
+            mark = portrait_state(a["account_id"])[0]
+            key = {"login": self.a, "field": "courses", "term": "2025-1", "item": "编辑测试课程（改）"}
+            deleted = self.clients[self.t].delete(root, params=key)
+            self.assertEqual(deleted.status_code, 200, deleted.text)
+            self.assertFalse(any(row["item"] == "编辑测试课程（改）" for row in deleted.json()["records"]))
+            self.assertEqual(next(row for row in deleted.json()["history"] if row["action"] == "delete")["action"],
+                             "delete")
+            self.assertGreater(portrait_state(a["account_id"])[0], mark)
+            self.assertIsNone(portrait_state(a["account_id"])[2])
+            # The administrator's history names the manual edit and its operator.
+            history = self.admin.get(f"/api/admin/record-intake/student/{a['account_id']}").json()
+            manual = [row for row in history if row["source"] == "教师手动编辑"]
+            self.assertTrue(manual and manual[0]["action_label"] == "删除")
+            # The other class of the same college is editable too.
+            practice = {"login": self.b, "field": "practice", "term": "2025-2", "item": "编辑测试实践",
+                        "value": "参加", "attrs": {}}
+            self.assertEqual(self.clients[self.t].post(root, json=practice).status_code, 200)
+            self.assertEqual(self.clients[self.t].delete(
+                root, params={**practice, "login": self.b}).status_code, 200)
+        finally:
+            with psycopg.connect(os.environ["SSAP_MIGRATION_URL"]) as owner:
+                owner.execute("DELETE FROM campus_student_records WHERE item LIKE %s", ("编辑测试%",))
+                owner.execute("DELETE FROM campus_record_changes WHERE changed_by=%s AND import_id IS NULL",
+                              (teacher_id,))
+                owner.execute("DELETE FROM campus_profile_changes WHERE batch IN (SELECT id FROM campus_profile_batches"
+                              " WHERE source='教师手动编辑' AND operator_login=%s)", (self.t,))
+                owner.execute("DELETE FROM campus_profile_batches WHERE source='教师手动编辑' AND operator_login=%s",
+                              (self.t,))
+                owner.execute("DELETE FROM campus_audit WHERE operator=%s AND action LIKE %s", (self.t, "record-edit-%"))
+
     def test_record_intake(self):
         """The four samples the owner set: a contact detail updated, a grade corrected, hardship and
         funding filed apart, an award list filed — and what must hold for all of them."""

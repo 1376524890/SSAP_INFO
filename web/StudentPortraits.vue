@@ -14,6 +14,11 @@ function continueQuestion() {
 const states = {initial:'待生成', pending:'待更新', running:'正在生成', retry:'等待重试', ready:'已更新'}
 type Student = {state:keyof typeof states; generated:string|null; changed:string; login:string; name:string; grade:string; classroom:string; major:string; records:[string,string,number][]}
 type Directory = {department:string; fields:Record<string,string>; students:Student[]}
+type RecordRow = {term:string; field:string; item:string; value:string; attrs:Record<string,string>; data_date:string|null; source:string}
+type HistoryRow = {id:number; field:string; term:string; item:string; action:string; old_value:string|null; new_value:string|null; old_attrs:Record<string,string>|null; new_attrs:Record<string,string>|null; old_field:string|null; old_term:string|null; old_item:string|null; data_date:string; changed_at:string; source:string; changed_by_login:string}
+type EditData = {student:{login:string; name:string; grade:string; major:string; classroom:string}; fields:Record<string,string>; records:RecordRow[]; history:HistoryRow[]}
+type Attr = {key:string; value:string}
+const JSON_HEADERS = { 'Content-Type': 'application/json' }
 const data = ref<Directory>()
 const grade = ref(''), classroom = ref(''), search = ref(''), question = ref('')
 const page = ref(0), size = 8
@@ -21,11 +26,20 @@ const selected = ref<Student>()
 const result = ref<Answer>(), error = ref(''), busy = ref(false)
 const detail = ref<HTMLElement>()
 let pending: AbortController | undefined
+const editor = ref<HTMLDialogElement>()
+const editing = ref<Student>()
+const editData = ref<EditData>()
+const editBusy = ref(false), editError = ref(''), editNotice = ref('')
+const editKey = ref<{field:string; term:string; item:string}>()
+const editForm = ref({field:'grades', term:'', item:'', value:''})
+const editAttrs = ref<Attr[]>([])
+const portraitStale = ref(false)
 function reset() {
   pending?.abort()
   busy.value = false
   error.value = ''
   result.value = undefined
+  portraitStale.value = false
 }
 async function load() {
   reset()
@@ -81,6 +95,101 @@ const comparisons = computed(() => (grade.value ? classes.value : grades.value).
   const list = year.value.filter(s => (grade.value ? s.classroom : s.grade)===label)
   return {label,n:list.length,covered:covered(list),rate:pct(covered(list),list.length)}
 }))
+function currentTerm() {
+  const now = new Date(Date.now() + 8 * 3600e3)
+  const year = now.getUTCFullYear(), month = now.getUTCMonth() + 1
+  return month >= 9 ? year + '-1' : month === 1 ? (year - 1) + '-1' : year + '-2'
+}
+function clearEditForm() {
+  editKey.value = undefined
+  editForm.value = {field: editData.value ? Object.keys(editData.value.fields)[0] || 'grades' : 'grades', term: currentTerm(), item: '', value: ''}
+  editAttrs.value = []
+}
+async function loadEdit(login:string) {
+  try {
+    editData.value = await api<EditData>('/api/staff/portraits/records?' + new URLSearchParams({login}))
+    if (!editKey.value) clearEditForm()
+  } catch (reason) {
+    editError.value = (reason as Error).message
+  }
+}
+async function openEditor(person:Student) {
+  editing.value = person
+  editData.value = undefined
+  editError.value = editNotice.value = ''
+  clearEditForm()
+  if (!editor.value?.open) editor.value?.showModal()
+  await loadEdit(person.login)
+}
+function editRecord(row:RecordRow) {
+  editKey.value = {field: row.field, term: row.term, item: row.item}
+  editForm.value = {field: row.field, term: row.term, item: row.item, value: row.value}
+  editAttrs.value = Object.entries(row.attrs || {}).map(([key, value]) => ({key, value}))
+  editError.value = editNotice.value = ''
+}
+function attrPayload() {
+  const pairs = editAttrs.value.map(pair => ({key: pair.key.trim(), value: pair.value})).filter(pair => pair.key || pair.value)
+  if (pairs.some(pair => !pair.key)) throw new Error('属性名称不能为空')
+  if (new Set(pairs.map(pair => pair.key)).size !== pairs.length) throw new Error('属性名称不能重复')
+  return Object.fromEntries(pairs.map(pair => [pair.key, pair.value]))
+}
+async function saveRecord() {
+  if (!editing.value || editBusy.value) return
+  editBusy.value = true
+  editError.value = editNotice.value = ''
+  const wasEdit = !!editKey.value
+  try {
+    const body = {login: editing.value.login, field: editForm.value.field, term: editForm.value.term.trim(),
+      item: editForm.value.item.trim(), value: editForm.value.value, attrs: attrPayload()}
+    const data = await api<EditData>('/api/staff/portraits/records', {
+      method: wasEdit ? 'PUT' : 'POST', headers: JSON_HEADERS,
+      body: JSON.stringify(wasEdit ? {...body, original: {...editKey.value, login: editing.value.login}} : body),
+    })
+    editData.value = data
+    clearEditForm()
+    editNotice.value = wasEdit ? '已保存修改' : '已添加记录'
+    await refreshDirectory()
+  } catch (reason) {
+    editError.value = (reason as Error).message
+  } finally { editBusy.value = false }
+}
+async function removeRecord(row:RecordRow) {
+  if (!editing.value || editBusy.value) return
+  const label = editData.value?.fields[row.field] || row.field
+  if (!window.confirm('删除「' + row.term + ' · ' + label + ' · ' + row.item + '」这条记录？')) return
+  editBusy.value = true
+  editError.value = editNotice.value = ''
+  try {
+    const query = new URLSearchParams({login: editing.value.login, field: row.field, term: row.term, item: row.item})
+    const data = await api<EditData>('/api/staff/portraits/records?' + query, { method: 'DELETE' })
+    editData.value = data
+    if (editKey.value?.field === row.field && editKey.value?.term === row.term && editKey.value?.item === row.item) clearEditForm()
+    editNotice.value = '已删除记录'
+    await refreshDirectory()
+  } catch (reason) {
+    editError.value = (reason as Error).message
+  } finally { editBusy.value = false }
+}
+async function refreshDirectory() {
+  const login = editing.value?.login
+  try {
+    const fresh = await api<Directory>('/api/staff/portraits')
+    data.value = fresh
+    const chosen = selected.value?.login
+    if (chosen) {
+      const updated = fresh.students.find(s => s.login === chosen)
+      if (updated) selected.value = updated
+      if (chosen === login) {
+        // The server invalidated the cached portrait when the record changed; drop the stale on-screen text.
+        result.value = undefined
+        portraitStale.value = true
+      }
+    }
+  } catch { /* the dialog already has the saved state; the directory refreshes on the next action */ }
+}
+function actionLabel(action:string) {
+  return action === 'insert' ? '新增' : action === 'update' ? '修改' : action === 'delete' ? '删除' : action
+}
 async function analyse(person?:Student) {
   reset()
   selected.value = person
@@ -161,7 +270,10 @@ async function analyse(person?:Student) {
       </section>
       <section ref="detail" class="panel analyst" :aria-busy="busy">
         <div class="line"><h2>{{ selected ? selected.name+' · 个人成长画像' : '综合研判' }}</h2>
-          <button v-if="selected" @click="reset(); selected=undefined">返回群体分析</button>
+          <div v-if="selected" class="filters">
+            <button @click="openEditor(selected)">编辑档案</button>
+            <button @click="reset(); selected=undefined">返回群体分析</button>
+          </div>
           <span v-else>{{ scope }}</span>
         </div>
         <form v-if="!selected" @submit.prevent="analyse()">
@@ -171,6 +283,8 @@ async function analyse(person?:Student) {
         <p v-else>{{ selected.login }} · {{ selected.major }} · {{ selected.grade }} · {{ selected.classroom }}</p>
         <p v-if="busy" role="status">正在核对可用记录、分析成长经历与资料依据…</p>
         <p v-if="error" role="alert">{{ error }} <button v-if="selected" @click="analyse(selected)">重新分析</button></p>
+        <p v-if="portraitStale && selected" class="edit-notice" role="status">该学生的成长档案已修改，成长画像将重新生成。
+          <button @click="analyse(selected)">重新查看画像</button></p>
         <article v-if="result" aria-live="polite">
           <PortraitCharts v-if="result.portrait?.evidence.length" :groups="result.portrait.evidence" :links="result.portrait.links" :issues="result.portrait.issues"/>
           <AnswerText :text="result.answer"/>
@@ -193,7 +307,7 @@ async function analyse(person?:Student) {
                 <b class="status" :class="s.state">{{ states[s.state] }}</b>
                 <small v-if="s.generated" :title="'上次生成于 '+new Date(s.generated).toLocaleString('zh-CN')">{{ new Date(s.generated).toLocaleDateString('zh-CN') }}</small>
               </td>
-              <td><button @click="analyse(s)">查看画像 →</button></td>
+              <td class="row-actions"><button @click="analyse(s)">查看画像 →</button><button @click="openEditor(s)">编辑档案</button></td>
             </tr></tbody>
           </table>
         </div>
@@ -201,6 +315,73 @@ async function analyse(person?:Student) {
         <p v-else>当前范围内没有匹配的学生。</p>
       </section>
     </template>
+    <dialog ref="editor" class="record-editor sheet" aria-labelledby="record-editor-title" @close="editing=undefined">
+      <div class="line">
+        <div><h2 id="record-editor-title">{{ editing ? editing.name + '（' + editing.login + '）· 编辑学生档案' : '编辑学生档案' }}</h2>
+          <span v-if="editData">{{ editData.student.grade }} · {{ editData.student.major || '专业待补充' }} · {{ editData.student.classroom }} · 共 {{ editData.records.length }} 条记录</span></div>
+        <button type="button" @click="editor?.close()">关闭</button>
+      </div>
+      <p v-if="editError" role="alert" class="edit-error">{{ editError }}</p>
+      <p v-if="editNotice" role="status" class="edit-notice">{{ editNotice }}</p>
+      <p v-if="!editData && !editError" role="status">正在读取学生档案…</p>
+      <template v-else-if="editData">
+        <form class="edit-form" @submit.prevent="saveRecord">
+          <h3>{{ editKey ? '修改记录' : '添加记录' }}</h3>
+          <div class="edit-fields">
+            <label>学期<input v-model.trim="editForm.term" placeholder="例如 2026-1" maxlength="20" required :disabled="editBusy" /></label>
+            <label>类别<select v-model="editForm.field" :disabled="editBusy"><option v-for="(label,key) in editData.fields" :key="key" :value="key">{{ label }}</option></select></label>
+            <label>项目<input v-model.trim="editForm.item" maxlength="500" required :disabled="editBusy" /></label>
+            <label>结果<input v-model.trim="editForm.value" maxlength="1000" :disabled="editBusy" /></label>
+          </div>
+          <fieldset class="edit-attrs">
+            <legend>属性（可选）</legend>
+            <div v-for="(pair, index) in editAttrs" :key="index" class="attr-row">
+              <input v-model.trim="pair.key" aria-label="属性名称" placeholder="名称，如 级别" maxlength="40" :disabled="editBusy" />
+              <input v-model="pair.value" aria-label="属性取值" placeholder="取值，如 国家级" maxlength="500" :disabled="editBusy" />
+              <button type="button" :disabled="editBusy" @click="editAttrs.splice(index,1)">移除</button>
+            </div>
+            <button type="button" :disabled="editBusy" @click="editAttrs.push({key:'', value:''})">添加属性</button>
+          </fieldset>
+          <div class="edit-actions">
+            <button class="primary" :disabled="editBusy">{{ editKey ? '保存修改' : '添加记录' }}</button>
+            <button v-if="editKey" type="button" :disabled="editBusy" @click="clearEditForm()">取消修改</button>
+          </div>
+        </form>
+        <section class="edit-list">
+          <h3>现有记录 <small>{{ editData.records.length }} 条</small></h3>
+          <div class="scroll">
+            <table v-if="editData.records.length">
+              <thead><tr><th>学期</th><th>类别</th><th>项目</th><th>结果</th><th>属性</th><th>来源</th><th>操作</th></tr></thead>
+              <tbody><tr v-for="row in editData.records" :key="row.term + '|' + row.field + '|' + row.item"
+                :class="{active: editKey && editKey.field === row.field && editKey.term === row.term && editKey.item === row.item}">
+                <td>{{ row.term }}</td><td>{{ editData.fields[row.field] || row.field }}</td><td>{{ row.item }}</td>
+                <td>{{ row.value || '—' }}</td>
+                <td><span v-for="(val, key) in row.attrs" :key="key" class="attr-chip">{{ key }} {{ val }}</span></td>
+                <td><small>{{ row.source || '档案导入' }}<template v-if="row.data_date"> · {{ row.data_date }}</template></small></td>
+                <td class="row-actions"><button type="button" :disabled="editBusy" @click="editRecord(row)">编辑</button><button type="button" :disabled="editBusy" @click="removeRecord(row)">删除</button></td>
+              </tr></tbody>
+            </table>
+            <p v-else>该学生暂无成长记录，可在上方添加。</p>
+          </div>
+        </section>
+        <details v-if="editData.history.length" class="edit-history">
+          <summary>变更记录 · 最近 {{ editData.history.length }} 条</summary>
+          <div class="scroll">
+            <table>
+              <thead><tr><th>时间</th><th>类别</th><th>学期</th><th>项目</th><th>动作</th><th>旧值 → 新值</th><th>来源 / 操作人</th></tr></thead>
+              <tbody><tr v-for="change in editData.history" :key="change.id">
+                <td>{{ new Date(change.changed_at).toLocaleString('zh-CN') }}</td>
+                <td>{{ editData.fields[change.field] || change.field }}</td><td>{{ change.term }}</td>
+                <td>{{ change.item }}<small v-if="change.old_item && (change.old_item !== change.item || change.old_term !== change.term || change.old_field !== change.field)">（原：{{ change.old_term }} · {{ editData.fields[change.old_field || ''] || change.old_field }} · {{ change.old_item }}）</small></td>
+                <td>{{ actionLabel(change.action) }}</td>
+                <td>{{ change.old_value ?? '—' }} → {{ change.new_value ?? '—' }}</td>
+                <td>{{ change.source }}<small v-if="change.changed_by_login"> · {{ change.changed_by_login }}</small></td>
+              </tr></tbody>
+            </table>
+          </div>
+        </details>
+      </template>
+    </dialog>
   </div>
 </template>
 
@@ -253,7 +434,26 @@ th,td { text-align:left; padding:10px 12px; border-bottom:1px solid #edf1f6 }
 th { background:#f3f7fc }
 td button { border:0; color:#18589f; padding:5px 0; background:transparent }
 .pager { margin-top:14px; justify-content:end }
+.row-actions { display:flex; gap:8px; flex-wrap:wrap }
+.record-editor { position:fixed; inset:0; margin:auto; width:min(1080px,95vw); max-height:90dvh; overflow:auto; border:1px solid #d7e2ef; border-radius:18px; padding:clamp(16px,2vw,28px); background:white; color:#152e4e; box-shadow:0 24px 60px #0f27422e }
+.record-editor::backdrop { background:#12264078 }
+.record-editor h3 { font-size:1rem; margin:0 0 10px }
+.edit-form { border-top:1px solid #edf1f6; padding-top:14px; margin-bottom:16px }
+.edit-fields { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px }
+.edit-fields label { display:flex; flex-direction:column; gap:5px; font-size:.85rem; color:#566e88 }
+.edit-attrs { border:1px solid #e0e9f4; border-radius:12px; padding:10px 12px; margin:12px 0 }
+.edit-attrs legend { font-size:.85rem; color:#566e88; padding:0 4px }
+.attr-row { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.4fr) auto; gap:8px; margin-bottom:8px }
+.attr-chip { display:inline-block; margin:2px 6px 2px 0; padding:1px 6px; border-radius:6px; background:#eef3fa; font-size:.8rem; color:#36506b }
+.edit-actions { display:flex; gap:8px; margin-top:10px }
+.edit-list { margin-top:16px }
+.edit-list small { color:#566e88 }
+.edit-history { margin-top:14px }
+.edit-history summary { cursor:pointer; color:#18589f; font-weight:600; margin-bottom:8px }
+.edit-notice { color:#116650; background:#e1f6ef; padding:8px 12px; border-radius:8px }
+.edit-error { color:#99351b; background:#ffece7; padding:8px 12px; border-radius:8px }
 @media(max-width:980px) { .charts { grid-template-columns:100% } .ringbox i { display:none } }
+@media(max-width:760px) { .edit-fields { grid-template-columns:1fr 1fr } .attr-row { grid-template-columns:1fr 1fr auto } }
 @media(max-width:690px) {
   .summary { grid-template-columns:repeat(2,1fr); row-gap:20px }
   .summary>div:nth-child(3) { border:0 }

@@ -2086,14 +2086,17 @@ def listing(db, status="", offset=0, limit=50):
 
 
 def history(db, person_id):
-    """Every change made to one student's records, newest first, with what was there before."""
+    """Every change made to one student's records, newest first, with what was there before.
+    Manual edits by a teacher of the college have no import; their source is named plainly."""
     return [dict(zip(("id", "field", "term", "item", "action", "old_value", "new_value", "old_attrs", "new_attrs",
-                      "import_id", "data_date", "changed_at", "source"), row), kind=KINDS.get(row[1], row[1]),
-               action_label="写入" if row[4] == "insert" else "更正")
+                      "import_id", "data_date", "changed_at", "source", "old_field", "old_term", "old_item"),
+                     row), kind=KINDS.get(row[1], row[1]),
+               action_label={"insert": "写入", "update": "更正", "delete": "删除"}.get(row[4], row[4]))
             for row in db.execute("""
                 SELECT c.id, c.field, c.term, c.item, c.action, c.old_value, c.new_value, c.old_attrs, c.new_attrs,
-                       c.import_id, c.data_date, c.changed_at, i.filename
-                FROM campus_record_changes c JOIN campus_record_imports i ON i.id=c.import_id
+                       c.import_id, c.data_date, c.changed_at, coalesce(i.filename, '教师手动编辑'),
+                       c.old_field, c.old_term, c.old_item
+                FROM campus_record_changes c LEFT JOIN campus_record_imports i ON i.id=c.import_id
                 WHERE c.person_id=%s ORDER BY c.id DESC LIMIT 500""", (person_id,)).fetchall()]
 
 
