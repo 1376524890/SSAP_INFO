@@ -5,9 +5,9 @@ from uuid import UUID, uuid4
 
 from fastapi import HTTPException
 
-import campus_context
-import campus_history
-import campus_store
+import campus.context as campus_context
+import campus.history as campus_history
+import campus.store as campus_store
 import identity
 from fixture_session import login as sign_in
 

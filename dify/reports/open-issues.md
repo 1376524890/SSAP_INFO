@@ -33,7 +33,7 @@
 | --- | --- | --- | --- | --- |
 | ~~N1~~ | ✅ 2026-12-08 已解决：LLM 由 `glm-5.4` 换为 `deepseek-flash`（关闭推理，支持工具调用）；图与 Agent 未改 | mixed 分支不再只能 `unavailable` | 真实 Service API：混合问题返回 `partial`，`evidence_refs` 两条 | 见 `llm-switch-deepseek.md`。原「Agent 结构化输出失败」的结论未用新模型复测，`declared outputs` 仍为空 |
 | N2 | `NEXT_PUBLIC_ENABLE_AGENT_V2_IN_CHATFLOW` 未确认 | Studio 画布可能不显示 Chatflow 内的 Agent 节点（不影响 API 与运行） | 本机 `docker.sock` 权限拒绝 | 在远端主机设置 web 容器 env 并重建 |
-| N3 | `verified_sources` 原用 `UUID()` 校验，而 `campus_versions.id` 是 bigint | PR #12 遗留：真实资料引用会被全部过滤 | `campus.sql:26`；旧测试用假 UUID | **已修**：`_platform_version_id()` 接受正整数 |
+| N3 | `verified_sources` 原用 `UUID()` 校验，而 `campus_versions.id` 是 bigint | PR #12 遗留：真实资料引用会被全部过滤 | `campus/schema.sql:26`；旧测试用假 UUID | **已修**：`_platform_version_id()` 接受正整数 |
 | N4 | 合成语料 `version_id = demo-v1-…` 无 `campus_versions` 行 | 真实 FastAPI 流程中合成资料答复会降为 `no_evidence` | `test_real_synthetic_fixture_never_passes_authorization` | 预期行为；正式资料接入时由 `campus_indexing` 写入真实 id |
 | N5 | 教师图 `INSIGHTS_FMT` 同样读顶层 `doc_metadata` | 教师 Chatflow 的 evidence `version_id` 为空（与 C4 同根因） | `build_graphs.py` `INSIGHTS_FMT` | 教师端本轮不改动；下一轮同样修正 |
 | N6 | Dify 导入 Skill 时规范化 SKILL.md（去 `metadata.display-name`、改标题、精简描述） | 仓库 `.skill` 与导出 zip 的 sha256 不同 | 4 个 skill zip 字节数一致、hash 不同 | `dify/skills/exported/` 保存规范化版本；对应关系见 `student-complex-agent.md` |
@@ -44,7 +44,7 @@
 
 `docs/dify-orchestration-design.md` 原主张「不在 PR #12 引入 Chatflow」。按 2026-12-07 决定：**以本次任务要求为准**，Chatflow 为唯一问答路径。已执行：
 
-- 删除 `campus_router.py`、`campus_ai.py`（本地分流与生成）及其测试
+- 删除 `campus/router.py`、`campus/ai.py`（本地分流与生成）及其测试
 - 删除 Dify 上的 3 个 PR12 验收 Workflow（router / answer / illegal-label）
 - 删除 `docs/student-workflow.md`、`docs/student-local-qa-prompt.md`（旧 Workflow 操作手册）
 - 重写 `docs/dify-orchestration-design.md` 为 Chatflow 方案

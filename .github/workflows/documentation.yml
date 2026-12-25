@@ -21,7 +21,7 @@ jobs:
           set -euo pipefail
           gh api "repos/$GITHUB_REPOSITORY/tarball/$GITHUB_SHA" | tar -xz --strip-components=1
       - name: Compile every Python module
-        run: python3 -m compileall -q demo.py identity.py campus_*.py scripts oa campuswall tests/python
+        run: python3 -m compileall -q demo.py identity.py campus scripts oa campuswall tests/python
       - run: python3 scripts/check_docs.py
       - name: Check generated Dify DSL
         run: |

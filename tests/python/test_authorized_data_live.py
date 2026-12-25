@@ -6,9 +6,9 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-import campus_analysis
-import campus_context
-import campus_store
+import campus.analysis as campus_analysis
+import campus.context as campus_context
+import campus.store as campus_store
 import identity
 from fixture_session import login as sign_in
 

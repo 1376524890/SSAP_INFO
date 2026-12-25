@@ -6,7 +6,7 @@
 
 ```sh
 docker compose exec app python identity.py create actual-login teacher
-docker compose exec -T app python campus_operations.py --operator actual-operator grant actual-login 信息学院 --position 辅导员 --insights
+docker compose exec -T app python -m campus.operations --operator actual-operator grant actual-login 信息学院 --position 辅导员 --insights
 ```
 
 授予学生院系时使用学生账号并省略岗位和研判参数。变更授权后账号需要重新登录。账号暂停、密码修改和角色调整仍由 `identity.py` 管理。部署账号应填写审计所用的实际操作人标识。用户自己设置的新密码须为 8 至 256 个字符，并包含字母、数字和特殊字符。
@@ -16,11 +16,11 @@ docker compose exec -T app python campus_operations.py --operator actual-operato
 以下命令以管理员取得的实际业务 JSON 文件作为输入。导入后执行 `review` 检查版本、原文和适用范围，归口审核通过后执行 `publish`。相同资料编号和版本内容重复导入时复用原记录，修改资料需登记新的版本。
 
 ```sh
-docker compose exec -T app python campus_operations.py --operator actual-operator register-source < source.json
-docker compose exec -T app python campus_operations.py --operator actual-operator stage < material.json
-docker compose exec -T app python campus_operations.py --operator actual-operator review document-key
-docker compose exec -T app python campus_operations.py --operator actual-operator publish document-key version
-docker compose exec -T app python campus_operations.py --operator actual-operator withdraw document-key
+docker compose exec -T app python -m campus.operations --operator actual-operator register-source < source.json
+docker compose exec -T app python -m campus.operations --operator actual-operator stage < material.json
+docker compose exec -T app python -m campus.operations --operator actual-operator review document-key
+docker compose exec -T app python -m campus.operations --operator actual-operator publish document-key version
+docker compose exec -T app python -m campus.operations --operator actual-operator withdraw document-key
 ```
 
 |文件|字段和要求|
@@ -38,8 +38,8 @@ docker compose exec -T app python campus_operations.py --operator actual-operato
 在部署主机配置获批的导入或校验任务。按学校批准的报表周期调度周报导出，并在校内受控目录保存输出。工作台会按当前数据重新计算。
 
 ```sh
-docker compose exec -T app python campus_operations.py --operator actual-operator import-events < anonymous-events.json
-docker compose exec -T app python campus_operations.py --operator actual-operator weekly 信息学院
+docker compose exec -T app python -m campus.operations --operator actual-operator import-events < anonymous-events.json
+docker compose exec -T app python -m campus.operations --operator actual-operator weekly 信息学院
 ```
 
 校园墙仅在校方及平台方批准后登记。导入文件使用获准来源的主题事件编号、标准日期及主题，移除账号、联系方式、原帖、咨询原文和其他可识别字段。不同渠道独立去重，事件总数仅用于解释使用和咨询情况。

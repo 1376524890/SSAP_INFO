@@ -18,21 +18,21 @@
 5. Dify 档案工作流只接收 request_context_id。数据库凭据、身份、SQL 和档案正文均由后端控制。回调重新核对会话、应用、有效期、权限和使用次数，只返回一次性回执。兑换时重新校验会话和授权。常规问答工具仍允许同一轮有限次数调用。知识库仅登记字段目录。
 6. 教师在工作资料库的“共享原件与版本索引”中查询和下载本学院普通原件，包含待审核文件。查看无需审核或研判授权。学生信息、业务明细、隐藏工作表及岗位受限资料保留相应权限。表格统计仍按学院与研判授权执行。自由文本中的个人信息无法保证全部识别，学生档案应通过专用导入页面处理。
 7. 上传时记录登录教师所属学院。信息 Agent 提供分类与提取可信度，平台结合来源及全校适用文字建议发布范围，由审核人员确认。全校发布生效后所有学院教师可以下载。跨学院提交同一份可共享文件时核对 SHA-256 和完整字节，复用工单并登记提交学院和教师，重复提交不会增加版本。新增学院只能查看这一份原件，无法审核原工单。不同内容、受限资料以及未提交同一文件的其他学院不会自动获得权限。旧文件优先使用工单原学院，缺失时使用上传账号现有学院，保留已发布版本的原有范围。
-8. campus_intake.py、campus_workbook.py、campus_workbook_intake.py、campus_tasks.py 分离教师上传、表格检查与目录采集。campus_material_review.py 和 web/MaterialReview.vue、web/materialReview.ts 处理发布范围。migrations/001_profiles.sql、campus_security.py、campus_store.py 与 demo.py 核验原件和引用权限。web/Staff.vue、web/MaterialCatalog.vue 与 web/MaterialSubmit.vue 提供共享列表、下载及重复上传回执。tests/rls_live.py 的 test_college_review 使用三个学院验证原件访问、重复提交、审核隔离及全校发布。
+8. campus/intake.py、campus/workbook.py、campus/workbook_intake.py、campus/tasks.py 分离教师上传、表格检查与目录采集。campus/material_review.py 和 web/MaterialReview.vue、web/materialReview.ts 处理发布范围。migrations/001_profiles.sql、campus/security.py、campus/store.py 与 demo.py 核验原件和引用权限。web/Staff.vue、web/MaterialCatalog.vue 与 web/MaterialSubmit.vue 提供共享列表、下载及重复上传回执。tests/rls_live.py 的 test_college_review 使用三个学院验证原件访问、重复提交、审核隔离及全校发布。
 7. 采集、索引和定时维护不绑定管理员。它们通过有限元数据视图检查院系、工作人员资格、资料关联及撤回状态，没有读取成长记录的权限。
 
 ## 文件与修改原因
 
 | 文件 | 变更 |
 | --- | --- |
-| campus_security.py | 统一事务绑定、读取身份、验证签名及检查运行账号 |
-| campus_migrate.py、migrations/001_profiles.sql、campus.sql | 迁移入口、账号隔离、会话快照、强制 RLS、分区和视图安全、索引及维护视图 |
-| identity.py、demo.py、campus_admin.py | 登录、切换身份、改密、个人资料、账号管理、批量导入与问答入口绑定 |
-| campus_profiles.py、campus_context.py、campus_dify_chat.py | 学生查询意图、教师授权、一次性凭据及独立连接的重新绑定 |
-| campus_store.py、campus_freshness.py、campus_history.py、campus_maintenance.py、campus_checkpoints.py、campus_validity_review.py、scripts/review_validity.py | 只使用资料关联元数据，避免未授权读取明细或错误判断资料已失效 |
-| campus_wall.py、campus_wall_pipeline.py、campus_tasks.py、campus_material_review.py | 学院检查、任务资格、审核授权和锁定 |
-| campus_start_checks.py、scripts/register_fixtures.py、scripts/auto_approve_reviews.py、scripts/decide_pending_reviews.py、scripts/recategorize_materials.py | 验收和维护仅访问所需的账号元数据 |
-| Dockerfile、compose.yaml、scripts/init_accounts.py、scripts/start.py、campus_validity_migration.py | 独立迁移、密钥配置、启动失败立即终止、索引检查移除建表操作 |
+| campus/security.py | 统一事务绑定、读取身份、验证签名及检查运行账号 |
+| campus/migrate.py、migrations/001_profiles.sql、campus/schema.sql | 迁移入口、账号隔离、会话快照、强制 RLS、分区和视图安全、索引及维护视图 |
+| identity.py、demo.py、campus/admin.py | 登录、切换身份、改密、个人资料、账号管理、批量导入与问答入口绑定 |
+| campus/profiles.py、campus/context.py、campus/dify_chat.py | 学生查询意图、教师授权、一次性凭据及独立连接的重新绑定 |
+| campus/store.py、campus/freshness.py、campus/history.py、campus/maintenance.py、campus/checkpoints.py、campus/validity_review.py、scripts/review_validity.py | 只使用资料关联元数据，避免未授权读取明细或错误判断资料已失效 |
+| campus/wall.py、campus/wall_pipeline.py、campus/tasks.py、campus/material_review.py | 学院检查、任务资格、审核授权和锁定 |
+| campus/start_checks.py、scripts/register_fixtures.py、scripts/auto_approve_reviews.py、scripts/decide_pending_reviews.py、scripts/recategorize_materials.py | 验收和维护仅访问所需的账号元数据 |
+| Dockerfile、compose.yaml、scripts/init_accounts.py、scripts/start.py、campus/validity_migration.py | 独立迁移、密钥配置、启动失败立即终止、索引检查移除建表操作 |
 | tests/rls_live.py、.github/workflows/demo.yml | 独立测试数据库、真实账号、HTTP 接口、直连 SQL、执行计划和 CI |
 | tests/python/fixture_session.py、tests/python/test_profiles.py、tests/python/test_context.py、tests/python/test_authorized_data_live.py | 使用真实测试会话并核验平台回调 |
 | tests/demo.spec.cjs、tests/teacher-review-live.spec.cjs | 隔离测试建号和授权命令，应用容器不持有迁移密码 |
@@ -74,7 +74,7 @@ PostgreSQL 16.2，SCRAM-SHA-256 密码认证，Python 3.12，psycopg 3.2.9。安
 
 ```bash
 python -m pip install -r requirements.txt
-python -m campus_migrate
+python -m campus.migrate
 PYTHONPATH=. SSAP_ISOLATED_TEST=yes python tests/rls_live.py
 python dify/apps/render_dsl.py --check profile-query student-qa staff-assistant
 python scripts/check_docs.py

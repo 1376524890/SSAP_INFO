@@ -12,46 +12,46 @@ from typing import Annotated
 from uuid import UUID, uuid4
 from urllib.parse import quote, unquote
 
-import campus_dify
-import campus_oa
-import campus_crawler
-import campus_profiles
-import campus_cohort
-import campus_teacher_sql
-import campus_portrait
-import campus_portrait_refresh
-import campus_security as security
+import campus.dify as campus_dify
+import campus.oa as campus_oa
+import campus.crawler as campus_crawler
+import campus.profiles as campus_profiles
+import campus.cohort as campus_cohort
+import campus.teacher_sql as campus_teacher_sql
+import campus.portrait as campus_portrait
+import campus.portrait_refresh as campus_portrait_refresh
+import campus.security as security
 import httpx
-import campus_audit
-import campus_analysis
-import campus_workbook
-import campus_workbook_intake as workbooks
-import campus_attachments
-import campus_chat_files
-import campus_context
-import campus_dify_chat
-import campus_files
-import campus_indexing
-import campus_intake
-import campus_material_review as material_review
-import campus_history
-import campus_insights
-import campus_store
-import campus_tasks
-import campus_turn_budget
-import campus_wall
-import campus_wall_pipeline
-import campus_wall_questions
+import campus.audit as campus_audit
+import campus.analysis as campus_analysis
+import campus.workbook as campus_workbook
+import campus.workbook_intake as workbooks
+import campus.attachments as campus_attachments
+import campus.chat_files as campus_chat_files
+import campus.context as campus_context
+import campus.dify_chat as campus_dify_chat
+import campus.files as campus_files
+import campus.indexing as campus_indexing
+import campus.intake as campus_intake
+import campus.material_review as material_review
+import campus.history as campus_history
+import campus.insights as campus_insights
+import campus.store as campus_store
+import campus.tasks as campus_tasks
+import campus.turn_budget as campus_turn_budget
+import campus.wall as campus_wall
+import campus.wall_pipeline as campus_wall_pipeline
+import campus.wall_questions as campus_wall_questions
 from fastapi import (Depends, FastAPI, File, Form, HTTPException, Path, Query, Request,
                      Response, UploadFile)
 from fastapi.responses import JSONResponse, FileResponse, RedirectResponse, StreamingResponse
 import identity
-import campus_admin
-import campus_maintenance
-import campus_validity_review
-import campus_progress
-import campus_records
-import campus_unplaced
+import campus.admin as campus_admin
+import campus.maintenance as campus_maintenance
+import campus.validity_review as campus_validity_review
+import campus.progress as campus_progress
+import campus.records as campus_records
+import campus.unplaced as campus_unplaced
 from fastapi.staticfiles import StaticFiles
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field, HttpUrl, model_validator
@@ -1747,7 +1747,7 @@ def route_upload(file: UploadFile = File(), user=Depends(staff_member)):
 @app.post("/api/staff/materials/unpack")
 def unpack_materials(request: Request, file: UploadFile = File(), limit: int = Form(40, ge=1, le=40),
                      user=Depends(staff_member)):
-    import campus_archives
+    import campus.archives as campus_archives
     material_review.check_origin(request)
     with security.connect_as(user) as db:
         locked_session(db, request, user)

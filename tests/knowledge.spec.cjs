@@ -36,7 +36,7 @@ async function ask(page, text) {
 }
 
 function indexStatus() {
-  return JSON.parse(python(['campus_operations.py', '--operator', 'browser-fixtures', 'dify-status']))
+  return JSON.parse(python(['-m', 'campus.operations', '--operator', 'browser-fixtures', 'dify-status']))
 }
 
 // Ask through the page and return the /api/questions response.
@@ -50,7 +50,7 @@ async function answered(page, text) {
   return response.json()
 }
 
-const operation = ['campus_operations.py', '--operator', 'browser-fixtures']
+const operation = ['-m', 'campus.operations', '--operator', 'browser-fixtures']
 const indexed = (document, version) => indexStatus().some(row =>
   row.document === document && row.version === version && row.ready && row.state === 'published')
 
@@ -67,7 +67,7 @@ test('八种文件可检索；学生页面从问答结果下载授权 DOCX 原�
   await ask(page, '实习证明在哪里办')
   await expect(page.getByText('暂未找到适用的已审核依据', {exact:false})).toBeVisible()
   for (const name of ['internship', 'calendar', 'orientation', 'exchange', 'training', 'library', 'campus', 'teacher'])
-    python(['campus_operations.py', '--operator', 'browser-fixtures', 'publish', 'sample-' + name, 'v1'])
+    python(['-m', 'campus.operations', '--operator', 'browser-fixtures', 'publish', 'sample-' + name, 'v1'])
   if (liveDify) {
     await expect.poll(() => indexStatus().filter(row => row.document.startsWith('sample-')
       && row.ready && row.state === 'published').length, {timeout: 240000, intervals: [2000, 5000]}).toBe(8)
@@ -102,7 +102,7 @@ test('教师岗位资料隔离，撤回后停止查询和下载', async ({page, 
   expect((await student.request.get(url)).status()).toBe(404)
   const answer = async (p, text) => (await p.request.post(base + '/api/questions', {data: {text}})).json()
   expect((await answer(student, '岗位督导查什么')).mode).toBe('unanswered')
-  python(['campus_operations.py', '--operator', 'browser-fixtures', 'withdraw', 'sample-teacher'])
+  python(['-m', 'campus.operations', '--operator', 'browser-fixtures', 'withdraw', 'sample-teacher'])
   expect((await page.request.get(url)).status()).toBe(404)
   expect((await answer(page, '岗位督导查什么')).mode).toBe('unanswered')
   if (liveDify) {
@@ -123,14 +123,14 @@ test('真实 Dify 索引就绪后切换版本，旧引用失效', async ({page})
   const first = await query()
   expect(first.sources[0].version).toBe('v1')
   const oldLink = base + first.sources[0].citation_url
-  const operation = ['campus_operations.py', '--operator', 'browser-fixtures']
+  const operation = ['-m', 'campus.operations', '--operator', 'browser-fixtures']
   python([...operation, 'stage'], {
     source: 'fictional-kb-fixtures', document: 'sample-internship', version: 'v2',
     title: '演示｜实习证明办理更新', category: '办事指引', keywords: ['实习证明'],
     publisher: '虚构信息学院（测试）', audience: '仅测试环境', department: '信息学院',
     audience_roles: ['student'], original_url: 'https://example.invalid/internship',
     body: '虚构验收资料。实习证明办理现需提交演示登记表 C。',
-    effective_on: python(['-c', 'from campus_store import today; print(today())']).trim(),
+    effective_on: python(['-c', 'from campus.store import today; print(today())']).trim(),
   })
   expect((await query()).sources[0].version).toBe('v1')
   expect(python([...operation, 'publish', 'sample-internship', 'v2'])).toContain('等待 Dify 索引')
@@ -149,7 +149,7 @@ test('索引失败期间旧版继续服务，恢复后继续处理', async ({pag
   test.setTimeout(420000)
   await login(page, 'student')
   const document = 'outage-drill'
-  const day = python(['-c', 'from campus_store import today; print(today())']).trim()
+  const day = python(['-c', 'from campus.store import today; print(today())']).trim()
   const fixture = {source: 'fictional-kb-fixtures', document, category: '办事指引', keywords: ['故障演练预约'],
     publisher: '虚构信息学院（测试）', audience: '仅测试环境', department: '信息学院',
     audience_roles: ['student'], original_url: 'https://example.invalid/outage-drill', effective_on: day}

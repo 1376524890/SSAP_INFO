@@ -20,12 +20,12 @@ from openpyxl import Workbook
 from psycopg.types.json import Jsonb
 
 import identity
-import campus_admin as admin
-import campus_records as records
+import campus.admin as admin
+import campus.records as records
 from test_review_auto_approve import OneSource, body, filed
-import campus_material_review as review
-import campus_operations as operations
-import campus_version_payload as payload
+import campus.material_review as review
+import campus.operations as operations
+import campus.version_payload as payload
 from fixture_session import login as sign_in
 
 DAY = date(2026, 12, 22)
@@ -92,8 +92,8 @@ class RosterAndStagesInTheDatabase(OneSource):
         self.login = "2026" + str(uuid4().int % 10**7).zfill(7)   # a 学号 the program's NUMBER recognises
         self.name = "邵" + "宁泰安和"[uuid4().int % 4] + "宁"   # a Chinese name the program's PERSON recognises
         # The student, made the way an administrator makes one (the roster import), under the same college.
-        from campus_profiles import import_accounts
-        from campus_admin import save_account, parse_account_workbook
+        from campus.profiles import import_accounts
+        from campus.admin import save_account, parse_account_workbook
         columns, meta = {}, {}
         file = roster(["学号", "姓名", "学院", "年级", "专业", "班级"],
                       [self.login, self.name, self.department, "2026", "计算机类", "计算机类26-1"])
@@ -173,8 +173,8 @@ class RosterAndStagesInTheDatabase(OneSource):
         text = f"# {title}\n原文链接：https://example.edu/{address}.htm\n发文日期：2026-09-21\n\n{table}"
         intake = dict(source_id=self.source, document=self.source + "-fenliu", version="web-1", is_synthetic=False,
                       document_text=text, source_url=f"https://example.edu/{address}.htm")
-        from campus_version_governance import comparison
-        from campus_version_governance import ticket_decision
+        from campus.version_governance import comparison
+        from campus.version_governance import ticket_decision
         evidence = comparison(intake, {"today": "2026-09-21", "source": {}, "lineage": [], "candidates": []})
         result = filed(title, effective_on="2026-09-21")
         item = review.Submission.model_validate(payload.ticket_payload(

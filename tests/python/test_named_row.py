@@ -16,9 +16,9 @@ from fastapi import UploadFile
 from openpyxl import Workbook
 from psycopg.types.json import Jsonb
 
-import campus_admin
-import campus_admin as admin
-import campus_records as records
+import campus.admin as campus_admin
+import campus.admin as admin
+import campus.records as records
 import identity
 from fixture_session import login as sign_in
 

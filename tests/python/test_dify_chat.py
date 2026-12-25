@@ -9,7 +9,7 @@ import json
 import unittest
 from pathlib import Path
 
-from campus_dify_chat import ChatError, DifyChat, FINAL_NODE_TITLE, parse_stream, tool_evidence
+from campus.dify_chat import ChatError, DifyChat, FINAL_NODE_TITLE, parse_stream, tool_evidence
 
 ROOT = Path.cwd()
 

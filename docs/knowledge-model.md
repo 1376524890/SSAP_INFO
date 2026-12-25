@@ -46,7 +46,7 @@ API Key 留在宿主机私有 `.env`，不用写进前端或 Git。校内正式�
 - 发布命令登记发布请求。后台创建文档，等待索引完成，写入版本元数据，再实际调用混合检索和已配置的重排进行验证。验证成功后在 PostgreSQL 切换发布版本，旧版本此前继续提供服务。
 - 每次检索都按当前账号可看版本提交元数据条件，返回片段须匹配本地记录的 Dify 文档编号和版本标记。生成前及返回前重新检查资料状态。Dify 检索异常时页面提示暂不可用。
 - 撤回或停用来源时，平台先停止问答检索和引用访问。后台随后删除远端文档。重启后继续处理已登记的任务。索引任务记录保存在 PostgreSQL，密钥不写入记录。
-- 用 `docker compose exec -T app python campus_operations.py --operator your-id dify-status` 查看版本、索引状态、下次尝试时间和最近错误。索引失败时保留发布请求，修复 Dify 配置后由后台重新尝试。知识库应由本平台管理文档及 `ssap_version` 字段。
+- 用 `docker compose exec -T app python -m campus.operations --operator your-id dify-status` 查看版本、索引状态、下次尝试时间和最近错误。索引失败时保留发布请求，修复 Dify 配置后由后台重新尝试。知识库应由本平台管理文档及 `ssap_version` 字段。
 
 ### 本地联调：Dify 加 Ollama
 
@@ -102,9 +102,9 @@ docker compose exec -T app python -m scripts.knowledge_seed /app/test-results/ss
 
 ```sh
 docker compose cp ./knowledge-private app:/app/ssap-import
-docker compose exec -T app python campus_operations.py --operator your-id import-files /app/ssap-import/manifest.json
-docker compose exec -T app python campus_operations.py --operator your-id review internship-guide
-docker compose exec -T app python campus_operations.py --operator your-id publish internship-guide 2026-01
+docker compose exec -T app python -m campus.operations --operator your-id import-files /app/ssap-import/manifest.json
+docker compose exec -T app python -m campus.operations --operator your-id review internship-guide
+docker compose exec -T app python -m campus.operations --operator your-id publish internship-guide 2026-01
 ```
 
 支持 PDF（有文字层的页直接取文字，没有的页做文字识别）、DOCX（段落及表格）、XLSX 与 XLS（Excel 97-2003；可见工作表的值）、PPTX（主要文本及表格）、TXT、Markdown、CSV、JSON，以及以别的扩展名保存的 HTML、RTF 和旧版 Word（经 antiword）；按文件内容而不是扩展名选择解析方式。未支持旧版 PPT、加密文件或公式计算。每个文件最多 100 MiB、提取文本最多 30 万字符（2026-12-17 由 20 MiB、5 万字符放宽）；每批最多 30 份、256 MiB。同一版本内容改变时需新版本号；批量导入出错回滚。运营人员从宿主机执行导入，不开放师生自行上传。

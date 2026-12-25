@@ -41,7 +41,7 @@ POST /v1/chat-messages  {inputs:{}, query, response_mode:"blocking", conversatio
 
 ## version_id 的真实类型
 
-平台 `campus_versions.id` 是 **bigint**（`campus.sql:26`）。旧代码用 `UUID()` 校验，bigint 永远过不了——这是 PR #12 遗留 bug，旧测试用假 UUID 掩盖了它。现改为 `_platform_version_id()`：正整数才有效。
+平台 `campus_versions.id` 是 **bigint**（`campus/schema.sql:26`）。旧代码用 `UUID()` 校验，bigint 永远过不了——这是 PR #12 遗留 bug，旧测试用假 UUID 掩盖了它。现改为 `_platform_version_id()`：正整数才有效。
 
 当前 Dify 知识库里是合成语料（`version_id = demo-v1-…`），没有 `campus_versions` 行，所以在真实 FastAPI 流程中**必然**被 `verified_sources()` 全部过滤并降为 `no_evidence`。这是预期行为。`test_real_synthetic_fixture_never_passes_authorization` 固化这一点。正式资料接入时须由 `campus_indexing` 写入真实 `version_id`。
 

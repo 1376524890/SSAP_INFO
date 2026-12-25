@@ -6,8 +6,8 @@ Agent named and says that its category is a placeholder for the reviewer.
 """
 import unittest
 
-from campus_version_governance import comparison, ticket_decision
-from campus_version_payload import ticket_payload
+from campus.version_governance import comparison, ticket_decision
+from campus.version_payload import ticket_payload
 
 BODY = "# 关于本科生缓考办理的通知\n原文链接：https://example.edu/info/1069/7901.htm\n\n各有关单位、部门："
 

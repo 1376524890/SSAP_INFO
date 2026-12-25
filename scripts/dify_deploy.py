@@ -963,7 +963,7 @@ def student_roundtrip(command, env, url, password):
     works on a workspace that holds real material only. Set DIFY_DEPLOY_SMOKE=1 for the fixture
     smoke test above, which stages the synthetic corpus first.
     """
-    mark = ["exec", "-T", "app", "python", "-m", "campus_start_checks", "audit-mark"]
+    mark = ["exec", "-T", "app", "python", "-m", "campus.start_checks", "audit-mark"]
     before = compose(command, *mark, env=env, capture=True).strip().splitlines()[-1]
     platform = Http(origin(url))
     platform.request("POST", "/api/login", {"login": "student01", "password": password})
@@ -999,7 +999,7 @@ def teacher_interfaces(url, password, note):
 
 def teacher_smoke(command, env, url, password, note):
     teacher_interfaces(url, password, note)
-    checks = json.loads(compose(command, "exec", "-T", "app", "python", "-m", "campus_start_checks",
+    checks = json.loads(compose(command, "exec", "-T", "app", "python", "-m", "campus.start_checks",
                                 env=env, capture=True))
     for key in ("retrieval", "intake", "today", "week"):
         note(key, checks[key])
@@ -1081,7 +1081,7 @@ def main():
                 compose(command, "up", "--build", "--wait", env=env)
             note("platform", "数据库和应用已就绪")
             compose(command, "exec", "-T", "app", "python", "-c",
-                    "from campus_maintenance import verify_workflow; verify_workflow()", env=env)
+                    "from campus.maintenance import verify_workflow; verify_workflow()", env=env)
             note("knowledge-maintenance", "知识库维护工作流已通过只读核验")
             home = variables.get("CAMPUSWALL_HOME") or str(Path.home() / "apps/wechat/campuswall")
             note("collector", collector_status(home))

@@ -25,9 +25,9 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-import campus_dify  # noqa: E402
-import campus_operations as operations  # noqa: E402
-from campus_version_payload import CATEGORIES  # noqa: E402
+import campus.dify as campus_dify  # noqa: E402
+import campus.operations as operations  # noqa: E402
+from campus.version_payload import CATEGORIES  # noqa: E402
 from identity import connect  # noqa: E402
 
 GENERAL = "通用知识"
@@ -64,7 +64,7 @@ def plan(db, category):
 def move(db, account, item, knowledge):
     """Change the category; the indexer moves the document between libraries.
 
-    ``campus_operations.cancel_publication`` is deliberately not used: it clears the index
+    ``campus.operations.cancel_publication`` is deliberately not used: it clears the index
     request of every version of the document, which would leave a pending version of the same
     material unindexed when it later takes effect. ``campus_indexing.synchronize`` removes a
     row whose library no longer matches the version's category together with its remote

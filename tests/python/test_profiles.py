@@ -8,8 +8,8 @@ from uuid import uuid4
 from fastapi import HTTPException, UploadFile
 from openpyxl import Workbook
 
-import campus_admin as admin
-import campus_profiles as profiles
+import campus.admin as admin
+import campus.profiles as profiles
 import identity
 from fixture_session import login as sign_in
 
@@ -211,7 +211,7 @@ class Profiles(unittest.TestCase):
         profile = profiles.context(self.db, self.student, ("班委职务",))
         self.assertNotIn("班长", profile)
         self.assertIn("否", profile)
-        from campus_teacher_sql import terms
+        from campus.teacher_sql import terms
         from datetime import date
         self.assertEqual(terms(date(2026, 12, 16))["上一学期"], "2025-2")
 
@@ -235,7 +235,7 @@ class ProfileCallback(unittest.TestCase):
         import httpx
         from psycopg.types.json import Jsonb
 
-        import campus_context
+        import campus.context as campus_context
 
         with identity.connect() as db:
             student = sign_in(db, "student01", os.environ["STUDENT_DEMO_PASSWORD"])

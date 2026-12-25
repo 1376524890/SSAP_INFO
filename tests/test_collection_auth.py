@@ -1,7 +1,7 @@
 import unittest
 
-import campus_crawler as crawler
-import campus_oa as auth
+import campus.crawler as crawler
+import campus.oa as auth
 
 
 class CollectionAuthTests(unittest.TestCase):

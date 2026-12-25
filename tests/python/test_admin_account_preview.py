@@ -8,7 +8,7 @@ from uuid import uuid4
 from fastapi import HTTPException, UploadFile
 from openpyxl import Workbook
 
-import campus_admin
+import campus.admin as campus_admin
 import identity
 
 
@@ -42,7 +42,7 @@ class AccountWorkbook(unittest.TestCase):
         self.assertEqual((item.login, item.role), ("00012", "teacher"))
 
     def test_student_roster_maps_fields_and_preserves_codes(self):
-        from campus_profiles import ROSTER_FIELDS
+        from campus.profiles import ROSTER_FIELDS
         book = Workbook()
         headers = ["姓名", "学号", "专业名称", "电子邮箱", "手机号码", *ROSTER_FIELDS.values()]
         table = {header: "合成资料" for header in ROSTER_FIELDS.values()}
@@ -63,7 +63,7 @@ class AccountWorkbook(unittest.TestCase):
         self.assertEqual(columns["培养方式"], "training_mode")
 
     def test_row_and_column_limits(self):
-        from campus_profiles import IMPORT_MAX_ROWS
+        from campus.profiles import IMPORT_MAX_ROWS
         from unittest.mock import patch
         book = Workbook(write_only=True)
         sheet = book.create_sheet()

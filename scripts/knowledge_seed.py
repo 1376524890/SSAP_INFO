@@ -11,7 +11,7 @@ from pptx.util import Inches
 from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
-from campus_operations import Source, audit, import_files, publish, register
+from campus.operations import Source, audit, import_files, publish, register
 from identity import connect
 
 SOURCE = "fictional-kb-fixtures"
@@ -81,7 +81,7 @@ def main():
     mode.add_argument("--load-demo", action="store_true", help="仅在演示数据库登记并发布")
     mode.add_argument("--stage-demo", action="store_true", help="仅在演示数据库登记待审资料")
     args = parser.parse_args()
-    from campus_store import today
+    from campus.store import today
     data = make_sample(args.output, today())
     if args.load_demo or args.stage_demo:
         with connect() as db:

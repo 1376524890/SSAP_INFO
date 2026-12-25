@@ -7,12 +7,12 @@ from fastapi import HTTPException
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-import campus_dify
-import campus_intake
-import campus_indexing
-import campus_store
-import campus_wall_pipeline as wall
-import campus_wall_semantics as semantic
+import campus.dify as campus_dify
+import campus.intake as campus_intake
+import campus.indexing as campus_indexing
+import campus.store as campus_store
+import campus.wall_pipeline as wall
+import campus.wall_semantics as semantic
 from identity import connect
 
 
@@ -220,7 +220,7 @@ class WallPipelineTests(unittest.TestCase):
                 self.assertFalse(campus_store.authorized_candidates(db, denied, ids))
                 self.assertFalse(campus_store.materials(db, denied, version_ids=ids))
             self.assertEqual(wall.dashboard(db, wall.SCHOOL, "week", "")["data"]["composition"], [])
-            import campus_start_checks
+            import campus.start_checks as campus_start_checks
             self.assertIn(f"明细索引就绪 0/{len(ids)} 份", campus_start_checks.observations(db, uuid4())["week"])
             self.assertEqual(fixed["topics"], {})
             with self.assertRaises(ValueError):

@@ -7,7 +7,7 @@ import os
 import secrets
 
 import psycopg
-import campus_security as security
+import campus.security as security
 from fastapi import Depends, HTTPException, Request, Response
 
 HOME = {"student": "/", "teacher": "/staff/", "admin": "/admin/"}
@@ -176,7 +176,7 @@ def manage():
             parser.error("账号不存在")
         if args.action in ("grant-space", "revoke-space"):
             if args.role == row[1]:
-                parser.error("主身份请通过 campus_operations.py grant 管理")
+                parser.error("主身份请通过 python -m campus.operations grant 管理")
             if args.action == "grant-space":
                 if args.role == "student" and (args.position or args.insights):
                     parser.error("学生身份不能授予教师岗位或研判权限")

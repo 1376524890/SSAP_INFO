@@ -5,8 +5,8 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 
-import campus_store
-import campus_wall
+import campus.store as campus_store
+import campus.wall as campus_wall
 import identity
 
 

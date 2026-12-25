@@ -139,7 +139,7 @@ class StartupContracts(unittest.TestCase):
 @unittest.skipUnless(os.getenv("DATABASE_URL"), "requires PostgreSQL")
 class StartupDatabaseTests(unittest.TestCase):
     def test_readonly_board_status(self):
-        import campus_start_checks
+        import campus.start_checks as campus_start_checks
         from identity import connect
         with connect() as db:
             db.execute("SET TRANSACTION READ ONLY")

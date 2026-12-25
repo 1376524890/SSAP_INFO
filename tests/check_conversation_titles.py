@@ -3,8 +3,8 @@ from uuid import UUID, uuid4
 
 from fastapi import HTTPException
 
-import campus_history as history
-import campus_store
+import campus.history as history
+import campus.store as campus_store
 import identity
 
 

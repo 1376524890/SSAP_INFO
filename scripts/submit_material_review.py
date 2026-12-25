@@ -10,9 +10,9 @@ from urllib.parse import urlsplit
 from dify_deploy import DeploymentError, Http, origin, private_json
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from campus_intake import IntakeRejected, IntakeTimedOut, IntakeUnavailable, run_workflow
-from campus_version_governance import comparison, ticket_decision
-from campus_version_payload import ticket_payload
+from campus.intake import IntakeRejected, IntakeTimedOut, IntakeUnavailable, run_workflow
+from campus.version_governance import comparison, ticket_decision
+from campus.version_payload import ticket_payload
 
 
 def _is_local(address):
@@ -70,7 +70,7 @@ def main():
         raise SystemExit(f"service_unreachable：{error}。请联系管理员。") from None
     except IntakeTimedOut as error:
         from uuid import uuid4
-        from campus_material_review import RunMetrics
+        from campus.material_review import RunMetrics
 
         run_id = error.run_id or f"timeout:{uuid4()}"
         metrics = RunMetrics.model_validate(error.metrics)

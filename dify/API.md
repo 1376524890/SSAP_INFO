@@ -37,7 +37,7 @@ Vue → POST /api/questions
       8. campus_events（匿名统计事件，不带账号和正文）
 ```
 
-旧的 `campus_router.py`（本地意图分流）和 `campus_ai.py`（本地生成）已删除。
+旧的 `campus/router.py`（本地意图分流）和 `campus/ai.py`（本地生成）已删除。
 
 ### Dify Chatflow Blocking 响应的真实结构（Dify 1.20.0 实测）
 

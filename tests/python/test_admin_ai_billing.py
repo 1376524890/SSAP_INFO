@@ -4,7 +4,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 import httpx
-import campus_ai_billing as billing
+import campus.ai_billing as billing
 
 
 PRICING = """<table>

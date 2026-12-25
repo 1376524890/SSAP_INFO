@@ -8,12 +8,12 @@ from uuid import uuid4
 
 import yaml
 
-import campus_dify
-from campus_dify import Knowledge
-from campus_freshness import archive_terms, lifecycle
-from campus_store import reference_notice
-from campus_version_governance import comparison
-from campus_version_payload import document_deadline, event_window
+import campus.dify as campus_dify
+from campus.dify import Knowledge
+from campus.freshness import archive_terms, lifecycle
+from campus.store import reference_notice
+from campus.version_governance import comparison
+from campus.version_payload import document_deadline, event_window
 from dify.apps import build_graphs
 
 
@@ -131,7 +131,7 @@ class ArchiveLifecycle(unittest.TestCase):
         self.assertEqual(event_window(exam)[1], "2026-12-12T17:25:00+08:00")
 
     def test_validity_review_accepts_only_dates_in_the_text(self):
-        import campus_validity_review as review
+        import campus.validity_review as review
         day = date(2026, 12, 17)
         body = ("第九届龙马会计与财务学术研讨会\n发文日期：2026-09-10\n会期：2026年9月22日（周二）\n"
                 "报名截止日期：2026年9月15日")
@@ -153,7 +153,7 @@ class ArchiveLifecycle(unittest.TestCase):
         self.assertEqual(review.evidence("没有日期的一行\n会期：2026年9月22日"), ["会期：2026年9月22日"])
 
     def test_validity_review_reads_year_less_dates_and_terms(self):
-        import campus_validity_review as review
+        import campus.validity_review as review
         day, filed = date(2026, 12, 17), date(2026, 12, 16)
         # 「征文截止日期为9月1日」: the month and day are in the text, the year comes from the publishing date.
         call = ("“廉洁财经论坛(2026)：新型腐败和隐性腐败的识别与防治研讨会”征文公告\n发文日期：2026-08-06\n"
@@ -192,7 +192,7 @@ class ArchiveLifecycle(unittest.TestCase):
         self.assertEqual(review.accepted(rows, {"items": [dict(item, id=7, scope="term")]}, day), [])
 
     def test_archive_library_retention(self):
-        import campus_indexing
+        import campus.indexing as campus_indexing
         from uuid import uuid4
         knowledge = campus_dify.Knowledge("http://dify/v1", "k", uuid4(), datasets={"过期资料": uuid4()})
         archive = campus_indexing.archive_dataset(knowledge)
@@ -224,8 +224,8 @@ class ArchiveLifecycle(unittest.TestCase):
 class ArchiveDatabase(unittest.TestCase):
     def test_backfill_visibility_and_retention(self):
         import identity
-        import campus_freshness
-        import campus_store
+        import campus.freshness as campus_freshness
+        import campus.store as campus_store
 
         with identity.connect() as db:
             try:

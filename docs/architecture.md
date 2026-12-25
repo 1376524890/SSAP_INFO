@@ -33,51 +33,53 @@ flowchart LR
 
 ## 后端模块地图
 
-根目录的 `campus_*.py` 按领域划分，模块之间通过导入直接组合，没有独立的 service 层。
-新增功能优先放入对应领域的模块；跨领域复用的数据库授权与查询放在 `campus_store.py`。
+根目录只保留入口 `demo.py`、`identity.py` 和基础设施目录；平台业务模块集中在 `campus/` 包，
+按领域划分，模块之间通过导入直接组合，没有独立的 service 层。现有代码以别名保留原有模块名
+（例如 `import campus.store as campus_store`），可直接运行 `python -m campus.<module>`。
+新增功能优先放入对应领域的模块；跨领域复用的数据库授权与查询放在 `campus/store.py`。
 
 | 领域 | 模块 | 职责 |
 |---|---|---|
 | 入口与路由 | `demo.py` | FastAPI 应用、生命周期、登录/会话、问答与引用、附件、Dify 回调、采集与校园墙接口 |
-| | `campus_admin.py` | `/api/admin/*` 与 `/api/staff/*` 的部分路由、个人中心、账号/名册导入、AI 用量与看板 |
-| | `campus_records.py` | `/api/admin/record-intake/*`，学生成长记录清单的解析、比对、确认与写入 |
-| | `campus_unplaced.py` | 待归置队列的管理端/教师端路由与后台消费 |
-| | `campus_oa.py` | OA 任务路由、读卡器调用、登录次数与单会话协调 |
+| | `campus/admin.py` | `/api/admin/*` 与 `/api/staff/*` 的部分路由、个人中心、账号/名册导入、AI 用量与看板 |
+| | `campus/records.py` | `/api/admin/record-intake/*`，学生成长记录清单的解析、比对、确认与写入 |
+| | `campus/unplaced.py` | 待归置队列的管理端/教师端路由与后台消费 |
+| | `campus/oa.py` | OA 任务路由、读卡器调用、登录次数与单会话协调 |
 | 身份与安全 | `identity.py` | 本地凭据（scrypt）、角色与空间、会话签发/撤销、密码规则 |
-| | `campus_security.py` | 事务内声明（`ssap_claim`）、`connect_as`、运行时权限自检 |
-| | `campus_context.py` | Dify 每轮问答的一次性上下文句柄，绑定角色、院系与次数 |
-| | `campus_audit.py` | 工具调用审计与完成结果 |
-| | `campus_turn_budget.py` | 单轮问答回调阈值与停止回调的中间件/计数 |
-| 知识库与资料 | `campus_store.py` | 资料可见性、版本授权、命中片段抽取、目录与归档检索 |
-| | `campus_operations.py` | 命令行导入、资料版本登记/审核/发布/撤回、匿名事件导入 |
-| | `campus_material_review.py` | 审核工单、来源归属、提交与审核决定、自动处理入口 |
-| | `campus_version_governance.py` | 文本清洗、日期/字段变化、切片与相似度（同时嵌入 Dify Code 节点） |
-| | `campus_version_payload.py` | 审核载荷与页面解析（同时嵌入 Dify Code 节点） |
-| | `campus_files.py` / `campus_attachments.py` / `campus_workbook*.py` | 文件解析（Office/PDF/表格/OCR/压缩包）与工作簿目录提取 |
-| | `campus_intake.py` / `campus_freshness.py` | 采集页面交给信息 Agent；时效、归档与过期知识库 |
-| | `campus_validity_review.py` / `campus_validity_migration.py` | 有效期复核工作流消费与存量迁移 |
-| | `campus_indexing.py` / `campus_maintenance.py` / `campus_checkpoints.py` | Dify 索引同步、知识库维护任务、回滚点 |
-| | `campus_archives.py` / `campus_progress.py` | 压缩包安全展开；单问进度事件流 |
-| 网页采集与任务 | `campus_crawler.py` / `campus_tasks.py` | 站点范围、robots、正文提取；任务队列、重启、取消、分卷入档 |
+| | `campus/security.py` | 事务内声明（`ssap_claim`）、`connect_as`、运行时权限自检 |
+| | `campus/context.py` | Dify 每轮问答的一次性上下文句柄，绑定角色、院系与次数 |
+| | `campus/audit.py` | 工具调用审计与完成结果 |
+| | `campus/turn_budget.py` | 单轮问答回调阈值与停止回调的中间件/计数 |
+| 知识库与资料 | `campus/store.py` | 资料可见性、版本授权、命中片段抽取、目录与归档检索 |
+| | `campus/operations.py` | 命令行导入、资料版本登记/审核/发布/撤回、匿名事件导入 |
+| | `campus/material_review.py` | 审核工单、来源归属、提交与审核决定、自动处理入口 |
+| | `campus/version_governance.py` | 文本清洗、日期/字段变化、切片与相似度（同时嵌入 Dify Code 节点） |
+| | `campus/version_payload.py` | 审核载荷与页面解析（同时嵌入 Dify Code 节点） |
+| | `campus/files.py` / `campus/attachments.py` / `campus/workbook*.py` | 文件解析（Office/PDF/表格/OCR/压缩包）与工作簿目录提取 |
+| | `campus/intake.py` / `campus/freshness.py` | 采集页面交给信息 Agent；时效、归档与过期知识库 |
+| | `campus/validity_review.py` / `campus/validity_migration.py` | 有效期复核工作流消费与存量迁移 |
+| | `campus/indexing.py` / `campus/maintenance.py` / `campus/checkpoints.py` | Dify 索引同步、知识库维护任务、回滚点 |
+| | `campus/archives.py` / `campus/progress.py` | 压缩包安全展开；单问进度事件流 |
+| 网页采集与任务 | `campus/crawler.py` / `campus/tasks.py` | 站点范围、robots、正文提取；任务队列、重启、取消、分卷入档 |
 | | `oa/reader.py` / `oa/check.py` | 独立 OA 阅读容器及其检查工具 |
 | | `campuswall/` | 微信桌面采集、AT-SPI 页面读取、守护与安装脚本；见 [campuswall/README.md](../campuswall/README.md) |
-| 问答与会话 | `campus_dify_chat.py` / `campus_dify.py` | Dify Chatflow 流式代理与知识库 API |
-| | `campus_history.py` / `campus_chat_files.py` | 会话归属与标题；临时对话附件和归档 |
-| | `campus_profiles.py` | 账号画像、问答权限计划、记录导入与分流结果校验 |
-| 学生档案与画像 | `campus_teacher_sql.py` / `campus_analysis.py` | 本次请求内存 SQLite 查数；教师表格版本与统计结果 |
-| | `campus_portrait.py` / `campus_portrait_refresh.py` / `campus_growth_links.py` | 成长画像生成、缓存刷新与记录关联证据 |
-| 校园墙 | `campus_wall.py` / `campus_wall_pipeline.py` / `campus_wall_semantics.py` / `campus_wall_details.py` / `campus_wall_questions.py` | 快照接收、证据整理与研判、议题明细、推荐问题 |
-| 管理与观测 | `campus_ai_billing.py` / `campus_cohort.py` / `campus_insights.py` | 模型用量与计费元数据、匿名统计与学院周报 |
-| | `campus_start_checks.py` / `campus_migrate.py` | 启动后只读验收；仅所有者可运行的迁移入口 |
+| 问答与会话 | `campus/dify_chat.py` / `campus/dify.py` | Dify Chatflow 流式代理与知识库 API |
+| | `campus/history.py` / `campus/chat_files.py` | 会话归属与标题；临时对话附件和归档 |
+| | `campus/profiles.py` | 账号画像、问答权限计划、记录导入与分流结果校验 |
+| 学生档案与画像 | `campus/teacher_sql.py` / `campus/analysis.py` | 本次请求内存 SQLite 查数；教师表格版本与统计结果 |
+| | `campus/portrait.py` / `campus/portrait_refresh.py` / `campus/growth_links.py` | 成长画像生成、缓存刷新与记录关联证据 |
+| 校园墙 | `campus/wall.py` / `campus/wall_pipeline.py` / `campus/wall_semantics.py` / `campus/wall_details.py` / `campus/wall_questions.py` | 快照接收、证据整理与研判、议题明细、推荐问题 |
+| 管理与观测 | `campus/ai_billing.py` / `campus/cohort.py` / `campus/insights.py` | 模型用量与计费元数据、匿名统计与学院周报 |
+| | `campus/start_checks.py` / `campus/migrate.py` | 启动后只读验收；仅所有者可运行的迁移入口（`python -m campus.migrate`） |
 
 ## 数据与迁移
 
-- `campus.sql` 保存基础表、索引和幂等升级语句；`campus_migrate.migrate()` 先由
+- `campus/schema.sql` 保存基础表、索引和幂等升级语句；`campus.migrate.migrate()` 先由
   `identity.initialize`、`campus_store.initialize` 等创建基础结构，再按顺序执行
   `migrations/001_profiles.sql`、`002_portrait_state.sql`、`003_portrait_activities.sql`。
 - 迁移必须**在干净数据库上验证**（`tests/isolated/run.sh` 会执行）；`CREATE OR REPLACE
   FUNCTION` 不能改变返回类型，修改返回类型需先 `DROP`。
-- 新建表/视图/函数时同时检查两处授权：`campus.sql` 的建表语句与
+- 新建表/视图/函数时同时检查两处授权：`campus/schema.sql` 的建表语句与
   `migrations/001_profiles.sql` 末尾的 `GRANT`。新增/修改嵌入 Dify Code 节点的 Python
   代码后，运行 `dify/apps/render_dsl.py` 重新生成 DSL。
 - **不要**在正式 app 容器里运行 `tests/python`；数据库用例直接写 `DATABASE_URL`，

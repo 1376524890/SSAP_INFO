@@ -6,10 +6,10 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 
-import campus_admin
-import campus_operations as operations
+import campus.admin as campus_admin
+import campus.operations as operations
 import identity
-from campus_store import today
+from campus.store import today
 
 
 def seed(db):

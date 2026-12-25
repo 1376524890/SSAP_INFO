@@ -6,7 +6,7 @@ import unittest
 from uuid import uuid4
 
 import yaml
-from campus_maintenance_plan import main
+from campus.maintenance_plan import main
 
 
 class WorkflowTests(unittest.TestCase):
@@ -24,7 +24,7 @@ class WorkflowTests(unittest.TestCase):
 @unittest.skipUnless(os.environ.get("DATABASE_URL"), "requires PostgreSQL")
 class DatabaseTests(unittest.TestCase):
     def test_schedule(self):
-        from campus_maintenance import next_run
+        from campus.maintenance import next_run
         now = datetime(2026, 12, 16, 19, tzinfo=timezone.utc)
         self.assertEqual(next_run("daily", 1, time(3), now).isoformat(), "2026-12-18T03:00:00+08:00")
         self.assertEqual(next_run("weekly", 4, time(3), now).isoformat(), "2026-12-24T03:00:00+08:00")
@@ -32,8 +32,8 @@ class DatabaseTests(unittest.TestCase):
 
     def test_queue_and_archive(self):
         import identity
-        import campus_maintenance as jobs
-        import campus_tasks
+        import campus.maintenance as jobs
+        import campus.tasks as campus_tasks
         with identity.connect() as db:
             try:
                 job = jobs.enqueue(db, "both", "manual")[0]

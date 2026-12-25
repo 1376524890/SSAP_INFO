@@ -37,14 +37,14 @@ from urllib.parse import unquote, urlsplit
 from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-import campus_checkpoints  # noqa: E402
-import campus_crawler as crawler  # noqa: E402
-import campus_dify  # noqa: E402
-from campus_files import FORMATS  # noqa: E402
-import campus_indexing  # noqa: E402
-import campus_operations as operations  # noqa: E402
-import campus_material_review as review  # noqa: E402
-import campus_tasks  # noqa: E402
+import campus.checkpoints as campus_checkpoints  # noqa: E402
+import campus.crawler as crawler  # noqa: E402
+import campus.dify as campus_dify  # noqa: E402
+from campus.files import FORMATS  # noqa: E402
+import campus.indexing as campus_indexing  # noqa: E402
+import campus.operations as operations  # noqa: E402
+import campus.material_review as review  # noqa: E402
+import campus.tasks as campus_tasks  # noqa: E402
 from identity import connect  # noqa: E402
 
 NAMES = {"approved": "自动通过", "rejected": "自动拒绝", review.REVIEW: "待人工审核"}

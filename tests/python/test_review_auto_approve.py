@@ -9,15 +9,15 @@ from unittest.mock import patch
 
 from psycopg.types.json import Jsonb
 
-import campus_checkpoints
-import campus_intake
-import campus_operations as operations
-import campus_material_review as review
-import campus_store
-import campus_tasks
-import campus_version_payload as payload
-from campus_version_governance import comparison, ticket_decision
-from campus_store import today
+import campus.checkpoints as campus_checkpoints
+import campus.intake as campus_intake
+import campus.operations as operations
+import campus.material_review as review
+import campus.store as campus_store
+import campus.tasks as campus_tasks
+import campus.version_payload as payload
+from campus.version_governance import comparison, ticket_decision
+from campus.store import today
 from identity import connect
 
 PROCUREMENT = "中央财经大学学院南路校区管网改造工程-1-3号楼地沟暖管更换项目监理服务 自行采购需求及结果公示"

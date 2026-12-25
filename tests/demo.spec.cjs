@@ -23,14 +23,15 @@ const projectTitle = '智绘学工项目开发说明'
 function command(module, argumentsList, json) {
   const python = process.env.SSAP_TEST_PYTHON
   const executable = python || 'docker'
-  const args = python ? [module, ...argumentsList] : ['compose', 'run', '--rm', '--no-deps', '-T', '-e', 'DATABASE_URL=postgresql://demo@db/demo', 'migrate', 'python', module, ...argumentsList]
+  const entry = ['-m', module, ...argumentsList]
+  const args = python ? entry : ['compose', 'run', '--rm', '--no-deps', '-T', '-e', 'DATABASE_URL=postgresql://demo@db/demo', 'migrate', 'python', ...entry]
   return execFileSync(executable, args, {
     encoding: 'utf8', input: json === undefined ? undefined : JSON.stringify(json),
   })
 }
 
 function operations(action, args = [], payload) {
-  return command('campus_operations.py', ['--operator', 'github-ci', action, ...args], payload)
+  return command('campus.operations', ['--operator', 'github-ci', action, ...args], payload)
 }
 
 async function login(page, name) {

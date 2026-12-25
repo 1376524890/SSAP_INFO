@@ -12,8 +12,8 @@ from io import BytesIO
 
 from openpyxl import Workbook
 
-import campus_files
-import campus_oa
+import campus.files as campus_files
+import campus.oa as campus_oa
 
 
 def workbook(rows, columns=3):
@@ -95,7 +95,7 @@ class ALongWorkbookIsFiledInVolumes(unittest.TestCase):
 
 class SimilarityOfAVolumeIsNotRecomputedPerCandidate(unittest.TestCase):
     def test_a_known_shingle_set_gives_the_same_score_without_rebuilding_it(self):
-        import campus_version_governance as governance
+        import campus.version_governance as governance
         timetable = " | ".join(f"CS{number:05d} | 课程{number} | 周一第{number % 9 + 1}节 沙河校区 教学楼{number % 7}-{number % 40:02d}"
                               for number in range(4000)) * 3          # ~290k characters, like a filed volume
         other = "课程00001 | 周一第2节 沙河校区 教学楼1-01 | 任课教师 张老师"

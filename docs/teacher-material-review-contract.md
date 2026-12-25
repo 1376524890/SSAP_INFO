@@ -22,7 +22,7 @@
 2. 使用平台运维命令为教师授权。指定 `--department` 限制院系，再指定 `--position` 可限制岗位。省略两项表示全校审核。权限变更记录执行人的审计标识。
 
    ```bash
-   docker compose exec -T app python campus_operations.py --operator QA grant-material-review teacher01 --department 信息学院
+   docker compose exec -T app python -m campus.operations --operator QA grant-material-review teacher01 --department 信息学院
    ```
 
 3. 使用既有 `register-source` 命令登记合成资料的来源。准备一个 JSON 文件，填写 `source_id`、`document`、`version`、`source_url`、`document_text`。合成资料填写 `"is_synthetic": true`；活动还须提交 `activity_at`、`location`，可填写 `activity_end_at`。如资料仅允许指定岗位查阅，填写 `position`。原文路径须位于登记的来源域名下。资料正文由采集方提供并保留在工单中。

@@ -1756,9 +1756,9 @@ def ingest_review_graph(agent_binding=None):
     bearer = {"type": "api-key", "config": {"type": "bearer", "api_key": "{{#env.SSAP_INGEST_TOKEN#}}"}}
     timeout = {"max_connect_timeout": 5, "max_read_timeout": 20, "max_write_timeout": 15}
     root = Path(__file__).resolve().parents[2]
-    payload_code = (root / "campus_version_payload.py").read_text(encoding="utf-8")
-    governance = (root / "campus_version_governance.py").read_text(encoding="utf-8").replace(
-        "from campus_version_payload import CATEGORIES, parse_date, document_deadline, event_window", payload_code)
+    payload_code = (root / "campus" / "version_payload.py").read_text(encoding="utf-8")
+    governance = (root / "campus" / "version_governance.py").read_text(encoding="utf-8").replace(
+        "from campus.version_payload import CATEGORIES, parse_date, document_deadline, event_window", payload_code)
     payload_code = "import json\n" + payload_code
 
     def code(nid, x, title, source, selectors, outputs, y=300):
@@ -2215,7 +2215,7 @@ def batch_review_graph(agent_binding=None):
 
 
 def maintenance_graph():
-    source = (Path(__file__).resolve().parents[2] / "campus_maintenance_plan.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[2] / "campus" / "maintenance_plan.py").read_text(encoding="utf-8")
     start = node("start", "start", 30, 200, title="读取维护范围和匿名状态", variables=[
         {"variable": "schema", "label": "资料状态批次", "type": "paragraph",
          "required": True, "max_length": 32000, "options": []}])

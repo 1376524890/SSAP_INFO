@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
-import campus_admin
+import campus.admin as campus_admin
 from identity import connect
 
 LONG = "a-random-initial-password-"

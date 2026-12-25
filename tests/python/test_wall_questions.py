@@ -15,10 +15,10 @@ from uuid import uuid4
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-import campus_intake
-import campus_wall_pipeline as wall
-import campus_wall_questions as questions
-import campus_wall_semantics as semantic
+import campus.intake as campus_intake
+import campus.wall_pipeline as wall
+import campus.wall_questions as questions
+import campus.wall_semantics as semantic
 from identity import connect
 
 TOPIC, OTHER, TOTHER = "考试划重点争议", "校园公共空间行为", "课程复习与备考"

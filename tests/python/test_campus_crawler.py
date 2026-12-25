@@ -1,7 +1,7 @@
 """Recognizing the main content of a collected page: marked bodies, custom templates, directories."""
 import unittest
 
-import campus_crawler as crawler
+import campus.crawler as crawler
 
 ROOT = 'https://ie.cufe.edu.cn/'
 

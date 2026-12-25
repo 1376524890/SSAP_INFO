@@ -21,7 +21,7 @@ from zoneinfo import ZoneInfo
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from campus_operations import Material, Source, audit, publish, register, stage  # noqa: E402
+from campus.operations import Material, Source, audit, publish, register, stage  # noqa: E402
 from identity import connect  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -185,7 +185,7 @@ def status():
 
 def backfill_version_metadata():
     """One-off: add ssap_version_id to already-indexed documents (added after the first indexing pass)."""
-    import campus_dify
+    import campus.dify as campus_dify
     knowledge = campus_dify.configuration()
     with connect() as db:
         rows = db.execute("""
@@ -206,7 +206,7 @@ def prepare_student_smoke():
     """Make the two smoke fixtures published, indexed and downloadable, then return their ids."""
     if os.getenv("SSAP_STUDENT_DEPLOYMENT") != "1":
         raise SystemExit("请在自动部署的测试环境运行合成资料验收。")
-    import campus_dify
+    import campus.dify as campus_dify
     knowledge = campus_dify.configuration()
     versions = []
     with connect() as db:

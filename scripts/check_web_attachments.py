@@ -8,8 +8,8 @@ from urllib.parse import urljoin
 
 from fastapi import UploadFile
 
-import campus_crawler
-import campus_intake
+import campus.crawler as campus_crawler
+import campus.intake as campus_intake
 
 
 def main():

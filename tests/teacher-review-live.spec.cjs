@@ -9,7 +9,7 @@ const sourceUrl = 'https://github.com/1376524890/SSAP_INFO'
 
 function operations(args, payload) {
   const python = process.env.SSAP_TEST_PYTHON
-  const command = ['campus_operations.py', '--operator', 'teacher-review-regression', ...args]
+  const command = ['-m', 'campus.operations', '--operator', 'teacher-review-regression', ...args]
   return execFileSync(python || 'docker', python ? command : ['compose', 'run', '--rm', '--no-deps', '-T', '-e', 'DATABASE_URL=postgresql://demo@db/demo', 'migrate', 'python', ...command], {
     encoding: 'utf8',
     input: payload && JSON.stringify(payload),

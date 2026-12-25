@@ -14,11 +14,11 @@ import psycopg
 from psycopg.types.json import Jsonb
 from starlette.requests import Request
 
-import campus_context
-import campus_migrate
-import campus_profiles as profiles
-import campus_store
-import campus_security as security
+import campus.context as campus_context
+import campus.migrate as campus_migrate
+import campus.profiles as profiles
+import campus.store as campus_store
+import campus.security as security
 import demo
 import identity
 
@@ -75,9 +75,9 @@ class Security(unittest.TestCase):
             bootstrap.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
         for variable in ("DATABASE_URL", "SSAP_MIGRATION_URL"):
             os.environ[variable] = make_conninfo(os.environ[variable], dbname=name)
-        import campus_admin
-        import campus_audit
-        import campus_store
+        import campus.admin as campus_admin
+        import campus.audit as campus_audit
+        import campus.store as campus_store
         legacy_password = secrets.token_urlsafe(20)
         with psycopg.connect(os.environ["SSAP_MIGRATION_URL"]) as old:
             for module in (identity, campus_store, campus_context, campus_audit, campus_admin):
@@ -167,7 +167,7 @@ class Security(unittest.TestCase):
         self.assertEqual(c.post("/api/questions", json={"text": "查询成绩"}).status_code, 200 if self.router_enabled else 503)
 
     def test_growth_portrait(self):
-        import campus_portrait
+        import campus.portrait as campus_portrait
         from fastapi.encoders import jsonable_encoder
         teacher = self.users[self.t]
         with security.connect_as(teacher) as db:
@@ -209,8 +209,8 @@ class Security(unittest.TestCase):
 
     def test_award_chart_stream(self):
         import asyncio
-        import campus_portrait
-        import campus_progress
+        import campus.portrait as campus_portrait
+        import campus.progress as campus_progress
 
         async def packets(snapshot):
             return [json.loads(line) async for line in campus_progress.events(
@@ -316,11 +316,11 @@ class Security(unittest.TestCase):
             self.assertEqual(self.service.get("/api/dify/profile-query", **kwargs).status_code, 403)
 
     def test_college_review(self):
-        import campus_workbook as workbook
-        import campus_workbook_intake as intake
-        import campus_operations as operations
-        import campus_material_review as review
-        import campus_store
+        import campus.workbook as workbook
+        import campus.workbook_intake as intake
+        import campus.operations as operations
+        import campus.material_review as review
+        import campus.store as campus_store
 
         def teacher(department, granted=True):
             login = uuid4().hex
@@ -684,7 +684,7 @@ class Security(unittest.TestCase):
                 owner.execute("INSERT INTO campus_profile_grants VALUES(%s,%s,%s,'grades')", (teacher_id, self.dep, self.room))
 
     def _record_intake(self):
-        import campus_records
+        import campus.records as campus_records
         from datetime import timedelta
         admin_user = self.manager
         a, b, c = (self.users[key] for key in (self.a, self.b, self.c))
@@ -888,7 +888,7 @@ class Security(unittest.TestCase):
                      [self.a,"张甲","同学期比赛","2024-1","E02","C01","课程应用","材料第2页","",""],
                      [self.a,"张甲","时间不详的比赛","","E03","C01","课程应用","材料第2页","",""],
                      [self.b,"李乙","作品赛","2025-1","E01","C01","课程应用","作品说明第1页","",""]],date(2026,11,2)))
-        import campus_growth_links
+        import campus.growth_links as campus_growth_links
         with security.connect_as(a) as db:
             growth = self.ask(db, a, mode="portrait")
             self.assertEqual(len(growth["links"]), 1)
@@ -968,7 +968,7 @@ class Security(unittest.TestCase):
                 self.assertIsNone(security.current_principal(db))
 
     def test_unplaced_queue(self):
-        import campus_unplaced
+        import campus.unplaced as campus_unplaced
         client = self.clients[self.t]
         url = "/api/staff/unplaced"
         with security.connect_as(self.users[self.t]) as db:

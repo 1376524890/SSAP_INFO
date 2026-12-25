@@ -6,12 +6,12 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 
-import campus_crawler as crawler
-import campus_intake
-import campus_oa
-import campus_operations
-import campus_store
-import campus_tasks
+import campus.crawler as crawler
+import campus.intake as campus_intake
+import campus.oa as campus_oa
+import campus.operations as campus_operations
+import campus.store as campus_store
+import campus.tasks as campus_tasks
 import identity
 
 

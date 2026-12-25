@@ -22,8 +22,8 @@ flowchart LR
 | Agent | `manifest.yml` 的 `agents.suggestions`（智绘学工-热点选题 Agent），只绑定 Skill，没有工具 |
 | Skill | `dify/skills/hot-question-writing/SKILL.md` |
 | 工作流 | `dify/apps/question-suggestions.app.yaml`：Start → Agent 节点 → Code 整理 → End；平台经 Service API 调用，`DIFY_QUESTION_SUGGESTIONS_KEY` 由 `dify_deploy.py` 注入 |
-| 平台 | `campus_wall_questions.py`：`material` 组证据、`validated` 核对、`store` 落库、`refresh` 后台循环（`demo.lifespan` 启动） |
-| 表 | `campus_question_suggestions`（`campus.sql`；`001_profiles.sql` 授权） |
+| 平台 | `campus/wall_questions.py`：`material` 组证据、`validated` 核对、`store` 落库、`refresh` 后台循环（`demo.lifespan` 启动） |
+| 表 | `campus_question_suggestions`（`campus/schema.sql`；`001_profiles.sql` 授权） |
 | 接口 | `GET /api/questions/suggestions` → `{board, questions: [{question, topic}]}`，按登录身份取集合 |
 | 前端 | `web/api.ts` 的 `suggestions()`；`Ask.vue` 的欢迎 chips、`TeacherAsk.vue` 的示例卡片，取到集合就替换，取不到保留原示例 |
 
@@ -61,7 +61,7 @@ Agent 提议，平台决定保留什么。一条问题要同时满足：
 ```bash
 # 在 app 容器里：该榜单最新快照的问题集
 docker exec -i ssap_info-app-1 python - <<'EOF'
-import campus_wall_questions as q
+from campus import wall_questions as q
 from identity import connect
 with connect() as db:
     for audience in ("student", "teacher"):

@@ -42,7 +42,7 @@ SSAP_TEST_DATA_TOKEN=ci-isolated-data-tool
 DIFY_INGEST_TOKENS=ci-isolated-material-review:信息学院
 SSAP_TEST_INGEST_TOKEN=ci-isolated-material-review
 ENV
-  "${D[@]}" exec "$APP" bash -c 'set -a; . /tmp/test.env; set +a; python -m campus_migrate'
+  "${D[@]}" exec "$APP" bash -c 'set -a; . /tmp/test.env; set +a; python -m campus.migrate'
   echo "ready: ${APP} (db ${DB})"
 }
 case "${1:-}" in

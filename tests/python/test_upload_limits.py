@@ -3,7 +3,7 @@ from io import BytesIO
 from unittest.mock import patch
 from zipfile import ZIP_DEFLATED, ZipFile
 
-import campus_files
+import campus.files as campus_files
 
 
 class UploadLimitsTests(unittest.TestCase):

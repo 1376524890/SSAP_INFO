@@ -13,7 +13,7 @@ import unittest.mock
 from fastapi import HTTPException
 from openpyxl import Workbook
 
-import campus_records as records
+import campus.records as records
 
 DAY = date(2026, 12, 17)
 
@@ -298,7 +298,7 @@ class Terms(unittest.TestCase):
 
 class QuestionRouting(unittest.TestCase):
     def test_explicit_record_permissions(self):
-        import campus_profiles as profiles
+        import campus.profiles as profiles
         student, teacher = {"role": "student"}, {"role": "teacher"}
         self.assertIsNone(profiles.query_plan(student, {"record_mode": "none", "fields": ["competitions"]}))
         for mode in ("personal", "list", "full", "portrait", "chart"):
@@ -313,7 +313,7 @@ class QuestionRouting(unittest.TestCase):
 
     @unittest.skipUnless(os.getenv("DIFY_QUESTION_ROUTER_KEY") and os.getenv("DIFY_CHAT_BASE_URL"), "需要真实 Dify 分流服务")
     def test_live_question_routing(self):
-        import campus_profiles as profiles
+        import campus.profiles as profiles
         for text in ("最近有什么可以报名的比赛吗", "我可以参加哪些竞赛", "最近有哪些实习招聘",
                      "学生活动申请教室", "我需要多少学分才能毕业", "成长档案怎么写", "张三如何申请奖学金"):
             route = profiles.semantic_plan(text, "student")

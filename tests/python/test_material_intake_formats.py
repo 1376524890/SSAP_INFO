@@ -5,8 +5,8 @@ from pathlib import Path
 import unittest
 from zipfile import ZipFile, ZIP_DEFLATED
 
-import campus_archives
-import campus_freshness
+import campus.archives as campus_archives
+import campus.freshness as campus_freshness
 
 
 class MaterialIntakeTests(unittest.TestCase):

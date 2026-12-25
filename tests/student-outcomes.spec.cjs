@@ -8,7 +8,7 @@ const base = process.env.SSAP_TEST_BASE_URL || 'http://localhost:8080'
 function operation(action, args = [], input) {
   const python = process.env.SSAP_TEST_PYTHON
   const prefix = python ? [] : ['compose', 'exec', '-T', 'app', 'python']
-  return execFileSync(python || 'docker', [...prefix, 'campus_operations.py', '--operator', 'student-outcome-test',
+  return execFileSync(python || 'docker', [...prefix, '-m', 'campus.operations', '--operator', 'student-outcome-test',
     action, ...args], {encoding: 'utf8', input: input === undefined ? undefined : JSON.stringify(input)})
 }
 

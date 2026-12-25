@@ -51,11 +51,11 @@ step() { printf '\n==== %s ====\n' "$1"; }
 in_app() { "${DOCKER[@]}" exec "$APP" bash -c "set -a; . /tmp/test.env; set +a; $*"; }
 
 step "migrate"
-in_app "python -m campus_migrate"
+in_app "python -m campus.migrate"
 step "render_dsl --check"
 in_app "python dify/apps/render_dsl.py --check authorized-data staff-assistant student-qa conversation-title batch-review ingest-review table-schema wall-information wall-analysis profile-query question-router growth-portrait"
 step "compileall"
-in_app "python -m compileall -q *.py scripts tests/rls_live.py && echo compiled"
+in_app "python -m compileall -q campus *.py scripts tests/rls_live.py && echo compiled"
 step "check_docs"
 in_app "python scripts/check_docs.py"
 step "RLS (tests/rls_live.py, its own database)"

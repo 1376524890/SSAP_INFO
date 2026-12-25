@@ -5,10 +5,10 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 
-import campus_operations as operations
-import campus_material_review as review
-from campus_version_governance import comparison, ticket_decision
-from campus_version_payload import LONG_EFFECTIVE, ticket_payload
+import campus.operations as operations
+import campus.material_review as review
+from campus.version_governance import comparison, ticket_decision
+from campus.version_payload import LONG_EFFECTIVE, ticket_payload
 from identity import connect
 
 

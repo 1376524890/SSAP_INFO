@@ -27,8 +27,8 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-import campus_material_review as review  # noqa: E402
-import campus_operations as operations  # noqa: E402
+import campus.material_review as review  # noqa: E402
+import campus.operations as operations  # noqa: E402
 from identity import connect  # noqa: E402
 
 # A date no page carries: the version is in effect from the start and has no expiry.
@@ -146,7 +146,7 @@ def main():
     only = {int(part) for part in args.only_ids.split(",") if part.strip()}
     knowledge = None
     if args.knowledge:
-        import campus_dify
+        import campus.dify as campus_dify
         knowledge = campus_dify.configuration()
     with connect() as db:
         account = db.execute("SELECT id FROM ssap_staff WHERE login=%s AND active", (args.account,)).fetchone()

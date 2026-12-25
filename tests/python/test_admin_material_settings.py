@@ -7,10 +7,10 @@ from uuid import uuid4
 
 import httpx
 from fastapi import HTTPException
-import campus_admin as admin
-import campus_analysis
+import campus.admin as admin
+import campus.analysis as campus_analysis
 import identity
-from campus_store import today
+from campus.store import today
 from test_admin_dashboard import seed
 
 

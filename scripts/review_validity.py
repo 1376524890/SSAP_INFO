@@ -20,9 +20,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import campus_intake
-import campus_validity_review as review
-from campus_store import today
+import campus.intake as campus_intake
+import campus.validity_review as review
+from campus.store import today
 from identity import connect
 
 

@@ -8,8 +8,8 @@ from uuid import uuid4
 from fastapi import HTTPException
 from openpyxl import Workbook, load_workbook
 
-import campus_analysis
-import campus_store
+import campus.analysis as campus_analysis
+import campus.store as campus_store
 import identity
 
 

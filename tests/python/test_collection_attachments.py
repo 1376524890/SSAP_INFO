@@ -9,12 +9,12 @@ import unittest
 from io import BytesIO
 from zipfile import ZIP_DEFLATED, ZipFile
 
-import campus_crawler as crawler
-import campus_files
-import campus_intake
-import campus_store
-import campus_tasks
-from campus_version_governance import scan
+import campus.crawler as crawler
+import campus.files as campus_files
+import campus.intake as campus_intake
+import campus.store as campus_store
+import campus.tasks as campus_tasks
+from campus.version_governance import scan
 
 ROOT = 'https://jwc.example.edu.cn/'
 
@@ -102,7 +102,7 @@ class CollectedText(unittest.TestCase):
     def test_the_run_callbacks_accept_what_the_run_sends(self):
         # 2026-12-17, live: a 59,000-character start of a long roster came back 422 from the lineage
         # callback because its model still capped the text at 50,000; the workflow then stopped.
-        import campus_material_review as review
+        import campus.material_review as review
         intake = campus_intake.workflow_intake({'source_id': 's', 'document': 'web-' + 'a' * 48, 'version': 'v',
                                                 'source_url': 'https://x/api/materials/originals/k', 'document_text': text_long()})
         self.assertTrue(intake['document_truncated'])

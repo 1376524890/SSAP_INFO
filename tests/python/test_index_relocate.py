@@ -6,12 +6,12 @@ from uuid import uuid4
 
 from psycopg.rows import dict_row
 
-import campus_freshness
-import campus_indexing
-import campus_store
-import campus_operations as operations
-from campus_dify import Knowledge
-from campus_version_payload import LONG_EFFECTIVE
+import campus.freshness as campus_freshness
+import campus.indexing as campus_indexing
+import campus.store as campus_store
+import campus.operations as operations
+from campus.dify import Knowledge
+from campus.version_payload import LONG_EFFECTIVE
 from identity import connect, credential
 
 
@@ -60,7 +60,7 @@ class RelocatedVersion(unittest.TestCase):
     def test_the_task_centre_shows_a_material_on_its_way_into_the_library(self):
         """审核通过 → 排队 → 建立索引 → 可检索, and the reason with the next retry when it failed; a
         teacher sees the tickets within their review scope only."""
-        import campus_tasks
+        import campus.tasks as campus_tasks
         db = self.db
         teachers = []
         try:

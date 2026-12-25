@@ -7,15 +7,15 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 
-import campus_indexing
-import campus_intake
-import campus_material_review as review
-import campus_operations as operations
-import campus_store
-from campus_validity_migration import current_versions
-from campus_dify import Knowledge, date_conditions
-from campus_version_governance import comparison, scan, ticket_decision
-from campus_version_payload import LONG_EFFECTIVE, ticket_payload
+import campus.indexing as campus_indexing
+import campus.intake as campus_intake
+import campus.material_review as review
+import campus.operations as operations
+import campus.store as campus_store
+from campus.validity_migration import current_versions
+from campus.dify import Knowledge, date_conditions
+from campus.version_governance import comparison, scan, ticket_decision
+from campus.version_payload import LONG_EFFECTIVE, ticket_payload
 from identity import connect
 
 

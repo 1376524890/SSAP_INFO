@@ -11,7 +11,7 @@
 平台登记资料和 Dify 完成索引有时间差。使用启动报告或在当前实例执行以下只读检查，分别查看两个榜单已发布快照的明细就绪份数。份数按文档计算，多个帖子可以共用一份文档。该命令同时执行一次教师知识库检索检查。
 
 ```bash
-docker compose exec -T app python -m campus_start_checks
+docker compose exec -T app python -m campus.start_checks
 ```
 
 对照教师工作资料库的“校园墙明细”筛选结果。确认每个榜单只显示最新已发布快照的明细。新快照发布后，旧资料的授权立即失效，Dify 同步任务异步删除旧文档。原有 30 天有效期继续生效。重复启动后，同一快照的明细份数应保持一致。

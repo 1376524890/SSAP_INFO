@@ -82,7 +82,7 @@ class DraftEditTest(unittest.TestCase):
 
 class ManagedDatasetsTest(unittest.TestCase):
     def test_five_libraries_are_scoped_and_all_categories_are_bound_once(self):
-        import campus_dify
+        import campus.dify as campus_dify
         from dify.apps import build_graphs
         spec = deploy.yaml.safe_load(deploy.MANIFEST.read_text())
         groups = spec["datasets"]
@@ -128,7 +128,7 @@ class ManagedDatasetsTest(unittest.TestCase):
         self.assertEqual(set(build_graphs.AGENTS.values()), {""})
 
     def test_retrieval_date_works_with_the_previous_platform_response(self):
-        from campus_store import today
+        from campus.store import today
         from dify.apps import build_graphs
 
         scope = {}

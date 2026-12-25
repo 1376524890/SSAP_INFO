@@ -4,7 +4,7 @@ from io import BytesIO
 
 from PIL import Image, ImageDraw, ImageFont
 
-import campus_attachments
+import campus.attachments as campus_attachments
 
 
 class CampusAttachmentTests(unittest.TestCase):

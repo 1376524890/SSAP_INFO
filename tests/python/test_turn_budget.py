@@ -16,9 +16,9 @@ import time
 import unittest
 from unittest.mock import patch
 
-import campus_context
-import campus_turn_budget as budgets
-from campus_dify_chat import ChatError, DifyChat
+import campus.context as campus_context
+import campus.turn_budget as budgets
+from campus.dify_chat import ChatError, DifyChat
 
 HANDLE = "k" * 32
 KEY = campus_context.hash_of(HANDLE)
@@ -369,7 +369,7 @@ class GuardTest(unittest.TestCase):
         # The reader gives up (here on its read timeout) while the run is still going: that run must
         # not keep spending tokens, so the platform stops it even though no rule tripped. The shorter
         # timeout is in place before the reader starts: it is read when the request is made.
-        import campus_dify_chat
+        import campus.dify_chat as campus_dify_chat
         self.server.mode = "stalled"
         with patch.object(campus_dify_chat, "TIMEOUT", 0.5):
             box, thread = self.ask()
@@ -382,7 +382,7 @@ class GuardTest(unittest.TestCase):
         self.assertEqual(len(self.server.stops), 1)
 
     def test_a_stop_dify_refuses_is_reported_as_not_stopped(self):
-        import campus_dify_chat
+        import campus.dify_chat as campus_dify_chat
 
         def refused(*args):
             return False
