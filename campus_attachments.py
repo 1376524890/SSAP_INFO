@@ -52,7 +52,14 @@ def read_archive(filename, content, ocr_pages):
     return "\n".join(parts), "document"
 
 
-def read(filename, content, ocr_pages=30):
+# What a volume leaves for the heading it repeats, the title, the source link and the date that
+# campus_tasks adds to a filed text.
+VOLUME_HEADROOM = 6000
+
+
+def read(filename, content, ocr_pages=30, volumes=False):
+    """(text, kind) of one file; with ``volumes`` a text too long for one material comes back as a
+    list of volumes (campus_files.extract), for the collector that files them one by one."""
     if not 0 < len(content) <= campus_files.MAX_FILE:
         raise ValueError(f"文件须大于 0 且不超过 {campus_files.MAX_FILE // 1024 // 1024} MiB")
     suffix = PurePath(filename).suffix.lower()
@@ -83,7 +90,8 @@ def read(filename, content, ocr_pages=30):
     if kind in campus_files.ARCHIVES:
         return read_archive(normalized, content, ocr_pages)
     # An upload someone is waiting for: a scanned PDF is read page by page, within a short budget.
-    return campus_files.extract(filename, content, ocr_pages=ocr_pages), "document"
+    budget = campus_files.MAX_TEXT - VOLUME_HEADROOM if volumes else None
+    return campus_files.extract(filename, content, ocr_pages=ocr_pages, volumes=budget), "document"
 
 
 def ocr_pages(content, pages, budget, seconds):

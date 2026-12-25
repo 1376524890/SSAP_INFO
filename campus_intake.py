@@ -382,11 +382,13 @@ def workflow_intake(intake):
     return dict(part, document_text=text, document_length=len(intake["document_text"]), document_truncated=True)
 
 
-def read_upload(upload, ocr_pages=30):
+def read_upload(upload, ocr_pages=30, volumes=False):
     """The uploaded file's name, bytes and extracted text, within the platform's own limits.
 
     ``ocr_pages`` is how many scanned pages may be read by OCR: few while a teacher waits for the
-    request, as many as the file has when the collector reads it.
+    request, as many as the file has when the collector reads it. With ``volumes`` a text longer
+    than one material may hold is returned as a list of volumes instead of being refused; the
+    collector files them one by one (campus_tasks.file_volumes).
     """
     filename = upload.filename or "material.txt"
     content = upload.file.read(MAX_FILE + 1)
@@ -395,7 +397,7 @@ def read_upload(upload, ocr_pages=30):
     if len(content) > MAX_FILE:
         raise HTTPException(413, f"文件不能超过 {MAX_FILE // 1024 // 1024} MiB")
     try:
-        text, kind = read_attachment(filename, content, ocr_pages)
+        text, kind = read_attachment(filename, content, ocr_pages, volumes)
         if kind == "ocr":
             text = "图片文字识别，请审核核对原件。\n" + text
     except ValueError as error:
