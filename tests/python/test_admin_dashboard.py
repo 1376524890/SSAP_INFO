@@ -45,24 +45,25 @@ def seed(db):
 
 @unittest.skipUnless(os.getenv("DATABASE_URL"), "需要隔离 PostgreSQL")
 class AdminDashboard(unittest.TestCase):
-    def test_aggregates_deduplicate_and_use_only_completed_retrievals(self):
+    def test_aggregates_count_distinct_published_versions_once_per_day_and_category(self):
         with identity.connect() as db, db.transaction(force_rollback=True):
             ctx = db, {}
             before = campus_admin.dashboard(ctx)
-            prefix, version_id = seed(db)
+            prefix, _ = seed(db)
+            # A repeated publish audit for the same version is not a second update.
+            operations.audit(db, "publish", prefix + "-1:第1版", "demo")
             for _ in range(2):
                 operations.audit(db, "dify_turn", '{"role":"student"}', prefix)
-            for n, status in enumerate(("succeeded", "succeeded", "failed")):
-                db.execute("""
-                    INSERT INTO dify_tool_invocations(invocation_id,request_context_hash,account_id,app,status,completed_at,result_version_ids)
-                    VALUES(%s,%s,1,'student',%s,now(),%s)
-                """, (f"{prefix}-{n}", prefix if n < 2 else prefix+"-failed", status, [version_id]))
             after = campus_admin.dashboard(ctx)
-            self.assertEqual(len(after["activity"]), 7)
-            self.assertEqual(after["activity"][-1]["student"], before["activity"][-1]["student"] + 1)
-            self.assertEqual(after["activity"][-1]["teacher"], before["activity"][-1]["teacher"])
-            before_n = next((g["n"] for g in before["recalls"] if g["label"] == "新闻"), 0)
-            self.assertEqual(next(g["n"] for g in after["recalls"] if g["label"] == "新闻"), before_n + 1)
+            self.assertEqual([row["day"] for row in after["daily_updates"]],
+                             [row["day"] for row in before["daily_updates"]])
+            self.assertEqual(after["daily_updates"][-1]["n"], before["daily_updates"][-1]["n"] + 3)
+            before_news = next((g["n"] for g in before["categories"] if g["label"] == "新闻"), 0)
+            self.assertEqual(next(g["n"] for g in after["categories"] if g["label"] == "新闻"), before_news + 3)
+            self.assertEqual(after["published"], before["published"] + 3)
+            self.assertEqual(after["users"], before["users"])
+            self.assertEqual(after["pending"], before["pending"])
+            self.assertEqual(after["collected_today"], before["collected_today"])
 
     def test_change_feed_filters_on_body_category_and_beijing_date(self):
         with identity.connect() as db, db.transaction(force_rollback=True):

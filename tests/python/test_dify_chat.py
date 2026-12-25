@@ -346,8 +346,11 @@ class GraphCodeNodeTest(unittest.TestCase):
         self.assertEqual(out["items"][0]["category"], "办事指引")  # the platform's real category
         self.assertLessEqual(len(out["items"][0]["content"]), 1500)
         self.assertEqual(out["rejected"], ["21"])
-        # A failed authorization returns no items; the Agent never sees unauthorised text.
-        failed = json.loads(ns3["main"]("{}", 403)["items"])
+        # A refused authorization returns no items and says it was denied; the Agent never sees
+        # unauthorised text. Other failures are reported as an error, not as a permission decision.
+        refused = json.loads(ns3["main"]("{}", 403)["items"])
+        self.assertEqual((refused["items"], refused["count"], refused["access"]), ([], 0, "denied"))
+        failed = json.loads(ns3["main"]("{}", 500)["items"])
         self.assertEqual((failed["items"], failed["count"], failed["access"]), ([], 0, "error"))
 
     def test_student_retrieval_searches_every_student_library_whatever_category_was_guessed(self):

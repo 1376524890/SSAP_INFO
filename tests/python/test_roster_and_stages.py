@@ -112,8 +112,9 @@ class RosterAndStagesInTheDatabase(OneSource):
         with psycopg.connect(os.environ["SSAP_MIGRATION_URL"], autocommit=True) as owner:
             owner.execute("DELETE FROM campus_profile_changes WHERE person_id=%s", (self.person,))
             owner.execute("DELETE FROM campus_student_records WHERE person_id=%s", (self.person,))
-            # evidence and rows go with their list (foreign keys)
+            # evidence, changes and rows go with their list (foreign keys)
             owner.execute("DELETE FROM campus_record_evidence WHERE row_id IN (SELECT id FROM campus_record_rows WHERE import_id IN (SELECT id FROM campus_record_imports WHERE created_by=%s))", (self.admin_id,))
+            owner.execute("DELETE FROM campus_record_changes WHERE import_id IN (SELECT id FROM campus_record_imports WHERE created_by=%s)", (self.admin_id,))
             owner.execute("DELETE FROM campus_record_imports WHERE created_by=%s", (self.admin_id,))
             owner.execute("DELETE FROM campus_roster_profiles WHERE person_id=%s", (self.person,))
             owner.execute("DELETE FROM ai_usage WHERE account_id=%s", (self.person,))

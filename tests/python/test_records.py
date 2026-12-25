@@ -64,7 +64,7 @@ class ReadingSheets(unittest.TestCase):
             ("hardship", ["学号", "姓名", "学年", "困难等级", "认定类别"], [login, name, "2026-1", "特别困难", "建档立卡"], "困难认定", "特别困难"),
             ("funding", ["学号", "姓名", "项目名称", "金额", "审核结果"], [login, name, "国家助学金", "3300", "已通过"], "国家助学金", "已通过"),
             ("disbursement", ["学号", "姓名", "发放项目", "实发金额", "发放日期"], [login, name, "国家助学金", "1650", "2026年10月20日"], "国家助学金 2026-10", "1650"),
-            ("competitions", ["学号", "姓名", "竞赛名称", "获奖等级"], [login, name, "数学建模", "一等奖"], "数学建模", "参赛"),
+            ("competitions", ["学号", "姓名", "竞赛名称", "获奖等级"], [login, name, "数学建模", "一等奖"], "数学建模", "一等奖"),
             ("practice", ["学号", "姓名", "实习单位", "岗位", "开始时间"], [login, name, "某公司", "实习生", "2026-07-01"], "某公司", "参加"),
             ("student_work", ["学号", "姓名", "职务", "组织"], [login, name, "班长", name + "班"], "班长", "任职"),
             ("research", ["学号", "姓名", "论文题目", "发表期刊"], [login, name, "一类课题研究", "某学报"], "一类课题研究", "成果"),
@@ -79,7 +79,10 @@ class ReadingSheets(unittest.TestCase):
         paid = rows_of(book([["学号", "姓名", "发放项目", "实发金额", "发放日期"],
                              [login, name, "国家助学金", "1650", "2026年10月20日"]]))[0]
         self.assertEqual((paid["term"], paid["attrs"]), ("2026-1", {"发放日期": "2026年10月20日"}))
-        self.assertEqual(rows_of(book([["学号", "姓名", "奖项名称"], [login, name, "国家奖学金"], [login, name, None]]))[1]["state"], "invalid")
+        # An empty item cell below a named one carries the award of the row above (a merged cell).
+        carried = rows_of(book([["学号", "姓名", "奖项名称"], [login, name, "国家奖学金"], [login, name, None]]))[1]
+        self.assertEqual((carried["state"], carried["item"]), ("new", "国家奖学金"))
+        self.assertIn("上一行合并的单元格", carried["evidence"])
 
     def test_contact_details_become_one_record_per_channel(self):
         rows = rows_of(book([["学号", "姓名", "手机", "邮箱"], ["2023000001", "张甲", "13800000001", "a@b.c"]]))
@@ -176,8 +179,8 @@ class OtherShapesOfTheSameTable(unittest.TestCase):
         raw = "学号;姓名;奖项名称;获奖等级\r\n2023000001;张甲;国家奖学金;一等\r\n2023000002;李乙;国家奖学金;二等\r\n".encode("gbk")
         kind, rows, _, _ = self.stage("获奖.csv", raw)
         self.assertEqual((kind, [(row["login"], row["value"]) for row in rows]),
-                         ("awards", [("2023000001", "获奖"), ("2023000002", "获奖")]))
-        # The level is an attribute of the award unless the header says it is the result.
+                         ("awards", [("2023000001", "一等"), ("2023000002", "二等")]))
+        # A header that names the level makes it the result; the level is still kept as an attribute.
         self.assertEqual([row["attrs"]["等级"] for row in rows], ["一等", "二等"])
         tabs = "学号\t姓名\t课程名称\t成绩\n2023000001\t张甲\t高数\t90\n".encode("utf-8-sig")
         self.assertEqual(self.stage("x.csv", tabs)[1][0]["value"], "90")

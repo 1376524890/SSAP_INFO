@@ -11,3 +11,6 @@ test-results/
 
 # Populated by scripts/dify_deploy.py with the target workspace Agent ids; never commit real ids.
 dify/apps/agent-binding.json
+
+# Local handover notes are not part of the repository.
+HANDOVER-*.md

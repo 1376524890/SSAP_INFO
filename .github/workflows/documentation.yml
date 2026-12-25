@@ -6,9 +6,13 @@ on:
     branches: [main]
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   documentation:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Download the exact commit under test
         env:
@@ -16,9 +20,33 @@ jobs:
         run: |
           set -euo pipefail
           gh api "repos/$GITHUB_REPOSITORY/tarball/$GITHUB_SHA" | tar -xz --strip-components=1
+      - name: Compile every Python module
+        run: python3 -m compileall -q demo.py identity.py campus_*.py scripts oa campuswall tests/python
       - run: python3 scripts/check_docs.py
       - name: Check generated Dify DSL
         run: |
           python3 -m venv .venv
           .venv/bin/python -m pip install PyYAML==6.0.3
           .venv/bin/python dify/apps/render_dsl.py --check
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download the exact commit under test
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/tarball/$GITHUB_SHA" | tar -xz --strip-components=1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install frontend dependencies
+        working-directory: web
+        run: npm ci --no-audit --no-fund
+      - name: Run frontend unit tests
+        working-directory: web
+        run: npm test
+      - name: Type-check frontend
+        working-directory: web
+        run: npm run typecheck

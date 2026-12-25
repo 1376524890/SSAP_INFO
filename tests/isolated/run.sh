@@ -71,7 +71,7 @@ for _ in $(seq 1 60); do
 done
 step "conversation titles + unit tests (tests/python, owner connection as in CI)"
 set +e
-in_app "DATABASE_URL=postgresql://demo@db/demo SSAP_TEST_ORIGIN=http://127.0.0.1:8080 python tests/check_conversation_titles.py && DATABASE_URL=postgresql://demo@db/demo SSAP_TEST_ORIGIN=http://127.0.0.1:8080 python -m unittest discover -s tests/python" 2>&1 | tail -60
+in_app "DATABASE_URL=postgresql://demo@db/demo SSAP_TEST_ORIGIN=http://127.0.0.1:8080 python tests/check_conversation_titles.py && DATABASE_URL=postgresql://demo@db/demo SSAP_TEST_ORIGIN=http://127.0.0.1:8080 python -m unittest discover -s tests/python" 2>&1
 UNIT=${PIPESTATUS[0]}
 set -e
 printf '\n==== summary: rls=%s unit=%s ====\n' "$RLS" "$UNIT"
