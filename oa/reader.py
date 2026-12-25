@@ -26,6 +26,8 @@ AJAX = OA + "/seeyon/ajax.do?method=ajaxAction&managerName=bulDataManager"
 LOG = logging.getLogger("uvicorn.error")
 WIDTH, HEIGHT = 1100, 740
 MAX_FILE = 32 * 1024 * 1024
+MAX_DOWNLOAD = 100 * 1024 * 1024
+OFFLINE = ("被迫下线", "与服务器失去连接", "messageTask.clear()")
 SESSIONS = {}
 OPEN = asyncio.Lock()
 LOGIN_LIMIT = 3
@@ -57,6 +59,7 @@ class Session:
     login_ok: bool | None = None
     query: dict = field(default_factory=dict)
     notices: dict = field(default_factory=dict)
+    notice_files: dict = field(default_factory=dict)
     total: int = 0
     submitted: bool = False
     bound: bool = False
@@ -117,6 +120,32 @@ def school(url):
     parts = urlsplit(url)
     host = parts.hostname or ""
     return parts.scheme == "https" and (host == "cufe.edu.cn" or host.endswith(".cufe.edu.cn"))
+
+
+def lost_answer(body, content_type):
+    """Whether OA answered with the small page it shows after the login is kicked out."""
+    head = body[:4096]
+    if "html" not in (content_type or "").lower() and not head.lstrip().lower().startswith(b"<"):
+        return False
+    text = head.decode("utf-8", "ignore")
+    return any(marker in text for marker in OFFLINE)
+
+
+def login_address(url):
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    return host == "authserver.cufe.edu.cn" or (host.endswith(".cufe.edu.cn") and "/login" in parts.path.lower())
+
+
+def notice_key(url):
+    parts = urlsplit(url)
+    if not trusted(url, OA) or parts.path != "/seeyon/bulData.do":
+        return ""
+    query = parse_qs(parts.query)
+    key = query.get("bulId", [""])[0]
+    if query.get("method") != ["bulView"] or not re.fullmatch(r"-?[0-9]{1,20}", key):
+        return ""
+    return key
 
 
 def allowed(url, root):
@@ -687,6 +716,7 @@ async def print_notice(page, button, popups):
 
 
 DOCUMENT_TYPES = ("doc", "docx", "dot", "dotx", "wps", "pdf", "xls", "xlsx", "ppt", "pptx", "txt", "rtf")
+IMAGE_TYPES = ("jpg", "jpeg", "png", "gif", "bmp", "svg", "webp")
 # What the platform's campus_tasks.accepts for a read: the bytes decide the real kind afterwards.
 ORIGINAL_TYPES = ((b"%PDF-", "application/pdf"),
                   (b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", "application/msword"),
@@ -694,8 +724,11 @@ ORIGINAL_TYPES = ((b"%PDF-", "application/pdf"),
 
 
 def attsdata_links(html_text):
-    """Download addresses in a notice page's attachment data, as the platform reads them
-    (campus_oa._attachment_links): (file id, address, name) for documents only."""
+    """Every non-image attachment in a notice page's attachment data, as the platform reads it
+    (campus_oa._attachment_links): (file id, address, name).
+
+    All non-image files are listed, not only the four Office/PDF kinds: a notice may carry a
+    .zip, .rar, .xlsm, .wps or a video, and leaving them out here would silently lose them."""
     import html as html_module
     result = []
     for match in re.finditer(r"""attsdata=(["'])(.*?)\1""", html_text, re.S):
@@ -711,7 +744,8 @@ def attsdata_links(html_text):
             name = str(item.get("filename") or "").strip()
             file_id = str(item.get("fileUrl") or item.get("id") or "").strip()
             extension = str(item.get("extension") or "").lower().lstrip(".")
-            if not name or not file_id or extension not in DOCUMENT_TYPES:
+            mime = str(item.get("mimeType") or "").lower()
+            if not name or not file_id or extension in IMAGE_TYPES or mime.startswith("image/"):
                 continue
             version = str(item.get("v") or "")
             params = {"method": "download", "fileId": file_id}
@@ -724,6 +758,81 @@ def attsdata_links(html_text):
             link = OA + "/seeyon/" + ("fileDownload.do" if version else "fileUpload.do") + "?" + urlencode(params, quote_via=quote)
             result.append((file_id, link, name[:200]))
     return result
+
+
+async def refresh_links(session, key):
+    """Read one notice page for its current attachment addresses (the version token in an address
+    belongs to the login session that rendered the page)."""
+    page = await session.context.new_page()
+    try:
+        await navigate(page, OA + "/seeyon/bulData.do?method=bulView&bulId=" + key
+                       + "&from=list&spaceType=&spaceId=")
+        if not trusted(page.url, OA) or login_address(page.url):
+            raise HTTPException(409, "学校登录已失效，请重新认证")
+        content = await page.content()
+        if lost_answer(content.encode("utf-8", "ignore"), "text/html"):
+            raise HTTPException(409, "学校登录已失效，请重新认证")
+        return attsdata_links(content)
+    finally:
+        await page.close()
+
+
+async def attachments_action(session, key):
+    """The attachment list of a notice, from the page that was just read.
+
+    ``read`` stores the notice page's attachment data in the session, so reading a notice gives
+    its body and its complete attachment list from one page load; the platform no longer loads
+    the page again with copied cookies (that request was answered with 「被迫下线」)."""
+    if not session.bound or not isinstance(key, str) or not re.fullmatch(r"-?[0-9]{1,20}", key):
+        raise HTTPException(403, "请重新认证")
+    links = session.notice_files.get(key)
+    if links is None:
+        links = await refresh_links(session, key)
+        session.notice_files[key] = links
+    return {"attachments": [{"id": item_id, "url": url, "name": name} for item_id, url, name in links]}
+
+
+async def download_action(session, data):
+    """Download one attachment inside the browser context that holds the school login.
+
+    Uses the context's own request client, so cookies, redirects and the login session stay in the
+    same place as the page read; a stale address is refreshed from the cached notice data once."""
+    if not session.bound:
+        raise HTTPException(403, "请重新认证")
+    url = str(data.get("url") or "")
+    referer = str(data.get("referer") or "")
+    if not trusted(url, OA) or not trusted(referer, OA):
+        raise HTTPException(403, "无权访问")
+    key = notice_key(referer)
+
+    async def fetch(link):
+        response = await session.context.request.get(
+            link, headers={"Referer": referer}, timeout=120000, max_redirects=5)
+        return response, await response.body()
+
+    response, body = await fetch(url)
+    if response.status in (401, 403) or login_address(response.url) or lost_answer(
+            body, response.headers.get("content-type", "")):
+        raise HTTPException(409, "学校登录已失效，请重新认证")
+    if response.status not in (200, 206) and key:
+        links = session.notice_files.get(key)
+        if links is None:
+            links = await refresh_links(session, key)
+            session.notice_files[key] = links
+        file_id = parse_qs(urlsplit(url).query).get("fileId", [""])[0]
+        fresh = next((address for item_id, address, _ in links if item_id == file_id), "")
+        if fresh and fresh != url:
+            response, body = await fetch(fresh)
+            if response.status in (401, 403) or login_address(response.url) or lost_answer(
+                    body, response.headers.get("content-type", "")):
+                raise HTTPException(409, "学校登录已失效，请重新认证")
+    if response.status not in (200, 206):
+        raise HTTPException(422, f"下载地址返回 HTTP {response.status}")
+    if not school(response.url):
+        raise HTTPException(422, "附件跳转到非学校地址")
+    if not body or len(body) > MAX_DOWNLOAD:
+        raise HTTPException(422, "附件为空或超过 100 MiB")
+    return Response(body, media_type=response.headers.get("content-type") or "application/octet-stream")
 
 
 async def original_document(page, button, why):
@@ -799,44 +908,55 @@ async def read(session, key):
     try:
         url = OA + "/seeyon/bulData.do?method=bulView&bulId=" + key + "&from=list&spaceType=&spaceId="
         await navigate(page, url)
-        if not trusted(page.url, OA):
+        if not trusted(page.url, OA) or login_address(page.url):
+            raise HTTPException(409, "学校登录已失效，请重新认证")
+        if lost_answer((await page.content()).encode("utf-8", "ignore"), "text/html"):
             raise HTTPException(409, "学校登录已失效，请重新认证")
         printer = page.locator(".head_title_print:visible").filter(has_text="打印")
         button = page.locator("#viewOriginalContentA:visible")
         try:
             await printer.or_(button).first.wait_for(state="visible")
-        except Error:
+        except Error as wait_error:
             if not trusted(page.url, OA) or not page.url.startswith(OA + "/seeyon/bulData.do") or await page.locator("input[type=password]").count():
                 raise HTTPException(409, "请重新登录") from None
             # No print control and no 「查看原文」 in time (2026-12-22: four of fifteen notices the
             # dashboard could not read). The body may still be a file in the page's data.
             original = await original_document(page, button, "controls missing")
-            if original is not None:
-                return original
-            raise
-        if await printer.is_visible():
-            return await print_notice(page, printer, popups)
-        if await page.locator("iframe#officeEditorFrame, iframe#officeTransIframe1").count():
-            # The body is shown in the online Office viewer with no print control (2026-12-22: eleven
-            # of fifteen unreadable notices). Read the viewer's file instead of refusing the page.
-            original = await original_document(page, button, "embedded viewer")
             if original is None:
-                raise HTTPException(422, "内嵌文档未提供打印入口")
-            return original
-        async with page.expect_download(timeout=25000) as pending:
-            await button.click()
-        download = await pending.value
-        path = await download.path()
-        if not trusted(download.url, OA) or not path or not 0 < path.stat().st_size <= MAX_FILE:
-            raise HTTPException(422, "原件为空、超过 32 MiB 或来源不符")
-        content = await asyncio.to_thread(path.read_bytes)
-        await download.delete()
-        for prefix, mime in [(b"%PDF-", "application/pdf"),
-                             (b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", "application/msword"),
-                             (b"PK\x03\x04", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")]:
-            if content.startswith(prefix):
-                return Response(content, media_type=mime)
-        raise HTTPException(422, "原文档格式无法识别，请在学校页面核实")
+                raise wait_error
+            result = original
+        else:
+            if await printer.is_visible():
+                result = await print_notice(page, printer, popups)
+            elif await page.locator("iframe#officeEditorFrame, iframe#officeTransIframe1").count():
+                # The body is shown in the online Office viewer with no print control (2026-12-22: eleven
+                # of fifteen unreadable notices). Read the viewer's file instead of refusing the page.
+                original = await original_document(page, button, "embedded viewer")
+                if original is None:
+                    raise HTTPException(422, "内嵌文档未提供打印入口")
+                result = original
+            else:
+                async with page.expect_download(timeout=25000) as pending:
+                    await button.click()
+                download = await pending.value
+                path = await download.path()
+                if not trusted(download.url, OA) or not path or not 0 < path.stat().st_size <= MAX_FILE:
+                    raise HTTPException(422, "原件为空、超过 32 MiB 或来源不符")
+                content = await asyncio.to_thread(path.read_bytes)
+                await download.delete()
+                for prefix, mime in ORIGINAL_TYPES:
+                    if content.startswith(prefix):
+                        result = Response(content, media_type=mime)
+                        break
+                else:
+                    raise HTTPException(422, "原文档格式无法识别，请在学校页面核实")
+        # Capture the notice's complete attachment list now, while this page is still open: the
+        # platform then gets body and attachments from one page load instead of reloading it.
+        try:
+            session.notice_files[key] = attsdata_links(await page.content())
+        except Error:
+            session.notice_files.setdefault(key, [])
+        return result
     finally:
         for popup in popups:
             if not popup.is_closed():
@@ -848,8 +968,9 @@ async def read(session, key):
 async def action(data: dict):
     key, command = data["handle"], data["action"]
     session = None
+    timeout = 180 if command == "download" else 90 if command in ("read", "attachments") else 60
     try:
-        async with asyncio.timeout(60):
+        async with asyncio.timeout(timeout):
             if command == "status":
                 session = SESSIONS.get(key)
                 if not session or not session.bound or expired(session):
@@ -881,6 +1002,10 @@ async def action(data: dict):
                     await challenge(session.page, data)
                 elif command == "read":
                     return await read(session, data["notice"])
+                elif command == "attachments":
+                    return await attachments_action(session, data.get("notice"))
+                elif command == "download":
+                    return await download_action(session, data)
                 elif command == "index" and session.bound:
                     return await index(session, data["limit"])
                 view = await state(session)

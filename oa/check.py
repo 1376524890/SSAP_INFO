@@ -7,8 +7,9 @@ from urllib.parse import parse_qs, urlsplit
 
 from fastapi import HTTPException
 
-from reader import (INDEX, SESSIONS, allowed, app, checked_pdf, dispose, expired, first_query, lifespan,
-                    login_page, open_session, parse_page, start, state, waiting)
+from reader import (INDEX, OA, SESSIONS, allowed, app, attsdata_links, checked_pdf, dispose, expired,
+                    first_query, lifespan, login_address, login_page, lost_answer, notice_key, open_session,
+                    parse_page, start, state, waiting)
 
 
 async def check():
@@ -22,6 +23,19 @@ async def check():
     assert not allowed("http://i.cufe.edu.cn/", INDEX)
     assert login_page("https://authserver.cufe.edu.cn/authserver/login")
     assert not login_page("https://oa.cufe.edu.cn/authserver/login")
+    assert notice_key(OA + "/seeyon/bulData.do?method=bulView&bulId=-123&from=list") == "-123"
+    assert not notice_key(OA + "/seeyon/bulData.do?method=bulIndex")
+    assert lost_answer("<html>被迫下线</html>".encode(), "text/html")
+    assert not lost_answer(b"%PDF-1.7", "application/pdf")
+    assert login_address("https://authserver.cufe.edu.cn/authserver/login?service=x")
+    sample = [
+        {"filename": "通知.pdf", "fileUrl": "f1", "extension": "pdf", "mimeType": "application/pdf", "v": "7"},
+        {"filename": "附件.zip", "fileUrl": "f2", "extension": "zip", "mimeType": "application/zip"},
+        {"filename": "海报.jpg", "fileUrl": "f3", "extension": "jpg", "mimeType": "image/jpeg"},
+    ]
+    links = attsdata_links("<span attsdata='" + json.dumps(sample, ensure_ascii=False) + "'></span>")
+    assert [(item_id, name) for item_id, _, name in links] == [("f1", "通知.pdf"), ("f2", "附件.zip")]
+    assert "fileDownload.do" in links[0][1] and "fileUpload.do" in links[1][1]
     if "--pdf" in sys.argv:
         index = sys.argv.index("--pdf")
         content = Path(sys.argv[index + 1]).read_bytes()

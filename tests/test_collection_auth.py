@@ -27,5 +27,9 @@ class CollectionAuthTests(unittest.TestCase):
             self.assertFalse(auth.school(url))
         self.assertNotEqual(auth.job_key(1, 2), auth.job_key(1, 3))
         self.assertNotEqual(auth.job_key(1, 2), auth.job_key(2, 2))
+        # One school session per account, reused by all of the account's collection tasks.
+        self.assertEqual(auth.session_handle(1), auth.session_handle(1))
+        self.assertNotEqual(auth.session_handle(1), auth.session_handle(2))
+        self.assertNotEqual(auth.session_handle(1), auth.job_key(1, 2))
         with self.assertRaises(ValueError):
             crawler.directory(auth.INDEX + "&password=")

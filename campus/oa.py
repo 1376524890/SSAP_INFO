@@ -15,7 +15,7 @@ import os
 import re
 import time
 from pathlib import Path, PurePosixPath
-from urllib.parse import parse_qs, quote, unquote, urlencode, urljoin, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
 
 from cryptography.fernet import Fernet
 import httpx
@@ -108,12 +108,23 @@ def job_key(account, job):
     return sha256(_SALT + f"job:{account}:{job}".encode()).hexdigest()
 
 
+def session_handle(account):
+    """The reader handle of one school account, shared by every collection task it owns.
+
+    A task-scoped handle (before 2026-12-25) let two tasks of the same account each log in; the
+    school allows one session per account, so every login kicked the other task's session off and
+    the two tasks took turns pausing and logging in again — the 「频繁掉线」 loop. One account
+    session means one login, reused by all its tasks, and never a second login for a task that can
+    simply use the live session."""
+    return sha256(_SALT + f"account:{account}".encode()).hexdigest()
+
+
 def retrieve(job, url):
     if not supported(job["root"]) or not supported(url):
         raise ValueError("公告网址超出认证范围")
     action = "index" if url == INDEX else "read"
-    with httpx.Client(trust_env=False, timeout=65) as client:
-        result = client.post(SERVICE, json={"handle": job_key(job["account_id"], job["id"]),
+    with httpx.Client(trust_env=False, timeout=90) as client:
+        result = client.post(SERVICE, json={"handle": session_handle(job["account_id"]),
                              "action": action, "notice": notice_id(url), "limit": job["page_limit"]})
     if result.status_code in (409, 410):
         raise LoginRequired()
@@ -124,7 +135,7 @@ def retrieve(job, url):
 
 def access(job, url, action="cookies"):
     with httpx.Client(trust_env=False, timeout=10) as client:
-        result = client.post(SERVICE, json={"handle":job_key(job["account_id"], job["id"]),
+        result = client.post(SERVICE, json={"handle": session_handle(job["account_id"]),
                                             "action":action, "url":url})
     if result.status_code == 410:
         raise LoginRequired()
@@ -170,101 +181,55 @@ def _attachment_links(text):
     return result
 
 
-OFFLINE = ("被迫下线", "与服务器失去连接", "messageTask.clear()")
-
-
-def _session_lost(response):
-    """OA answers with a small HTML page and HTTP 200 when the login has been kicked or has expired.
-
-    Seen 2026-12-20: a whole attachment batch downloaded this 449-byte page as if it were the file,
-    and every one was refused as a corrupt Office or PDF file. It is a lost login: the collection
-    pauses and logs in again instead of filing false failures."""
-    content_type = response.headers.get("content-type", "").lower()
-    head = response.content[:4096]
-    if "html" not in content_type and not head.lstrip().lower().startswith(b"<"):
-        return False
-    text = head.decode("utf-8", "ignore")
-    if any(marker in text for marker in OFFLINE):
-        logger.warning("OA 会话已失效：%s url=%s",
-                       "被迫下线页面" if "被迫下线" in text else "OA 登录页",
-                       str(getattr(response, "url", ""))[:160])
-        return True
-    return False
-
-
-def _login_address(url):
-    parts = urlsplit(url)
-    host = (parts.hostname or "").lower()
-    hit = host == "authserver.cufe.edu.cn" or (host.endswith(".cufe.edu.cn") and "/login" in parts.path.lower())
-    if hit:
-        logger.warning("OA 会话已失效：跳转到登录地址 %s", str(url)[:160])
-    return hit
-
-
 def attachments(job, url):
-    """The files attached to one OA notice, as {download address: file name}."""
-    cookies = access(job, url)
-    with httpx.Client(trust_env=False, timeout=25, cookies=cookies) as client:
-        response = client.get(url, follow_redirects=True)
-        if _session_lost(response) or _login_address(str(response.url)):
-            raise LoginRequired()
-        if not response.is_success:
-            return {}
-    return {link: name for _, link, name in _attachment_links(response.text)}
+    """The files attached to one OA notice, as {download address: file name}.
 
-
-def _refresh_attachment(client, url, referer):
-    """Read the notice again for the file's current download address.
-
-    The version token in an attachment address belongs to the login session that rendered the page
-    and stops working after the session is renewed or some time passes, so an address stored when
-    the notice was first read can answer 404 later. The file is identified by its id."""
-    if urlsplit(url).hostname != "oa.cufe.edu.cn" or urlsplit(referer).hostname != "oa.cufe.edu.cn":
-        return url
-    file_id = parse_qs(urlsplit(url).query).get("fileId", [""])[0]
-    if not file_id:
-        return url
+    The reader remembers the notice page's attachment data from the read that just happened, so
+    this asks the reader for that list instead of copying the session's cookies into a separate
+    HTTP client and loading the page again. Those copied-cookie requests were answered with the
+    school's 「被迫下线」 page seconds after a successful login (2026-12-25)."""
+    key = notice_id(url)
+    if not key:
+        raise ValueError("公告网址超出认证范围")
+    with httpx.Client(trust_env=False, timeout=30) as client:
+        result = client.post(SERVICE, json={"handle": session_handle(job["account_id"]),
+                                            "action": "attachments", "notice": key})
+    if result.status_code in (409, 410):
+        raise LoginRequired()
+    if not result.is_success:
+        raise ValueError("学校公告读取失败，请检查下载权限及学校服务")
     try:
-        page = client.get(referer, follow_redirects=True)
-        if _session_lost(page) or _login_address(str(page.url)):
-            raise LoginRequired()
-        if not page.is_success:
-            return url
-        for item_id, link, _ in _attachment_links(page.text):
-            if item_id == file_id:
-                return link
-    except (httpx.HTTPError, ValueError):
-        pass
-    return url
+        items = result.json().get("attachments", [])
+    except ValueError:
+        raise ValueError("学校公告附件列表格式异常") from None
+    return {str(item["url"]): str(item["name"]) for item in items
+            if isinstance(item, dict) and item.get("url") and item.get("name")}
 
 
 def attachment(job, url, referer):
-    """Download one attached file with the authenticated OA session."""
-    cookies = access(job, url)
-    with httpx.Client(trust_env=False, timeout=45, cookies=cookies) as client:
-        current = _refresh_attachment(client, url, referer)
-        for _ in range(4):
-            response = client.get(current, headers={"Referer": referer}, follow_redirects=False)
-            if response.status_code in (301, 302, 303, 307, 308) and response.headers.get("location"):
-                target = urljoin(current, response.headers["location"])
-                if _login_address(target):
-                    raise LoginRequired()
-                if not school(target):
-                    raise ValueError("公告附件跳转到非学校地址")
-                current = target
-                continue
-            if _session_lost(response) or _login_address(str(response.url)):
-                raise LoginRequired()
-            if not response.is_success:
-                raise ValueError("学校公告附件下载失败")
-            content = response.content
-            name = parse_qs(urlsplit(url).query).get("filename", [""])[0]
-            if not file_like(name or current, content):
-                # Not the file: an empty body or a page in its place. Keep the page for a new
-                # authentication instead of filing the school's answer as a broken document.
-                raise DownloadBroken(f"学校返回的不是附件文件（{len(content)} 字节）")
-            return content
-    raise ValueError("学校公告附件重定向次数过多")
+    """Download one attached file inside the reader's logged-in browser session.
+
+    The download runs through the same browser context that read the notice: no cookie copy, no
+    second notice page load per file. The reader refreshes an expired download address from the
+    cached notice data and retries once, so a renewed session does not need another login."""
+    if not notice_id(referer):
+        raise ValueError("公告网址超出认证范围")
+    with httpx.Client(trust_env=False, timeout=130) as client:
+        result = client.post(SERVICE, json={"handle": session_handle(job["account_id"]),
+                                            "action": "download", "url": url, "referer": referer})
+    if result.status_code in (409, 410):
+        raise LoginRequired()
+    if result.status_code == 422:
+        raise DownloadBroken(_reader_reason(result, "学校返回的不是附件文件"))
+    if not result.is_success:
+        raise ValueError("学校公告附件下载失败")
+    content = result.content
+    name = parse_qs(urlsplit(url).query).get("filename", [""])[0]
+    if not file_like(name or url, content):
+        # Not the file: an empty body or a page in its place. Keep the page for a new
+        # authentication instead of filing the school's answer as a broken document.
+        raise DownloadBroken(f"学校返回的不是附件文件（{len(content)} 字节）")
+    return content
 
 
 def release(job):
@@ -273,7 +238,7 @@ def release(job):
         from contextlib import suppress
         with suppress(httpx.RequestError):
             with httpx.Client(timeout=2, trust_env=False) as client:
-                client.post(SERVICE, json={"handle":job_key(job["account_id"], job["id"]), "action":"close"})
+                client.post(SERVICE, json={"handle": session_handle(job["account_id"]), "action": "close"})
 
 
 def _fernet():
@@ -306,13 +271,15 @@ def _reader_reason(response, fallback="学校统一身份认证失败"):
 
 
 def _auto_login(job, account, password):
-    """Log one collection job into the school unified authentication with the saved credentials.
+    """Log the school account into the unified authentication with the saved credentials.
 
-    Reuses the same reader actions as the interactive dialog: open the school page, submit the
-    account and password, then poll until the notice list is reached (or the school asks for a
-    verification code, which only a person can complete).
+    One login serves every collection task of the account: the reader session is keyed by the
+    account (``session_handle``), not by one task. Reuses the same reader actions as the
+    interactive dialog: open the school page, submit the account and password, then poll until
+    the notice list is reached (or the school asks for a verification code, which only a person
+    can complete).
     """
-    handle = job_key(job["account_id"], job["id"])
+    handle = session_handle(job["account_id"])
     root = job["root"]
     bound = False
     try:
@@ -377,11 +344,13 @@ def _auto_login(job, account, password):
 
 
 def _session_state(job, probe=False):
-    """Whether the reader still holds a bound browser session for this job (local check only).
+    """Whether the reader still holds a bound browser session for this account (local check only).
 
-    Never probes OA with the session: a status request from the API client every 30s was what
-    forced the school session offline minutes after login (2026-12-20, 「被迫下线」)."""
-    payload = {"handle": job_key(job["account_id"], job["id"]), "action": "status"}
+    The session is shared by every collection task of the account, so there is one question per
+    account rather than one per task. Never probes OA with the session: a status request from the
+    API client every 30s was what forced the school session offline minutes after login
+    (2026-12-20, 「被迫下线」)."""
+    payload = {"handle": session_handle(job["account_id"]), "action": "status"}
     try:
         response = _call_reader(payload, timeout=12)
     except httpx.RequestError:
@@ -405,6 +374,16 @@ def _login_attempts(db, campus_account):
 def _login_attempt_message(campus_account):
     return (f"学校账号 {campus_account} 在 {LOGIN_WINDOW_MINUTES} 分钟内登录尝试已达 {LOGIN_LIMIT} 次上限，"
             "已暂停登录，请稍后再试")
+
+
+def _resume_waiting_jobs(db, account_id):
+    """Send every task of the account that was waiting for authentication back to the queue.
+
+    One live school session serves all of them, so one login (or one live session) unblocks all."""
+    return db.execute("""UPDATE web_collections SET state='queued', next_run=now(), message='',
+        login_error='', login_retries=0, login_attempt_at=NULL, login_at=now()
+        WHERE account_id=%s AND state='paused' AND message=%s RETURNING id""",
+        (account_id, WAIT)).fetchall()
 
 
 def _account_view(db, account_id):
@@ -454,16 +433,14 @@ def _account_view(db, account_id):
 
 
 def _probe_account(account_id):
-    with identity.connect() as db:
-        jobs = db.execute("""SELECT id, root, state, daily FROM web_collections
-            WHERE account_id=%s AND login_at IS NOT NULL
-            ORDER BY (state IN ('queued','running')) DESC, id DESC LIMIT 6""", (account_id,)).fetchall()
-    return any(_session_state({"account_id": account_id, "id": job[0], "root": job[1]})
-               for job in jobs), jobs
+    return _session_state({"account_id": account_id})
 
 
 def _due_login_jobs(db):
-    return db.execute("""SELECT j.id, j.account_id, j.root, j.login_retries,
+    # One automatic login per school account per pass: every task of that account shares the
+    # session, so logging in once for each paused task would burn the 3-per-15-minute rule and
+    # kick the other task's fresh session off. Retries wait 0s, 5 minutes, then 15 minutes.
+    return db.execute("""SELECT DISTINCT ON (l.account_id) j.id, j.account_id, j.root, j.login_retries,
             l.campus_account, l.password
         FROM web_collections j JOIN campus_logins l ON l.account_id=j.account_id
         WHERE j.state='paused' AND j.message=%s
@@ -473,21 +450,31 @@ def _due_login_jobs(db):
                WHERE a.campus_account=l.campus_account
                  AND a.attempted_at > now() - make_interval(mins => %s)) < %s
           AND (j.login_attempt_at IS NULL OR j.login_attempt_at <= now() - CASE j.login_retries
-               WHEN 0 THEN interval '0 seconds' WHEN 1 THEN interval '5 seconds'
-               WHEN 2 THEN interval '15 seconds' ELSE interval '60 seconds' END)
-        ORDER BY j.login_attempt_at NULLS FIRST, j.id LIMIT 5""",
+               WHEN 0 THEN interval '0 seconds' WHEN 1 THEN interval '5 minutes'
+               ELSE interval '15 minutes' END)
+        ORDER BY l.account_id, j.login_attempt_at NULLS FIRST, j.id LIMIT 5""",
         (WAIT, RETRY_LIMIT, LOGIN_WINDOW_MINUTES, LOGIN_LIMIT)).fetchall()
 
 
 def _try_login(job):
     job_id, account_id, root, retries, campus_account, sealed = job
+    if _session_state({"account_id": account_id}):
+        # The account is already logged in: reuse that session instead of logging in again.
+        with identity.connect() as db:
+            resumed = _resume_waiting_jobs(db, account_id)
+            db.execute("""UPDATE campus_logins SET status='online', last_error='',
+                last_checked_at=now(), last_login_at=coalesce(last_login_at, now())
+                WHERE account_id=%s""", (account_id,))
+        logger.info("学校账号已有有效会话，采集任务 %s 直接继续（%s 个任务）", job_id, len(resumed))
+        return
     try:
         password = decrypt_password(sealed)
     except Exception:
         message = "校园账号密码无法解密，请重新保存"
         with identity.connect() as db:
             db.execute("""UPDATE web_collections SET login_retries=%s, login_attempt_at=now(),
-                login_error=%s WHERE id=%s""", (RETRY_LIMIT, message, job_id))
+                login_error=%s WHERE account_id=%s AND state='paused' AND message=%s""",
+                (RETRY_LIMIT, message, account_id, WAIT))
             db.execute("""UPDATE campus_logins SET status='error', last_error=%s, last_checked_at=now()
                 WHERE account_id=%s""", (message, account_id))
         return
@@ -495,7 +482,8 @@ def _try_login(job):
         if _login_attempts(db, campus_account) >= LOGIN_LIMIT:
             message = _login_attempt_message(campus_account)
             db.execute("""UPDATE web_collections SET login_error=%s
-                WHERE id=%s AND state='paused' AND message=%s""", (message, job_id, WAIT))
+                WHERE account_id=%s AND state='paused' AND message=%s""",
+                (message, account_id, WAIT))
             db.execute("""UPDATE campus_logins SET status='error', last_error=%s, last_checked_at=now()
                 WHERE account_id=%s""", (message, account_id))
             logger.warning("采集任务 %s 等待登录窗口：%s", job_id, message)
@@ -503,36 +491,33 @@ def _try_login(job):
         attempt_id = db.execute("""INSERT INTO campus_login_attempts(account_id,campus_account,action,outcome)
             VALUES (%s,%s,'auto','running') RETURNING id""", (account_id, campus_account)).fetchone()[0]
         db.execute("""UPDATE web_collections SET login_retries=login_retries+1, login_attempt_at=now(),
-            login_error='' WHERE id=%s AND state='paused' AND message=%s""", (job_id, WAIT))
+            login_error='' WHERE account_id=%s AND state='paused' AND message=%s""",
+            (account_id, WAIT))
         db.execute("UPDATE campus_logins SET status='logging_in', last_checked_at=now() WHERE account_id=%s",
                    (account_id,))
     ok, error = _auto_login({"account_id": account_id, "id": job_id, "root": root}, campus_account, password)
     if ok:
         with identity.connect() as db:
             db.execute("UPDATE campus_login_attempts SET outcome='ok' WHERE id=%s", (attempt_id,))
-            row = db.execute("""UPDATE web_collections SET state='queued', next_run=now(), message='',
-                login_error='', login_at=now() WHERE id=%s AND state='paused' AND message=%s RETURNING id""",
-                (job_id, WAIT)).fetchone()
+            resumed = _resume_waiting_jobs(db, account_id)
             db.execute("""UPDATE campus_logins SET status='online', last_login_at=now(), last_error='',
                 last_checked_at=now() WHERE account_id=%s""", (account_id,))
-            gone = row is None and not db.execute("SELECT 1 FROM web_collections WHERE id=%s",
-                                                  (job_id,)).fetchone()
-        logger.info("采集任务 %s 校园账号自动登录成功", job_id)
-        if gone:
+        logger.info("采集任务 %s 校园账号自动登录成功，恢复 %s 个任务", job_id, len(resumed))
+        if not resumed:
             with suppress(httpx.RequestError):
-                _call_reader({"handle": job_key(account_id, job_id), "action": "close"}, timeout=2)
+                _call_reader({"handle": session_handle(account_id), "action": "close"}, timeout=2)
     else:
-        attempts = retries + 1
         with identity.connect() as db:
             db.execute("UPDATE campus_login_attempts SET outcome='failed' WHERE id=%s", (attempt_id,))
-            row = db.execute("""UPDATE web_collections SET login_error=%s
-                WHERE id=%s AND state='paused' AND message=%s RETURNING login_retries""",
-                (error[:300], job_id, WAIT)).fetchone()
-            if row:
-                attempts = row[0]
-                status = "error" if attempts >= RETRY_LIMIT or _login_attempts(db, campus_account) >= LOGIN_LIMIT else "logging_in"
-                db.execute("""UPDATE campus_logins SET status=%s, last_error=%s, last_checked_at=now()
-                    WHERE account_id=%s""", (status, error[:300], account_id))
+            db.execute("""UPDATE web_collections SET login_error=%s
+                WHERE account_id=%s AND state='paused' AND message=%s""",
+                (error[:300], account_id, WAIT))
+            row = db.execute("""SELECT coalesce(max(login_retries),0) FROM web_collections
+                WHERE account_id=%s AND state='paused' AND message=%s""", (account_id, WAIT)).fetchone()
+            attempts = int(row[0] or retries + 1) if row else retries + 1
+            status = "error" if attempts >= RETRY_LIMIT or _login_attempts(db, campus_account) >= LOGIN_LIMIT else "logging_in"
+            db.execute("""UPDATE campus_logins SET status=%s, last_error=%s, last_checked_at=now()
+                WHERE account_id=%s""", (status, error[:300], account_id))
         logger.warning("采集任务 %s 校园账号自动登录失败（%s/%s）：%s", job_id, attempts, RETRY_LIMIT, error)
 
 
@@ -544,7 +529,7 @@ def _probe_accounts():
               AND (status='online' OR EXISTS (SELECT 1 FROM web_collections j WHERE j.account_id=campus_logins.account_id
                    AND j.login_at IS NOT NULL))""").fetchall()
     for account_id, enabled in accounts:
-        alive, _ = _probe_account(account_id)
+        alive = _probe_account(account_id)
         with identity.connect() as db:
             jobs = db.execute("""SELECT state, daily FROM web_collections WHERE account_id=%s""",
                               (account_id,)).fetchall()
@@ -668,7 +653,7 @@ def oa_router(staff_member):
         with httpx.Client(trust_env=False, timeout=65) as client:
             try:
                 result = client.post(SERVICE, json={"handle":handle, "action":item.action,
-                    "points":item.points, "root":row[0], "target":job_key(account, item.job), **extra})
+                    "points":item.points, "root":row[0], "target":session_handle(account), **extra})
             except httpx.RequestError:
                 if attempt_id:
                     with security.connect_as(user) as db:
@@ -688,11 +673,11 @@ def oa_router(staff_member):
             with security.connect_as(user) as db:
                 if identity.session_user(db, request, lock=True) != user:
                     raise HTTPException(401, "登录已失效")
-                if not db.execute("""UPDATE web_collections SET state='queued',next_run=now(),message='',
-                    login_retries=0,login_error='',login_attempt_at=NULL,login_at=now()
-                    WHERE id=%s AND account_id=%s AND state='paused' AND message=%s RETURNING id""",
+                if not db.execute("""SELECT 1 FROM web_collections
+                    WHERE id=%s AND account_id=%s AND state='paused' AND message=%s""",
                     (item.job, account, WAIT)).fetchone():
                     raise HTTPException(409, "任务状态已变化")
+                _resume_waiting_jobs(db, account)
                 db.execute("""UPDATE campus_logins SET status='online',last_login_at=now(),last_error='',
                     last_checked_at=now() WHERE account_id=%s""", (account,))
         return status
@@ -717,7 +702,6 @@ def oa_router(staff_member):
         if not campus:
             raise HTTPException(422, "请输入校园账号（学号或工号）")
         account = user["account_id"]
-        close_handles = []
         with security.connect_as(user) as db:
             if identity.session_user(db, request, lock=True) != user:
                 raise HTTPException(401, "登录已失效")
@@ -743,17 +727,15 @@ def oa_router(staff_member):
             if changed:
                 db.execute("""UPDATE web_collections SET login_retries=0, login_error='',
                     login_attempt_at=NULL WHERE account_id=%s""", (account,))
-                close_handles = [job_key(account, row[0]) for row in db.execute(
-                    "SELECT id FROM web_collections WHERE account_id=%s AND login_at IS NOT NULL",
-                    (account,)).fetchall()]
+                close_handle = session_handle(account)
             elif item.enabled and previous and not previous[2]:
                 db.execute("""UPDATE web_collections SET login_retries=0, login_error='',
                     login_attempt_at=NULL WHERE account_id=%s AND state='paused' AND message=%s""",
                     (account, WAIT))
             view = _account_view(db, account)
-        for handle in close_handles:
+        if changed:
             with suppress(httpx.RequestError):
-                _call_reader({"handle": handle, "action": "close"}, timeout=2)
+                _call_reader({"handle": close_handle, "action": "close"}, timeout=2)
         return view
 
     @router.delete("/api/staff/campus-login")
@@ -763,15 +745,11 @@ def oa_router(staff_member):
         with security.connect_as(user) as db:
             if identity.session_user(db, request, lock=True) != user:
                 raise HTTPException(401, "登录已失效")
-            close_handles = [job_key(account, row[0]) for row in db.execute(
-                "SELECT id FROM web_collections WHERE account_id=%s AND login_at IS NOT NULL",
-                (account,)).fetchall()]
             db.execute("DELETE FROM campus_logins WHERE account_id=%s", (account,))
             db.execute("""UPDATE web_collections SET login_retries=0, login_error='',
                 login_attempt_at=NULL WHERE account_id=%s""", (account,))
-        for handle in close_handles:
-            with suppress(httpx.RequestError):
-                _call_reader({"handle": handle, "action": "close"}, timeout=2)
+        with suppress(httpx.RequestError):
+            _call_reader({"handle": session_handle(account), "action": "close"}, timeout=2)
         with security.connect_as(user) as db:
             if identity.session_user(db, request, lock=True) != user:
                 raise HTTPException(401, "登录已失效")
@@ -786,16 +764,12 @@ def oa_router(staff_member):
                 raise HTTPException(401, "登录已失效")
             row = db.execute("""SELECT campus_account, password IS NOT NULL, enabled
                 FROM campus_logins WHERE account_id=%s""", (account,)).fetchone()
-            jobs = db.execute("""SELECT id, root FROM web_collections
-                WHERE account_id=%s AND login_at IS NOT NULL
-                ORDER BY (state IN ('queued','running')) DESC, id DESC LIMIT 6""", (account,)).fetchall()
             waiting = db.execute("""SELECT count(*), coalesce(max(login_retries),0) FROM web_collections
                 WHERE account_id=%s AND state='paused' AND message=%s""", (account, WAIT)).fetchone()
             last = db.execute("""SELECT login_error FROM web_collections
                 WHERE account_id=%s AND state='paused' AND message=%s
                 ORDER BY login_retries DESC, id DESC LIMIT 1""", (account, WAIT)).fetchone()
-        alive = any(_session_state({"account_id": account, "id": job[0], "root": job[1]})
-                    for job in jobs)
+        alive = _session_state({"account_id": account})
         with security.connect_as(user) as db:
             if identity.session_user(db, request, lock=True) != user:
                 raise HTTPException(401, "登录已失效")

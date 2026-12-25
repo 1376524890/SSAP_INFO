@@ -127,7 +127,12 @@ def control(db, account, job, action, *, administrator=False):
         owner, root = db.execute("SELECT account_id,root FROM web_collections WHERE id=%s", (job,)).fetchone()
         cancel(db, job)
         db.execute("SELECT ssap_unplaced_forget(%s, NULL, 'cancel')", (job,))
-        campus_oa.release(dict(account_id=owner, root=root, id=job))
+        # The school login session belongs to the whole account now: close it only when no other
+        # collection task of this account still uses it.
+        remaining = db.execute("SELECT 1 FROM web_collections WHERE account_id=%s AND login_at IS NOT NULL",
+                               (owner,)).fetchone()
+        if not remaining:
+            campus_oa.release(dict(account_id=owner, root=root, id=job))
     elif action == 'pause' and state in ('running', 'queued'):
         db.execute("UPDATE web_collections SET state='paused' WHERE id=%s", (job,))
     elif action == 'resume' and state == 'paused':
@@ -626,7 +631,12 @@ def step(analysis=False):
                 db.execute("UPDATE web_collections SET state='paused',message=%s WHERE id=%s",
                            (str(auth_error), key))
                 return True
-            db.execute("UPDATE web_collections SET state='paused',message=%s WHERE id=%s", (campus_oa.WAIT, key))
+            # After a login that died (or a download the school answered with a page), wait before
+            # trying the school's login again: one account may only try 3 times per 15 minutes, and
+            # an immediate retry loop is what the school treats as risky behaviour.
+            db.execute("""UPDATE web_collections SET state='paused',message=%s,
+                login_retries=GREATEST(login_retries,1),login_attempt_at=now() WHERE id=%s""",
+                       (campus_oa.WAIT, key))
             db.execute("UPDATE web_pages SET stage=%s WHERE id=%s", (campus_oa.WAIT, page[0]))
             db.execute("""UPDATE campus_logins SET status='offline', last_checked_at=now(),
                 last_error=CASE WHEN enabled AND coalesce(campus_account,'')<>'' AND password IS NOT NULL
