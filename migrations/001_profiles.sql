@@ -365,7 +365,7 @@ GRANT SELECT,INSERT,UPDATE,DELETE ON campus_sources,campus_documents,campus_vers
  insight_reports,ingest_reviews,insight_drafts,dify_tool_invocations,
  material_review_tickets,knowledge_checkpoints,campus_wall_batches,
  campus_table_schema_runs,campus_analysis_results,campus_wall_observations,
- campus_wall_post_tags,chat_attachments,chat_archive_receipts,web_collections,web_pages,
+ campus_wall_post_tags,chat_attachments,chat_archive_receipts,web_collections,web_pages,web_analysis_queue,
  web_revisions,analysis_runs,web_collection_history,admin_ai,ai_usage,knowledge_schedule,knowledge_runs,campus_logins,campus_login_attempts,
  campus_question_suggestions TO ssap_app;
 GRANT SELECT,INSERT ON campus_audit TO ssap_app;

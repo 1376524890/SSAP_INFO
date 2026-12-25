@@ -297,7 +297,7 @@ def fetch_for_job(job, url, root, **options):
     return crawler.fetch(url, root, credentials=lambda link: campus_oa.access(job, link), **options)
 
 
-def file_document(db, job, page, url, title, issued, link, name):
+def read_document(job, url, link, name):
     """A page that only presents one document is filed as that document, under the page's own
     address: the material carries the page's title and date, and a later document at the same
     page replaces it as a new version in the usual way."""
@@ -305,7 +305,7 @@ def file_document(db, job, page, url, title, issued, link, name):
     name = filed_name(name, content)
     _, _, text = campus_intake.read_upload(UploadFile(BytesIO(content), filename=name), ocr_pages=campus_files.MAX_PAGES)
     text = f'附件：{name}\n附件地址：{link}\n\n{text}'
-    return submit_page(db, job, page, url, title, text, issued, content=content, filename=name)
+    return text, content, name
 
 
 _PRIOR = {}
@@ -505,33 +505,59 @@ def process(db, job, page, url, depth, filename='', parent='', issued=None, capt
                 if retries:
                     cur.executemany("""INSERT INTO web_pages(job,url,depth,attachment_name,title,parent_url,issued)
                         VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(job,url) DO NOTHING""", retries)
-    db.execute("UPDATE web_pages SET attachment_name=%s,title=%s,issued=%s,stage='信息整理' WHERE id=%s",
+    db.execute("UPDATE web_pages SET attachment_name=%s,title=%s,issued=%s WHERE id=%s",
                ('' if oa_notice else filename, title, issued, page))
+    if not historical and (document is not None or filename or (text and not job['single_page'])):
+        original = content if filename else None
+        name = filename if oa else ''
+        if document is not None:
+            text, original, name = read_document(job, final, document, files[document])
+        db.execute("""INSERT INTO web_analysis_queue(page,job,final_url,body,content,filename)
+                      VALUES (%s,%s,%s,%s,%s,%s)""", (page, job['id'], final, text, original, name))
+        db.execute("UPDATE web_pages SET stage='等待分析' WHERE id=%s", (page,))
+        return
+    stage = '跳过十年前的时效性公告' if historical else (
+        f'发现 {len(files)} 份附件' if files else '目录或未识别正文')
+    finish_page(db, job, page, url, stage, None)
+
+
+def analyse_page(db, job, page, url, depth, filename, parent, issued, title):
+    final, text, content, name = db.execute("""SELECT final_url,body,content,filename
+        FROM web_analysis_queue WHERE page=%s""", (page,)).fetchone()
+    db.execute("UPDATE web_pages SET stage='信息整理' WHERE id=%s", (page,))
     db.commit()
-    if historical:
-        stage, ticket = '跳过十年前的时效性公告', None
-    elif document is not None:
-        stage, ticket = file_document(db, job, page, final, title, issued, document, files[document])
-    elif filename or (text and not job['single_page']):
-        stage, ticket = submit_page(db, job, page, final, title, text, issued,
-                                    content=content if filename else None, filename=filename if oa else '')
-    else:
-        stage, ticket = (f'发现 {len(files)} 份附件' if files else '目录或未识别正文'), None
+    if not db.execute(f'SELECT 1 FROM web_collections j WHERE id=%s AND {ACCESS}', (job['id'],)).fetchone():
+        raise HTTPException(403, '采集权限已失效')
+    stage, ticket = submit_page(db, job, page, final, title, text, issued, content=content, filename=name)
+    finish_page(db, job, page, url, stage, ticket)
+
+
+def finish_page(db, job, page, url, stage, ticket):
     if not stage.startswith('失败'):
         # The page was read: what the queue held for it is over (a page that fails again is registered anew).
         db.execute("SELECT ssap_unplaced_forget(%s, %s, 'read')", (job['id'], url))
     db.execute('UPDATE web_pages SET stage=%s,ticket=%s,checked=now() WHERE id=%s', (stage, ticket, page))
 
 
-def step():
+# One reader and one analyser across all app instances. The queue survives restarts.
+# Limit the number of downloaded originals waiting on a slow workflow per collection.
+READABLE = """NOT EXISTS (SELECT FROM web_analysis_queue q WHERE q.job=j.id)
+    OR ((SELECT count(*) FROM web_analysis_queue q WHERE q.job=j.id)<8
+        AND EXISTS (SELECT FROM web_pages p WHERE p.job=j.id AND p.checked IS NULL
+                    AND NOT EXISTS (SELECT FROM web_analysis_queue q WHERE q.page=p.id)))"""
+ANALYSABLE = "EXISTS (SELECT FROM web_analysis_queue q WHERE q.job=j.id)"
+
+
+def step(analysis=False):
     with connect() as db:
-        # Session lock survives the intake commit. Closing the connection releases it after a crash.
-        if not db.execute('SELECT pg_try_advisory_lock(7351129081)').fetchone()[0]:
+        lock = 7351129082 if analysis else 7351129081
+        if not db.execute('SELECT pg_try_advisory_lock(%s)', (lock,)).fetchone()[0]:
             return False
         with db.cursor(row_factory=dict_row) as cur:
             job = cur.execute(f"""SELECT j.*, {ACCESS} AS allowed FROM web_collections j
                 WHERE next_run<=now() AND (state IN ('queued','running') OR
-                 (daily AND state IN ('done','partial','failed'))) ORDER BY next_run,id
+                 (daily AND state IN ('done','partial','failed')))
+                AND ({ANALYSABLE if analysis else READABLE}) ORDER BY next_run,id
                 LIMIT 1 FOR UPDATE SKIP LOCKED""").fetchone()
         if not job:
             return False
@@ -542,9 +568,14 @@ def step():
             return True
         if job['state'] in ('done', 'partial', 'failed'):
             restart(db, key)
-        page = db.execute("""SELECT id,url,depth,attachment_name,parent_url,issued,title FROM web_pages WHERE job=%s AND checked IS NULL
-                           ORDER BY depth,id LIMIT 1""", (key,)).fetchone()
+        page = db.execute("""SELECT id,url,depth,attachment_name,parent_url,issued,title FROM web_pages p
+            WHERE job=%s AND checked IS NULL AND EXISTS (
+                SELECT FROM web_analysis_queue q WHERE q.page=p.id) = %s
+            ORDER BY depth,id LIMIT 1""", (key, analysis)).fetchone()
         if not page:
+            if analysis or db.execute("SELECT 1 FROM web_pages WHERE job=%s AND checked IS NULL LIMIT 1",
+                                      (key,)).fetchone():
+                return False
             total, errors, articles, historical = db.execute("""SELECT count(*),count(*) FILTER(WHERE stage LIKE '失败%%'),
                 count(ticket),count(*) FILTER(WHERE stage='跳过十年前的时效性公告') FROM web_pages WHERE job=%s""", (key,)).fetchone()
             state = 'failed' if errors == total else 'partial' if errors or job['limited'] or not (articles or historical) else 'done'
@@ -554,7 +585,8 @@ def step():
             return True
         db.execute("UPDATE web_collections SET state='running',message='' WHERE id=%s", (key,))
         try:
-            process(db, job, *page)
+            worker = analyse_page if analysis else process
+            worker(db, job, *page)
         except (campus_oa.LoginRequired, crawler.AuthenticationRequired) as auth_error:
             db.rollback()
             if campus_oa.supported(job['root']):
@@ -598,6 +630,10 @@ def step():
             logger.exception('采集任务 %s 网页 %s 处理异常', key, page[0])
             db.execute("UPDATE web_collections SET state='paused',message='处理异常，请检查服务日志' WHERE id=%s", (key,))
             return True
+        if analysis:
+            db.execute("DELETE FROM web_analysis_queue WHERE page=%s", (page[0],))
+            db.execute("UPDATE web_collections SET next_run=clock_timestamp() WHERE id=%s AND state='running'", (key,))
+            return True
         db.execute("""UPDATE web_collections SET next_run=clock_timestamp(), login_retries=0,
             login_error='', login_attempt_at=NULL WHERE id=%s""", (key,))
         db.execute("""UPDATE campus_logins SET status='online', last_error='',
@@ -607,9 +643,15 @@ def step():
 
 
 async def run(stopped):
+    async with asyncio.TaskGroup() as workers:
+        workers.create_task(run_stage(stopped, False))
+        workers.create_task(run_stage(stopped, True))
+
+
+async def run_stage(stopped, analysis):
     while not stopped.is_set():
         try:
-            busy = await asyncio.to_thread(step)
+            busy = await asyncio.to_thread(step, analysis)
         except OperationalError:
             logger.exception('采集队列数据库连接中断')
             busy = False
@@ -697,7 +739,7 @@ def indexing(db, administrator, account):
     return jobs
 
 
-def queue(db, profile, selected=None):
+def queue(db, profile, selected=None, detail_limit=100):
     admin = profile.get('role') == 'admin'
     account, department = profile['account_id'], profile['department']
     with db.cursor(row_factory=dict_row) as cur:
@@ -710,7 +752,7 @@ def queue(db, profile, selected=None):
                 count(*) FILTER(WHERE p.stage IN ('未变化','内容重复')) AS reused,
                 count(*) FILTER(WHERE p.stage='新增') AS added,
                 count(*) FILTER(WHERE p.stage='修订') AS revised,count(*) FILTER(WHERE p.stage LIKE '失败%%') AS errors,
-                max(p.stage) FILTER(WHERE p.checked IS NULL AND p.stage<>'queued') AS phase
+                string_agg(DISTINCT p.stage, ' · ') FILTER(WHERE p.checked IS NULL AND p.stage NOT IN ('queued','等待分析')) AS phase
             FROM web_collections j LEFT JOIN web_pages p ON p.job=j.id
             WHERE %s OR (j.account_id=%s AND {ACCESS}) GROUP BY j.id ORDER BY j.started DESC""", (admin,account)).fetchall()
         for job in jobs:
@@ -721,17 +763,22 @@ def queue(db, profile, selected=None):
         if selected in {job['id'] for job in jobs}:
             history = cur.execute('''SELECT started,state,jsonb_array_length(pages) AS total
                 FROM web_collection_history WHERE job=%s ORDER BY started DESC LIMIT 10''', (selected,)).fetchall()
-            details = cur.execute("""SELECT p.id,p.url,p.title,p.parent_url,p.issued,p.stage,p.checked,
+            details = cur.execute("""WITH selected_pages AS MATERIALIZED (
+                    SELECT id,url,title,parent_url,issued,stage,checked,ticket,
+                        CASE WHEN checked IS NOT NULL THEN 2
+                             WHEN stage IN ('queued','等待分析') THEN 1 ELSE 0 END AS priority
+                    FROM web_pages WHERE job=%s ORDER BY priority,id LIMIT %s
+                ) SELECT p.id,p.url,p.title,p.parent_url,p.issued,p.stage,p.checked,
                     t.id AS ticket,t.status,t.extraction_ok,t.auto_approved,v.state,v.effective_on,v.expires_on,
                     (SELECT bool_or(i.ready) FROM campus_dify_index i WHERE i.version_id=v.id) AS indexed,
                     (SELECT bool_or(i.last_error IS NOT NULL AND NOT i.ready)
                      FROM campus_dify_index i WHERE i.version_id=v.id) AS index_error
-                FROM web_pages p LEFT JOIN material_review_tickets t ON t.id=p.ticket
+                FROM selected_pages p LEFT JOIN material_review_tickets t ON t.id=p.ticket
                   AND EXISTS (SELECT 1 FROM material_review_grants g WHERE g.account_id=%s AND
                     (g.department='' OR (g.department=t.material->>'department'
                      AND (g.position='' OR g.position=t.material->>'position'))))
-                LEFT JOIN campus_versions v ON v.id=t.version_id WHERE p.job=%s ORDER BY p.id""",
-                                  (account, selected)).fetchall()
+                LEFT JOIN campus_versions v ON v.id=t.version_id ORDER BY p.priority,p.id""",
+                                  (selected, detail_limit, account)).fetchall()
         if admin:
             jobs.extend(cur.execute("""SELECT id,operation,trigger_kind,state,started,finished,total,completed,
                 archived,removed,requeued,run_id,message,
@@ -765,5 +812,7 @@ def queue(db, profile, selected=None):
                                     (admin, department)).fetchall())
         # Materials on their way into the libraries, for whoever may see the tickets.
         jobs.extend(indexing(db, admin, account))
-    return {'items': sorted(jobs, key=lambda j: j['started'], reverse=True), 'pages': details, 'history': history,
+    priority = {'running': 3, 'queued': 2, 'pending': 2, 'paused': 1, 'failed': 1, 'interrupted': 1}
+    jobs.sort(key=lambda job: (priority.get(job['state'], 0), job['started']), reverse=True)
+    return {'items': jobs, 'pages': details, 'history': history,
             'today': campus_store.today()}

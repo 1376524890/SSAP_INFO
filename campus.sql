@@ -134,6 +134,7 @@ CREATE TABLE IF NOT EXISTS conversation_turns (
     insights_department text NOT NULL DEFAULT ''
 );
 ALTER TABLE conversation_turns ADD COLUMN IF NOT EXISTS access_scope jsonb;
+ALTER TABLE conversation_turns ADD COLUMN IF NOT EXISTS context_ids bigint[] NOT NULL DEFAULT '{}';
 CREATE INDEX IF NOT EXISTS conversation_turns_thread ON conversation_turns(conversation_id,id);
 CREATE TABLE IF NOT EXISTS dify_end_users (
     account_id bigint NOT NULL REFERENCES accounts(id),
@@ -613,6 +614,12 @@ CREATE UNIQUE INDEX IF NOT EXISTS web_single_page_owner
     ON web_collections(account_id,source_id,root) WHERE single_page;
 ALTER TABLE web_pages ADD COLUMN IF NOT EXISTS attachment_name text NOT NULL DEFAULT '',
     ADD COLUMN IF NOT EXISTS parent_url text NOT NULL DEFAULT '';
+CREATE TABLE IF NOT EXISTS web_analysis_queue (
+    page bigint PRIMARY KEY REFERENCES web_pages(id) ON DELETE CASCADE,
+    job bigint NOT NULL REFERENCES web_collections(id) ON DELETE CASCADE,
+    final_url text NOT NULL, body text NOT NULL, content bytea, filename text NOT NULL
+);
+CREATE INDEX IF NOT EXISTS web_analysis_job ON web_analysis_queue(job,page);
 CREATE INDEX IF NOT EXISTS web_pages_pending ON web_pages(job,depth,id) WHERE checked IS NULL;
 CREATE INDEX IF NOT EXISTS web_pages_queue ON web_pages(job,stage,depth,id);
 CREATE TABLE IF NOT EXISTS web_revisions (
@@ -1034,3 +1041,19 @@ CREATE TABLE IF NOT EXISTS campus_contacts (
     updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (person_id, channel)
 );
+
+-- Lookup paths shared by inventory, dashboard, review and collection progress.
+CREATE INDEX IF NOT EXISTS campus_submit_target ON campus_audit(target,id) INCLUDE (operator)
+    WHERE action='material-submit';
+CREATE INDEX IF NOT EXISTS campus_publish_target ON campus_audit(target,recorded_at)
+    WHERE action='publish';
+CREATE INDEX IF NOT EXISTS campus_publish_time ON campus_audit(recorded_at) WHERE action='publish';
+CREATE INDEX IF NOT EXISTS campus_index_version ON campus_dify_index(version_id);
+CREATE INDEX IF NOT EXISTS review_version ON material_review_tickets(version_id);
+CREATE INDEX IF NOT EXISTS review_document_source ON material_review_tickets(document,source_id,id DESC);
+CREATE INDEX IF NOT EXISTS review_status_order ON material_review_tickets
+    (status,(CASE relevance WHEN 'core' THEN 2 WHEN 'related' THEN 0 ELSE 1 END) DESC,submitted_at DESC,id DESC);
+CREATE INDEX IF NOT EXISTS web_revision_ticket ON web_revisions(ticket) WHERE ticket IS NOT NULL;
+CREATE INDEX IF NOT EXISTS web_history_recent ON web_collection_history(job,started DESC);
+CREATE INDEX IF NOT EXISTS web_page_progress ON web_pages
+    (job,(CASE WHEN checked IS NOT NULL THEN 2 WHEN stage IN ('queued','等待分析') THEN 1 ELSE 0 END),id);

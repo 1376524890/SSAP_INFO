@@ -340,7 +340,7 @@ def place(text, results):
     return "".join(out), shown, cut
 
 
-def answer(request, user, question, check_session, *, cohort=None):
+def answer(request, user, question, check_session, *, cohort=None, current_question=None):
     campus_progress.report("正在读取本学院名册、成长记录和统计表")
     with closing(sqlite3.connect(":memory:")) as local:
         with campus_security.connect_as(user) as db:
@@ -416,7 +416,7 @@ def answer(request, user, question, check_session, *, cohort=None):
                 continue
             # Every number in the answer has to be one the queries returned (or the schema counts); a
             # ratio or total the model worked out in its head is sent back once to be computed by SQL.
-            known = numbers(payload["question"] + " " + payload["today"] + " ".join(payload["terms"].values())
+            known = numbers((current_question or payload["question"])[:2000] + " " + payload["today"] + " ".join(payload["terms"].values())
                             + json.dumps(payload["schema"], ensure_ascii=False))
             for result in results:
                 if result:

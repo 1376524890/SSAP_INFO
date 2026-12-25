@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {nextTick, onBeforeUnmount, onMounted, ref} from 'vue'
+import {nextTick, onBeforeUnmount, onMounted, ref, watch} from 'vue'
 import {api, dateTime, type Answer} from './api'
 
 const props = defineProps<{ busy: boolean; panelId: string }>()
@@ -81,7 +81,13 @@ async function refreshHistory() {
   catch (failure) { if (request === revision) listError.value = (failure as Error).message }
   finally { if (request === revision) listBusy.value = false }
 }
+// Keep only the selected ID in this browser history entry. Re-authorize every restore.
+watch(conversation, id => {
+  window.history.replaceState({...window.history.state, [props.panelId]: id}, '')
+})
 onMounted(() => {
+  const id = window.history.state?.[props.panelId]
+  if (id && !new URLSearchParams(location.search).has('document')) void openConversation(id)
   void refreshHistory()
 })
 
@@ -98,7 +104,8 @@ async function openConversation(id: string) {
   emit('failure', '')
   try {
     const selected = await api<{id: string; turns: Turn[]}>('/api/conversations/' + id)
-    resetConversation()
+    if (disposed || props.busy) return
+    if (conversation.value !== selected.id) resetConversation()
     conversation.value = selected.id
     emit('restore', selected.turns)
   } catch (failure) {
@@ -136,10 +143,10 @@ defineExpose({refreshHistory, historyBusy})
         <span aria-hidden="true">＋</span> 新对话
       </button>
       <div class="history-list-label"><strong>最近对话</strong><span v-if="conversations.length">{{ conversations.length }} 条</span></div>
-      <p v-if="listBusy" role="status">正在加载历史…</p>
+      <p v-if="listBusy && !conversations.length" role="status">正在加载历史…</p>
       <p v-else-if="listError" role="alert">{{ listError }} <button type="button" class="link-button" @click="refreshHistory">重试</button></p>
-      <p v-else-if="!conversations.length">还没有历史对话。</p>
-      <ul v-else aria-label="最近对话">
+      <p v-if="!listBusy && !listError && !conversations.length">还没有历史对话。</p>
+      <ul v-if="conversations.length" aria-label="最近对话">
         <li v-for="item in conversations" :key="item.id">
           <button type="button" :data-conversation-id="item.id" :aria-current="conversation === item.id ? 'true' : undefined"
             :disabled="busy || historyBusy" @click="openConversation(item.id)">

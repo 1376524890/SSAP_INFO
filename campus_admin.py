@@ -368,12 +368,12 @@ def accounts(
                 AND g.class_name='' AND g.field='list') AS list_records,
         ARRAY(SELECT concat(g.department,' / ',g.position) FROM material_review_grants g
             WHERE g.account_id=a.id) AS grants FROM accounts a LEFT JOIN campus_access c ON c.account_id=a.id
-        WHERE concat_ws(' ',a.login,a.name,c.department,c.position) ILIKE %s
+        WHERE (%s='' OR concat_ws(' ',a.login,a.name,c.department,c.position) ILIKE %s)
           AND (%s='' OR a.role=%s) AND (%s='' OR c.department=%s)
           AND (%s='' OR %s=CASE WHEN NOT a.active THEN 'disabled'
                                WHEN a.must_change THEN 'pending' ELSE 'active' END)
         ORDER BY {order} {order_dir} NULLS LAST, a.id DESC LIMIT 50 OFFSET %s""",
-        ("%" + q.strip() + "%", role, role, department, department, status, status, offset),
+        (q.strip(), "%" + q.strip() + "%", role, role, department, department, status, status, offset),
     ).fetchall()
 
 
@@ -809,11 +809,13 @@ def material_changes(
             SELECT 'audit:' || a.id AS event_id, a.recorded_at AS happened_at, a.action,
                    v.id AS version_id
             FROM campus_audit a
-            JOIN campus_versions v ON
-                (a.action IN ('material-submit','import-files','publish-request','publish')
-                 AND a.target=v.document||':'||v.version)
-                OR (a.action IN ('material-access','material-settings','admin-withdraw')
-                    AND split_part(a.target,' ',1)=v.id::text)
+            JOIN campus_versions v ON a.target=v.document||':'||v.version
+            WHERE a.action IN ('material-submit','import-files','publish-request','publish')
+            UNION ALL
+            SELECT 'audit:' || a.id, a.recorded_at, a.action, v.id
+            FROM campus_audit a
+            JOIN campus_versions v ON split_part(a.target,' ',1)=v.id::text
+            WHERE a.action IN ('material-access','material-settings','admin-withdraw')
             UNION ALL
             SELECT 'table:' || d.id, d.uploaded_at, 'table-upload', d.catalog_id
             FROM campus_data_versions d WHERE d.catalog_id IS NOT NULL
@@ -864,26 +866,38 @@ def inventory(
     order = MATERIAL_ORDER[sort] if sort else "v.id"
     order_dir = "ASC" if direction == "asc" else "DESC"
     day = today()
-    return ctx[0].cursor(row_factory=dict_row).execute(
-        f"""SELECT v.id,v.document,v.version,v.title,v.category,v.admin_tags,
-        v.state,v.department,v.position,v.audience_roles,v.effective_on,v.expires_on,
-        to_char(v.event_cutoff AT TIME ZONE 'Asia/Shanghai','HH24:MI') AS event_time, a.login,a.role,s.department AS source_department,d.id AS table_id
-        FROM campus_versions v JOIN campus_documents doc ON doc.key=v.document JOIN campus_sources s ON s.key=doc.source
-        LEFT JOIN campus_data_versions d ON d.catalog_id=v.id
-        LEFT JOIN accounts a ON a.id=coalesce(d.uploaded_by,
-            (SELECT m.uploaded_by FROM material_originals m WHERE m.key=split_part(v.original_url,'/originals/',2)),
-            (SELECT c.id FROM campus_audit log JOIN accounts c ON c.id::text=log.operator
-             WHERE log.action='material-submit' AND log.target=v.document||':'||v.version ORDER BY log.id LIMIT 1))
-        WHERE strpos(lower(concat_ws(' ',v.document,v.title,v.version,v.category,a.login,
-            array_to_string(v.keywords || v.admin_tags,' '))),lower(%(q)s))>0
-          AND (%(category)s='' OR v.category=%(category)s)
+    filters = """(%(category)s='' OR v.category=%(category)s)
           AND (%(tag)s='' OR %(tag)s=ANY(v.admin_tags))
           AND (%(state)s='' OR v.state=%(state)s)
           AND (%(scope)s='' OR %(scope)s=CASE WHEN v.position<>'' THEN 'position'
                 WHEN v.department<>'' THEN 'department' ELSE 'campus' END)
           AND (%(validity)s='' OR %(validity)s=CASE WHEN v.effective_on>%(day)s THEN 'future'
-                WHEN v.state='archived' OR v.expires_on<%(day)s THEN 'expired' ELSE 'current' END)
-        ORDER BY {order} {order_dir} NULLS LAST, v.id DESC LIMIT 50 OFFSET %(offset)s""",
+                WHEN v.state='archived' OR v.expires_on<%(day)s THEN 'expired' ELSE 'current' END)"""
+    ordering = f"{order} {order_dir} NULLS LAST, v.id DESC" if sort else f"v.id {order_dir}"
+    # The uploader lookup consults the original and audit log. Only a search or
+    # uploader sort needs it before pagination. Project IDs only, never page bodies.
+    window = f"ORDER BY {ordering} LIMIT 50 OFFSET %(offset)s"
+    if q.strip() or sort == "uploader":
+        source = "campus_versions v"
+        if q.strip():
+            filters += """ AND strpos(lower(concat_ws(' ',v.document,v.title,v.version,v.category,a.login,
+            array_to_string(v.keywords || v.admin_tags,' '))),lower(%(q)s))>0"""
+        tail = f"WHERE {filters} {window}"
+    else:
+        source = f"""(SELECT v.id FROM campus_versions v WHERE {filters} {window}) page
+                     JOIN campus_versions v ON v.id=page.id"""
+        tail = f"ORDER BY {ordering}"
+    return ctx[0].cursor(row_factory=dict_row).execute(
+        f"""SELECT v.id,v.document,v.version,v.title,v.category,v.admin_tags,
+        v.state,v.department,v.position,v.audience_roles,v.effective_on,v.expires_on,
+        to_char(v.event_cutoff AT TIME ZONE 'Asia/Shanghai','HH24:MI') AS event_time, a.login,a.role,s.department AS source_department,d.id AS table_id
+        FROM {source} JOIN campus_documents doc ON doc.key=v.document JOIN campus_sources s ON s.key=doc.source
+        LEFT JOIN campus_data_versions d ON d.catalog_id=v.id
+        LEFT JOIN accounts a ON a.id=coalesce(d.uploaded_by,
+            (SELECT m.uploaded_by FROM material_originals m WHERE m.key=split_part(v.original_url,'/originals/',2)),
+            (SELECT c.id FROM campus_audit log JOIN accounts c ON c.id::text=log.operator
+             WHERE log.action='material-submit' AND log.target=v.document||':'||v.version ORDER BY log.id LIMIT 1))
+        {tail}""",
         dict(q=q.strip(), offset=offset, category=category, tag=tag, state=state,
              scope=scope, validity=validity, day=day),
     ).fetchall()

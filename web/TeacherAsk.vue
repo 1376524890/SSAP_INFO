@@ -88,6 +88,8 @@ function removeDocument() {
 
 function resetConversation() {
   turns.value = []
+  mappingOpen.value = false
+  analysis.value = undefined
   files.value?.clear()
   draft.value = ''
   removeDocument()
@@ -144,7 +146,7 @@ function answerTitle(answer: Answer) { return (answer.status && outcomeTitles[an
 </script>
 
 <template>
-  <ConversationHistory ref="historyPanel" v-model="conversation" :busy="Boolean(pending)" panel-id="teacher-history-panel" class="teacher-chat-layout"
+  <ConversationHistory ref="historyPanel" v-model="conversation" :busy="Boolean(pending || files?.uploading)" panel-id="teacher-history-panel" class="teacher-chat-layout"
     @reset="resetConversation" @restore="restoreConversation" @failure="submitError = $event">
   <section class="teacher-chat card" aria-label="教师工作助手">
     <header class="chat-top">
@@ -201,7 +203,7 @@ function answerTitle(answer: Answer) { return (answer.status && outcomeTitles[an
         <p v-if="tooLong" class="composer-error" role="alert">已输入 {{ questionLength }} 个字符，最多 4000 个。请精简后发送，原文已保留。</p>
         <p v-if="submitError" class="composer-error" role="alert">{{ submitError }} 可保留问题后重试。</p>
         <div v-if="useDocument" class="document-context">已带入工作资料 <button type="button" :disabled="Boolean(pending)" @click="removeDocument">移除</button></div>
-        <ChatFiles ref="files" v-model="conversation" teacher :disabled="Boolean(pending)"
+        <ChatFiles ref="files" v-model="conversation" teacher :disabled="Boolean(pending || historyPanel?.historyBusy)"
           @table="mapAttachment" />
       </div>
       <div class="teacher-input-row chat-composer">

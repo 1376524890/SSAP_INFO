@@ -16,7 +16,13 @@ def check(db, role):
     scope = campus_store.profile(db, user)
     conversation = None
     for question in ["国家奖学金申请条件有哪些", "需要哪些材料", "如何提交申请", "截止时间呢"]:
-        conversation = UUID(history.append(db, user, conversation, question, {}, [], "", scope=scope))
+        recent = history.context(db, user, conversation, scope)[0] if conversation else []
+        conversation = UUID(history.append(db, user, conversation, question, {}, [], "", scope=scope,
+                                           context_ids=[key for key, _, _ in recent]))
+    recent, _, _ = history.context(db, user, conversation, scope)
+    assert len(recent) == 4
+    assert "国家奖学金申请条件" in history.contextual_question("时间呢", recent)
+    assert history.contextual_question("时间呢", []) == "时间呢"
     before = history.list_conversations(db, user)[0]
     assert len(history.read(db, user, conversation)["turns"]) == 4
     stamp, questions = history.claim_title(db, user, conversation)
@@ -37,6 +43,7 @@ def check(db, role):
     assert not history.list_conversations(db, dict(user, role="teacher" if role == "student" else "student"))
     db.execute("INSERT INTO identity_spaces(account_id, role, department) VALUES(%s,%s,'信息学院')",
                (account, role))
+    assert not history.context(db, user, conversation, campus_store.profile(db, user))[0]
     assert history.list_conversations(db, user)[0]["title"] is None
     assert history.read(db, user, conversation)["turns"][0]["question"] == "此轮对话已隐藏"
     history.delete(db, user, conversation)

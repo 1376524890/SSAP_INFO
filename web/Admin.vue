@@ -291,7 +291,7 @@ const q = ref(view === 'materials' ? new URLSearchParams(location.search).get('q
   message = ref(''),
   failed = ref(false)
 const base = '/api/admin/'
-async function load() {
+async function load(refreshOptions = true) {
   const path = base + view + '?q=' + encodeURIComponent(q.value) + '&offset=' + offset.value
   if (view === 'dashboard') stats.value = await api(path)
   if (view === 'materials') {
@@ -300,7 +300,7 @@ async function load() {
     if (materialSort.value) params.set('sort', materialSort.value)
     const [rows, options] = await Promise.all([
       api<Material[]>(base + 'materials?' + params),
-      api<typeof materialOptions.value>(base + 'material-filters'),
+      refreshOptions ? api<typeof materialOptions.value>(base + 'material-filters') : materialOptions.value,
     ])
     materials.value = rows
     materialOptions.value = options
@@ -310,7 +310,7 @@ async function load() {
       sort: accountSort.value, direction: accountDirection.value })
     const [rows, departments] = await Promise.all([
       api<Person[]>(base + 'accounts?' + params),
-      api<string[]>(base + 'account-departments'),
+      refreshOptions ? api<string[]>(base + 'account-departments') : accountDepartments.value,
     ])
     people.value = rows
     accountDepartments.value = departments
@@ -332,7 +332,7 @@ async function run(action: () => Promise<void>) {
 }
 function search(n = 0) {
   offset.value = n
-  void run(load)
+  void run(() => load(false))
 }
 function send(path: string, body: unknown = {}, method = 'POST') {
   return api<{ temporary?: string; message?: string; existing?: boolean; appended?: string[]; kept?: string[]; note?: string }>(base + path, {
@@ -571,7 +571,7 @@ onMounted(() => {
         </template>
         <Unplaced v-if="view === 'unplaced'" />
         <MaterialReview v-if="view === 'review'" />
-        <KnowledgeMaintenance v-if="view === 'materials'" @refreshed="load" />
+        <KnowledgeMaintenance v-if="view === 'materials'" @refreshed="load()" />
         <RecordIntake v-if="view === 'records'" />
         <TaskQueue v-if="view === 'tasks'" />
         <form v-if="view === 'materials'" class="line account-toolbar material-toolbar" aria-label="搜索和筛选资料" @submit.prevent="search()">
